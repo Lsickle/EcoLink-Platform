@@ -28,12 +28,25 @@ beforeEach(function () {
     seedGeography();
 });
 
-test('siembra 246 países, con Colombia activa entre ellos', function () {
+// Decisión del usuario, 2026-11-02: el alcance actual de la aplicación es
+// solo Colombia -- se conservan los 246 países, pero solo Colombia nace activa.
+test('siembra 246 países y solo Colombia queda activa', function () {
     expect(Country::query()->count())->toBe(246);
 
     $colombia = Country::query()->where('iso_code', 'CO')->firstOrFail();
     expect($colombia->name)->toBe('Colombia')
-        ->and($colombia->is_active)->toBeTrue();
+        ->and($colombia->is_active)->toBeTrue()
+        ->and(Country::query()->where('is_active', true)->count())->toBe(1);
+});
+
+test('re-sembrar no pisa la activación hecha a mano', function () {
+    Country::query()->where('iso_code', 'EC')->update(['is_active' => true]);
+    Country::query()->where('iso_code', 'CO')->update(['is_active' => false]);
+
+    (new CountrySeeder)->run();
+
+    expect(Country::query()->where('iso_code', 'EC')->value('is_active'))->toBeTrue()
+        ->and(Country::query()->where('iso_code', 'CO')->value('is_active'))->toBeFalse();
 });
 
 test('siembra 33 departamentos reales bajo Colombia, con dane_code NULL', function () {
