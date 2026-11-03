@@ -4,11 +4,17 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
+// La tabla se desplaza por DENTRO (pedido del usuario, 2026-11-03): como
+// máximo ocupa el alto de la pantalla bajo el encabezado de la página, y así
+// sus títulos (`TableHeader`, sticky) siguen a la vista al hacer scroll. Un
+// sticky contra el scroll de la página no es posible mientras el contenedor
+// tenga `overflow-x-auto` (necesario para las tablas anchas en móvil): ese
+// overflow lo vuelve el contenedor de scroll del sticky.
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className="relative max-h-[calc(100svh-var(--header-height,3rem)-1rem)] w-full overflow-auto"
     >
       <table
         data-slot="table"
@@ -28,11 +34,19 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
 // (`--table-header` en :root/.dark) se veía casi blanca con letras negras en
 // modo oscuro si esas variables no llegaban a cargar; con alpha ese modo de
 // fallo no existe, porque el color base del que parte es el del propio tema.
+//
+// Sticky (2026-11-03): queda fijo arriba al desplazar la tabla. Como el tinte
+// es translúcido, el `thead` lleva el fondo opaco del tema y el tinte pasa a
+// la fila; la sombra reemplaza al borde inferior, que en una celda sticky se
+// queda atrás al desplazar.
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("bg-sky-500/10 dark:bg-sky-400/12 [&_tr]:border-b", className)}
+      className={cn(
+        "sticky top-0 z-10 bg-background shadow-[0_1px_0_var(--color-border)] [&_tr]:border-b [&_tr]:bg-sky-500/10 dark:[&_tr]:bg-sky-400/12",
+        className
+      )}
       {...props}
     />
   )
@@ -112,7 +126,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-10 px-2 text-left align-middle text-xs font-bold tracking-wide uppercase whitespace-nowrap text-foreground/80 [&:has([role=checkbox])]:pr-0",
+        "h-9 px-2 text-left align-middle text-xs font-bold tracking-wide uppercase whitespace-nowrap text-foreground/80 [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -125,7 +139,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "px-2 py-1.5 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

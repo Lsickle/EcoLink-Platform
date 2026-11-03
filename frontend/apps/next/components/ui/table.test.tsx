@@ -51,8 +51,17 @@ describe('Table', () => {
     const { container } = renderTable()
     const thead = container.querySelector('thead')
 
-    expect(thead).toHaveClass('bg-sky-500/10', 'dark:bg-sky-400/12')
+    // El tinte va en la fila: el `thead` sticky necesita fondo opaco.
+    expect(thead).toHaveClass('[&_tr]:bg-sky-500/10', 'dark:[&_tr]:bg-sky-400/12', 'bg-background')
     expect(thead?.className).not.toContain('bg-table-header')
+  })
+
+  // Títulos fijos al desplazar la tabla (pedido del usuario, 2026-11-03).
+  test('el encabezado queda fijo arriba al desplazar la tabla', () => {
+    const { container } = renderTable()
+
+    expect(container.querySelector('thead')).toHaveClass('sticky', 'top-0')
+    expect(container.querySelector('[data-slot="table-container"]')).toHaveClass('overflow-auto')
   })
 
   // El encabezado es la referencia fija de la tabla: el hover NO debe pesar
@@ -67,7 +76,7 @@ describe('Table', () => {
     const hoverLight = Number(/hover:bg-emerald-600\/(\d+)/.exec(row)![1])
     expect(hoverLight).toBeLessThanOrEqual(headerLight)
 
-    const headerDark = Number(/dark:bg-sky-400\/(\d+)/.exec(header)![1])
+    const headerDark = Number(/dark:\[&_tr\]:bg-sky-400\/(\d+)/.exec(header)![1])
     const hoverDark = Number(/dark:hover:bg-emerald-400\/(\d+)/.exec(row)![1])
     expect(hoverDark).toBeLessThanOrEqual(headerDark)
   })

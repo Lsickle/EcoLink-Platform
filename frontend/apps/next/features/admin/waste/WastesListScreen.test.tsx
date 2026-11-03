@@ -152,6 +152,22 @@ describe('WastesListScreen', () => {
     expect(screen.getByRole('combobox', { name: 'Filtrar por estado de declaración' })).toHaveTextContent('Aprobado')
   })
 
+  // Código interno oculto por defecto para ahorrar espacio (pedido del
+  // usuario, 2026-11-03): se muestra solo con "Ver códigos internos".
+  test('oculta el código interno hasta marcar "Ver códigos internos"', async () => {
+    fetchWastesMock.mockResolvedValue(wastesPage({ data: [{ ...wastesPage().data[0], code: 'RES-0001' }] }))
+    render(<WastesListScreen />)
+    await screen.findByText('Aceite Lubricante Usado')
+
+    const toggle = screen.getByRole('checkbox', { name: 'Ver códigos internos' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByText('RES-0001')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(await screen.findByText('RES-0001')).toBeInTheDocument()
+    expect(fetchWastesMock).toHaveBeenCalledTimes(1)
+  })
+
   test('la ficha de pendientes marca el checkbox, y Total limpia ambos filtros', async () => {
     render(<WastesListScreen />)
     await screen.findByText('Aceite Lubricante Usado')

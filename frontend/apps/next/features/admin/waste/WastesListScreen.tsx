@@ -95,6 +95,9 @@ export function WastesListScreen() {
   const [organizationFilterId, setOrganizationFilterId] = useState<number | null>(null)
   const [organizationFilterLabel, setOrganizationFilterLabel] = useState<string | null>(null)
   const [wasteCategoryFilter, setWasteCategoryFilter] = useState(allFilterValue)
+  // Código interno oculto por defecto para ahorrar espacio (pedido del
+  // usuario, 2026-11-03). Solo cambia la vista, no vuelve a consultar.
+  const [showsCodes, setShowsCodes] = useState(false)
   const [statusFilter, setStatusFilter] = useState(allFilterValue)
   // "Evaluación del Gestor" (waste_treatment_approvals, 2026-08-12): reusa
   // el scope `Waste::scopeWithoutViableTreatment()` ya expuesto por
@@ -322,6 +325,12 @@ export function WastesListScreen() {
               Pendientes de evaluación
             </Label>
           </div>
+          <div className="flex items-center gap-2">
+            <Checkbox id="showsCodes" checked={showsCodes} onCheckedChange={(checked) => setShowsCodes(checked === true)} />
+            <Label htmlFor="showsCodes" className="font-normal">
+              Ver códigos internos
+            </Label>
+          </div>
         </div>
         <Button onClick={() => router.push('/admin/wastes/new')}>+ Declarar Residuo</Button>
       </div>
@@ -369,7 +378,7 @@ export function WastesListScreen() {
                       onClick={() => router.push(`/admin/wastes/${waste.id}`)}
                     >
                       <div className="font-medium">{waste.name}</div>
-                      <div className="text-xs text-muted-foreground">{waste.code ?? '—'}</div>
+                      {showsCodes && <div className="text-xs text-muted-foreground">{waste.code ?? '—'}</div>}
                     </button>
                   </TableCell>
                   <TableCell className="text-muted-foreground">{waste.waste_category?.name ?? '—'}</TableCell>
