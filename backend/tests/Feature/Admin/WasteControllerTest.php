@@ -1361,3 +1361,32 @@ test('pendientes de evaluación excluye los residuos ya Aprobados o Suspendidos'
 
     expect($approvedIds)->toContain($approved->id);
 });
+
+// Fichas de un clic del listado (pedido del usuario, 2026-11-03): un conteo
+// por estado del flujo y otro de "Pendientes de evaluación", con la MISMA
+// visibilidad que el listado y la MISMA regla que el filtro pending_evaluation.
+test('index() cuenta los residuos por estado del flujo y los pendientes de evaluación', function () {
+    $organization = Organization::factory()->create();
+    $otherOrganization = Organization::factory()->create();
+
+    Waste::factory()->count(2)->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_DECLARED]);
+    Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_IN_REVIEW]);
+    $evaluated = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_CLASSIFIED]);
+    Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_APPROVED]);
+    Waste::factory()->count(4)->create(['organization_id' => $otherOrganization->id, 'status' => Waste::STATUS_DECLARED]);
+
+    \App\Models\WasteTreatmentApproval::factory()->create([
+        'waste_id' => $evaluated->id,
+        'technical_status' => 'APPROVED',
+        'commercial_status' => 'APPROVED',
+        'is_active' => true,
+    ]);
+
+    $actor = wasteActor(['wastes.read'], $organization->id);
+    $kpis = $this->actingAs($actor)->getJson('/api/admin/wastes')->assertOk()->json('kpis');
+
+    expect($kpis['total'])->toBe(5)
+        ->and($kpis['by_status'])->toBe(['BR' => 0, 'DEC' => 2, 'REV' => 1, 'CLS' => 1, 'APR' => 1, 'SUS' => 0])
+        // DEC x2 + REV: el CLS ya tiene tratamiento viable y el APR no es trabajo pendiente.
+        ->and($kpis['pending_evaluation'])->toBe(3);
+});

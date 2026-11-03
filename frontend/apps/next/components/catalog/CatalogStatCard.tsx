@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { CircleCheck } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { CATALOG_COLOR_CLASSES, type CatalogColorVariant } from './colors'
@@ -10,6 +11,11 @@ interface CatalogStatCardProps {
   colorVariant?: CatalogColorVariant
   icon?: ReactNode
   className?: string
+  /** Color libre (hex) en vez de la paleta: estados con color propio en su catálogo. */
+  accentColor?: string
+  /** Con `onSelect` la ficha filtra la lista; `selected` la marca como filtro activo. */
+  selected?: boolean
+  onSelect?: () => void
 }
 
 // Tarjeta KPI del patrón "Catálogos Maestros" (Figma CountriesPage /
@@ -18,6 +24,11 @@ interface CatalogStatCardProps {
 // Componente de presentación pura -- no hace fetching ni conoce el
 // catálogo concreto que la usa; cada pantalla de catálogo decide qué KPIs
 // mostrar y con qué colorVariant.
+//
+// Ficha de un clic (pedido del usuario, 2026-11-03): con `onSelect` es un
+// botón que filtra la lista -- el mismo filtro que el select de la pantalla,
+// que es quien decide qué significa. Seleccionada: anillo en su color,
+// tinte de fondo y marca de check, para que se vea sin depender del color.
 export function CatalogStatCard({
   value,
   label,
@@ -25,23 +36,65 @@ export function CatalogStatCard({
   colorVariant = 'default',
   icon,
   className,
+  accentColor,
+  selected = false,
+  onSelect,
 }: CatalogStatCardProps) {
   const colors = CATALOG_COLOR_CLASSES[colorVariant]
+  const accentStyle = accentColor
+    ? { borderLeftColor: accentColor, ...(selected ? { boxShadow: `0 0 0 2px ${accentColor}` } : {}) }
+    : undefined
 
-  return (
-    <Card data-testid="catalog-stat-card" className={cn('gap-0 border-l-4 py-0', colors.bar, className)}>
-      <CardContent className="flex items-start justify-between gap-3 py-4">
+  const card = (
+    // Compacta (pedido del usuario, 2026-11-03): variante `sm` del Card del
+    // framework, menos relleno vertical y número más pequeño -- en pantallas
+    // como Residuos hay 8 fichas y ocupaban media pantalla.
+    <Card
+      size="sm"
+      data-testid="catalog-stat-card"
+      className={cn(
+        'h-full gap-0 border-l-4 py-0',
+        colors.bar,
+        onSelect && 'transition-shadow group-hover:shadow-md',
+        selected && (accentColor ? 'bg-muted/40' : ['ring-2', colors.ring, colors.tint]),
+        className
+      )}
+      style={accentStyle}
+    >
+      <CardContent className="flex items-start justify-between gap-2 py-2.5">
         <div className="flex flex-col gap-0.5">
-          <span className="text-2xl leading-tight font-semibold tabular-nums text-foreground">{value}</span>
-          <span className="text-sm font-medium text-foreground">{label}</span>
+          <span className="text-xl leading-tight font-semibold tabular-nums text-foreground">{value}</span>
+          <span className="text-xs font-medium text-foreground">{label}</span>
           {sublabel && <span className="text-xs text-muted-foreground">{sublabel}</span>}
         </div>
-        {icon && (
-          <span className={cn('shrink-0', colors.icon)} aria-hidden="true">
-            {icon}
-          </span>
+        {selected ? (
+          <CircleCheck
+            data-testid="catalog-stat-card-check"
+            className={cn('size-4 shrink-0', !accentColor && colors.icon)}
+            style={accentColor ? { color: accentColor } : undefined}
+            aria-hidden="true"
+          />
+        ) : (
+          icon && (
+            <span className={cn('shrink-0 [&>svg]:size-4', colors.icon)} aria-hidden="true">
+              {icon}
+            </span>
+          )
         )}
       </CardContent>
     </Card>
+  )
+
+  if (!onSelect) return card
+
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className="group rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      {card}
+    </button>
   )
 }

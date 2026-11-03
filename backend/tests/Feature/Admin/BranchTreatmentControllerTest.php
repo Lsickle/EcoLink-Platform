@@ -566,3 +566,16 @@ test('un Subgestor solo ve los Gestores de referencia que tiene VINCULADOS', fun
     expect($ids)->toContain($linkedTreatment->id)
         ->and($ids)->not->toContain($unlinkedTreatment->id);
 });
+
+// Fichas Activos/Inactivos de un clic (pedido del usuario, 2026-11-03).
+test('index filtra por is_active', function () {
+    $organization = organizationThatCanTreatWaste();
+    BranchTreatment::factory()->count(2)->create(['organization_id' => $organization->id, 'is_active' => true]);
+    $inactive = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'is_active' => false]);
+    $actor = branchTreatmentActor(['branch_treatments.read'], $organization->id);
+
+    $ids = collect($this->actingAs($actor)->getJson('/api/admin/branch-treatments?is_active=0')->assertOk()->json('data'))->pluck('id');
+    expect($ids->all())->toBe([$inactive->id]);
+
+    expect($this->actingAs($actor)->getJson('/api/admin/branch-treatments?is_active=1')->json('total'))->toBe(2);
+});

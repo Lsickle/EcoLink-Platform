@@ -467,3 +467,17 @@ test('index calcula los KPIs (total/active/inactive) con la MISMA visibilidad qu
         'inactive' => 1,
     ]);
 });
+
+// Fichas Activos/Inactivos de un clic (pedido del usuario, 2026-11-03): hasta
+// ahora contaban por `is_active` pero no había filtro que les correspondiera.
+test('index filtra por is_active', function () {
+    $organization = Organization::factory()->create();
+    Vehicle::factory()->count(2)->create(['organization_id' => $organization->id, 'is_active' => true]);
+    $inactive = Vehicle::factory()->create(['organization_id' => $organization->id, 'is_active' => false]);
+    $actor = vehicleActor(['vehicles.read'], $organization->id);
+
+    $ids = collect($this->actingAs($actor)->getJson('/api/admin/vehicles?is_active=0')->assertOk()->json('data'))->pluck('id');
+    expect($ids->all())->toBe([$inactive->id]);
+
+    expect($this->actingAs($actor)->getJson('/api/admin/vehicles?is_active=1')->json('total'))->toBe(2);
+});

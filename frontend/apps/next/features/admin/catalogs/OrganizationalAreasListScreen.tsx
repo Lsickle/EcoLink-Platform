@@ -238,9 +238,12 @@ export function OrganizationalAreasListScreen() {
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <CatalogStatCard value={totalCount} label="Total" colorVariant="blue" icon={<Building2 className="size-5" />} />
-            <CatalogStatCard value={activeCount} label="Activos" colorVariant="green" />
-            <CatalogStatCard value={inactiveCount} label="Inactivos" colorVariant="red" />
+            <CatalogStatCard value={totalCount} label="Total" colorVariant="blue" icon={<Building2 className="size-5" />}
+          selected={statusFilter === 'all'} onSelect={() => handleStatusFilterChange('all')} />
+            <CatalogStatCard value={activeCount} label="Activos" colorVariant="green"
+          selected={statusFilter === 'active'} onSelect={() => handleStatusFilterChange(statusFilter === 'active' ? 'all' : 'active')} />
+            <CatalogStatCard value={inactiveCount} label="Inactivos" colorVariant="red"
+          selected={statusFilter === 'inactive'} onSelect={() => handleStatusFilterChange(statusFilter === 'inactive' ? 'all' : 'inactive')} />
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">

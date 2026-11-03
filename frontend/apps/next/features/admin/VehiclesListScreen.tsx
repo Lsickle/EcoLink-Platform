@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +24,7 @@ import {
 } from 'app/features/admin/api'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
+import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 const PER_PAGE = 15
@@ -90,6 +90,9 @@ export function VehiclesListScreen() {
   const [organizationFilterLabel, setOrganizationFilterLabel] = useState<string | null>(null)
   const [vehicleTypeFilter, setVehicleTypeFilter] = useState(allFilterValue)
   const [statusFilter, setStatusFilter] = useState(allFilterValue)
+  // Filtro de las fichas Activos/Inactivos (2026-11-03) -- `is_active`, eje
+  // distinto del estado operativo del select.
+  const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all')
   const [hazmatFilter, setHazmatFilter] = useState(allFilterValue)
   const [gpsFilter, setGpsFilter] = useState(allFilterValue)
 
@@ -125,6 +128,7 @@ export function VehiclesListScreen() {
       organizationId: isPlatformStaff && organizationFilterId ? organizationFilterId : undefined,
       vehicleTypeId: vehicleTypeFilter === allFilterValue ? undefined : vehicleTypeFilter,
       operationalStatus: statusFilter === allFilterValue ? undefined : statusFilter,
+      isActive: activeFilter === 'all' ? undefined : activeFilter === 'active',
       supportsHazmat: hazmatFilter === allFilterValue ? undefined : hazmatFilter === 'true',
       hasGps: gpsFilter === allFilterValue ? undefined : gpsFilter === 'true',
     })
@@ -146,7 +150,12 @@ export function VehiclesListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, vehicleTypeFilter, statusFilter, hazmatFilter, gpsFilter])
+  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, vehicleTypeFilter, statusFilter, hazmatFilter, gpsFilter, activeFilter])
+
+  function selectActive(value: 'all' | 'active' | 'inactive') {
+    setActiveFilter(value)
+    setPage(1)
+  }
 
   if (!isAuthorized) {
     return (
@@ -164,25 +173,30 @@ export function VehiclesListScreen() {
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Fichas de un clic (pedido del usuario, 2026-11-03): filtran por
+          activo/inactivo, que no tiene select propio. */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Card className="border-t-4 border-t-foreground/20 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Total</span>
-            <span className="text-2xl font-semibold">{kpis.total}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-emerald-500 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Activos</span>
-            <span className="text-2xl font-semibold">{kpis.active}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-muted-foreground/40 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Inactivos</span>
-            <span className="text-2xl font-semibold">{kpis.inactive}</span>
-          </CardContent>
-        </Card>
+        <CatalogStatCard
+          value={kpis.total}
+          label="Total"
+          colorVariant="blue"
+          selected={activeFilter === 'all'}
+          onSelect={() => selectActive('all')}
+        />
+        <CatalogStatCard
+          value={kpis.active}
+          label="Activos"
+          colorVariant="green"
+          selected={activeFilter === 'active'}
+          onSelect={() => selectActive(activeFilter === 'active' ? 'all' : 'active')}
+        />
+        <CatalogStatCard
+          value={kpis.inactive}
+          label="Inactivos"
+          colorVariant="red"
+          selected={activeFilter === 'inactive'}
+          onSelect={() => selectActive(activeFilter === 'inactive' ? 'all' : 'inactive')}
+        />
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">

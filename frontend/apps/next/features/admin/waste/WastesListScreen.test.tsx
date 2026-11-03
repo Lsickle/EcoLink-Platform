@@ -74,7 +74,13 @@ function wastesPage(overrides: Partial<Record<string, unknown>> = {}) {
       },
     ],
     total: 1,
-    kpis: { total: 5, active: 3, inactive: 2 },
+    kpis: {
+      total: 9,
+      active: 7,
+      inactive: 2,
+      by_status: { BR: 1, DEC: 2, REV: 1, CLS: 1, APR: 3, SUS: 1 },
+      pending_evaluation: 4,
+    },
     ...overrides,
   }
 }
@@ -95,16 +101,72 @@ describe('WastesListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('shows the 3 real KPIs (plain object)', async () => {
+  // Fichas de un clic (pedido del usuario, 2026-11-03): Total, una por estado
+  // del flujo y "Pendientes de evaluación" -- las que sí corresponden a los
+  // filtros de la pantalla (Activos/Inactivos no tenían filtro).
+  test('muestra una ficha por estado del flujo y la de pendientes de evaluación', async () => {
     render(<WastesListScreen />)
-
     await screen.findByText('Aceite Lubricante Usado')
-    expect(screen.getByText('Total')).toBeInTheDocument()
-    expect(screen.getByText('5')).toBeInTheDocument()
-    expect(screen.getByText('Activos')).toBeInTheDocument()
-    expect(screen.getByText('3')).toBeInTheDocument()
-    expect(screen.getByText('Inactivos')).toBeInTheDocument()
-    expect(screen.getByText('2')).toBeInTheDocument()
+
+    expect(screen.getByRole('button', { name: /^9\s*Total/ })).toHaveAttribute('aria-pressed', 'true')
+    for (const [label, count] of [
+      ['Borrador', '1'],
+      ['Declarado', '2'],
+      ['En Revisión', '1'],
+      ['Clasificado', '1'],
+      ['Aprobado', '3'],
+      ['Suspendido', '1'],
+      ['Pendientes de evaluación', '4'],
+    ]) {
+      expect(screen.getByRole('button', { name: new RegExp(`^${count}\\s*${label}`) })).toBeInTheDocument()
+    }
+    expect(screen.queryByText('Activos')).not.toBeInTheDocument()
+  })
+
+  // Mismos colores que la ayuda del flujo de estados (pedido del usuario,
+  // 2026-11-03); Suspendido en rojo y Pendientes de evaluación en naranja.
+  test('cada ficha usa el color de su estado en la ayuda del flujo', async () => {
+    render(<WastesListScreen />)
+    await screen.findByText('Aceite Lubricante Usado')
+
+    const card = (label: string) =>
+      within(screen.getByRole('button', { name: new RegExp(label) })).getByTestId('catalog-stat-card')
+    expect(card('Borrador')).toHaveClass('border-l-slate-500')
+    expect(card('Declarado')).toHaveClass('border-l-sky-500')
+    expect(card('En Revisión')).toHaveClass('border-l-amber-500')
+    expect(card('Clasificado')).toHaveClass('border-l-indigo-500')
+    expect(card('Aprobado')).toHaveClass('border-l-emerald-500')
+    expect(card('Suspendido')).toHaveClass('border-l-red-500')
+    expect(card('Pendientes de evaluación')).toHaveClass('border-l-orange-500')
+  })
+
+  test('la ficha de un estado filtra, se marca y sincroniza el select', async () => {
+    render(<WastesListScreen />)
+    await screen.findByText('Aceite Lubricante Usado')
+
+    fireEvent.click(screen.getByRole('button', { name: /^3\s*Aprobado/ }))
+
+    await vi.waitFor(() => expect(fetchWastesMock).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'APR', page: 1 })))
+    expect(screen.getByRole('button', { name: /^3\s*Aprobado/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /^9\s*Total/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('combobox', { name: 'Filtrar por estado de declaración' })).toHaveTextContent('Aprobado')
+  })
+
+  test('la ficha de pendientes marca el checkbox, y Total limpia ambos filtros', async () => {
+    render(<WastesListScreen />)
+    await screen.findByText('Aceite Lubricante Usado')
+
+    fireEvent.click(screen.getByRole('button', { name: /^4\s*Pendientes de evaluación/ }))
+    await vi.waitFor(() =>
+      expect(fetchWastesMock).toHaveBeenLastCalledWith(expect.objectContaining({ pendingEvaluation: true }))
+    )
+    expect(screen.getByRole('checkbox', { name: 'Pendientes de evaluación' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: /^9\s*Total/ }))
+    await vi.waitFor(() =>
+      expect(fetchWastesMock).toHaveBeenLastCalledWith(expect.objectContaining({ pendingEvaluation: undefined, status: undefined }))
+    )
+    expect(screen.getByRole('checkbox', { name: 'Pendientes de evaluación' })).not.toBeChecked()
   })
 
   test('shows the full hazard characteristic name in the Peligrosidad badge, not the short waste_danger code', async () => {

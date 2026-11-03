@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, test, vi } from 'vitest'
 import { CatalogStatCard } from './CatalogStatCard'
 
 // Sistema visual compartido "Catálogos Maestros" (Figma CountriesPage /
@@ -42,5 +42,49 @@ describe('CatalogStatCard', () => {
     render(<CatalogStatCard value={1} label="Activos" colorVariant={variant} />)
 
     expect(screen.getByTestId('catalog-stat-card')).toHaveClass(expectedClass)
+  })
+
+  // Fichas de un clic (pedido del usuario, 2026-11-03): con `onSelect` la
+  // ficha es un botón que filtra la lista, y se ve claramente seleccionada.
+  describe('seleccionable', () => {
+    test('sin onSelect es solo informativa: no es un botón', () => {
+      render(<CatalogStatCard value={3} label="Activos" />)
+
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    test('con onSelect es un botón que avisa al hacer clic', () => {
+      const onSelect = vi.fn()
+      render(<CatalogStatCard value={3} label="Activos" onSelect={onSelect} />)
+
+      fireEvent.click(screen.getByRole('button', { name: /Activos/ }))
+
+      expect(onSelect).toHaveBeenCalledTimes(1)
+    })
+
+    test('seleccionada: aria-pressed, borde resaltado en su color y marca de check', () => {
+      render(<CatalogStatCard value={3} label="Activos" colorVariant="green" selected onSelect={() => {}} />)
+
+      const button = screen.getByRole('button', { name: /Activos/ })
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByTestId('catalog-stat-card')).toHaveClass('ring-2', 'ring-emerald-500')
+      expect(screen.getByTestId('catalog-stat-card-check')).toBeInTheDocument()
+    })
+
+    test('no seleccionada: aria-pressed false y sin marca', () => {
+      render(<CatalogStatCard value={3} label="Activos" selected={false} onSelect={() => {}} />)
+
+      expect(screen.getByRole('button', { name: /Activos/ })).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.queryByTestId('catalog-stat-card-check')).not.toBeInTheDocument()
+    })
+
+    // Estados con color propio en su catálogo (p. ej. estados de organización).
+    test('con accentColor usa ese color en la barra y en el anillo de seleccionada', () => {
+      render(<CatalogStatCard value={3} label="ACTIVA" accentColor="#228b33" selected onSelect={() => {}} />)
+
+      const card = screen.getByTestId('catalog-stat-card')
+      expect(card.style.borderLeftColor).toBe('rgb(34, 139, 51)')
+      expect(card.style.boxShadow).toContain('#228b33')
+    })
   })
 })

@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,6 +25,7 @@ import {
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
+import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 const PER_PAGE = 15
@@ -41,11 +41,6 @@ const SEARCH_DEBOUNCE_MS = 300
 // arbitrarias a partir de un hex conocido solo en tiempo de ejecución (el
 // escaneo JIT es estático sobre el código fuente), así que el color se
 // aplica vía `style` inline.
-function colorAccentStyle(colorHex: string | null): React.CSSProperties {
-  if (!colorHex) return {}
-  return { borderTopColor: colorHex }
-}
-
 function statusBadgeStyle(colorHex: string | null): React.CSSProperties {
   if (!colorHex) return {}
   // ~15% de opacidad de fondo, texto sólido -- misma proporción visual que
@@ -150,6 +145,11 @@ export function OrganizationsListScreen() {
   const rangeStart = total === 0 ? 0 : (page - 1) * PER_PAGE + 1
   const rangeEnd = Math.min(page * PER_PAGE, total)
 
+  function selectStatus(value: string) {
+    setStatusFilter(value)
+    setPage(1)
+  }
+
   const statusFilterOptions = [
     { value: 'all', label: 'Todos' },
     ...kpis.map((kpi) => ({ value: kpi.code, label: kpi.name })),
@@ -165,14 +165,26 @@ export function OrganizationsListScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {/* Fichas de un clic (pedido del usuario, 2026-11-03): mismo filtro que
+          el select "Filtrar por estado", que queda sincronizado. Cada estado
+          con el color de su catálogo. */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <CatalogStatCard
+          value={kpis.reduce((sum, kpi) => sum + kpi.count, 0)}
+          label="Total"
+          colorVariant="blue"
+          selected={statusFilter === 'all'}
+          onSelect={() => selectStatus('all')}
+        />
         {kpis.map((kpi) => (
-          <Card key={kpi.code} className="border-t-4 py-0" style={colorAccentStyle(kpi.color_hex)}>
-            <CardContent className="flex flex-col gap-1 p-4">
-              <span className="text-xs text-muted-foreground">{kpi.name}</span>
-              <span className="text-2xl font-semibold">{kpi.count}</span>
-            </CardContent>
-          </Card>
+          <CatalogStatCard
+            key={kpi.code}
+            value={kpi.count}
+            label={kpi.name}
+            accentColor={kpi.color_hex ?? undefined}
+            selected={statusFilter === kpi.code}
+            onSelect={() => selectStatus(statusFilter === kpi.code ? 'all' : kpi.code)}
+          />
         ))}
       </div>
 
@@ -207,10 +219,7 @@ export function OrganizationsListScreen() {
           <Select
             items={statusFilterOptions}
             value={statusFilter}
-            onValueChange={(value) => {
-              setStatusFilter(value as string)
-              setPage(1)
-            }}
+            onValueChange={(value) => selectStatus(value as string)}
           >
             <SelectTrigger aria-label="Filtrar por estado" className="w-full sm:w-44">
               <SelectValue />

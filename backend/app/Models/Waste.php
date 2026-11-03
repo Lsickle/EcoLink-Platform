@@ -78,6 +78,12 @@ class Waste extends Model
     public const STATUS_SUSPENDED = 'SUS';
 
     /** Estados en los que el residuo NO es visible para una contraparte vinculada. */
+    /** Orden real del flujo de declaración (espejo de `WASTE_DECLARATION_STATUSES` del frontend). */
+    public const DECLARATION_FLOW_STATUSES = [
+        self::STATUS_DRAFT, self::STATUS_DECLARED, self::STATUS_IN_REVIEW,
+        self::STATUS_CLASSIFIED, self::STATUS_APPROVED, self::STATUS_SUSPENDED,
+    ];
+
     public const STATUSES_HIDDEN_CROSS_TENANT = [self::STATUS_DRAFT];
 
     /**

@@ -73,6 +73,10 @@ class BranchTreatmentController extends Controller
             ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
             ->when($treatmentId, fn ($query) => $query->where('treatment_id', $treatmentId))
             ->when($operationalStatus, fn ($query) => $query->where('operational_status', $operationalStatus))
+            // Filtro de las fichas Activos/Inactivos (pedido del usuario,
+            // 2026-11-03): contaban por `is_active` sin filtro que les
+            // correspondiera.
+            ->when($request->has('is_active'), fn ($query) => $query->where('is_active', $request->boolean('is_active')))
             ->with(['organization:id,legal_name', 'branch:id,name', 'treatment:id,code,name'])
             ->orderBy($sort, $direction)
             ->paginate($request->integer('per_page', 15));

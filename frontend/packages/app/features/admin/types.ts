@@ -2011,6 +2011,11 @@ export type WasteKpis = {
   total: number
   active: number
   inactive: number
+  // Fichas de un clic del listado (2026-11-03): un conteo por estado del flujo
+  // y el de la bandeja "Pendientes de evaluación" -- ver
+  // `WasteController::statusKpis()`.
+  by_status: Record<WasteStatus, number>
+  pending_evaluation: number
 }
 
 // POST /api/admin/wastes -- ver `WasteController::store()`/

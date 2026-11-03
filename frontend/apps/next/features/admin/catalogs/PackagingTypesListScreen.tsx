@@ -169,10 +169,15 @@ export function PackagingTypesListScreen() {
         actions={<Button onClick={() => router.push('/admin/catalogs/packaging-types/new')}>+ Crear Tipo de Embalaje</Button>}
       />
 
+      {/* Fichas de un clic (pedido del usuario, 2026-11-03): mismo filtro que
+          el select de estado, que queda sincronizado. */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <CatalogStatCard value={totalCount} label="Total" colorVariant="blue" icon={<PackageIcon className="size-5" />} />
-        <CatalogStatCard value={activeCount} label="Activos" colorVariant="green" />
-        <CatalogStatCard value={inactiveCount} label="Inactivos" colorVariant="red" />
+        <CatalogStatCard value={totalCount} label="Total" colorVariant="blue" icon={<PackageIcon className="size-5" />}
+          selected={statusFilter === 'all'} onSelect={() => handleStatusFilterChange('all')} />
+        <CatalogStatCard value={activeCount} label="Activos" colorVariant="green"
+          selected={statusFilter === 'active'} onSelect={() => handleStatusFilterChange(statusFilter === 'active' ? 'all' : 'active')} />
+        <CatalogStatCard value={inactiveCount} label="Inactivos" colorVariant="red"
+          selected={statusFilter === 'inactive'} onSelect={() => handleStatusFilterChange(statusFilter === 'inactive' ? 'all' : 'inactive')} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">

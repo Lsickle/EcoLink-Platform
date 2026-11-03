@@ -93,4 +93,18 @@ describe('WasteStatusFlowLegend', () => {
 
     expect(within(diagram).queryByText('Suspendido')).not.toBeInTheDocument()
   })
+
+  // Fuente única de colores (wasteStatusColors.ts): las píldoras del diagrama
+  // y las fichas del listado no pueden divergir.
+  test('cada paso usa el color definido para su estado', () => {
+    render(<WasteStatusFlowLegend />)
+    // Solo las píldoras del diagrama (la nota de abajo también nombra estados).
+    const pill = (label: string) => screen.getAllByText(label, { selector: 'span.rounded-full' })[0]
+
+    expect(pill('Borrador')).toHaveClass('bg-slate-500/15')
+    expect(pill('Declarado')).toHaveClass('bg-sky-500/15')
+    expect(pill('En Revisión')).toHaveClass('bg-amber-500/15')
+    expect(pill('Clasificado')).toHaveClass('bg-indigo-500/15')
+    expect(pill('Aprobado')).toHaveClass('bg-emerald-500/15')
+  })
 })

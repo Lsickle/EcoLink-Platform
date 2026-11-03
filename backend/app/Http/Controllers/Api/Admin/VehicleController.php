@@ -64,6 +64,10 @@ class VehicleController extends Controller
                 });
             })
             ->when($vehicleTypeId, fn ($query) => $query->where('vehicle_type_id', $vehicleTypeId))
+            // Filtro de las fichas Activos/Inactivos (pedido del usuario,
+            // 2026-11-03): contaban por `is_active` sin filtro que les
+            // correspondiera.
+            ->when($request->has('is_active'), fn ($query) => $query->where('is_active', $request->boolean('is_active')))
             ->when($operationalStatus, fn ($query) => $query->where('operational_status', $operationalStatus))
             ->when($request->has('supports_hazmat'), fn ($query) => $query->where('supports_hazmat', $request->boolean('supports_hazmat')))
             ->when($request->has('has_gps'), fn ($query) => $query->where('has_gps', $request->boolean('has_gps')))

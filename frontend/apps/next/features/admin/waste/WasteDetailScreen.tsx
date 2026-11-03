@@ -54,13 +54,10 @@ import { formatDate } from 'app/features/admin/formatDate'
 import { HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } from 'app/features/admin/hazardRiskLevel'
 import { FileDownloadButton } from '../FileDownloadButton'
 import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
-import {
-  isWasteEditableByOwner,
-  WASTE_STATUS_BADGE_VARIANT,
-  WASTE_STATUS_LABELS,
-} from 'app/features/admin/wasteStatus'
+import { isWasteEditableByOwner } from 'app/features/admin/wasteStatus'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { WasteStatusBadge } from './WasteStatusBadge'
 
 const FILE_CATEGORY_LABELS: Record<string, string> = {
   WASTE_PHOTO: 'Fotografías',
@@ -921,7 +918,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-xl">{waste.name}</CardTitle>
-                <Badge variant={WASTE_STATUS_BADGE_VARIANT[waste.status]}>{WASTE_STATUS_LABELS[waste.status]}</Badge>
+                <WasteStatusBadge status={waste.status} />
                 {waste.waste_danger && (
                   <Badge variant="destructive">{waste.waste_danger_characteristic?.name ?? waste.waste_danger}</Badge>
                 )}

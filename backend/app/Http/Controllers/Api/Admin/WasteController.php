@@ -116,8 +116,7 @@ class WasteController extends Controller
             // sin esto se quedaba para siempre en la bandeja del Gestor como
             // si nadie lo hubiera evaluado. Se consulta aparte, con el filtro
             // de estado `APR` (decision del usuario, 2026-08-18).
-            ->when($pendingEvaluation, fn ($query) => $query->withoutViableTreatment()
-                ->whereNotIn('status', [Waste::STATUS_APPROVED, Waste::STATUS_SUSPENDED]))
+            ->when($pendingEvaluation, fn ($query) => $this->applyPendingEvaluation($query))
             ->with(['organization:id,legal_name', 'branch:id,name', 'wasteCategory:id,code,name', 'wasteDangerCharacteristic:code,name'])
             ->orderBy($sort, $direction)
             ->paginate($request->integer('per_page', 15));
@@ -694,11 +693,36 @@ class WasteController extends Controller
             fn ($query) => $this->applyOrganizationVisibility($query, $actor),
         );
 
+        // Un conteo por estado del flujo y el de "Pendientes de evaluación"
+        // para las fichas de un clic del listado (pedido del usuario,
+        // 2026-11-03). Un solo GROUP BY para todos los estados.
+        $byStatus = (clone $base)->toBase()
+            ->selectRaw('status, count(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
         return [
             'total' => (clone $base)->count(),
             'active' => (clone $base)->where('is_active', true)->count(),
             'inactive' => (clone $base)->where('is_active', false)->count(),
+            'by_status' => collect(Waste::DECLARATION_FLOW_STATUSES)
+                ->mapWithKeys(fn (string $status) => [$status => (int) ($byStatus[$status] ?? 0)])
+                ->all(),
+            'pending_evaluation' => $this->applyPendingEvaluation(clone $base)->count(),
         ];
+    }
+
+    /**
+     * "Bandeja de pendientes": residuos sin evaluación aprobada que todavía
+     * son trabajo pendiente -- un residuo ya APROBADO o SUSPENDIDO no lo es
+     * (decisión del usuario, 2026-08-18). Compartido por el filtro
+     * `pending_evaluation` de `index()` y su conteo en `statusKpis()`, para
+     * que la ficha y el filtro no puedan divergir.
+     */
+    private function applyPendingEvaluation($query)
+    {
+        return $query->withoutViableTreatment()
+            ->whereNotIn('status', [Waste::STATUS_APPROVED, Waste::STATUS_SUSPENDED]);
     }
 
     /**

@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
@@ -27,13 +26,15 @@ import {
 } from 'app/features/admin/api'
 import {
   WASTE_DECLARATION_STATUSES,
-  WASTE_STATUS_BADGE_VARIANT,
   WASTE_STATUS_LABELS,
 } from 'app/features/admin/wasteStatus'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { WasteStatusFlowInfo } from './WasteStatusFlowInfo'
+import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { WasteStatusBadge } from './WasteStatusBadge'
+import { PENDING_EVALUATION_COLOR, WASTE_STATUS_COLOR } from './wasteStatusColors'
 
 const PER_PAGE = 15
 const SEARCH_DEBOUNCE_MS = 300
@@ -50,7 +51,15 @@ const statusFilterOptions = [
   ...WASTE_DECLARATION_STATUSES.map((status) => ({ value: status, label: WASTE_STATUS_LABELS[status] })),
 ]
 
-const emptyKpis: WasteKpis = { total: 0, active: 0, inactive: 0 }
+const emptyKpis: WasteKpis = {
+  total: 0,
+  active: 0,
+  inactive: 0,
+  by_status: { BR: 0, DEC: 0, REV: 0, CLS: 0, APR: 0, SUS: 0 },
+  pending_evaluation: 0,
+}
+
+
 
 // Núcleo del Módulo Residuos -- listado (CU del wizard de declaración,
 // Figma fileKey pX6vqXxnJ66YSIYpE7v9pV). Acceso DUAL, mismo mecanismo EXACTO
@@ -186,27 +195,52 @@ export function WastesListScreen() {
     ...wasteCategories.map((category) => ({ value: String(category.id), label: category.name })),
   ]
 
+  function selectStatus(value: string) {
+    setStatusFilter(value)
+    setPage(1)
+  }
+
+  function selectPendingEvaluation(value: boolean) {
+    setPendingEvaluationFilter(value)
+    setPage(1)
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Card className="border-t-4 border-t-foreground/20 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Total</span>
-            <span className="text-2xl font-semibold">{kpis.total}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-emerald-500 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Activos</span>
-            <span className="text-2xl font-semibold">{kpis.active}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-muted-foreground/40 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Inactivos</span>
-            <span className="text-2xl font-semibold">{kpis.inactive}</span>
-          </CardContent>
-        </Card>
+      {/* Fichas de un clic (pedido del usuario, 2026-11-03): una por estado
+          del flujo (mismo filtro que el select "estado de declaración") y la
+          de "Pendientes de evaluación" (mismo filtro que su checkbox); se
+          combinan entre sí. "Total" limpia ambos. Activos/Inactivos salieron:
+          no correspondían a ningún filtro de esta pantalla. */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <CatalogStatCard
+          value={kpis.total}
+          label="Total"
+          colorVariant="blue"
+          selected={statusFilter === allFilterValue && !pendingEvaluationFilter}
+          onSelect={() => {
+            setStatusFilter(allFilterValue)
+            setPendingEvaluationFilter(false)
+            setPage(1)
+          }}
+        />
+        {WASTE_DECLARATION_STATUSES.map((status) => (
+          <CatalogStatCard
+            key={status}
+            value={kpis.by_status[status]}
+            label={WASTE_STATUS_LABELS[status]}
+            colorVariant={WASTE_STATUS_COLOR[status]}
+            selected={statusFilter === status}
+            onSelect={() => selectStatus(statusFilter === status ? allFilterValue : status)}
+          />
+        ))}
+        <CatalogStatCard
+          value={kpis.pending_evaluation}
+          label="Pendientes de evaluación"
+          colorVariant={PENDING_EVALUATION_COLOR}
+          selected={pendingEvaluationFilter}
+          onSelect={() => selectPendingEvaluation(!pendingEvaluationFilter)}
+        />
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -264,8 +298,7 @@ export function WastesListScreen() {
             value={statusFilter}
             onValueChange={(value) => {
               if (!value) return
-              setStatusFilter(value as string)
-              setPage(1)
+              selectStatus(value as string)
             }}
           >
             <SelectTrigger aria-label="Filtrar por estado de declaración" className="w-full sm:w-44">
@@ -283,10 +316,7 @@ export function WastesListScreen() {
             <Checkbox
               id="pendingEvaluationFilter"
               checked={pendingEvaluationFilter}
-              onCheckedChange={(checked) => {
-                setPendingEvaluationFilter(checked === true)
-                setPage(1)
-              }}
+              onCheckedChange={(checked) => selectPendingEvaluation(checked === true)}
             />
             <Label htmlFor="pendingEvaluationFilter" className="font-normal">
               Pendientes de evaluación
@@ -351,7 +381,7 @@ export function WastesListScreen() {
                     )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={WASTE_STATUS_BADGE_VARIANT[waste.status]}>{WASTE_STATUS_LABELS[waste.status]}</Badge>
+                    <WasteStatusBadge status={waste.status} />
                   </TableCell>
                   {showsOrganizationColumn && (
                     <TableCell className="text-muted-foreground">{waste.organization?.legal_name ?? '—'}</TableCell>

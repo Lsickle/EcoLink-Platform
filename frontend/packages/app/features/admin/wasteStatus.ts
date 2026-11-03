@@ -19,15 +19,9 @@ export const WASTE_STATUS_LABELS: Record<WasteStatus, string> = {
   SUS: 'Suspendido',
 }
 
-export const WASTE_STATUS_BADGE_VARIANT: Record<WasteStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  BR: 'secondary',
-  DEC: 'outline',
-  REV: 'outline',
-  CLS: 'outline',
-  // `APR` es el único que habilita Solicitudes de Servicio: se lleva el énfasis.
-  APR: 'default',
-  SUS: 'destructive',
-}
+// Los colores de cada estado viven en
+// `apps/next/features/admin/waste/wasteStatusColors.ts` (2026-11-03), una sola
+// fuente para la ayuda del flujo, las fichas y las etiquetas (`WasteStatusBadge`).
 
 /**
  * Orden real del flujo, para el filtro del listado y el diagrama de ayuda.

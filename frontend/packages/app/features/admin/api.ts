@@ -1731,6 +1731,8 @@ export async function fetchVehicles(
     organizationId?: number | string
     vehicleTypeId?: number | string
     operationalStatus?: string
+    // Fichas Activos/Inactivos (2026-11-03): `is_active` en el backend.
+    isActive?: boolean
     supportsHazmat?: boolean
     hasGps?: boolean
     sort?: string
@@ -1744,6 +1746,7 @@ export async function fetchVehicles(
     organization_id: params.organizationId,
     vehicle_type_id: params.vehicleTypeId,
     operational_status: params.operationalStatus,
+    is_active: params.isActive === undefined ? undefined : params.isActive ? 1 : 0,
     supports_hazmat: params.supportsHazmat === undefined ? undefined : String(params.supportsHazmat),
     has_gps: params.hasGps === undefined ? undefined : String(params.hasGps),
     sort: params.sort,
@@ -1860,6 +1863,8 @@ export async function fetchBranchTreatments(
     branchId?: number | string
     treatmentId?: number | string
     operationalStatus?: string
+    // Fichas Activos/Inactivos (2026-11-03): `is_active` en el backend.
+    isActive?: boolean
     sort?: string
     direction?: 'asc' | 'desc'
   } = {}
@@ -1872,6 +1877,7 @@ export async function fetchBranchTreatments(
     branch_id: params.branchId,
     treatment_id: params.treatmentId,
     operational_status: params.operationalStatus,
+    is_active: params.isActive === undefined ? undefined : params.isActive ? 1 : 0,
     sort: params.sort,
     direction: params.direction,
   })

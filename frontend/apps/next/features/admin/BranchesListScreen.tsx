@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,6 +28,7 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
+import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 const PER_PAGE = 15
@@ -155,6 +155,11 @@ export function BranchesListScreen() {
     branchTypeFilter,
   ])
 
+  function selectStatus(value: string) {
+    setStatusFilter(value)
+    setPage(1)
+  }
+
   if (!isAuthorized) {
     return (
       <EcoLinkSpinner />
@@ -179,25 +184,30 @@ export function BranchesListScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-3 gap-3">
-        <Card className="border-t-4 border-t-foreground/20 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Total</span>
-            <span className="text-2xl font-semibold">{kpis.total}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-emerald-500 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Activas</span>
-            <span className="text-2xl font-semibold">{kpis.active}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-muted-foreground/40 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Inactivas</span>
-            <span className="text-2xl font-semibold">{kpis.inactive}</span>
-          </CardContent>
-        </Card>
+      {/* Fichas de un clic (pedido del usuario, 2026-11-03): mismo filtro que el
+          select "Filtrar por estado", que queda sincronizado. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <CatalogStatCard
+          value={kpis.total}
+          label="Total"
+          colorVariant="blue"
+          selected={statusFilter === allFilterValue}
+          onSelect={() => selectStatus(allFilterValue)}
+        />
+        <CatalogStatCard
+          value={kpis.active}
+          label="Activas"
+          colorVariant="green"
+          selected={statusFilter === 'ACTIVE'}
+          onSelect={() => selectStatus(statusFilter === 'ACTIVE' ? allFilterValue : 'ACTIVE')}
+        />
+        <CatalogStatCard
+          value={kpis.inactive}
+          label="Inactivas"
+          colorVariant="red"
+          selected={statusFilter === 'INACTIVE'}
+          onSelect={() => selectStatus(statusFilter === 'INACTIVE' ? allFilterValue : 'INACTIVE')}
+        />
       </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -276,8 +286,7 @@ export function BranchesListScreen() {
             value={statusFilter}
             onValueChange={(value) => {
               if (!value) return
-              setStatusFilter(value as string)
-              setPage(1)
+              selectStatus(value as string)
             }}
           >
             <SelectTrigger aria-label="Filtrar por estado" className="w-full sm:w-40">

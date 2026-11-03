@@ -108,4 +108,25 @@ describe('WasteCategoriesListScreen', () => {
 
     expect(activateWasteCategoryMock).toHaveBeenCalledWith(2)
   })
+
+  // Fichas de un clic (pedido del usuario, 2026-11-03): mismo filtro que el
+  // select "Filtrar por estado", que se mantiene sincronizado.
+  test('las fichas filtran por estado, se marcan y sincronizan el select', async () => {
+    render(<WasteCategoriesListScreen />)
+    await screen.findByText('Ordinario')
+    expect(screen.getByRole('button', { name: /Total/ })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: /Inactivos/ }))
+
+    await vi.waitFor(() =>
+      expect(fetchWasteCategoriesMock).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'inactive', page: 1 }))
+    )
+    expect(screen.getByRole('button', { name: /Inactivos/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /Total/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('Inactivo')
+
+    // Un segundo clic la quita y vuelve a "Total".
+    fireEvent.click(screen.getByRole('button', { name: /Inactivos/ }))
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: /Total/ })).toHaveAttribute('aria-pressed', 'true'))
+  })
 })

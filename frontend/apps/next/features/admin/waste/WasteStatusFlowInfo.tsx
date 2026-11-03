@@ -1,6 +1,9 @@
 'use client'
 
+import { CATALOG_COLOR_CLASSES } from '@/components/catalog/colors'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import type { WasteStatus } from 'app/features/admin/api'
+import { WASTE_STATUS_COLOR } from './wasteStatusColors'
 
 // Ayuda contextual del flujo de estados de un residuo (pedido del usuario,
 // 2026-08-14): la columna "Estado" dice dónde está el residuo, pero no qué
@@ -10,36 +13,33 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 // Los estados y sus transiciones se toman del backend REAL (`Waste::STATUS_*`,
 // `WasteController` y `WasteTreatmentApprovalController`), no del catálogo de
 // etiquetas: ver la nota sobre "Rechazado" más abajo.
-const FLOW: { code: string; label: string; hint: string; className: string }[] = [
+// El color de cada paso sale de `wasteStatusColors.ts`, compartido con las
+// fichas del listado.
+const FLOW: { code: WasteStatus; label: string; hint: string }[] = [
   {
     code: 'BR',
     label: 'Borrador',
     hint: 'Se está diligenciando. Solo lo ve su propia organización.',
-    className: 'bg-slate-500/15 text-slate-700 dark:text-slate-300',
   },
   {
     code: 'DEC',
     label: 'Declarado',
     hint: 'Ya es visible para los Gestores con los que hay relación comercial.',
-    className: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
   },
   {
     code: 'REV',
     label: 'En Revisión',
     hint: 'Un Gestor lo tomó para evaluarlo.',
-    className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
   },
   {
     code: 'CLS',
     label: 'Clasificado',
     hint: 'El Gestor le asignó un tratamiento. Falta el visto bueno final.',
-    className: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
   },
   {
     code: 'APR',
     label: 'Aprobado',
     hint: 'Listo: ya se puede usar en Solicitudes de Servicio.',
-    className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
   },
 ]
 
@@ -53,7 +53,7 @@ export function WasteStatusFlowLegend() {
       <div className="mt-2 flex flex-wrap items-center gap-1">
         {FLOW.map((step, index) => (
           <span key={step.code} className="flex items-center gap-1">
-            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${step.className}`}>{step.label}</span>
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${CATALOG_COLOR_CLASSES[WASTE_STATUS_COLOR[step.code]].badge}`}>{step.label}</span>
             {index < FLOW.length - 1 && <span aria-hidden="true" className="text-muted-foreground">→</span>}
           </span>
         ))}
