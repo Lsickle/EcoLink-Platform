@@ -110,6 +110,18 @@ describe('RolesListScreen', () => {
   })
 
   // Ayuda del nivel jerárquico (pedido del usuario, 2026-11-03).
+  // Ayuda de la columna Tipo (pedido del usuario, 2026-11-03).
+  test('explains the role types from the Tipo column header', async () => {
+    render(<RolesListScreen />)
+    await screen.findByText('Administrador')
+
+    const header = screen.getAllByRole('columnheader').find((th) => th.textContent === 'Tipo?')
+    expect(header).toBeDefined()
+    expect(
+      within(header as HTMLElement).getByRole('button', { name: 'Ver la diferencia entre roles de sistema y personalizados' })
+    ).toBeInTheDocument()
+  })
+
   // Ayuda del nivel de riesgo (pedido del usuario, 2026-11-03).
   test('explains the risk level from the Nivel de Riesgo column header', async () => {
     render(<RolesListScreen />)
