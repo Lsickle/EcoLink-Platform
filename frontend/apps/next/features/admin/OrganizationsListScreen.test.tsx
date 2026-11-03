@@ -143,15 +143,28 @@ describe('OrganizationsListScreen', () => {
     expect(screen.getByText('5')).toBeInTheDocument()
   })
 
-  test('renders columns: organization with tax_id, type badges, primary city, and real status badge', async () => {
+  test('renders columns: organization name, type badges, primary city, and real status badge', async () => {
     render(<OrganizationsListScreen />)
 
     expect(await screen.findByText('EcoRecicla S.A.S.')).toBeInTheDocument()
     const table = screen.getByRole('table')
-    expect(within(table).getByText('900123456-1')).toBeInTheDocument()
     expect(within(table).getByText('Generador')).toBeInTheDocument()
     expect(within(table).getByText('Bogotá, Cundinamarca')).toBeInTheDocument()
     expect(within(table).getByText('ACTIVA')).toBeInTheDocument()
+  })
+
+  // NIT oculto por defecto para ahorrar espacio, igual que los códigos de la
+  // lista de residuos (pedido del usuario, 2026-11-03).
+  test('oculta el NIT hasta marcar "Ver NIT"', async () => {
+    render(<OrganizationsListScreen />)
+    await screen.findByText('EcoRecicla S.A.S.')
+
+    const toggle = screen.getByRole('checkbox', { name: 'Ver NIT' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByText('900123456-1')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(within(screen.getByRole('table')).getByText('900123456-1')).toBeInTheDocument()
   })
 
   // Antes las 3 columnas salían siempre en "—" porque index() no traía los

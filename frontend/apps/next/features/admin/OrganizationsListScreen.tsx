@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
@@ -74,6 +76,8 @@ export function OrganizationsListScreen() {
   const [businessRoleFilter, setBusinessRoleFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
   const [departmentFilter, setDepartmentFilter] = useState('all')
+  // NIT oculto por defecto para ahorrar espacio (pedido del usuario, 2026-11-03).
+  const [showsTaxIds, setShowsTaxIds] = useState(false)
   const [departments, setDepartments] = useState<AdminDepartment[]>([])
   const [businessRoles, setBusinessRoles] = useState<AdminBusinessRole[]>([])
 
@@ -251,6 +255,12 @@ export function OrganizationsListScreen() {
               ))}
             </SelectContent>
           </Select>
+          <div className="flex items-center gap-2">
+            <Checkbox id="showsTaxIds" checked={showsTaxIds} onCheckedChange={(checked) => setShowsTaxIds(checked === true)} />
+            <Label htmlFor="showsTaxIds" className="font-normal">
+              Ver NIT
+            </Label>
+          </div>
         </div>
         <Button onClick={() => router.push('/admin/organizations/new')}>+ Nueva Organización</Button>
       </div>
@@ -301,7 +311,7 @@ export function OrganizationsListScreen() {
                         onClick={() => router.push(`/admin/organizations/${organization.id}`)}
                       >
                         <div className="font-medium">{organization.legal_name}</div>
-                        <div className="text-xs text-muted-foreground">{organization.tax_id}</div>
+                        {showsTaxIds && <div className="text-xs text-muted-foreground">{organization.tax_id}</div>}
                       </button>
                     </TableCell>
                     <TableCell>
