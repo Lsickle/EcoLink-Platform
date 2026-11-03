@@ -49,7 +49,9 @@ function sortDepartmentsBogotaFirst(departments: AdminDepartment[]): AdminDepart
   return [...departments].sort((a, b) => priority(a.name) - priority(b.name))
 }
 
-type FieldErrors = Partial<Record<'name' | 'code' | 'branchTypeId' | 'email' | 'localityId' | 'address', string>>
+type FieldErrors = Partial<
+  Record<'name' | 'code' | 'branchTypeId' | 'email' | 'countryId' | 'departmentId' | 'municipalityId' | 'localityId' | 'address', string>
+>
 
 // Formulario de creación (POST /api/admin/branches) -- plan "CRUD de Sedes
 // (Branches) + Contactos". El selector de Organización dueña SOLO se
@@ -379,25 +381,21 @@ export function CreateBranchForm() {
             <SectionHeading>Ubicación</SectionHeading>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="countryId">
-                  País <span className="text-muted-foreground">(opcional)</span>
-                </Label>
+                <Label htmlFor="countryId">País</Label>
                 <Select
-                  items={[{ value: 'none', label: 'Sin especificar' }, ...countries.map((c) => ({ value: String(c.id), label: c.name }))]}
-                  value={countryId !== null ? String(countryId) : 'none'}
+                  items={countries.map((c) => ({ value: String(c.id), label: c.name }))}
+                  value={countryId !== null ? String(countryId) : null}
                   onValueChange={(value) => {
-                    const next = value === 'none' ? null : Number(value)
-                    setCountryId(next)
+                    setCountryId(value !== null ? Number(value) : null)
                     setDepartmentId(null)
                     setMunicipalityId(null)
                     setLocalityId(null)
                   }}
                 >
-                  <SelectTrigger id="countryId">
-                    <SelectValue />
+                  <SelectTrigger id="countryId" aria-invalid={Boolean(fieldErrors.countryId)}>
+                    <SelectValue placeholder="Selecciona un país" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">Sin especificar</SelectItem>
                     {countries.map((country) => (
                       <SelectItem key={country.id} value={String(country.id)}>
                         {country.name}
@@ -405,27 +403,28 @@ export function CreateBranchForm() {
                     ))}
                   </SelectContent>
                 </Select>
+                {fieldErrors.countryId && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {fieldErrors.countryId}
+                  </p>
+                )}
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="departmentId">
-                  Departamento <span className="text-muted-foreground">(opcional)</span>
-                </Label>
+                <Label htmlFor="departmentId">Departamento</Label>
                 <Select
-                  items={[{ value: 'none', label: 'Sin especificar' }, ...sortDepartmentsBogotaFirst(departments).map((d) => ({ value: String(d.id), label: d.name }))]}
-                  value={departmentId !== null ? String(departmentId) : 'none'}
+                  items={sortDepartmentsBogotaFirst(departments).map((d) => ({ value: String(d.id), label: d.name }))}
+                  value={departmentId !== null ? String(departmentId) : null}
                   disabled={!countryId}
                   onValueChange={(value) => {
-                    const next = value === 'none' ? null : Number(value)
-                    setDepartmentId(next)
+                    setDepartmentId(value !== null ? Number(value) : null)
                     setMunicipalityId(null)
                     setLocalityId(null)
                   }}
                 >
-                  <SelectTrigger id="departmentId">
-                    <SelectValue placeholder="Elige un país" />
+                  <SelectTrigger id="departmentId" aria-invalid={Boolean(fieldErrors.departmentId)}>
+                    <SelectValue placeholder={countryId ? 'Selecciona un departamento' : 'Elige un país'} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">Sin especificar</SelectItem>
                     {sortDepartmentsBogotaFirst(departments).map((department) => (
                       <SelectItem key={department.id} value={String(department.id)}>
                         {department.name}
@@ -433,28 +432,29 @@ export function CreateBranchForm() {
                     ))}
                   </SelectContent>
                 </Select>
+                {fieldErrors.departmentId && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {fieldErrors.departmentId}
+                  </p>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="municipalityId">
-                  Municipio <span className="text-muted-foreground">(opcional)</span>
-                </Label>
+                <Label htmlFor="municipalityId">Municipio</Label>
                 <Select
-                  items={[{ value: 'none', label: 'Sin especificar' }, ...municipalities.map((m) => ({ value: String(m.id), label: m.name }))]}
-                  value={municipalityId !== null ? String(municipalityId) : 'none'}
+                  items={municipalities.map((m) => ({ value: String(m.id), label: m.name }))}
+                  value={municipalityId !== null ? String(municipalityId) : null}
                   disabled={!departmentId}
                   onValueChange={(value) => {
-                    const next = value === 'none' ? null : Number(value)
-                    setMunicipalityId(next)
+                    setMunicipalityId(value !== null ? Number(value) : null)
                     setLocalityId(null)
                   }}
                 >
-                  <SelectTrigger id="municipalityId">
-                    <SelectValue placeholder="Elige un departamento" />
+                  <SelectTrigger id="municipalityId" aria-invalid={Boolean(fieldErrors.municipalityId)}>
+                    <SelectValue placeholder={departmentId ? 'Selecciona un municipio' : 'Elige un departamento'} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">Sin especificar</SelectItem>
                     {municipalities.map((municipality) => (
                       <SelectItem key={municipality.id} value={String(municipality.id)}>
                         {municipality.name}
@@ -462,6 +462,11 @@ export function CreateBranchForm() {
                     ))}
                   </SelectContent>
                 </Select>
+                {fieldErrors.municipalityId && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {fieldErrors.municipalityId}
+                  </p>
+                )}
               </div>
               {/* Punto 10 del lote de correcciones -- Localidad SOLO se
                   renderiza (visible Y obligatoria) cuando el municipio

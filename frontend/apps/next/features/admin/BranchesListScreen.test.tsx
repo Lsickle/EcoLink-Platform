@@ -73,7 +73,7 @@ function branchesPage(overrides: Partial<Record<string, unknown>> = {}) {
       },
     ],
     total: 1,
-    kpis: { total: 5, active: 3, inactive: 1, suspended: 1 },
+    kpis: { total: 5, active: 3, inactive: 2 },
     ...overrides,
   }
 }
@@ -100,7 +100,9 @@ describe('BranchesListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('shows the 4 real KPIs (plain object, not an array)', async () => {
+  // "Suspendidas" ya no se muestra: la sede solo tiene el control `is_active`
+  // (decisión del usuario, 2026-11-02, UX-12 abierto).
+  test('shows the 3 real KPIs (plain object, not an array)', async () => {
     render(<BranchesListScreen />)
 
     await screen.findByText('Planta Norte')
@@ -109,7 +111,7 @@ describe('BranchesListScreen', () => {
     expect(screen.getByText('Activas')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
     expect(screen.getByText('Inactivas')).toBeInTheDocument()
-    expect(screen.getByText('Suspendidas')).toBeInTheDocument()
+    expect(screen.queryByText('Suspendidas')).not.toBeInTheDocument()
   })
 
   test('shows real users_count per row', async () => {
@@ -199,14 +201,15 @@ describe('BranchesListScreen', () => {
     fetchBranchesMock.mockClear()
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
-    const statusOption = await screen.findByRole('option', { name: 'Suspendida' })
+    expect(screen.queryByRole('option', { name: 'Suspendida' })).not.toBeInTheDocument()
+    const statusOption = await screen.findByRole('option', { name: 'Inactiva' })
     await act(async () => {
       fireEvent.pointerDown(statusOption)
       fireEvent.click(statusOption)
     })
 
     await vi.waitFor(() => {
-      expect(fetchBranchesMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'SUSPENDED' }))
+      expect(fetchBranchesMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'INACTIVE' }))
     })
   })
 

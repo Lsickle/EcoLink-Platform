@@ -36,7 +36,6 @@ import {
   type AdminMunicipality,
   type AdminOrganizationContact,
   type AdminUser,
-  type BranchStatus,
   type RoleActivityEvent,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
@@ -45,19 +44,10 @@ import { BranchLocationsPanel } from './BranchLocationsPanel'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
-const BRANCH_STATUSES: BranchStatus[] = ['ACTIVE', 'INACTIVE', 'SUSPENDED']
 
-const STATUS_LABELS: Record<BranchStatus, string> = {
-  ACTIVE: 'Activa',
-  INACTIVE: 'Inactiva',
-  SUSPENDED: 'Suspendida',
-}
-
-const STATUS_BADGE_VARIANT: Record<BranchStatus, 'default' | 'secondary' | 'destructive'> = {
-  ACTIVE: 'default',
-  INACTIVE: 'secondary',
-  SUSPENDED: 'destructive',
-}
+// Dirección completa obligatoria (decisión del usuario, 2026-11-02) -- mismos
+// mensajes que `createBranchSchema`.
+type AddressFieldErrors = Partial<Record<'countryId' | 'departmentId' | 'municipalityId' | 'localityId' | 'address', string>>
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -120,7 +110,6 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   const [branchTypeId, setBranchTypeId] = useState<number | null>(null)
   const [code, setCode] = useState('')
   const [name, setName] = useState('')
-  const [status, setStatus] = useState<BranchStatus>('ACTIVE')
   const [countryId, setCountryId] = useState<number | null>(null)
   const [departmentId, setDepartmentId] = useState<number | null>(null)
   const [municipalityId, setMunicipalityId] = useState<number | null>(null)
@@ -138,8 +127,10 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   const [operationalCapacityM3, setOperationalCapacityM3] = useState('')
   const [observations, setObservations] = useState('')
   const [isActiveField, setIsActiveField] = useState(true)
+  const [isPrimaryField, setIsPrimaryField] = useState(false)
 
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<AddressFieldErrors>({})
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
 
@@ -192,7 +183,6 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
         setBranchTypeId(b.branch_type_id)
         setCode(b.code ?? '')
         setName(b.name)
-        setStatus(b.status)
         setCountryId(b.country_id)
         setDepartmentId(b.department_id)
         setMunicipalityId(b.municipality_id)
@@ -207,6 +197,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
         setOperationalCapacityM3(b.operational_capacity_m3 != null ? String(b.operational_capacity_m3) : '')
         setObservations(b.observations ?? '')
         setIsActiveField(b.is_active)
+        setIsPrimaryField(b.is_primary)
       })
       .catch((error) => {
         if (cancelled) return
@@ -359,17 +350,31 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
     if (!branch || branchTypeId === null) return
     setSaveError(null)
     setSaveMessage(null)
+
+    // Se valida aquí y no solo en el backend para señalar cada campo: el 422
+    // del servidor llega como un único mensaje en este formulario.
+    const errors: AddressFieldErrors = {}
+    if (!countryId) errors.countryId = 'Selecciona un país.'
+    if (!departmentId) errors.departmentId = 'Selecciona un departamento.'
+    if (!municipalityId) errors.municipalityId = 'Selecciona un municipio.'
+    if (localities.length > 0 && !localityId) errors.localityId = 'Selecciona una localidad.'
+    if (!address.trim()) errors.address = 'Ingresa una dirección.'
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) return
+
     setIsSaving(true)
     try {
       const { branch: updated } = await updateBranch(branch.id, {
         branch_type_id: branchTypeId,
         code: code || undefined,
         name,
-        status,
-        country_id: countryId ?? undefined,
-        department_id: departmentId ?? undefined,
-        municipality_id: municipalityId ?? undefined,
-        locality_id: localityId ?? undefined,
+        // `null` explícito, no `undefined`: el backend conserva el valor
+        // guardado de todo campo ausente del payload, y una localidad vieja
+        // chocaría con el municipio nuevo (ver `BranchController::update()`).
+        country_id: countryId,
+        department_id: departmentId,
+        municipality_id: municipalityId,
+        locality_id: localityId,
         address: address || undefined,
         phone: phone || undefined,
         email: email || undefined,
@@ -380,6 +385,9 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
         operational_capacity_m3: operationalCapacityM3 ? Number(operationalCapacityM3) : undefined,
         observations: observations || undefined,
         is_active: isActiveField,
+        // Solo se envía al MARCARLA: la principal no se desmarca (se marca
+        // otra), así que nunca viaja `false`.
+        ...(isPrimaryField && !branch.is_primary ? { is_primary: true as const } : {}),
       })
       // updateBranch() devuelve organization/branch_type recargados pero NO
       // geografía/created_by/updated_by/users_count (ver docblock de
@@ -401,6 +409,8 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
             }
           : current
       )
+      // Inactivar la principal la pasa a otra sede (backend): se refleja aquí.
+      setIsPrimaryField(updated.is_primary)
       setSaveMessage('Cambios guardados.')
     } catch (error) {
       setSaveError(errorMessage(error, 'name'))
@@ -415,9 +425,13 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
     setIsTogglingActive(true)
     try {
       const { branch: updated } = branch.is_active ? await deactivateBranch(branch.id) : await activateBranch(branch.id)
-      setBranch((current) => (current ? { ...current, is_active: updated.is_active, status: updated.status } : current))
-      setStatus(updated.status)
+      setBranch((current) =>
+        current
+          ? { ...current, is_active: updated.is_active, status: updated.status, is_primary: updated.is_primary }
+          : current
+      )
       setIsActiveField(updated.is_active)
+      setIsPrimaryField(updated.is_primary)
     } catch (error) {
       setToggleError(errorMessage(error, 'branch'))
     } finally {
@@ -458,7 +472,9 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant={STATUS_BADGE_VARIANT[branch.status]}>{STATUS_LABELS[branch.status]}</Badge>
+            {/* Sigue a `is_active`, no a `status`: es el único control
+                visible de la sede (decisión del usuario, 2026-11-02). */}
+            <Badge variant={branch.is_active ? 'default' : 'secondary'}>{branch.is_active ? 'Activa' : 'Inactiva'}</Badge>
             <Button
               variant="outline"
               size="sm"
@@ -520,25 +536,10 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   <Input id="code" value={code} onChange={(event) => setCode(event.target.value)} />
                 </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="status">Estado</Label>
-                  <Select
-                    items={BRANCH_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] }))}
-                    value={status}
-                    onValueChange={(value) => setStatus(value as BranchStatus)}
-                  >
-                    <SelectTrigger id="status">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {BRANCH_STATUSES.map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {STATUS_LABELS[option]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {/* Sin select de "Estado": `status` lo deriva el backend de
+                    `is_active` (decisión del usuario, 2026-11-02, UX-12
+                    abierto) -- la columna queda reservada para una regla
+                    futura, ver `BranchController::update()`. */}
                 <div className="flex items-center gap-2 self-end pb-2">
                   <Checkbox
                     id="isActiveField"
@@ -550,26 +551,49 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   </Label>
                 </div>
 
+                {/* Sucursal principal (decisión del usuario, 2026-11-02): de
+                    ella sale la Ciudad Principal de la organización. La
+                    principal no se desmarca (se marca otra) y una sede
+                    inactiva no puede serlo -- ver `BranchPrimaryService`. */}
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="isPrimaryField"
+                      checked={isPrimaryField}
+                      disabled={branch.is_primary || !isActiveField}
+                      onCheckedChange={(checked) => setIsPrimaryField(checked === true)}
+                    />
+                    <Label htmlFor="isPrimaryField" className="font-normal">
+                      Sucursal principal
+                    </Label>
+                  </div>
+                  {branch.is_primary ? (
+                    <p className="text-xs text-muted-foreground">
+                      Es la sucursal principal de la organización. Para cambiarla, marca otra sucursal como principal.
+                    </p>
+                  ) : (
+                    !isActiveField && (
+                      <p className="text-xs text-muted-foreground">Una sucursal inactiva no puede ser la principal.</p>
+                    )
+                  )}
+                </div>
+
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="countryId">
-                    País <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
+                  <Label htmlFor="countryId">País</Label>
                   <Select
-                    items={[{ value: 'none', label: 'Sin especificar' }, ...countries.map((c) => ({ value: String(c.id), label: c.name }))]}
-                    value={countryId !== null ? String(countryId) : 'none'}
+                    items={countries.map((c) => ({ value: String(c.id), label: c.name }))}
+                    value={countryId !== null ? String(countryId) : null}
                     onValueChange={(value) => {
-                      const next = value === 'none' ? null : Number(value)
-                      setCountryId(next)
+                      setCountryId(value !== null ? Number(value) : null)
                       setDepartmentId(null)
                       setMunicipalityId(null)
                       setLocalityId(null)
                     }}
                   >
-                    <SelectTrigger id="countryId">
-                      <SelectValue />
+                    <SelectTrigger id="countryId" aria-invalid={Boolean(fieldErrors.countryId)}>
+                      <SelectValue placeholder="Selecciona un país" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Sin especificar</SelectItem>
                       {countries.map((country) => (
                         <SelectItem key={country.id} value={String(country.id)}>
                           {country.name}
@@ -577,27 +601,28 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                       ))}
                     </SelectContent>
                   </Select>
+                  {fieldErrors.countryId && (
+                    <p className="text-xs text-destructive" role="alert">
+                      {fieldErrors.countryId}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="departmentId">
-                    Departamento <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
+                  <Label htmlFor="departmentId">Departamento</Label>
                   <Select
-                    items={[{ value: 'none', label: 'Sin especificar' }, ...departments.map((d) => ({ value: String(d.id), label: d.name }))]}
-                    value={departmentId !== null ? String(departmentId) : 'none'}
+                    items={departments.map((d) => ({ value: String(d.id), label: d.name }))}
+                    value={departmentId !== null ? String(departmentId) : null}
                     disabled={!countryId}
                     onValueChange={(value) => {
-                      const next = value === 'none' ? null : Number(value)
-                      setDepartmentId(next)
+                      setDepartmentId(value !== null ? Number(value) : null)
                       setMunicipalityId(null)
                       setLocalityId(null)
                     }}
                   >
-                    <SelectTrigger id="departmentId">
-                      <SelectValue placeholder="Elige un país" />
+                    <SelectTrigger id="departmentId" aria-invalid={Boolean(fieldErrors.departmentId)}>
+                      <SelectValue placeholder={countryId ? 'Selecciona un departamento' : 'Elige un país'} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Sin especificar</SelectItem>
                       {departments.map((department) => (
                         <SelectItem key={department.id} value={String(department.id)}>
                           {department.name}
@@ -605,26 +630,27 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                       ))}
                     </SelectContent>
                   </Select>
+                  {fieldErrors.departmentId && (
+                    <p className="text-xs text-destructive" role="alert">
+                      {fieldErrors.departmentId}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="municipalityId">
-                    Municipio <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
+                  <Label htmlFor="municipalityId">Municipio</Label>
                   <Select
-                    items={[{ value: 'none', label: 'Sin especificar' }, ...municipalities.map((m) => ({ value: String(m.id), label: m.name }))]}
-                    value={municipalityId !== null ? String(municipalityId) : 'none'}
+                    items={municipalities.map((m) => ({ value: String(m.id), label: m.name }))}
+                    value={municipalityId !== null ? String(municipalityId) : null}
                     disabled={!departmentId}
                     onValueChange={(value) => {
-                      const next = value === 'none' ? null : Number(value)
-                      setMunicipalityId(next)
+                      setMunicipalityId(value !== null ? Number(value) : null)
                       setLocalityId(null)
                     }}
                   >
-                    <SelectTrigger id="municipalityId">
-                      <SelectValue placeholder="Elige un departamento" />
+                    <SelectTrigger id="municipalityId" aria-invalid={Boolean(fieldErrors.municipalityId)}>
+                      <SelectValue placeholder={departmentId ? 'Selecciona un municipio' : 'Elige un departamento'} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Sin especificar</SelectItem>
                       {municipalities.map((municipality) => (
                         <SelectItem key={municipality.id} value={String(municipality.id)}>
                           {municipality.name}
@@ -632,36 +658,55 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                       ))}
                     </SelectContent>
                   </Select>
+                  {fieldErrors.municipalityId && (
+                    <p className="text-xs text-destructive" role="alert">
+                      {fieldErrors.municipalityId}
+                    </p>
+                  )}
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="localityId">
-                    Localidad <span className="text-muted-foreground">(opcional, solo Bogotá)</span>
-                  </Label>
-                  <Select
-                    items={[{ value: 'none', label: 'Sin especificar' }, ...localities.map((l) => ({ value: String(l.id), label: l.name }))]}
-                    value={localityId !== null ? String(localityId) : 'none'}
-                    disabled={!municipalityId || localities.length === 0}
-                    onValueChange={(value) => setLocalityId(value === 'none' ? null : Number(value))}
-                  >
-                    <SelectTrigger id="localityId">
-                      <SelectValue placeholder="Elige un municipio" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Sin especificar</SelectItem>
-                      {localities.map((locality) => (
-                        <SelectItem key={locality.id} value={String(locality.id)}>
-                          {locality.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                {/* Solo aparece (y es obligatoria) si el municipio tiene
+                    localidades -- dato, en la práctica solo Bogotá. Mismo
+                    criterio que el formulario de creación. */}
+                {localities.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="localityId">Localidad</Label>
+                    <Select
+                      items={localities.map((l) => ({ value: String(l.id), label: l.name }))}
+                      value={localityId !== null ? String(localityId) : null}
+                      onValueChange={(value) => setLocalityId(value !== null ? Number(value) : null)}
+                    >
+                      <SelectTrigger id="localityId" aria-invalid={Boolean(fieldErrors.localityId)}>
+                        <SelectValue placeholder="Selecciona una localidad" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {localities.map((locality) => (
+                          <SelectItem key={locality.id} value={String(locality.id)}>
+                            {locality.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {fieldErrors.localityId && (
+                      <p className="text-xs text-destructive" role="alert">
+                        {fieldErrors.localityId}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <Label htmlFor="address">
-                    Dirección <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input id="address" value={address} onChange={(event) => setAddress(event.target.value)} />
+                  <Label htmlFor="address">Dirección</Label>
+                  <Input
+                    id="address"
+                    value={address}
+                    aria-invalid={Boolean(fieldErrors.address)}
+                    onChange={(event) => setAddress(event.target.value)}
+                  />
+                  {fieldErrors.address && (
+                    <p className="text-xs text-destructive" role="alert">
+                      {fieldErrors.address}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-1.5">

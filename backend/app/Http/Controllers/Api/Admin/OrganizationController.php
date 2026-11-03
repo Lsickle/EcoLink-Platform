@@ -460,6 +460,7 @@ class OrganizationController extends Controller
                 'department' => $branch->department,
                 'status' => $branch->status,
                 'is_active' => $branch->is_active,
+                'is_primary' => $branch->is_primary,
             ]);
         }
 

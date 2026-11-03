@@ -310,9 +310,12 @@ export const createBranchSchema = z.object({
   branchTypeId: z.number().int().positive('Selecciona un tipo de sucursal.'),
   code: z.string().trim().optional().or(z.literal('')),
   name: z.string().trim().min(1, 'Ingresa un nombre.'),
-  countryId: z.number().int().positive().optional(),
-  departmentId: z.number().int().positive().optional(),
-  municipalityId: z.number().int().positive().optional(),
+  // Dirección completa obligatoria (decisión del usuario, 2026-11-02): se usará
+  // en certificados, manifiestos y en la programación de servicios. La
+  // localidad se exige aparte, solo si el municipio tiene (ver CreateBranchForm).
+  countryId: z.number({ message: 'Selecciona un país.' }).int().positive('Selecciona un país.'),
+  departmentId: z.number({ message: 'Selecciona un departamento.' }).int().positive('Selecciona un departamento.'),
+  municipalityId: z.number({ message: 'Selecciona un municipio.' }).int().positive('Selecciona un municipio.'),
   localityId: z.number().int().positive().optional(),
   address: z.string().trim().min(1, 'Ingresa una dirección.'),
   phone: z.string().trim().optional().or(z.literal('')),

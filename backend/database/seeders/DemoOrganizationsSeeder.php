@@ -14,6 +14,7 @@ use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationContact;
 use App\Models\OrganizationStatus;
 use App\Models\Person;
+use App\Services\BranchPrimaryService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 
@@ -154,7 +155,7 @@ class DemoOrganizationsSeeder extends Seeder
             $organization->enableAllSidebarModulesByDefault();
 
             foreach ($cities as $city) {
-                Branch::query()->firstOrCreate(
+                $branch = Branch::query()->firstOrCreate(
                     ['organization_id' => $organization->id, 'code' => $organizationData['branch_code_prefix'].'_'.strtoupper(Str::ascii($city['name']))],
                     [
                         'branch_type_id' => $branchType->id,
@@ -170,6 +171,10 @@ class DemoOrganizationsSeeder extends Seeder
                         'is_active' => true,
                     ],
                 );
+
+                // Sin pasar por BranchController::store(): la primera sede
+                // queda como principal igual que por la API.
+                BranchPrimaryService::assignIfMissing($branch);
             }
 
             foreach ($organizationData['contacts'] as $index => [$firstName, $lastName, $positionTitle]) {

@@ -4,6 +4,7 @@ use App\Models\Branch;
 use App\Models\BusinessRole;
 use App\Models\BranchType;
 use App\Models\Department;
+use App\Models\Locality;
 use App\Models\Municipality;
 use App\Models\Organization;
 use App\Models\OrganizationContact;
@@ -49,6 +50,24 @@ function branchPlatformStaffActor(array $codes = []): User
     return branchActor($codes, $platform->id);
 }
 
+/**
+ * País/departamento/municipio coherentes para crear una sede por la API: son
+ * obligatorios desde 2026-11-02 (decisión del usuario). El municipio no tiene
+ * localidades, así que la localidad no aplica.
+ *
+ * @return array{country_id: int, department_id: int, municipality_id: int}
+ */
+function branchGeography(): array
+{
+    $municipality = Municipality::factory()->create();
+
+    return [
+        'country_id' => $municipality->department->country_id,
+        'department_id' => $municipality->department_id,
+        'municipality_id' => $municipality->id,
+    ];
+}
+
 const BRANCH_ALL_PERMISSIONS = ['branches.read', 'branches.create', 'branches.update', 'branches.activate', 'branches.deactivate'];
 
 // ---- Aislamiento tenant vs. platform staff (9 endpoints) ----
@@ -77,12 +96,69 @@ test('store exige dirección: una sede sin dirección no sirve para recolección
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Sin Dirección',
     ])->assertStatus(422)->assertJsonValidationErrors('address');
 });
 
-test('update NO exige dirección: las sedes que ya existen sin ella se siguen editando parcialmente', function () {
+// Dirección completa OBLIGATORIA al crear y al editar (decisión del usuario,
+// 2026-11-02): país, departamento, municipio, localidad cuando el municipio
+// tiene localidades, y dirección -- se usarán en certificados, manifiestos y
+// en la programación de servicios. El teléfono sigue opcional.
+
+test('store exige país, departamento y municipio', function (string $field) {
+    $organization = Organization::factory()->create();
+    $branchType = BranchType::factory()->create();
+    $actor = branchActor(['branches.create'], $organization->id);
+
+    $payload = [...branchGeography(), 'branch_type_id' => $branchType->id, 'name' => 'Sede', 'address' => 'Calle 1'];
+    unset($payload[$field]);
+
+    $this->actingAs($actor)->postJson('/api/admin/branches', $payload)
+        ->assertUnprocessable()->assertJsonValidationErrors($field);
+})->with(['country_id', 'department_id', 'municipality_id']);
+
+test('store exige localidad solo si el municipio tiene localidades', function () {
+    $organization = Organization::factory()->create();
+    $branchType = BranchType::factory()->create();
+    $actor = branchActor(['branches.create'], $organization->id);
+    $geography = branchGeography();
+    $locality = Locality::factory()->create(['municipality_id' => $geography['municipality_id']]);
+
+    $this->actingAs($actor)->postJson('/api/admin/branches', [
+        ...$geography, 'branch_type_id' => $branchType->id, 'name' => 'Sede Sin Localidad', 'address' => 'Calle 1',
+    ])->assertUnprocessable()->assertJsonValidationErrors('locality_id');
+
+    $this->actingAs($actor)->postJson('/api/admin/branches', [
+        ...$geography, 'locality_id' => $locality->id,
+        'branch_type_id' => $branchType->id, 'name' => 'Sede Con Localidad', 'address' => 'Calle 1',
+    ])->assertCreated();
+});
+
+test('update no permite vaciar la dirección ni la geografía', function (string $field) {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id, ...branchGeography(), 'address' => 'Calle 1']);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [$field => null])
+        ->assertUnprocessable()->assertJsonValidationErrors($field);
+})->with(['country_id', 'department_id', 'municipality_id', 'address']);
+
+test('update exige localidad al pasar a un municipio que tiene localidades', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id, ...branchGeography(), 'address' => 'Calle 1']);
+    $actor = branchActor(['branches.update'], $organization->id);
+    $geography = branchGeography();
+    Locality::factory()->create(['municipality_id' => $geography['municipality_id']]);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [...$geography, 'locality_id' => null])
+        ->assertUnprocessable()->assertJsonValidationErrors('locality_id');
+});
+
+// Una edición que NO toca la dirección (p. ej. solo el nombre, por la API)
+// sigue funcionando en sedes viejas incompletas: la regla aplica a lo que se
+// envía, y el formulario de edición siempre envía la dirección completa.
+test('update sin campos de dirección sigue editando parcialmente las sedes viejas incompletas', function () {
     $organization = Organization::factory()->create();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $actor = branchActor(['branches.update'], $organization->id);
@@ -100,12 +176,45 @@ test('store fuerza status=ACTIVE e is_active=true, ignorando lo que mande el cli
     // El formulario dejó de preguntar estos campos al crear; si igual llegan
     // (cliente viejo, llamada directa), no deben poder crear una sede nacida
     // suspendida o inactiva.
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Forzada', 'address' => 'Calle 1 # 2-3',
         'status' => 'SUSPENDED', 'is_active' => false,
     ])->assertCreated()
         ->assertJsonPath('branch.status', 'ACTIVE')
         ->assertJsonPath('branch.is_active', true);
+});
+
+// Decisión del usuario, 2026-11-02 (UX-12 sigue abierto): la sede tiene un
+// solo control visible, `is_active`. `status` deja de ser editable y se deriva
+// de `is_active`; la columna queda reservada para una regla futura.
+test('update ignora status del cliente y lo deriva de is_active', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'ACTIVE', 'is_active' => true]);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [
+        'status' => 'SUSPENDED', 'is_active' => false,
+    ])->assertOk()
+        ->assertJsonPath('branch.status', 'INACTIVE')
+        ->assertJsonPath('branch.is_active', false);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [
+        'status' => 'INACTIVE', 'is_active' => true,
+    ])->assertOk()
+        ->assertJsonPath('branch.status', 'ACTIVE')
+        ->assertJsonPath('branch.is_active', true);
+});
+
+test('update sin is_active no toca status', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'INACTIVE', 'is_active' => false]);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [
+        'name' => 'Nombre Editado', 'status' => 'ACTIVE',
+    ])->assertOk()
+        ->assertJsonPath('branch.status', 'INACTIVE')
+        ->assertJsonPath('branch.is_active', false);
 });
 
 test('todos los endpoints devuelven 403 sin el permiso branches.* correspondiente', function () {
@@ -114,7 +223,7 @@ test('todos los endpoints devuelven 403 sin el permiso branches.* correspondient
     $actor = branchActor([], $organization->id);
 
     $this->actingAs($actor)->getJson('/api/admin/branches')->assertForbidden();
-    $this->actingAs($actor)->postJson('/api/admin/branches', [])->assertForbidden();
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),])->assertForbidden();
     $this->actingAs($actor)->getJson("/api/admin/branches/{$branch->id}")->assertForbidden();
     $this->actingAs($actor)->putJson("/api/admin/branches/{$branch->id}", [])->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/branches/{$branch->id}/activate")->assertForbidden();
@@ -207,7 +316,7 @@ test('store fuerza organization_id del actor para un admin de tenant, ignorando 
 
     $actor = branchActor(['branches.create'], $ownOrganization->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $response = $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'organization_id' => $otherOrganization->id,
         'branch_type_id' => $branchType->id,
         'code' => 'SEDE-01',
@@ -228,7 +337,7 @@ test('store exige organization_id explícito para platform staff (422 si falta)'
     $branchType = BranchType::factory()->create();
     $actor = branchPlatformStaffActor(['branches.create']);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id,
         'code' => 'SEDE-02',
         'name' => 'Sede Sin Organización',
@@ -240,7 +349,7 @@ test('store con platform staff crea la sede en la organización indicada', funct
     $branchType = BranchType::factory()->create();
     $actor = branchPlatformStaffActor(['branches.create']);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'organization_id' => $organization->id,
         'branch_type_id' => $branchType->id,
         'code' => 'SEDE-03',
@@ -255,12 +364,12 @@ test('code es único por organización y EXCLUYE sedes soft-eliminadas', functio
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'DUP-01', 'name' => 'Primera',
     ])->assertCreated();
 
     // duplicado en la MISMA organización -> 422.
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'DUP-01', 'name' => 'Segunda',
     ])->assertUnprocessable()->assertJsonValidationErrors('code');
 
@@ -268,7 +377,7 @@ test('code es único por organización y EXCLUYE sedes soft-eliminadas', functio
     $existing->delete();
 
     // tras soft-delete, el code queda libre de nuevo.
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'DUP-01', 'name' => 'Tercera',
     ])->assertCreated();
 });
@@ -278,7 +387,7 @@ test('store crea la sede exitosamente sin code (esquema-bd: branches.code VARCHA
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $response = $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'name' => 'Sede Sin Código',
     ])->assertCreated();
 
@@ -290,11 +399,11 @@ test('dos sedes SIN code en la misma organización no chocan con el índice úni
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'name' => 'Primera Sin Código',
     ])->assertCreated();
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'name' => 'Segunda Sin Código',
     ])->assertCreated();
 });
@@ -307,11 +416,11 @@ test('el mismo code SÍ puede repetirse en organizaciones DISTINTAS', function (
     $actorA = branchActor(['branches.create'], $organizationA->id);
     $actorB = branchActor(['branches.create'], $organizationB->id);
 
-    $this->actingAs($actorA)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actorA)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'COMPARTIDO', 'name' => 'Sede A',
     ])->assertCreated();
 
-    $this->actingAs($actorB)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actorB)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'COMPARTIDO', 'name' => 'Sede B',
     ])->assertCreated();
 });
@@ -347,6 +456,7 @@ test('store rechaza con 422 una cadena geográfica incoherente (municipio que no
 
     $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'GEO-01', 'name' => 'Sede Geo',
+        'country_id' => $departmentA->country_id,
         'department_id' => $departmentA->id,
         'municipality_id' => $municipalityOfB->id,
     ])->assertUnprocessable()->assertJsonValidationErrors('municipality_id');
@@ -488,7 +598,7 @@ test('descarta licencia y capacidad si la organización no es Gestor ni Subgesto
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Generador', 'address' => 'Calle 1 # 2-3',
         'environmental_license' => 'LIC-999', 'license_expiration_date' => '2030-01-01',
         'operational_capacity_kg' => 500,
@@ -503,7 +613,7 @@ test('un Subgestor conserva la capacidad pero NO la licencia ambiental', functio
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Subgestor', 'address' => 'Calle 1 # 2-3',
         'environmental_license' => 'LIC-999',
         'operational_capacity_kg' => 500,
@@ -522,7 +632,7 @@ test('una organización Generador Y Gestor conserva ambos grupos de campos', fun
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Mixta', 'address' => 'Calle 1 # 2-3',
         'environmental_license' => 'LIC-123',
         'operational_capacity_kg' => 750,
@@ -539,7 +649,7 @@ test('un rol INACTIVO no habilita los campos', function () {
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', [
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
         'branch_type_id' => $branchType->id, 'name' => 'Sede Rol Inactivo', 'address' => 'Calle 1 # 2-3',
         'environmental_license' => 'LIC-777',
     ])->assertCreated()->assertJsonPath('branch.environmental_license', null);
@@ -552,19 +662,19 @@ test('store acepta cualquier combinación de operational_capacity_kg/_liters/_m3
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-NONE', 'name' => 'Sin capacidad',
     ])->assertCreated()
         ->assertJsonPath('branch.operational_capacity_kg', null)
         ->assertJsonPath('branch.operational_capacity_liters', null)
         ->assertJsonPath('branch.operational_capacity_m3', null);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-ONE', 'name' => 'Solo KG',
         'operational_capacity_kg' => 500,
     ])->assertCreated()->assertJsonPath('branch.operational_capacity_kg', '500.00');
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-TWO', 'name' => 'KG y litros',
         'operational_capacity_kg' => 500,
         'operational_capacity_liters' => 200,
@@ -572,7 +682,7 @@ test('store acepta cualquier combinación de operational_capacity_kg/_liters/_m3
         ->assertJsonPath('branch.operational_capacity_kg', '500.00')
         ->assertJsonPath('branch.operational_capacity_liters', '200.00');
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-THREE', 'name' => 'Las 3 unidades',
         'operational_capacity_kg' => 500,
         'operational_capacity_liters' => 200,
@@ -588,17 +698,17 @@ test('store rechaza con 422 valores negativos en cualquiera de las 3 unidades de
     $branchType = BranchType::factory()->create();
     $actor = branchActor(['branches.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-NEG-KG', 'name' => 'KG negativo',
         'operational_capacity_kg' => -1,
     ])->assertUnprocessable()->assertJsonValidationErrors('operational_capacity_kg');
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-NEG-L', 'name' => 'Litros negativo',
         'operational_capacity_liters' => -1,
     ])->assertUnprocessable()->assertJsonValidationErrors('operational_capacity_liters');
 
-    $this->actingAs($actor)->postJson('/api/admin/branches', ['address' => 'Calle 1 # 2-3',
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),'address' => 'Calle 1 # 2-3',
         'branch_type_id' => $branchType->id, 'code' => 'CAP-NEG-M3', 'name' => 'M3 negativo',
         'operational_capacity_m3' => -1,
     ])->assertUnprocessable()->assertJsonValidationErrors('operational_capacity_m3');
@@ -637,14 +747,15 @@ test('update rechaza con 422 un valor negativo de capacidad operativa', function
 
 // ---- KPIs ----
 
-test('index calcula los KPIs (total/active/inactive/suspended) con la MISMA visibilidad que el listado', function () {
+test('index calcula los KPIs (total/active/inactive) por is_active, con la MISMA visibilidad que el listado', function () {
     $organization = Organization::factory()->create();
     $otherOrganization = Organization::factory()->create();
 
-    Branch::factory()->count(2)->create(['organization_id' => $organization->id, 'status' => 'ACTIVE']);
-    Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'INACTIVE']);
-    Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'SUSPENDED']);
-    Branch::factory()->count(5)->create(['organization_id' => $otherOrganization->id, 'status' => 'ACTIVE']);
+    Branch::factory()->count(2)->create(['organization_id' => $organization->id, 'status' => 'ACTIVE', 'is_active' => true]);
+    Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'INACTIVE', 'is_active' => false]);
+    // Fila heredada con un `status` que ya no se edita: cuenta por `is_active`.
+    Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'SUSPENDED', 'is_active' => false]);
+    Branch::factory()->count(5)->create(['organization_id' => $otherOrganization->id, 'status' => 'ACTIVE', 'is_active' => true]);
 
     $actor = branchActor(['branches.read'], $organization->id);
 
@@ -653,7 +764,116 @@ test('index calcula los KPIs (total/active/inactive/suspended) con la MISMA visi
     expect($response->json('kpis'))->toBe([
         'total' => 4,
         'active' => 2,
-        'inactive' => 1,
-        'suspended' => 1,
+        'inactive' => 2,
     ]);
+});
+
+// ---- Sucursal principal ----
+// Regla nueva, decisión del usuario (2026-11-02) -- no existía en la spec:
+// toda organización con sedes activas tiene EXACTAMENTE una principal; la
+// primera que se crea lo es automáticamente; no se desmarca directamente
+// (se marca otra); al inactivar la principal pasa a la activa más antigua.
+
+test('la primera sede de una organización nace principal y las siguientes no', function () {
+    $organization = Organization::factory()->create();
+    $branchType = BranchType::factory()->create();
+    $actor = branchActor(['branches.create'], $organization->id);
+
+    $first = $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
+        'branch_type_id' => $branchType->id, 'name' => 'Primera', 'address' => 'Calle 1',
+    ])->assertCreated()->assertJsonPath('branch.is_primary', true);
+
+    $this->actingAs($actor)->postJson('/api/admin/branches', [...branchGeography(),
+        'branch_type_id' => $branchType->id, 'name' => 'Segunda', 'address' => 'Calle 2',
+        'is_primary' => true,
+    ])->assertCreated()->assertJsonPath('branch.is_primary', false);
+
+    expect(Branch::query()->find($first->json('branch.id'))->is_primary)->toBeTrue();
+});
+
+test('set-primary marca la sede y desmarca la anterior, con auditoría', function () {
+    $organization = Organization::factory()->create();
+    $current = Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+    $next = Branch::factory()->create(['organization_id' => $organization->id]);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/branches/{$next->id}/set-primary")
+        ->assertOk()->assertJsonPath('branch.is_primary', true);
+
+    expect($current->fresh()->is_primary)->toBeFalse()
+        ->and($next->fresh()->is_primary)->toBeTrue()
+        ->and(SecurityLog::query()->where('event_type', 'BRANCH_SET_PRIMARY')->where('metadata->branch_id', $next->id)->exists())->toBeTrue();
+});
+
+test('set-primary exige branches.update y respeta el aislamiento de tenant', function () {
+    $organization = Organization::factory()->create();
+    $otherOrganization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $foreign = Branch::factory()->create(['organization_id' => $otherOrganization->id]);
+
+    $this->actingAs(branchActor(['branches.read'], $organization->id))
+        ->postJson("/api/admin/branches/{$branch->id}/set-primary")->assertForbidden();
+    $this->actingAs(branchActor(['branches.update'], $organization->id))
+        ->postJson("/api/admin/branches/{$foreign->id}/set-primary")->assertForbidden();
+});
+
+test('una sede inactiva no puede ser principal', function () {
+    $organization = Organization::factory()->create();
+    Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+    $inactive = Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'INACTIVE', 'is_active' => false]);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/branches/{$inactive->id}/set-primary")
+        ->assertUnprocessable()->assertJsonValidationErrors('is_primary');
+});
+
+test('update acepta is_primary=true y rechaza desmarcar la principal directamente', function () {
+    $organization = Organization::factory()->create();
+    $current = Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+    $next = Branch::factory()->create(['organization_id' => $organization->id]);
+    $actor = branchActor(['branches.update'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$current->id}", ['is_primary' => false])
+        ->assertUnprocessable()->assertJsonValidationErrors('is_primary');
+
+    $this->actingAs($actor)->putJson("/api/admin/branches/{$next->id}", ['is_primary' => true])
+        ->assertOk()->assertJsonPath('branch.is_primary', true);
+
+    expect($current->fresh()->is_primary)->toBeFalse();
+});
+
+test('inactivar la principal la pasa a la sede activa más antigua', function (string $via) {
+    $organization = Organization::factory()->create();
+    $primary = Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+    Branch::factory()->create(['organization_id' => $organization->id, 'status' => 'INACTIVE', 'is_active' => false]);
+    $oldestActive = Branch::factory()->create(['organization_id' => $organization->id]);
+    Branch::factory()->create(['organization_id' => $organization->id]);
+    $actor = branchActor(['branches.update', 'branches.deactivate'], $organization->id);
+
+    $via === 'deactivate'
+        ? $this->actingAs($actor)->postJson("/api/admin/branches/{$primary->id}/deactivate")->assertOk()
+        : $this->actingAs($actor)->putJson("/api/admin/branches/{$primary->id}", ['is_active' => false])->assertOk();
+
+    expect($primary->fresh()->is_primary)->toBeFalse()
+        ->and($oldestActive->fresh()->is_primary)->toBeTrue();
+})->with(['deactivate', 'update']);
+
+test('inactivar la última sede activa deja la organización sin principal, y reactivarla la recupera', function () {
+    $organization = Organization::factory()->create();
+    $only = Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+    $actor = branchActor(['branches.activate', 'branches.deactivate', 'branches.update'], $organization->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/branches/{$only->id}/deactivate")->assertOk();
+    expect($only->fresh()->is_primary)->toBeFalse();
+
+    $this->actingAs($actor)->postJson("/api/admin/branches/{$only->id}/activate")
+        ->assertOk()->assertJsonPath('branch.is_primary', true);
+});
+
+test('la base de datos impide dos principales en la misma organización', function () {
+    $organization = Organization::factory()->create();
+    Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]);
+
+    expect(fn () => Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]))
+        ->toThrow(\Illuminate\Database\UniqueConstraintViolationException::class);
 });

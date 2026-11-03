@@ -26,6 +26,9 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 // `created_by`/`updated_by` en el Fillable a propósito -- mismo criterio que
 // `Organization`/`Role`: siempre se fijan server-side desde
 // `$request->user()->id` en BranchController, nunca como input del cliente.
+// `is_primary` NO está en el Fillable a propósito: solo lo escribe
+// `BranchPrimaryService`, que mantiene la regla de una principal por
+// organización.
 #[Fillable([
     'organization_id', 'branch_type_id', 'code', 'name', 'status',
     'country_id', 'department_id', 'municipality_id', 'locality_id',
@@ -43,6 +46,7 @@ class Branch extends Model
     {
         return [
             'is_active' => 'boolean',
+            'is_primary' => 'boolean',
             'license_expiration_date' => 'date',
             'operational_capacity_kg' => 'decimal:2',
             'operational_capacity_liters' => 'decimal:2',

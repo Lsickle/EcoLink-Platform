@@ -26,6 +26,7 @@ const fetchOrganizationActivityMock = vi.fn()
 const assignBusinessRoleToOrganizationMock = vi.fn()
 const revokeBusinessRoleFromOrganizationMock = vi.fn()
 const setPrimaryBusinessRoleForOrganizationMock = vi.fn()
+const setBranchPrimaryMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -49,6 +50,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     assignBusinessRoleToOrganization: (...args: unknown[]) => assignBusinessRoleToOrganizationMock(...args),
     revokeBusinessRoleFromOrganization: (...args: unknown[]) => revokeBusinessRoleFromOrganizationMock(...args),
     setPrimaryBusinessRoleForOrganization: (...args: unknown[]) => setPrimaryBusinessRoleForOrganizationMock(...args),
+    setBranchPrimary: (...args: unknown[]) => setBranchPrimaryMock(...args),
   }
 })
 
@@ -184,6 +186,7 @@ describe('OrganizationDetailScreen', () => {
     assignBusinessRoleToOrganizationMock.mockReset()
     revokeBusinessRoleFromOrganizationMock.mockReset()
     setPrimaryBusinessRoleForOrganizationMock.mockReset()
+    setBranchPrimaryMock.mockReset()
     useRequireAuthMock.mockClear()
     // `mockClear()` solo limpia el historial de llamadas, no una
     // implementación ya fijada con `mockReturnValue()` -- se restaura
@@ -366,6 +369,60 @@ describe('OrganizationDetailScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: '+ Crear Sucursal' }))
 
     expect(pushMock).toHaveBeenCalledWith('/admin/branches/new?organizationId=7')
+  })
+
+  // Sucursal principal (decisión del usuario, 2026-11-02): se elige desde esta
+  // pestaña, con el mismo control de estrella que los Tipos de Organización.
+  describe('sucursal principal', () => {
+    function tabBranch(overrides: Partial<Record<string, unknown>> = {}) {
+      return {
+        id: 42, uuid: 'branch-42', organization_id: 7, branch_type_id: 1, code: null, name: 'Planta Norte',
+        status: 'ACTIVE', address: null, phone: null, email: null, environmental_license: null,
+        license_expiration_date: null, operational_capacity_kg: null, operational_capacity_liters: null,
+        operational_capacity_m3: null, is_active: true, is_primary: false, created_at: '2026-07-01T00:00:00Z',
+        branch_type: null, municipality: null, department: null,
+        ...overrides,
+      }
+    }
+
+    test('marca la principal y ofrece marcar como principal solo a las demás activas', async () => {
+      fetchOrganizationBranchesMock.mockResolvedValueOnce({
+        ...emptyPage,
+        data: [
+          tabBranch({ id: 1, name: 'Sede Principal', is_primary: true }),
+          tabBranch({ id: 2, name: 'Sede Secundaria' }),
+          tabBranch({ id: 3, name: 'Sede Inactiva', is_active: false }),
+        ],
+      })
+      render(<OrganizationDetailScreen organizationId={7} />)
+
+      const principalRow = (await screen.findByText('Sede Principal')).closest('tr') as HTMLElement
+      expect(within(principalRow).getByText('Principal')).toBeInTheDocument()
+      const secondaryRow = screen.getByText('Sede Secundaria').closest('tr') as HTMLElement
+      expect(within(secondaryRow).getByRole('button', { name: 'Marcar como principal' })).toBeInTheDocument()
+      const inactiveRow = screen.getByText('Sede Inactiva').closest('tr') as HTMLElement
+      expect(within(inactiveRow).queryByRole('button', { name: 'Marcar como principal' })).not.toBeInTheDocument()
+    })
+
+    test('marcar otra como principal llama a setBranchPrimary y mueve la marca', async () => {
+      fetchOrganizationBranchesMock.mockResolvedValueOnce({
+        ...emptyPage,
+        data: [tabBranch({ id: 1, name: 'Sede Principal', is_primary: true }), tabBranch({ id: 2, name: 'Sede Secundaria' })],
+      })
+      setBranchPrimaryMock.mockResolvedValueOnce({ branch: tabBranch({ id: 2, name: 'Sede Secundaria', is_primary: true }) })
+      render(<OrganizationDetailScreen organizationId={7} />)
+
+      const secondaryRow = (await screen.findByText('Sede Secundaria')).closest('tr') as HTMLElement
+      fireEvent.click(within(secondaryRow).getByRole('button', { name: 'Marcar como principal' }))
+
+      await vi.waitFor(() => expect(within(secondaryRow).getByText('Principal')).toBeInTheDocument())
+      expect(setBranchPrimaryMock).toHaveBeenCalledWith(2)
+      expect(pushMock).not.toHaveBeenCalled()
+      const principalRow = screen.getByText('Sede Principal').closest('tr') as HTMLElement
+      expect(within(principalRow).getByRole('button', { name: 'Marcar como principal' })).toBeInTheDocument()
+      // La Ciudad Principal de la ficha sale de la principal: se recarga.
+      expect(fetchOrganizationMock).toHaveBeenCalledTimes(2)
+    })
   })
 
   test('navigates to /admin/branches/{id} when a Sucursales row is clicked', async () => {
@@ -678,7 +735,9 @@ describe('OrganizationDetailScreen', () => {
       render(<OrganizationDetailScreen organizationId={7} />)
       await screen.findByText('EcoRecicla S.A.S.')
 
-      expect(screen.queryByText('Principal')).not.toBeInTheDocument()
+      // `span`: la marca del tipo, no el encabezado "Principal" de la tabla
+      // de Sucursales (sin sucursales en este fixture, no hay estrellas ahí).
+      expect(screen.queryByText('Principal', { selector: 'span' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Marcar como principal' })).not.toBeInTheDocument()
     })
   })

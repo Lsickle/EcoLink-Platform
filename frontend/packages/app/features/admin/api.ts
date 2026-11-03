@@ -1682,6 +1682,12 @@ export async function deactivateBranch(id: number | string): Promise<{ branch: A
   return apiFetch(`/api/admin/branches/${id}/deactivate`, { method: 'POST' })
 }
 
+// Marca la sede como principal de su organización y desmarca la anterior --
+// ver `BranchController::setPrimary()`.
+export async function setBranchPrimary(id: number | string): Promise<{ branch: AdminBranch }> {
+  return apiFetch(`/api/admin/branches/${id}/set-primary`, { method: 'POST' })
+}
+
 // Tab "Usuarios" -- mismo shape que fetchUsers()/fetchOrganizationUsers().
 export async function fetchBranchUsers(
   branchId: number | string,

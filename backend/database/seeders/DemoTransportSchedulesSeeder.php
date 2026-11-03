@@ -23,6 +23,7 @@ use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
+use App\Services\BranchPrimaryService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
@@ -154,6 +155,7 @@ class DemoTransportSchedulesSeeder extends Seeder
                     'is_active' => true,
                 ],
             );
+            BranchPrimaryService::assignIfMissing($branch);
 
             $sourceBranches[] = $branch;
         }

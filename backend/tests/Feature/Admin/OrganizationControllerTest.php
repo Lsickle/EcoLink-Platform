@@ -187,7 +187,9 @@ test('index filtra por department/municipality (vía sedes activas)', function (
     expect(collect($byMunicipality->json('data'))->pluck('id'))->toContain($match->id)->not->toContain($noise->id);
 });
 
-test('index expone type (business_roles activos) y primary_branch (sede activa de menor id)', function () {
+// `primary_branch` sale de la sede MARCADA como principal (`branches.is_primary`,
+// decisión del usuario 2026-11-02), ya no de la sede activa de menor id.
+test('index expone type (business_roles activos) y primary_branch (la sede marcada como principal)', function () {
     $actor = organizationTestActor();
 
     $businessRole = BusinessRole::factory()->create(['name' => 'Gestor de Prueba']);
@@ -199,11 +201,12 @@ test('index expone type (business_roles activos) y primary_branch (sede activa d
     $department = Department::factory()->create();
     $municipality = Municipality::factory()->create(['department_id' => $department->id, 'name' => 'Municipio Principal']);
 
-    $oldestBranch = Branch::factory()->create([
-        'organization_id' => $organization->id, 'is_active' => true,
+    // La más antigua NO es la principal: antes ganaba ella por tener menor id.
+    Branch::factory()->create(['organization_id' => $organization->id, 'is_active' => true]);
+    Branch::factory()->create([
+        'organization_id' => $organization->id, 'is_active' => true, 'is_primary' => true,
         'department_id' => $department->id, 'municipality_id' => $municipality->id,
     ]);
-    Branch::factory()->create(['organization_id' => $organization->id, 'is_active' => true]);
 
     $response = $this->actingAs($actor)->getJson('/api/admin/organizations')->assertOk();
 

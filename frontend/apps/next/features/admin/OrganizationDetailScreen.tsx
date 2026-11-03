@@ -28,6 +28,7 @@ import {
   fetchOrganizationUsers,
   revokeBusinessRoleFromOrganization,
   setOrganizationGestorOperatingMode,
+  setBranchPrimary,
   setPrimaryBusinessRoleForOrganization,
   updateOrganization,
   type AdminBusinessRole,
@@ -257,6 +258,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
   const [branchesLoaded, setBranchesLoaded] = useState(false)
   const [branchesLoading, setBranchesLoading] = useState(false)
   const [branchesError, setBranchesError] = useState<string | null>(null)
+  const [busyPrimaryBranchId, setBusyPrimaryBranchId] = useState<number | null>(null)
 
   const [contacts, setContacts] = useState<AdminOrganizationContact[]>([])
   const [contactsLoaded, setContactsLoaded] = useState(false)
@@ -577,6 +579,24 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
   // Optimistic update simple: a diferencia del revoke de arriba, aquí SÍ
   // sabemos con certeza el nuevo valor tras un 200 (fue justo el que
   // pedimos), no hace falta refetch.
+  // Sucursal principal (decisión del usuario, 2026-11-02): mueve la marca en
+  // la tabla (el backend desmarca la anterior en la misma operación) y
+  // recarga la ficha, porque la Ciudad Principal sale de esa sucursal.
+  async function handleSetPrimaryBranch(branchId: number) {
+    setBranchesError(null)
+    setBusyPrimaryBranchId(branchId)
+    try {
+      await setBranchPrimary(branchId)
+      setBranches((current) => current.map((branch) => ({ ...branch, is_primary: branch.id === branchId })))
+      const { organization: refreshed } = await fetchOrganization(organizationId)
+      setOrganization(refreshed)
+    } catch (error) {
+      setBranchesError(error instanceof Error ? error.message : 'Error inesperado.')
+    } finally {
+      setBusyPrimaryBranchId(null)
+    }
+  }
+
   async function handleSetPrimaryBusinessRole(role: AdminBusinessRole) {
     if (!organization) return
     setPrimaryBusinessRoleError(null)
@@ -1120,12 +1140,13 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                             <TableHead>Tipo de Sucursal</TableHead>
                             <TableHead>Dirección</TableHead>
                             <TableHead>Estado</TableHead>
+                            <TableHead>Principal</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
                           {branches.length === 0 && (
                             <TableRow>
-                              <TableCell colSpan={4} className="text-center text-muted-foreground">
+                              <TableCell colSpan={5} className="text-center text-muted-foreground">
                                 Esta organización no tiene sucursales registradas.
                               </TableCell>
                             </TableRow>
@@ -1154,6 +1175,31 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                                 <Badge variant={branch.is_active ? 'default' : 'secondary'}>
                                   {branch.is_active ? 'Activa' : 'Inactiva'}
                                 </Badge>
+                              </TableCell>
+                              {/* Mismo control de estrella que "Tipos de
+                                  Organización". Una sede inactiva no puede
+                                  ser la principal: no se le ofrece. */}
+                              <TableCell onClick={(event) => event.stopPropagation()}>
+                                {branch.is_primary ? (
+                                  <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-600">
+                                    <Star className="size-3.5 fill-current" aria-hidden="true" />
+                                    Principal
+                                  </span>
+                                ) : (
+                                  branch.is_active && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-auto px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+                                      disabled={busyPrimaryBranchId !== null}
+                                      onClick={() => handleSetPrimaryBranch(branch.id)}
+                                    >
+                                      <Star className="size-3.5" aria-hidden="true" />
+                                      Marcar como principal
+                                    </Button>
+                                  )
+                                )}
                               </TableCell>
                             </TableRow>
                           ))}

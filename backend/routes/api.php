@@ -329,6 +329,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::put('branches/{branch}', [BranchController::class, 'update'])->name('branches.update');
         Route::post('branches/{branch}/activate', [BranchController::class, 'activate'])->name('branches.activate');
         Route::post('branches/{branch}/deactivate', [BranchController::class, 'deactivate'])->name('branches.deactivate');
+        Route::post('branches/{branch}/set-primary', [BranchController::class, 'setPrimary'])->name('branches.set-primary');
         Route::get('branches/{branch}/users', [BranchController::class, 'users'])->name('branches.users');
         Route::get('branches/{branch}/contacts', [BranchController::class, 'contacts'])->name('branches.contacts');
         Route::get('branches/{branch}/activity', [BranchController::class, 'activity'])->name('branches.activity');

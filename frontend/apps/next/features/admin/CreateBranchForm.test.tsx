@@ -55,6 +55,19 @@ async function selectOption(option: HTMLElement) {
   })
 }
 
+const aguaDeDios = { id: 20, uuid: 'm-20', department_id: 5, codigo_dane: '25001', name: 'Agua de Dios', is_active: true, created_at: '', updated_at: '' }
+
+// País, departamento y municipio son obligatorios desde 2026-11-02 (decisión
+// del usuario). País ya queda en Colombia por defecto; esto elige el resto.
+async function fillGeography() {
+  await vi.waitFor(() => expect(fetchDepartmentsMock).toHaveBeenCalled())
+  fireEvent.click(await screen.findByRole('combobox', { name: /departamento/i }))
+  await selectOption(await screen.findByRole('option', { name: 'Cundinamarca' }))
+  fireEvent.click(await screen.findByRole('combobox', { name: /municipio/i }))
+  await selectOption(await screen.findByRole('option', { name: 'Agua de Dios' }))
+  await vi.waitFor(() => expect(fetchLocalitiesMock).toHaveBeenCalled())
+}
+
 describe('CreateBranchForm', () => {
   beforeEach(() => {
     currentUser = { id: 1, is_platform_staff: false }
@@ -65,7 +78,7 @@ describe('CreateBranchForm', () => {
     })
     fetchCountriesMock.mockResolvedValue({ ...emptyPage, data: [{ id: 1, uuid: 'c-1', iso_code: 'CO', name: 'Colombia', is_active: true, created_at: '', updated_at: '' }] })
     fetchDepartmentsMock.mockResolvedValue({ ...emptyPage, data: [{ id: 5, uuid: 'd-5', country_id: 1, dane_code: '11', name: 'Cundinamarca', is_active: true, created_at: '', updated_at: '' }] })
-    fetchMunicipalitiesMock.mockResolvedValue(emptyPage)
+    fetchMunicipalitiesMock.mockResolvedValue({ ...emptyPage, data: [aguaDeDios] })
     fetchLocalitiesMock.mockResolvedValue(emptyPage)
     searchOrganizationsMock.mockResolvedValue(emptyPage)
     fetchOrganizationMock.mockResolvedValue({
@@ -113,6 +126,7 @@ describe('CreateBranchForm', () => {
     createBranchMock.mockResolvedValueOnce({ branch: { id: 99 } })
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await fillGeography()
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
@@ -134,6 +148,7 @@ describe('CreateBranchForm', () => {
     createBranchMock.mockResolvedValueOnce({ branch: { id: 100 } })
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await fillGeography()
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Sur' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
@@ -181,6 +196,7 @@ describe('CreateBranchForm', () => {
     )
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await fillGeography()
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
@@ -221,10 +237,8 @@ describe('CreateBranchForm', () => {
 
   // Punto 8 del lote de correcciones -- reordenamiento CLIENT-SIDE de
   // Departamento: "BOGOTÁ D.C." primero, luego "CUNDINAMARCA", resto en el
-  // orden ya devuelto por el backend (alfabético). También confirma
-  // (posible falso reporte) que Departamento sigue siendo opcional: el país
-  // ya queda seleccionado (Colombia por defecto, punto 7) sin forzar
-  // ninguna selección de departamento.
+  // orden ya devuelto por el backend (alfabético). Sin opción "Sin
+  // especificar": el departamento es obligatorio desde 2026-11-02.
   test('reorders "Departamento" so BOGOTÁ D.C. and CUNDINAMARCA appear first', async () => {
     fetchDepartmentsMock.mockResolvedValue({
       ...emptyPage,
@@ -244,7 +258,6 @@ describe('CreateBranchForm', () => {
     fireEvent.click(await screen.findByRole('combobox', { name: /departamento/i }))
     const options = await screen.findAllByRole('option')
     expect(options.map((option) => option.textContent)).toEqual([
-      'Sin especificar',
       'BOGOTÁ D.C.',
       'CUNDINAMARCA',
       'ANTIOQUIA',
@@ -252,20 +265,38 @@ describe('CreateBranchForm', () => {
     ])
   })
 
-  test('submits successfully without selecting Departamento/Municipio (already optional)', async () => {
-    createBranchMock.mockResolvedValueOnce({ branch: { id: 50 } })
+  test('exige departamento y municipio: sin ellos no se envía nada al backend', async () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await vi.waitFor(() => expect(fetchDepartmentsMock).toHaveBeenCalled())
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
-    fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
-    fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
 
-    await vi.waitFor(() => expect(createBranchMock).toHaveBeenCalled())
-    expect(createBranchMock).toHaveBeenCalledWith(expect.not.objectContaining({ department_id: expect.anything(), municipality_id: expect.anything() }))
+    expect(await screen.findByText('Selecciona un departamento.')).toBeInTheDocument()
+    expect(screen.getByText('Selecciona un municipio.')).toBeInTheDocument()
+    expect(createBranchMock).not.toHaveBeenCalled()
+  })
+
+  test('exige país', async () => {
+    fetchCountriesMock.mockResolvedValue(emptyPage)
+    render(<CreateBranchForm />)
+    await screen.findByLabelText('Nombre')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
+
+    expect(await screen.findByText('Selecciona un país.')).toBeInTheDocument()
+    expect(createBranchMock).not.toHaveBeenCalled()
+  })
+
+  test('país, departamento, municipio y dirección ya no se marcan como opcionales', async () => {
+    render(<CreateBranchForm />)
+    await screen.findByLabelText('Nombre')
+
+    for (const label of ['País', 'Departamento', 'Municipio', 'Dirección']) {
+      expect(screen.getByText(label, { selector: 'label' })).not.toHaveTextContent('(opcional)')
+    }
   })
 
   // Punto 10 del lote de correcciones -- Localidad solo visible/obligatoria
@@ -351,6 +382,7 @@ describe('CreateBranchForm', () => {
     createBranchMock.mockResolvedValueOnce({ branch: { id: 99 } })
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await fillGeography()
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
@@ -397,6 +429,7 @@ describe('CreateBranchForm', () => {
     createBranchMock.mockResolvedValueOnce({ branch: { id: 101 } })
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
+    await fillGeography()
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })

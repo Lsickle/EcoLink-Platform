@@ -65,11 +65,14 @@ function branchDetail(overrides: Partial<Record<string, unknown>> = {}) {
     code: 'S-001',
     name: 'Planta Norte',
     status: 'ACTIVE',
+    // Dirección completa (obligatoria desde 2026-11-02): Agua de Dios no tiene
+    // localidades, así que la localidad no aplica.
     country_id: 1,
-    department_id: null,
-    municipality_id: null,
+    department_id: 5,
+    municipality_id: 20,
     locality_id: null,
-    address: null,
+    is_primary: false,
+    address: 'Calle 1 # 2-3',
     phone: null,
     email: null,
     environmental_license: null,
@@ -103,7 +106,10 @@ describe('BranchDetailScreen', () => {
     })
     fetchCountriesMock.mockResolvedValue({ ...emptyPage, data: [{ id: 1, uuid: 'c-1', iso_code: 'CO', name: 'Colombia', is_active: true, created_at: '', updated_at: '' }] })
     fetchDepartmentsMock.mockResolvedValue({ ...emptyPage, data: [{ id: 5, uuid: 'd-5', country_id: 1, dane_code: '11', name: 'Cundinamarca', is_active: true, created_at: '', updated_at: '' }] })
-    fetchMunicipalitiesMock.mockResolvedValue(emptyPage)
+    fetchMunicipalitiesMock.mockResolvedValue({
+      ...emptyPage,
+      data: [{ id: 20, uuid: 'm-20', department_id: 5, codigo_dane: '25001', name: 'Agua de Dios', is_active: true, created_at: '', updated_at: '' }],
+    })
     fetchLocalitiesMock.mockResolvedValue(emptyPage)
     fetchBranchUsersMock.mockResolvedValue(emptyPage)
     fetchBranchContactsMock.mockResolvedValue(emptyPage)
@@ -167,6 +173,80 @@ describe('BranchDetailScreen', () => {
     expect(deactivateBranchMock).toHaveBeenCalledWith(10)
   })
 
+  // La sede tiene un solo control visible, "Sucursal activa": `status` se
+  // deriva de `is_active` en el backend y no se pide ni se envía (decisión del
+  // usuario, 2026-11-02, UX-12 abierto).
+  test('no muestra el select de Estado y no envía status al guardar', async () => {
+    updateBranchMock.mockResolvedValueOnce({ branch: branchDetail() })
+    render(<BranchDetailScreen branchId={10} />)
+    await screen.findByText('Planta Norte')
+
+    expect(screen.queryByLabelText('Estado')).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Sucursal activa' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateBranchMock.mock.calls[0][1]).not.toHaveProperty('status')
+  })
+
+  // Sucursal principal (decisión del usuario, 2026-11-02): checkbox junto a
+  // "Sucursal activa". La principal no se desmarca (se marca otra) y una
+  // sede inactiva no puede serlo.
+  describe('sucursal principal', () => {
+    test('la principal aparece marcada y bloqueada', async () => {
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ is_primary: true }) })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      const checkbox = screen.getByRole('checkbox', { name: 'Sucursal principal' })
+      expect(checkbox).toHaveAttribute('aria-checked', 'true')
+      expect(checkbox).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByText(/marca otra sucursal como principal/i)).toBeInTheDocument()
+    })
+
+    test('marcar una sede no principal envía is_primary al guardar', async () => {
+      updateBranchMock.mockResolvedValueOnce({ branch: branchDetail({ is_primary: true }) })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Sucursal principal' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      await screen.findByText('Cambios guardados.')
+      expect(updateBranchMock).toHaveBeenCalledWith(10, expect.objectContaining({ is_primary: true }))
+    })
+
+    test('sin marcarla no envía is_primary', async () => {
+      updateBranchMock.mockResolvedValueOnce({ branch: branchDetail() })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      await screen.findByText('Cambios guardados.')
+      expect(updateBranchMock.mock.calls[0][1]).not.toHaveProperty('is_primary')
+    })
+
+    test('una sede inactiva no puede marcarse como principal', async () => {
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ is_active: false, status: 'INACTIVE' }) })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(screen.getByRole('checkbox', { name: 'Sucursal principal' })).toHaveAttribute('aria-disabled', 'true')
+    })
+  })
+
+  test('el badge del encabezado sigue a is_active, no a status', async () => {
+    fetchBranchMock.mockResolvedValue({ branch: branchDetail({ status: 'SUSPENDED', is_active: true }) })
+    render(<BranchDetailScreen branchId={10} />)
+
+    const title = await screen.findByText('Planta Norte')
+    const headerCard = title.closest('[data-slot="card"]') as HTMLElement
+    expect(within(headerCard).getByText('Activa')).toBeInTheDocument()
+    expect(within(headerCard).queryByText('Suspendida')).not.toBeInTheDocument()
+  })
+
   test('cascades País -> Departamento, loading departments for the branch country', async () => {
     render(<BranchDetailScreen branchId={10} />)
     await screen.findByText('Planta Norte')
@@ -203,6 +283,83 @@ describe('BranchDetailScreen', () => {
 
     await screen.findByText('Cambios guardados.')
     expect(updateBranchMock).toHaveBeenCalledWith(10, expect.objectContaining({ name: 'Planta Norte Actualizada' }))
+  })
+
+  // `BranchController::update()` toma el valor GUARDADO para cualquier campo
+  // geográfico ausente del payload: si "Sin especificar" se omitiera, una
+  // localidad de Bogotá ya guardada seguiría viva al cambiar de municipio y el
+  // backend respondería "La localidad indicada no pertenece al municipio
+  // seleccionado". Vaciar un nivel tiene que viajar como `null` explícito.
+  test('envía locality_id null explícito cuando el municipio no tiene localidades', async () => {
+    updateBranchMock.mockResolvedValueOnce({ branch: branchDetail() })
+    render(<BranchDetailScreen branchId={10} />)
+    await screen.findByText('Planta Norte')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateBranchMock).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ country_id: 1, department_id: 5, municipality_id: 20, locality_id: null }),
+    )
+  })
+
+  // Dirección completa OBLIGATORIA también al editar (decisión del usuario,
+  // 2026-11-02): país, departamento, municipio, localidad cuando el municipio
+  // tiene, y dirección. Una sede vieja incompleta no se guarda hasta
+  // completarla.
+  describe('dirección obligatoria', () => {
+    test('una sede incompleta no se guarda y señala cada campo faltante', async () => {
+      fetchBranchMock.mockResolvedValue({
+        branch: branchDetail({ department_id: null, municipality_id: null, address: null }),
+      })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      expect(await screen.findByText('Selecciona un departamento.')).toBeInTheDocument()
+      expect(screen.getByText('Selecciona un municipio.')).toBeInTheDocument()
+      expect(screen.getByText('Ingresa una dirección.')).toBeInTheDocument()
+      expect(updateBranchMock).not.toHaveBeenCalled()
+    })
+
+    test('exige localidad si el municipio tiene localidades', async () => {
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ municipality_id: 30 }) })
+      fetchMunicipalitiesMock.mockResolvedValue({
+        ...emptyPage,
+        data: [{ id: 30, uuid: 'm-30', department_id: 5, codigo_dane: '11001', name: 'Bogotá D.C.', is_active: true, created_at: '', updated_at: '' }],
+      })
+      fetchLocalitiesMock.mockResolvedValue({
+        ...emptyPage,
+        data: [{ id: 40, uuid: 'l-40', municipality_id: 30, name: 'Chapinero', is_active: true, created_at: '', updated_at: '' }],
+      })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+      await screen.findByRole('combobox', { name: 'Localidad' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      expect(await screen.findByText('Selecciona una localidad.')).toBeInTheDocument()
+      expect(updateBranchMock).not.toHaveBeenCalled()
+    })
+
+    test('la localidad no aparece si el municipio no tiene localidades', async () => {
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+      await vi.waitFor(() => expect(fetchLocalitiesMock).toHaveBeenCalled())
+
+      expect(screen.queryByRole('combobox', { name: /Localidad/ })).not.toBeInTheDocument()
+    })
+
+    test('país, departamento, municipio y dirección ya no se marcan como opcionales', async () => {
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      for (const label of ['País', 'Departamento', 'Municipio', 'Dirección']) {
+        expect(screen.getByText(label, { selector: 'label' })).not.toHaveTextContent('(opcional)')
+      }
+    })
   })
 
   test('hides the "Muelles" tab without branch_locations.read', async () => {

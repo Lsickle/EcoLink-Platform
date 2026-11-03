@@ -251,7 +251,7 @@ class GeneratorBulkImportService
         foreach ($rows as $rowEntry) {
             $rowData = $rowEntry['data'];
 
-            $createdIds[] = Branch::query()->create([
+            $branch = Branch::query()->create([
                 'organization_id' => $organization->id,
                 'branch_type_id' => $branchType->id,
                 'name' => trim((string) $rowData['nombre_sede']),
@@ -263,7 +263,11 @@ class GeneratorBulkImportService
                 'is_active' => true,
                 'created_by' => $actor->id,
                 'updated_by' => $actor->id,
-            ])->id;
+            ]);
+            // La primera sede de la organización importada queda principal,
+            // igual que por BranchController::store().
+            BranchPrimaryService::assignIfMissing($branch);
+            $createdIds[] = $branch->id;
         }
 
         return $createdIds;

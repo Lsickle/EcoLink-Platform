@@ -12,8 +12,10 @@ use App\Models\Organization;
 use App\Models\Person;
 use App\Models\SecurityLog;
 use App\Models\User;
+use App\Services\BranchPrimaryService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -35,9 +37,7 @@ class BranchController extends Controller
 {
     use LogsSecurityEvents;
 
-    private const STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
-
-    private const BRANCH_EVENTS = ['BRANCH_CREATED', 'BRANCH_UPDATED', 'BRANCH_ACTIVATED', 'BRANCH_DEACTIVATED'];
+    private const BRANCH_EVENTS = ['BRANCH_CREATED', 'BRANCH_UPDATED', 'BRANCH_ACTIVATED', 'BRANCH_DEACTIVATED', 'BRANCH_SET_PRIMARY'];
 
     /**
      * `organization_id` como filtro SOLO tiene efecto para platform staff --
@@ -126,6 +126,7 @@ class BranchController extends Controller
         $data = $this->stripFieldsNotApplicableToOrganization($data, $organizationId);
 
         $this->assertGeographyChainIsCoherent($data);
+        $this->assertLocalityWhenRequired($data['municipality_id'], $data['locality_id'] ?? null);
 
         // Una sede SIEMPRE nace activa (2026-08-14): el formulario dejó de
         // preguntar "Estado" y "Sucursal activa" al crear porque confundían,
@@ -148,6 +149,10 @@ class BranchController extends Controller
                 'code' => ['Ya existe una sucursal con este código en la organización.'],
             ]);
         }
+
+        // La primera sede activa de la organización nace principal; el cliente
+        // no elige `is_primary` al crear (ver `BranchPrimaryService`).
+        BranchPrimaryService::assignIfMissing($branch);
 
         $this->logSecurityEvent(
             $request, 'BRANCH_CREATED', 'SUCCESS',
@@ -209,20 +214,64 @@ class BranchController extends Controller
         $actor = $request->user();
 
         $rules = $this->validationRules($branch->organization_id, $branch->id, sometimes: true);
+        // `is_primary` solo existe en update() (al crear lo decide
+        // `BranchPrimaryService`) y no es Fillable: se aplica aparte, abajo.
+        $rules['is_primary'] = ['sometimes', 'boolean'];
         $data = $request->validate($rules);
-        unset($data['organization_id']);
+        $wantsPrimary = $data['is_primary'] ?? null;
+        unset($data['organization_id'], $data['is_primary']);
+
+        // La principal no se desmarca directamente: se marca otra (decisión
+        // del usuario, 2026-11-02).
+        if ($wantsPrimary === false && $branch->is_primary) {
+            throw ValidationException::withMessages([
+                'is_primary' => ['La sucursal principal no se puede desmarcar. Marca otra sucursal como principal.'],
+            ]);
+        }
         $data = $this->stripFieldsNotApplicableToOrganization($data, $branch->organization_id);
 
-        $this->assertGeographyChainIsCoherent([
+        $geography = [
             'country_id' => array_key_exists('country_id', $data) ? $data['country_id'] : $branch->country_id,
             'department_id' => array_key_exists('department_id', $data) ? $data['department_id'] : $branch->department_id,
             'municipality_id' => array_key_exists('municipality_id', $data) ? $data['municipality_id'] : $branch->municipality_id,
             'locality_id' => array_key_exists('locality_id', $data) ? $data['locality_id'] : $branch->locality_id,
-        ]);
+        ];
+        $this->assertGeographyChainIsCoherent($geography);
 
-        $branch->fill($data);
-        $branch->updated_by = $actor->id;
-        $branch->save();
+        // Mismo criterio que el resto de la dirección: solo si la edición toca
+        // el municipio o la localidad.
+        if (array_key_exists('municipality_id', $data) || array_key_exists('locality_id', $data)) {
+            $this->assertLocalityWhenRequired($geography['municipality_id'], $geography['locality_id']);
+        }
+
+        // `status` ya no se acepta del cliente (fuera de `validationRules()`):
+        // la sede tiene un solo control visible, `is_active`, y `status` se
+        // deriva de él -- decisión del usuario, 2026-11-02, con UX-12 abierto.
+        // La columna queda reservada para una regla de negocio futura
+        // (p. ej. una suspensión con efecto operativo real).
+        if (array_key_exists('is_active', $data)) {
+            $data['status'] = $data['is_active'] ? 'ACTIVE' : 'INACTIVE';
+        }
+
+        $wasActive = $branch->is_active;
+
+        // Una sola transacción: si `setPrimary()` rechaza (sede inactiva en el
+        // mismo payload), tampoco se guarda el resto de la edición.
+        DB::transaction(function () use ($branch, $data, $actor, $wasActive, $wantsPrimary) {
+            $branch->fill($data);
+            $branch->updated_by = $actor->id;
+            $branch->save();
+
+            if ($wasActive && ! $branch->is_active) {
+                BranchPrimaryService::reassignAfterDeactivation($branch);
+            } elseif (! $wasActive && $branch->is_active) {
+                BranchPrimaryService::assignIfMissing($branch);
+            }
+
+            if ($wantsPrimary === true) {
+                BranchPrimaryService::setPrimary($branch);
+            }
+        });
 
         $this->logSecurityEvent(
             $request, 'BRANCH_UPDATED', 'SUCCESS',
@@ -244,7 +293,10 @@ class BranchController extends Controller
         Gate::authorize('update', $branch);
         abort_unless($request->user()->hasPermission('branches.activate'), 403, 'No tiene permiso para activar sucursales.');
 
-        $branch->forceFill(['status' => 'ACTIVE', 'is_active' => true, 'updated_by' => $request->user()->id])->save();
+        DB::transaction(function () use ($request, $branch) {
+            $branch->forceFill(['status' => 'ACTIVE', 'is_active' => true, 'updated_by' => $request->user()->id])->save();
+            BranchPrimaryService::assignIfMissing($branch);
+        });
 
         $this->logSecurityEvent(
             $request, 'BRANCH_ACTIVATED', 'SUCCESS',
@@ -260,11 +312,35 @@ class BranchController extends Controller
         Gate::authorize('update', $branch);
         abort_unless($request->user()->hasPermission('branches.deactivate'), 403, 'No tiene permiso para inactivar sucursales.');
 
-        $branch->forceFill(['status' => 'INACTIVE', 'is_active' => false, 'updated_by' => $request->user()->id])->save();
+        DB::transaction(function () use ($request, $branch) {
+            $branch->forceFill(['status' => 'INACTIVE', 'is_active' => false, 'updated_by' => $request->user()->id])->save();
+            BranchPrimaryService::reassignAfterDeactivation($branch);
+        });
 
         $this->logSecurityEvent(
             $request, 'BRANCH_DEACTIVATED', 'SUCCESS',
             "Sucursal '{$branch->name}' inactivada.", $request->user(),
+            ['branch_id' => $branch->id, 'organization_id' => $branch->organization_id],
+        );
+
+        return response()->json(['branch' => $branch->fresh()]);
+    }
+
+    /**
+     * Marca ESTA sede como la principal de su organización y desmarca la
+     * anterior (regla nueva, decisión del usuario 2026-11-02 -- ver
+     * `BranchPrimaryService`). Mismo permiso que editar la sede: no se
+     * crea un permiso nuevo para una propiedad de la propia sede.
+     */
+    public function setPrimary(Request $request, Branch $branch)
+    {
+        Gate::authorize('update', $branch);
+
+        BranchPrimaryService::setPrimary($branch);
+
+        $this->logSecurityEvent(
+            $request, 'BRANCH_SET_PRIMARY', 'SUCCESS',
+            "Sucursal '{$branch->name}' marcada como principal.", $request->user(),
             ['branch_id' => $branch->id, 'organization_id' => $branch->organization_id],
         );
 
@@ -341,10 +417,10 @@ class BranchController extends Controller
     }
 
     /**
-     * KPIs del listado: 3 conteos por el valor real de `status`
-     * (ACTIVE/INACTIVE/SUSPENDED) + total, con la MISMA visibilidad/scoping
-     * que `index()` -- si es tenant admin, los KPIs son solo de su
-     * organización.
+     * KPIs del listado: activas/inactivas por `is_active` + total, con la
+     * MISMA visibilidad/scoping que `index()` -- si es tenant admin, los KPIs
+     * son solo de su organización. Se cuenta por `is_active` y no por
+     * `status` porque es el único control visible de la sede (ver `update()`).
      */
     private function statusKpis(User $actor): array
     {
@@ -355,9 +431,8 @@ class BranchController extends Controller
 
         return [
             'total' => (clone $base)->count(),
-            'active' => (clone $base)->where('status', 'ACTIVE')->count(),
-            'inactive' => (clone $base)->where('status', 'INACTIVE')->count(),
-            'suspended' => (clone $base)->where('status', 'SUSPENDED')->count(),
+            'active' => (clone $base)->where('is_active', true)->count(),
+            'inactive' => (clone $base)->where('is_active', false)->count(),
         ];
     }
 
@@ -376,6 +451,14 @@ class BranchController extends Controller
     private function validationRules(?int $organizationId, ?int $ignoreBranchId = null, bool $sometimes = false): array
     {
         $required = $sometimes ? 'sometimes' : 'required';
+        // Dirección completa OBLIGATORIA al crear y al editar (decisión del
+        // usuario, 2026-11-02): se usará en certificados, manifiestos y en la
+        // programación de servicios. Al editar, un campo AUSENTE conserva su
+        // valor (ediciones parciales de sedes viejas incompletas, p. ej. solo
+        // el nombre por la API), pero si viene no puede venir vacío -- y el
+        // formulario de edición siempre lo envía. La localidad se exige aparte
+        // (`assertLocalityWhenRequired()`), solo si el municipio tiene.
+        $address = $sometimes ? ['sometimes', 'required'] : ['required'];
 
         return [
             'branch_type_id' => [$required, 'integer', 'exists:branch_types,id'],
@@ -387,16 +470,11 @@ class BranchController extends Controller
                     ->ignore($ignoreBranchId),
             ],
             'name' => [$required, 'string', 'max:255'],
-            'status' => ['sometimes', 'string', Rule::in(self::STATUSES)],
-            'country_id' => ['sometimes', 'nullable', 'integer', 'exists:countries,id'],
-            'department_id' => ['sometimes', 'nullable', 'integer', 'exists:departments,id'],
-            'municipality_id' => ['sometimes', 'nullable', 'integer', 'exists:municipalities,id'],
+            'country_id' => [...$address, 'integer', 'exists:countries,id'],
+            'department_id' => [...$address, 'integer', 'exists:departments,id'],
+            'municipality_id' => [...$address, 'integer', 'exists:municipalities,id'],
             'locality_id' => ['sometimes', 'nullable', 'integer', 'exists:localities,id'],
-            // Obligatoria al CREAR (pedido del usuario, 2026-08-14): una sede
-            // sin dirección no sirve para recolección ni para manifiestos.
-            // En `update()` sigue siendo `sometimes` para no romper ediciones
-            // parciales de las sedes que ya existen sin ella.
-            'address' => [$required, 'string'],
+            'address' => [...$address, 'string'],
             'phone' => ['sometimes', 'nullable', 'string', 'max:50'],
             'email' => ['sometimes', 'nullable', 'email', 'max:255'],
             'environmental_license' => ['sometimes', 'nullable', 'string', 'max:255'],
@@ -416,6 +494,29 @@ class BranchController extends Controller
      * al departamento dado, etc. Cada eslabón solo se valida si AMBOS
      * extremos vienen presentes (no obliga a completar toda la cadena).
      */
+    /**
+     * Localidad obligatoria SOLO si el municipio tiene localidades activas
+     * (hoy solo Bogotá, esquema-bd: `localities`) -- dato, no una lista fija
+     * de municipios. Mismo criterio que ya aplicaba el formulario de creación.
+     */
+    private function assertLocalityWhenRequired(?int $municipalityId, ?int $localityId): void
+    {
+        if ($municipalityId === null || $localityId !== null) {
+            return;
+        }
+
+        $hasLocalities = Locality::query()
+            ->where('municipality_id', $municipalityId)
+            ->where('is_active', true)
+            ->exists();
+
+        if ($hasLocalities) {
+            throw ValidationException::withMessages([
+                'locality_id' => ['El campo localidad es obligatorio para el municipio seleccionado.'],
+            ]);
+        }
+    }
+
     private function assertGeographyChainIsCoherent(array $data): void
     {
         if (! empty($data['department_id']) && ! empty($data['country_id'])) {

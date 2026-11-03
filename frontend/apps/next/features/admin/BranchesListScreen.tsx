@@ -39,20 +39,11 @@ const statusFilterOptions = [
   { value: allFilterValue, label: 'Todos' },
   { value: 'ACTIVE', label: 'Activa' },
   { value: 'INACTIVE', label: 'Inactiva' },
-  { value: 'SUSPENDED', label: 'Suspendida' },
 ]
 
-function branchStatusBadgeVariant(status: string): 'default' | 'secondary' | 'destructive' {
-  if (status === 'ACTIVE') return 'default'
-  if (status === 'SUSPENDED') return 'destructive'
-  return 'secondary'
-}
-
-function branchStatusLabel(status: string): string {
-  return statusFilterOptions.find((option) => option.value === status)?.label ?? status
-}
-
-const emptyKpis: BranchKpis = { total: 0, active: 0, inactive: 0, suspended: 0 }
+// Sin "Suspendida": la sede solo tiene el control `is_active` y `status` se
+// deriva de él (decisión del usuario, 2026-11-02, UX-12 abierto).
+const emptyKpis: BranchKpis = { total: 0, active: 0, inactive: 0 }
 
 // Plan "CRUD de Sedes (Branches) + Contactos" -- acceso DUAL (gateado por
 // `branches.read`, no exclusivo de platform staff como Organizaciones): un
@@ -188,7 +179,7 @@ export function BranchesListScreen() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-3 gap-3">
         <Card className="border-t-4 border-t-foreground/20 py-0">
           <CardContent className="flex flex-col gap-1 p-4">
             <span className="text-xs text-muted-foreground">Total</span>
@@ -205,12 +196,6 @@ export function BranchesListScreen() {
           <CardContent className="flex flex-col gap-1 p-4">
             <span className="text-xs text-muted-foreground">Inactivas</span>
             <span className="text-2xl font-semibold">{kpis.inactive}</span>
-          </CardContent>
-        </Card>
-        <Card className="border-t-4 border-t-amber-500 py-0">
-          <CardContent className="flex flex-col gap-1 p-4">
-            <span className="text-xs text-muted-foreground">Suspendidas</span>
-            <span className="text-2xl font-semibold">{kpis.suspended}</span>
           </CardContent>
         </Card>
       </div>
@@ -378,7 +363,7 @@ export function BranchesListScreen() {
                   <TableCell className="text-muted-foreground">{branch.municipality?.name ?? '—'}</TableCell>
                   <TableCell className="text-muted-foreground">{branch.users_count ?? '—'}</TableCell>
                   <TableCell>
-                    <Badge variant={branchStatusBadgeVariant(branch.status)}>{branchStatusLabel(branch.status)}</Badge>
+                    <Badge variant={branch.is_active ? 'default' : 'secondary'}>{branch.is_active ? 'Activa' : 'Inactiva'}</Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground">{formatDate(branch.created_at)}</TableCell>
                   <TableCell className="text-right">

@@ -1070,6 +1070,10 @@ export type OrganizationBranch = {
   operational_capacity_liters: number | string | null
   operational_capacity_m3: number | string | null
   is_active: boolean
+  // Sucursal principal de la organización (decisión del usuario, 2026-11-02):
+  // exactamente una por organización con sedes activas, ver
+  // `BranchPrimaryService` en el backend.
+  is_primary: boolean
   created_at: string
   branch_type: AdminBranchType | null
 }
@@ -1312,6 +1316,8 @@ export type AdminBranch = {
   operational_capacity_m3: number | string | null
   observations: string | null
   is_active: boolean
+  // Ver mismo campo en `OrganizationBranch`.
+  is_primary: boolean
   created_at: string
   updated_at: string
   created_by: number | null
@@ -1340,14 +1346,12 @@ export type AdminBranchDetail = Omit<AdminBranch, 'organization' | 'branch_type'
 }
 
 // KPIs del listado -- objeto PLANO (a diferencia de `OrganizationKpi[]`, que
-// es un array por cada fila real de `organization_statuses`) -- 3 conteos
-// fijos por el valor real de `status` + total, ver
-// `BranchController::statusKpis()`.
+// es un array por cada fila real de `organization_statuses`) -- 2 conteos
+// fijos por `is_active` + total, ver `BranchController::statusKpis()`.
 export type BranchKpis = {
   total: number
   active: number
   inactive: number
-  suspended: number
 }
 
 // POST /api/admin/branches -- ver BranchController::store()/
@@ -1361,7 +1365,6 @@ export type CreateBranchPayload = {
   branch_type_id: number
   code?: string
   name: string
-  status?: BranchStatus
   country_id?: number
   department_id?: number
   municipality_id?: number
@@ -1383,7 +1386,20 @@ export type CreateBranchPayload = {
 // PUT /api/admin/branches/{id} -- mismos campos que `CreateBranchPayload`
 // MENOS `organization_id` (inmutable tras crear -- el backend ni siquiera lo
 // valida en update(), lo descarta en silencio si viene en el payload).
-export type UpdateBranchPayload = Omit<CreateBranchPayload, 'organization_id'>
+// La cadena geográfica admite `null` para VACIAR un nivel: un campo ausente
+// conserva el valor guardado (ver `BranchController::update()`).
+// `is_primary` solo admite `true`: la principal no se desmarca, se marca otra
+// (el backend responde 422 a un `false` sobre la principal).
+export type UpdateBranchPayload = Omit<
+  CreateBranchPayload,
+  'organization_id' | 'country_id' | 'department_id' | 'municipality_id' | 'locality_id'
+> & {
+  country_id?: number | null
+  department_id?: number | null
+  municipality_id?: number | null
+  locality_id?: number | null
+  is_primary?: true
+}
 
 // ---- Módulo standalone "Contactos" (/api/admin/contacts) ------------------
 // Distinto de `AdminOrganizationContact`/`organization_contacts*` (esos

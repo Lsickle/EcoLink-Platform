@@ -161,20 +161,16 @@ class Organization extends Model
 
     /**
      * "Ciudad Principal" (Figma, columna+filtro de `index()` y card de
-     * info de `show()`) -- convención PRÁCTICA de este lote, NO una regla
-     * de negocio confirmada: `organizations` no tiene columnas de
-     * ubicación propias (esquema-bd), así que se deriva de la sede activa
-     * de MENOR id de la organización. `hasOne::ofMany()` (en vez de
-     * `branches()->where(...)->oldest()->first()` por organización) para
-     * poder eager-cargarla en `index()` sin una query por fila (N+1).
+     * info de `show()`): `organizations` no tiene columnas de ubicación
+     * propias (esquema-bd), así que sale de la sede MARCADA como principal
+     * (`branches.is_primary`, decisión del usuario 2026-11-02 -- antes era
+     * la sede activa de menor id, una convención implícita). Una sola por
+     * organización (índice único parcial) y siempre activa (ver
+     * `BranchPrimaryService`). Eager-cargable en `index()` sin N+1.
      */
     public function primaryBranch(): HasOne
     {
-        return $this->hasOne(Branch::class)
-            ->ofMany(
-                ['id' => 'min'],
-                fn (Builder $query) => $query->where('is_active', true),
-            );
+        return $this->hasOne(Branch::class)->where('is_primary', true);
     }
 
     /**
