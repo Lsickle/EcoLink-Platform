@@ -1262,7 +1262,18 @@ export type CreateOrganizationPayload = OrganizationFormFields & {
   gestor_operates_in_platform?: boolean
 }
 
-export type UpdateOrganizationPayload = OrganizationFormFields
+// Al editar, los campos opcionales aceptan `null` para VACIARLOS (el backend
+// los valida `nullable`); omitirlos deja el valor guardado como está.
+type ClearableOrganizationField = Exclude<
+  {
+    [K in keyof OrganizationFormFields]-?: undefined extends OrganizationFormFields[K] ? K : never
+  }[keyof OrganizationFormFields],
+  'is_active' | 'custom_fields_enabled' | 'business_role_ids'
+>
+
+export type UpdateOrganizationPayload = Omit<OrganizationFormFields, ClearableOrganizationField> & {
+  [K in ClearableOrganizationField]?: OrganizationFormFields[K] | null
+}
 
 // ---- Sedes (/api/admin/branches) -------------------------------------------
 // Plan "CRUD de Sedes (Branches) + Contactos" -- acceso DUAL (a diferencia de

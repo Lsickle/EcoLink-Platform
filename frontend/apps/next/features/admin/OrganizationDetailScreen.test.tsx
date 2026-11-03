@@ -371,6 +371,40 @@ describe('OrganizationDetailScreen', () => {
     })
   })
 
+  // Vaciar un campo opcional y guardar debe BORRARLO: antes se mandaba
+  // `undefined`, que JSON omite, y el backend conservaba el valor anterior.
+  test('vaciar campos opcionales los borra al guardar (envía null)', async () => {
+    fetchOrganizationMock.mockResolvedValue({
+      organization: organizationDetail({ website: 'https://eco.co', employee_count: 40, observations: 'Nota', parent_organization_id: 3 }),
+    })
+    updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail() })
+    render(<OrganizationDetailScreen organizationId={7} />)
+    await screen.findByText('EcoRecicla S.A.S.')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Identificación comercial/ }))
+    fireEvent.change(screen.getByLabelText(/Nombre Comercial/), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText(/Número de Empleados/), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Contacto/ }))
+    fireEvent.change(screen.getByLabelText(/Sitio Web/), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Otros/ }))
+    fireEvent.change(screen.getByLabelText(/Observaciones/), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Comercial/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateOrganizationMock).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        trade_name: null,
+        employee_count: null,
+        website: null,
+        observations: null,
+        parent_organization_id: null,
+      })
+    )
+  })
+
   test('sin nivel de riesgo muestra "Sin especificar" y guarda null', async () => {
     fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ risk_level: null }) })
     updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail({ risk_level: null }) })

@@ -494,32 +494,34 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
     setSaveMessage(null)
     setIsSaving(true)
     try {
+      // Un campo opcional vacío viaja como `null` para BORRARLO: con
+      // `undefined` JSON lo omitía y el backend conservaba el valor anterior.
       const { organization: updated } = await updateOrganization(organization.id, {
         legal_name: legalName,
-        trade_name: additional.tradeName || undefined,
-        email: email || undefined,
-        phone: additional.phone || undefined,
-        website: additional.website || undefined,
-        billing_email: additional.billingEmail || undefined,
-        support_email: additional.supportEmail || undefined,
-        company_size: additional.companySize || undefined,
-        employee_count: additional.employeeCount ? Number(additional.employeeCount) : undefined,
-        economic_activity_code: additional.economicActivityCode || undefined,
-        economic_activity_name: additional.economicActivityName || undefined,
-        environmental_authority: additional.environmentalAuthority || undefined,
-        environmental_registration: additional.environmentalRegistration || undefined,
+        trade_name: additional.tradeName || null,
+        email: email || null,
+        phone: additional.phone || null,
+        website: additional.website || null,
+        billing_email: additional.billingEmail || null,
+        support_email: additional.supportEmail || null,
+        company_size: additional.companySize || null,
+        employee_count: additional.employeeCount ? Number(additional.employeeCount) : null,
+        economic_activity_code: additional.economicActivityCode || null,
+        economic_activity_name: additional.economicActivityName || null,
+        environmental_authority: additional.environmentalAuthority || null,
+        environmental_registration: additional.environmentalRegistration || null,
         risk_level: additional.riskLevel,
-        customer_since: additional.customerSince || undefined,
-        contract_expiration_date: additional.contractExpirationDate || undefined,
+        customer_since: additional.customerSince || null,
+        contract_expiration_date: additional.contractExpirationDate || null,
         organization_status_id: additional.organizationStatusId ?? organization.organization_status_id,
         timezone: additional.timezone,
         country_code: additional.countryCode,
         currency_code: additional.currencyCode,
-        storage_quota_gb: additional.storageQuotaGb ? Number(additional.storageQuotaGb) : undefined,
+        storage_quota_gb: additional.storageQuotaGb ? Number(additional.storageQuotaGb) : null,
         is_active: isActiveField,
         custom_fields_enabled: additional.customFieldsEnabled,
-        observations: additional.observations || undefined,
-        parent_organization_id: parentOrganizationId ?? undefined,
+        observations: additional.observations || null,
+        parent_organization_id: parentOrganizationId,
       })
       // `updateOrganization()` devuelve el shape base de AdminOrganization
       // (created_by como FK entera cruda -- ver docblock de

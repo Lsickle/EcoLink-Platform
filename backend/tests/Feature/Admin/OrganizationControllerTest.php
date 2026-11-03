@@ -540,6 +540,28 @@ test('update permite vaciar el nivel de riesgo', function () {
     expect($organization->fresh()->risk_level)->toBeNull();
 });
 
+test('update vacía los campos opcionales que llegan en null', function () {
+    $actor = organizationTestActor();
+    $parent = Organization::factory()->create();
+    $organization = Organization::factory()->create([
+        'trade_name' => 'Comercial', 'website' => 'https://eco.co', 'employee_count' => 40,
+        'observations' => 'Nota', 'customer_since' => '2026-01-15', 'parent_organization_id' => $parent->id,
+    ]);
+
+    $this->actingAs($actor)->putJson("/api/admin/organizations/{$organization->id}", validOrganizationPayload([
+        'trade_name' => null, 'website' => null, 'employee_count' => null,
+        'observations' => null, 'customer_since' => null, 'parent_organization_id' => null,
+    ]))->assertOk();
+
+    $organization->refresh();
+    expect($organization->trade_name)->toBeNull()
+        ->and($organization->website)->toBeNull()
+        ->and($organization->employee_count)->toBeNull()
+        ->and($organization->observations)->toBeNull()
+        ->and($organization->customer_since)->toBeNull()
+        ->and($organization->parent_organization_id)->toBeNull();
+});
+
 test('una organización creada fuera del formulario ya no recibe un nivel de riesgo por defecto', function () {
     expect(Organization::factory()->create()->fresh()->risk_level)->toBeNull();
 });
