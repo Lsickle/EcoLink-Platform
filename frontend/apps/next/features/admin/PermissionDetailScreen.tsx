@@ -298,6 +298,11 @@ export function PermissionDetailScreen({ permissionId }: { permissionId: string 
               <InfoField label="Nombre">{permission.name}</InfoField>
               <InfoField label="Módulo">{moduleLabel(permission.module)}</InfoField>
               <InfoField label="Acción">{permission.action}</InfoField>
+              {/* Pedido del usuario (2026-11-03): `is_critical` es lo que cuenta para
+                  el nivel de riesgo de los roles, independiente del "Nivel". */}
+              <InfoField label="Crítico">
+                {permission.is_critical ? 'Sí — cuenta para el nivel de riesgo de los roles que lo tienen.' : 'No'}
+              </InfoField>
               {permission.description && (
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
                   <span className="text-sm font-medium">Descripción</span>

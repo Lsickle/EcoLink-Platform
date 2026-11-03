@@ -168,7 +168,28 @@ describe('PermissionDetailScreen', () => {
     fetchPermissionMock.mockResolvedValueOnce({ permission: permissionDetail({ is_critical: true }) })
     render(<PermissionDetailScreen permissionId="5" />)
 
-    expect(await screen.findByText('Crítico')).toBeInTheDocument()
+    const elements = await screen.findAllByText('Crítico')
+    expect(elements.some((element) => element.getAttribute('data-slot') === 'badge')).toBe(true)
+  })
+
+  // Campo "Crítico" (pedido del usuario, 2026-11-03).
+  test('shows whether the permission is critical as an info field', async () => {
+    render(<PermissionDetailScreen permissionId="5" />)
+    await screen.findAllByText('Crear usuarios')
+
+    expect(screen.getByText('Crítico').nextElementSibling).toHaveTextContent(/^No$/)
+  })
+
+  test('a critical permission says it counts for the roles risk level', async () => {
+    fetchPermissionMock.mockResolvedValueOnce({ permission: permissionDetail({ is_critical: true }) })
+    render(<PermissionDetailScreen permissionId="5" />)
+    await screen.findAllByText('Crear usuarios')
+
+    const values = screen
+      .getAllByText('Crítico')
+      .filter((element) => element.getAttribute('data-slot') !== 'badge')
+      .map((element) => element.nextElementSibling?.textContent)
+    expect(values).toEqual(['Sí — cuenta para el nivel de riesgo de los roles que lo tienen.'])
   })
 
   test('shows general info fields including description and created_by/updated_by', async () => {

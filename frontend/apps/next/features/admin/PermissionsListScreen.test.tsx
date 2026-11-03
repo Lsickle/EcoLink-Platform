@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PermissionsListScreen } from './PermissionsListScreen'
 
@@ -112,14 +112,35 @@ describe('PermissionsListScreen', () => {
     expect(screen.getAllByText('01/01/2026').length).toBeGreaterThan(0)
   })
 
-  test('shows a critical badge and the highest risk level badge for is_critical/priority_level=4 permissions', async () => {
+  // Ayudas de las columnas "Nivel" y "Crítico" (pedido del usuario, 2026-11-03).
+  test('explains the Nivel and Crítico columns from their headers', async () => {
     render(<PermissionsListScreen />)
     await screen.findByText('Eliminar usuarios')
 
+    const header = (text: string) => screen.getAllByRole('columnheader').find((th) => th.textContent === `${text}?`) as HTMLElement
+    expect(within(header('Nivel')).getByRole('button', { name: 'Ver qué significa el nivel del permiso' })).toBeInTheDocument()
+    expect(
+      within(header('Crítico')).getByRole('button', { name: 'Ver qué significa que un permiso sea crítico' })
+    ).toBeInTheDocument()
+  })
+
+  // Columna "Crítico" (pedido del usuario, 2026-11-03): `is_critical` es lo
+  // que cuenta para el nivel de riesgo de los roles, distinto del "Nivel".
+  test('shows a Crítico column with Sí/No next to the risk level badge', async () => {
+    render(<PermissionsListScreen />)
+    await screen.findByText('Eliminar usuarios')
+
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent)
+    const criticalColumn = headers.indexOf('Crítico?')
+    expect(criticalColumn).toBeGreaterThan(-1)
+
+    const cellOf = (name: string) =>
+      (screen.getByText(name).closest('[data-slot="permission-row"]') as HTMLElement).querySelectorAll('td')[criticalColumn]
+    expect(cellOf('Eliminar usuarios')).toHaveTextContent(/^Sí$/)
+    expect(cellOf('Crear usuarios')).toHaveTextContent(/^No$/)
+
     const criticalRow = screen.getByText('Eliminar usuarios').closest('[data-slot="permission-row"]')
-    expect(criticalRow).not.toBeNull()
-    expect(criticalRow?.textContent).toContain('Crítico')
-    expect(criticalRow?.textContent).toContain('crítico')
+    expect(criticalRow?.textContent).toContain('crítico') // nivel 4
   })
 
   test('typing in the search box debounces and calls fetchPermissions with the search term', async () => {
@@ -137,7 +158,7 @@ describe('PermissionsListScreen', () => {
     vi.useRealTimers()
   })
 
-  test('filtering by module, status and critical forwards the right params to fetchPermissions', async () => {
+  test('filtering by module, status and "Solo críticos" forwards the right params to fetchPermissions', async () => {
     render(<PermissionsListScreen />)
     await screen.findByText('Crear usuarios')
 
@@ -155,16 +176,20 @@ describe('PermissionsListScreen', () => {
       fireEvent.click(statusOption)
     })
 
-    fireEvent.click(screen.getByRole('combobox', { name: /filtrar por crítico/i }))
-    const criticalOption = await screen.findByRole('option', { name: 'Sí' })
     await act(async () => {
-      fireEvent.pointerDown(criticalOption)
-      fireEvent.click(criticalOption)
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Solo críticos' }))
     })
 
     expect(fetchPermissionsMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ module: 'roles', status: 'active', critical: true })
     )
+
+    // Desmarcado: sin filtro de críticos (todos), no "solo no críticos".
+    await act(async () => {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Solo críticos' }))
+    })
+
+    expect(fetchPermissionsMock).toHaveBeenLastCalledWith(expect.objectContaining({ critical: undefined }))
   })
 
   test('the "Ver Matriz de Permisos" button navigates to /admin/permissions/matrix', async () => {

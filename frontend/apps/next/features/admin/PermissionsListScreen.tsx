@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { fetchPermissions, type AdminPermission } from 'app/features/admin/api'
@@ -20,10 +22,10 @@ import { moduleLabel } from 'app/features/admin/moduleLabels'
 import { permissionPriorityLevel } from 'app/features/admin/permissionPriority'
 import { RISK_LEVEL_CLASSES, RISK_LEVEL_LABELS } from 'app/features/admin/riskLevel'
 import { useRequireAuth } from 'app/provider/auth'
+import { PermissionCriticalInfo, PermissionLevelInfo } from './PermissionInfoTooltips'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 type StatusFilter = 'all' | 'active' | 'inactive'
-type CriticalFilter = 'all' | 'yes' | 'no'
 
 // Los 4 módulos reales del catálogo hoy (ver comentario en
 // features/admin/api.ts) -- hardcodeados aquí a propósito para el filtro
@@ -37,12 +39,6 @@ const statusFilterOptions: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'Todos' },
   { value: 'active', label: 'Activo' },
   { value: 'inactive', label: 'Inactivo' },
-]
-
-const criticalFilterOptions: { value: CriticalFilter; label: string }[] = [
-  { value: 'all', label: 'Todos' },
-  { value: 'yes', label: 'Sí' },
-  { value: 'no', label: 'No' },
 ]
 
 const perPageOptions = [10, 25, 50] as const
@@ -69,7 +65,9 @@ export function PermissionsListScreen() {
   const [search, setSearch] = useState('')
   const [moduleFilter, setModuleFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [criticalFilter, setCriticalFilter] = useState<CriticalFilter>('all')
+  // Casilla "Solo críticos" (pedido del usuario, 2026-11-03): reemplaza el
+  // selector Todos/Sí/No. Desmarcada no filtra.
+  const [onlyCritical, setOnlyCritical] = useState(false)
 
   const [page, setPage] = useState(1)
   const [perPage, setPerPage] = useState<number>(perPageOptions[0])
@@ -101,7 +99,7 @@ export function PermissionsListScreen() {
       search: search || undefined,
       module: moduleFilter === 'all' ? undefined : moduleFilter,
       status: statusFilter === 'all' ? undefined : statusFilter,
-      critical: criticalFilter === 'all' ? undefined : criticalFilter === 'yes',
+      critical: onlyCritical ? true : undefined,
     })
       .then((result) => {
         if (cancelled) return
@@ -120,7 +118,7 @@ export function PermissionsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, perPage, search, moduleFilter, statusFilter, criticalFilter])
+  }, [isAuthorized, page, perPage, search, moduleFilter, statusFilter, onlyCritical])
 
   function handleModuleFilterChange(value: string | null) {
     if (!value) return
@@ -133,8 +131,8 @@ export function PermissionsListScreen() {
     setPage(1)
   }
 
-  function handleCriticalFilterChange(value: CriticalFilter) {
-    setCriticalFilter(value)
+  function handleOnlyCriticalChange(checked: boolean) {
+    setOnlyCritical(checked)
     setPage(1)
   }
 
@@ -196,22 +194,16 @@ export function PermissionsListScreen() {
               ))}
             </SelectContent>
           </Select>
-          <Select
-            items={criticalFilterOptions}
-            value={criticalFilter}
-            onValueChange={(value) => handleCriticalFilterChange(value as CriticalFilter)}
-          >
-            <SelectTrigger aria-label="Filtrar por crítico" className="w-full sm:w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {criticalFilterOptions.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="onlyCritical"
+              checked={onlyCritical}
+              onCheckedChange={(checked) => handleOnlyCriticalChange(checked === true)}
+            />
+            <Label htmlFor="onlyCritical" className="font-normal whitespace-nowrap">
+              Solo críticos
+            </Label>
+          </div>
         </div>
         <Button variant="outline" onClick={() => router.push('/admin/permissions/matrix')}>
           Ver Matriz de Permisos
@@ -236,7 +228,18 @@ export function PermissionsListScreen() {
                 <TableHead>Módulo</TableHead>
                 <TableHead>Acción</TableHead>
                 <TableHead>Roles</TableHead>
-                <TableHead>Nivel</TableHead>
+                <TableHead>
+                  <span className="flex items-center gap-1.5">
+                    Nivel
+                    <PermissionLevelInfo />
+                  </span>
+                </TableHead>
+                <TableHead>
+                  <span className="flex items-center gap-1.5">
+                    Crítico
+                    <PermissionCriticalInfo />
+                  </span>
+                </TableHead>
                 <TableHead>Estado</TableHead>
                 <TableHead>Creación</TableHead>
                 <TableHead className="text-right">Acciones</TableHead>
@@ -245,7 +248,7 @@ export function PermissionsListScreen() {
             <TableBody>
               {permissions.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={9} className="text-center text-muted-foreground">
+                  <TableCell colSpan={10} className="text-center text-muted-foreground">
                     No hay permisos que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -264,7 +267,6 @@ export function PermissionsListScreen() {
                         >
                           {permission.name}
                         </button>
-                        {permission.is_critical && <Badge variant="destructive">Crítico</Badge>}
                       </div>
                     </TableCell>
                     <TableCell>{moduleLabel(permission.module)}</TableCell>
@@ -272,6 +274,9 @@ export function PermissionsListScreen() {
                     <TableCell>{permission.roles_count ?? 0}</TableCell>
                     <TableCell>
                       <Badge className={RISK_LEVEL_CLASSES[riskLevel]}>{RISK_LEVEL_LABELS[riskLevel]}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      {permission.is_critical ? <Badge variant="destructive">Sí</Badge> : <span className="text-muted-foreground">No</span>}
                     </TableCell>
                     <TableCell>
                       <Badge variant={permission.is_active ? 'default' : 'secondary'}>
