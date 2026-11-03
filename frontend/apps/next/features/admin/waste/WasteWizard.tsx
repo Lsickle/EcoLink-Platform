@@ -17,6 +17,7 @@ import {
   fetchGenerationFrequencies,
   fetchHazardCharacteristics,
   fetchMeasurementUnits,
+  fetchNextWasteCode,
   fetchPhysicalStates,
   fetchUnCodes,
   fetchWaste,
@@ -89,6 +90,7 @@ function Textarea({
 type WizardState = {
   organizationId: number | null
   organizationLabel: string | null
+  code: string
   name: string
   description: string
   wasteCategoryId: number | null
@@ -108,6 +110,7 @@ type WizardState = {
 const initialState: WizardState = {
   organizationId: null,
   organizationLabel: null,
+  code: '',
   name: '',
   description: '',
   wasteCategoryId: null,
@@ -188,6 +191,8 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   const [state, setStateRaw] = useState<WizardState>(initialState)
   const [wasteDanger, setWasteDanger] = useState<string | null>(null)
   const [isLoadingDraft, setIsLoadingDraft] = useState(Boolean(initialWasteId))
+  // El usuario escribió su propio código: deja de proponerse uno (RN-047).
+  const [codeWasEdited, setCodeWasEdited] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [isSaving, setIsSaving] = useState(false)
@@ -275,6 +280,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         setStateRaw({
           organizationId: waste.organization_id,
           organizationLabel: waste.organization.legal_name,
+          code: waste.code ?? '',
           name: waste.name,
           description: waste.description ?? '',
           wasteCategoryId: waste.waste_category_id,
@@ -328,8 +334,27 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     if (solido) setState({ physicalStateId: solido.id })
   }, [isAuthorized, isLoadingDraft, physicalStates, state.physicalStateId])
 
+  // Código interno propuesto (RN-047, decisión del usuario 2026-11-03): solo
+  // al CREAR y mientras el usuario no lo haya tocado. Para platform staff
+  // depende de la organización elegida, así que se vuelve a pedir si cambia.
+  useEffect(() => {
+    if (!isAuthorized || isEditing || wasteId || codeWasEdited) return
+    if (isPlatformStaff && !state.organizationId) return
+    let cancelled = false
+    fetchNextWasteCode(isPlatformStaff ? state.organizationId! : undefined)
+      .then((result) => {
+        if (!cancelled) setState({ code: result.code })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthorized, isEditing, wasteId, codeWasEdited, isPlatformStaff, state.organizationId])
+
   function buildPayload() {
     return {
+      // Vacío al crear = el backend asigna el consecutivo (`Waste::booted()`).
+      code: state.code.trim() || undefined,
       waste_category_id: state.wasteCategoryId ?? undefined,
       name: state.name,
       description: state.description || undefined,
@@ -366,7 +391,14 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           organization_id: isPlatformStaff ? state.organizationId! : undefined,
         })
         setWasteId(created.id)
+        // Si se dejó vacío, el backend asignó uno: se adopta para que los
+        // guardados siguientes no intenten dejarlo sin código.
+        setState({ code: created.code ?? state.code })
         return created.id
+      }
+      if (!state.code.trim()) {
+        setSaveError('El código interno es obligatorio.')
+        return null
       }
       await updateWaste(wasteId, buildPayload())
       return wasteId
@@ -726,8 +758,17 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="wasteCode">Código Interno</Label>
-                    <Input id="wasteCode" value="Auto-generado" disabled />
+                    <Label htmlFor="wasteCode">Código Interno *</Label>
+                    <Input
+                      id="wasteCode"
+                      value={state.code}
+                      maxLength={50}
+                      onChange={(event) => {
+                        setCodeWasEdited(true)
+                        setState({ code: event.target.value })
+                      }}
+                    />
+                    <p className="text-xs text-muted-foreground">Propuesto por el sistema; puedes cambiarlo.</p>
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="wasteName">Nombre del Residuo *</Label>

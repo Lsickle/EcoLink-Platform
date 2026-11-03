@@ -23,6 +23,7 @@ const fetchWastePreapprovedMatchesMock = vi.fn()
 const usePreapprovedTreatmentMatchMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
 const pushMock = vi.fn()
+const fetchNextWasteCodeMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -48,6 +49,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchWastePreapprovedMatches: (...args: unknown[]) => fetchWastePreapprovedMatchesMock(...args),
     usePreapprovedTreatmentMatch: (...args: unknown[]) => usePreapprovedTreatmentMatchMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
+    fetchNextWasteCode: (...args: unknown[]) => fetchNextWasteCodeMock(...args),
   }
 })
 
@@ -122,6 +124,7 @@ describe('WasteWizard', () => {
     syncWasteHazardCharacteristicsMock.mockResolvedValue({ waste: { waste_danger: null } })
     updateWasteMock.mockResolvedValue({ waste: { id: 50 } })
     fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [] })
+    fetchNextWasteCodeMock.mockResolvedValue({ code: 'RES-0004' })
     searchOrganizationsMock.mockResolvedValue({
       data: [
         { id: 1, legal_name: 'EcoRecicla S.A.S.', tax_id: '900123456-1' },
@@ -696,6 +699,98 @@ describe('WasteWizard', () => {
   // arrastrar-soltar pero no tenían handlers de drag-and-drop -- al soltar
   // un archivo el navegador ejecutaba su acción por defecto (abrirlo en una
   // pestaña nueva) en vez de adjuntarlo.
+  // RN-047: el sistema PROPONE el código interno y el usuario puede
+  // cambiarlo (decisión del usuario, 2026-11-03, opción 3).
+  describe('Código interno (RN-047)', () => {
+    function draftWaste(code: string | null) {
+      return {
+        waste: {
+          id: 77, organization_id: 1, branch_id: null, waste_category_id: 1, code, name: 'Solvente Usado',
+          description: null, status: 'BR', waste_danger: null, physical_state_id: 1, measurement_unit_id: 1,
+          generation_frequency_id: null, quantity: null, internal_reference: null, operational_notes: null,
+          organization: { id: 1, legal_name: 'Hospital San José' },
+          waste_stream_assignments: [], waste_un_codes: [], waste_hazard_characteristics: [],
+        },
+      }
+    }
+
+    test('al crear, propone el código del sistema y lo envía', async () => {
+      createWasteMock.mockResolvedValue({ waste: { id: 50, code: 'RES-0004', name: 'Aceite' } })
+      render(<WasteWizard />)
+
+      expect(await screen.findByDisplayValue('RES-0004')).toBeEnabled()
+      expect(fetchNextWasteCodeMock).toHaveBeenCalledWith(undefined)
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+
+      await vi.waitFor(() => {
+        expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ code: 'RES-0004' }))
+      })
+    })
+
+    test('el usuario puede reemplazar el código propuesto', async () => {
+      createWasteMock.mockResolvedValue({ waste: { id: 50, code: 'ACEITE-01', name: 'Aceite' } })
+      render(<WasteWizard />)
+
+      const codeInput = await screen.findByDisplayValue('RES-0004')
+      fireEvent.change(codeInput, { target: { value: 'ACEITE-01' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+
+      await vi.waitFor(() => {
+        expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ code: 'ACEITE-01' }))
+      })
+    })
+
+    test('al crear con el código vacío, se guarda el que asigna el sistema para los pasos siguientes', async () => {
+      createWasteMock.mockResolvedValue({ waste: { id: 50, code: 'RES-0009', name: 'Aceite' } })
+      render(<WasteWizard />)
+
+      fireEvent.change(await screen.findByDisplayValue('RES-0004'), { target: { value: '' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+
+      await vi.waitFor(() => {
+        expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ code: undefined }))
+      })
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await vi.waitFor(() => {
+        expect(updateWasteMock).toHaveBeenCalledWith(50, expect.objectContaining({ code: 'RES-0009' }))
+      })
+    })
+
+    test('platform staff no recibe propuesta hasta elegir la organización', async () => {
+      currentUser = { id: 1, is_platform_staff: true, permissions: ['wastes.create', 'wastes.update'] }
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      expect(fetchNextWasteCodeMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('Código Interno *')).toHaveValue('')
+    })
+
+    test('al editar, muestra el código guardado sin pedir una propuesta nueva', async () => {
+      fetchWasteMock.mockResolvedValue(draftWaste('RES-0077'))
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      render(<WasteWizard wasteId={77} />)
+
+      expect(await screen.findByDisplayValue('RES-0077')).toBeEnabled()
+      expect(fetchNextWasteCodeMock).not.toHaveBeenCalled()
+    })
+
+    test('al editar, no deja guardar el residuo sin código', async () => {
+      fetchWasteMock.mockResolvedValue(draftWaste('RES-0077'))
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      render(<WasteWizard wasteId={77} />)
+
+      fireEvent.change(await screen.findByDisplayValue('RES-0077'), { target: { value: '  ' } })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+
+      expect(await screen.findByText('El código interno es obligatorio.')).toBeInTheDocument()
+      expect(updateWasteMock).not.toHaveBeenCalled()
+    })
+  })
+
   describe('Paso 3: arrastrar y soltar archivos (drag-and-drop)', () => {
     // La zona de la SDS ya no depende de ninguna casilla del Paso 1: desde
     // 2026-08-13 está siempre visible y es opcional (el requisito lo marca el

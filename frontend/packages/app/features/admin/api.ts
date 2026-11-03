@@ -2058,6 +2058,13 @@ export async function fetchWaste(id: number | string): Promise<{ waste: AdminWas
   return apiFetch(`/api/admin/wastes/${id}`)
 }
 
+// GET /api/admin/wastes/next-code -- código interno que el sistema propone
+// (RN-047, `WasteController::nextCode()`). Un tenant siempre recibe el de su
+// organización; platform staff debe indicar cuál.
+export async function fetchNextWasteCode(organizationId?: number): Promise<{ code: string }> {
+  return apiFetch(`/api/admin/wastes/next-code${buildQuery({ organization_id: organizationId })}`)
+}
+
 export async function createWaste(payload: CreateWastePayload): Promise<{ waste: AdminWaste }> {
   return apiFetch('/api/admin/wastes', { method: 'POST', body: JSON.stringify(payload) })
 }

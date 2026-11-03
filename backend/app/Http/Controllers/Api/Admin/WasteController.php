@@ -185,6 +185,27 @@ class WasteController extends Controller
         return response()->json(['waste' => $waste]);
     }
 
+    /**
+     * Código que el sistema propone para un residuo nuevo (RN-047) -- el
+     * asistente lo muestra prellenado y editable. Mismo scoping que `store()`:
+     * un tenant admin siempre recibe el de SU organización.
+     */
+    public function nextCode(Request $request)
+    {
+        Gate::authorize('create', Waste::class);
+        $actor = $request->user();
+
+        if ($actor->isPlatformStaff()) {
+            $request->validate(['organization_id' => ['required', 'integer', 'exists:organizations,id']]);
+        }
+
+        $organizationId = $actor->isPlatformStaff()
+            ? $request->integer('organization_id')
+            : $actor->tenant_organization_id;
+
+        return response()->json(['code' => Waste::nextCodeFor($organizationId)]);
+    }
+
     public function store(Request $request)
     {
         Gate::authorize('create', Waste::class);
@@ -785,7 +806,9 @@ class WasteController extends Controller
         return [
             'branch_id' => ['sometimes', 'nullable', 'integer', 'exists:branches,id'],
             'waste_category_id' => ['sometimes', 'nullable', 'integer', 'exists:waste_categories,id'],
-            'code' => ['sometimes', 'nullable', 'string', 'max:50'],
+            // RN-047: al crear, vacío = el modelo asigna el consecutivo
+            // (`Waste::booted()`); al editar, si viene, no puede quedar vacío.
+            'code' => $sometimes ? ['sometimes', 'required', 'string', 'max:50'] : ['sometimes', 'nullable', 'string', 'max:50'],
             'name' => [$required, 'string', 'max:255'],
             'description' => ['sometimes', 'nullable', 'string'],
             'waste_type_id' => ['sometimes', 'integer', 'exists:waste_types,id'],

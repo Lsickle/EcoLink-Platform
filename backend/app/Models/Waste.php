@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 
 // esquema-bd: wastes -- núcleo del Módulo Residuos (declaración +
 // clasificación). Acceso DUAL, mismo patrón exacto que
@@ -77,13 +78,13 @@ class Waste extends Model
 
     public const STATUS_SUSPENDED = 'SUS';
 
-    /** Estados en los que el residuo NO es visible para una contraparte vinculada. */
     /** Orden real del flujo de declaración (espejo de `WASTE_DECLARATION_STATUSES` del frontend). */
     public const DECLARATION_FLOW_STATUSES = [
         self::STATUS_DRAFT, self::STATUS_DECLARED, self::STATUS_IN_REVIEW,
         self::STATUS_CLASSIFIED, self::STATUS_APPROVED, self::STATUS_SUSPENDED,
     ];
 
+    /** Estados en los que el residuo NO es visible para una contraparte vinculada. */
     public const STATUSES_HIDDEN_CROSS_TENANT = [self::STATUS_DRAFT];
 
     /**
@@ -93,6 +94,42 @@ class Waste extends Model
      * adicional no lo hace retroceder (lo garantiza `syncWasteStatus()`).
      */
     public const STATUSES_NOT_FORWARDABLE = [self::STATUS_DRAFT, self::STATUS_SUSPENDED];
+
+    /** Prefijo del código interno que propone el sistema (RN-047). */
+    public const CODE_PREFIX = 'RES-';
+
+    /**
+     * RN-047 ("todo residuo deberá poseer un código interno único"): si nadie
+     * escribió un código, el residuo nace con el consecutivo de su
+     * organización -- cubre el alta manual, la carga masiva y los
+     * preaprobados por igual. El usuario puede cambiarlo después (decisión
+     * del usuario, 2026-11-03).
+     */
+    protected static function booted(): void
+    {
+        static::creating(function (Waste $waste) {
+            if (blank($waste->code) && $waste->organization_id !== null) {
+                $waste->code = self::nextCodeFor($waste->organization_id);
+            }
+        });
+    }
+
+    /**
+     * Siguiente `RES-NNNN` de la organización: uno más que el mayor código con
+     * ese formato, contando también los eliminados para no reutilizar un
+     * número ya visto en rótulos o reportes. Los códigos escritos a mano con
+     * otro formato no cuentan. Dos altas simultáneas pueden calcular el mismo
+     * número; el índice único `(organization_id, code)` rechaza la segunda.
+     */
+    public static function nextCodeFor(int $organizationId): string
+    {
+        $highest = static::withTrashed()
+            ->where('organization_id', $organizationId)
+            ->whereRaw('code ~ ?', ['^'.self::CODE_PREFIX.'[0-9]+$'])
+            ->max(DB::raw('CAST(SUBSTRING(code FROM '.(strlen(self::CODE_PREFIX) + 1).') AS BIGINT)'));
+
+        return self::CODE_PREFIX.str_pad((string) ((int) $highest + 1), 4, '0', STR_PAD_LEFT);
+    }
 
     protected function casts(): array
     {

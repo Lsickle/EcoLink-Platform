@@ -416,6 +416,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // colisión de route-model-binding con el segmento "bulk-import"
         // (mismo cuidado que `waste-streams/import`/`un-codes/import`).
         Route::post('wastes/bulk-import', [WasteBulkImportController::class, 'store'])->name('wastes.bulk-import')->middleware('throttle:waste-bulk-import');
+        Route::get('wastes/next-code', [WasteController::class, 'nextCode'])->name('wastes.next-code');
         Route::get('wastes/{waste}', [WasteController::class, 'show'])->name('wastes.show');
         Route::put('wastes/{waste}', [WasteController::class, 'update'])->name('wastes.update');
         Route::post('wastes/{waste}/activate', [WasteController::class, 'activate'])->name('wastes.activate');

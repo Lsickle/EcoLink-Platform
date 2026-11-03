@@ -1390,3 +1390,84 @@ test('index() cuenta los residuos por estado del flujo y los pendientes de evalu
         // DEC x2 + REV: el CLS ya tiene tratamiento viable y el APR no es trabajo pendiente.
         ->and($kpis['pending_evaluation'])->toBe(3);
 });
+
+// RN-047 ("todo residuo deberá poseer un código interno único") -- el
+// sistema PROPONE un consecutivo RES-0001 por organización y el usuario
+// puede cambiarlo (decisión del usuario, 2026-11-03, opción 3).
+
+test('store sin código asigna el consecutivo RES-0001 de la organización (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $actor = wasteActor(['wastes.create'], $organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/wastes', ['name' => 'Primero'])
+        ->assertCreated()->assertJsonPath('waste.code', 'RES-0001');
+    $this->actingAs($actor)->postJson('/api/admin/wastes', ['name' => 'Segundo', 'code' => ''])
+        ->assertCreated()->assertJsonPath('waste.code', 'RES-0002');
+});
+
+test('el consecutivo sigue al mayor RES-NNNN de la organización e ignora otros formatos y otras organizaciones (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $otherOrganization = Organization::factory()->create();
+    Waste::factory()->create(['organization_id' => $organization->id, 'code' => 'RES-0007']);
+    Waste::factory()->create(['organization_id' => $organization->id, 'code' => 'LOTE-9999']);
+    Waste::factory()->create(['organization_id' => $otherOrganization->id, 'code' => 'RES-0050']);
+    $actor = wasteActor(['wastes.create'], $organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/wastes', ['name' => 'Siguiente'])
+        ->assertCreated()->assertJsonPath('waste.code', 'RES-0008');
+});
+
+test('el consecutivo no reutiliza el número de un residuo eliminado (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    Waste::factory()->create(['organization_id' => $organization->id, 'code' => 'RES-0003'])->delete();
+    $actor = wasteActor(['wastes.create'], $organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/wastes', ['name' => 'Tras eliminado'])
+        ->assertCreated()->assertJsonPath('waste.code', 'RES-0004');
+});
+
+test('store respeta el código que el usuario escribe en vez del propuesto (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $actor = wasteActor(['wastes.create'], $organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/wastes', ['name' => 'Propio', 'code' => 'ACEITE-01'])
+        ->assertCreated()->assertJsonPath('waste.code', 'ACEITE-01');
+});
+
+test('update no permite dejar el residuo sin código (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $actor = wasteActor(['wastes.update'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/wastes/{$waste->id}", ['code' => ''])
+        ->assertUnprocessable()->assertJsonValidationErrors('code');
+    $this->actingAs($actor)->putJson("/api/admin/wastes/{$waste->id}", ['code' => 'NUEVO-1'])
+        ->assertOk()->assertJsonPath('waste.code', 'NUEVO-1');
+});
+
+test('next-code propone el siguiente código de la organización del tenant, ignorando organization_id ajeno (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $otherOrganization = Organization::factory()->create();
+    Waste::factory()->create(['organization_id' => $organization->id, 'code' => 'RES-0002']);
+    $actor = wasteActor(['wastes.create'], $organization->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/wastes/next-code?organization_id={$otherOrganization->id}")
+        ->assertOk()->assertExactJson(['code' => 'RES-0003']);
+});
+
+test('next-code con platform staff exige organization_id (RN-047)', function () {
+    $organization = Organization::factory()->create();
+    $actor = wastePlatformStaffActor(['wastes.create']);
+
+    $this->actingAs($actor)->getJson('/api/admin/wastes/next-code')
+        ->assertUnprocessable()->assertJsonValidationErrors('organization_id');
+    $this->actingAs($actor)->getJson("/api/admin/wastes/next-code?organization_id={$organization->id}")
+        ->assertOk()->assertExactJson(['code' => 'RES-0001']);
+});
+
+test('next-code exige permiso de crear residuos', function () {
+    $organization = Organization::factory()->create();
+    $actor = wasteActor(['wastes.read'], $organization->id);
+
+    $this->actingAs($actor)->getJson('/api/admin/wastes/next-code')->assertForbidden();
+});
