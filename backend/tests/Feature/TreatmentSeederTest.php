@@ -98,7 +98,7 @@ describe('DemoBranchTreatmentsSeeder', function () {
     });
 
     test('la organización demo Gestor (EcoTrata) tiene branch_treatments en sus 3 sedes', function () {
-        $organization = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+        $organization = Organization::query()->where('tax_id', '900234567')->firstOrFail();
         $branchIds = Branch::query()->where('organization_id', $organization->id)->pluck('id');
 
         expect($branchIds)->toHaveCount(3);
@@ -110,7 +110,7 @@ describe('DemoBranchTreatmentsSeeder', function () {
     });
 
     test('cada branch_treatment de demo (salvo COMPOSTAJE) tiene corrientes de residuo asociadas', function () {
-        $organization = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+        $organization = Organization::query()->where('tax_id', '900234567')->firstOrFail();
 
         $branchTreatments = BranchTreatment::query()
             ->where('organization_id', $organization->id)

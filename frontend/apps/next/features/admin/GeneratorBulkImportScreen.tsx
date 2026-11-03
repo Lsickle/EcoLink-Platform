@@ -41,7 +41,7 @@ const BULK_IMPORT_FIELDS: BulkImportFieldDoc[] = [
     format: 'Texto, máx. 30 caracteres',
     notes: 'Junto con tipo_identificacion identifica al Generador; si el par ya existe, esta fila solo vincula -- no se editan sus datos.',
   },
-  { column: 'tipo_identificacion', required: true, format: 'NIT, CC, CE, Pasaporte o Tax ID' },
+  { column: 'tipo_identificacion', required: true, format: 'NIT, CC o CE' },
   { column: 'razon_social', required: true, format: 'Texto, máx. 255 caracteres', notes: 'Razón social; se ignora si el NIT ya existe.' },
   { column: 'nombre_comercial', required: false, format: 'Texto, máx. 255 caracteres', notes: 'Nombre comercial.' },
   {

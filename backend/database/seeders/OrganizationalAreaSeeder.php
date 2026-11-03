@@ -35,10 +35,10 @@ class OrganizationalAreaSeeder extends Seeder
      * @var array<string, array{tax_id: string, areas: list<array{code: string, name: string, level: string, parent_code: ?string}>}>
      */
     private const AREAS_BY_ORGANIZATION = [
-        // Immetal (GENERATOR, tax_id 900123456-1): estructura de una planta
+        // Immetal (GENERATOR, tax_id 900123456): estructura de una planta
         // industrial generadora de residuos.
         'IMMETAL' => [
-            'tax_id' => '900123456-1',
+            'tax_id' => '900123456',
             'areas' => [
                 ['code' => 'DIR', 'name' => 'Dirección General', 'level' => 'Dirección', 'parent_code' => null],
                 ['code' => 'GER_PROD', 'name' => 'Gerencia de Producción', 'level' => 'Gerencia', 'parent_code' => 'DIR'],
@@ -46,10 +46,10 @@ class OrganizationalAreaSeeder extends Seeder
                 ['code' => 'COORD_LOG', 'name' => 'Coordinación de Logística', 'level' => 'Coordinación', 'parent_code' => 'GER_PROD'],
             ],
         ],
-        // EcoTrata (GESTOR, tax_id 900234567-2): estructura de un gestor de
+        // EcoTrata (GESTOR, tax_id 900234567): estructura de un gestor de
         // tratamiento de residuos.
         'ECOTRATA' => [
-            'tax_id' => '900234567-2',
+            'tax_id' => '900234567',
             'areas' => [
                 ['code' => 'DIR', 'name' => 'Dirección General', 'level' => 'Dirección', 'parent_code' => null],
                 ['code' => 'GER_TRAT', 'name' => 'Gerencia de Tratamiento', 'level' => 'Gerencia', 'parent_code' => 'DIR'],
@@ -57,10 +57,10 @@ class OrganizationalAreaSeeder extends Seeder
                 ['code' => 'COORD_CAL', 'name' => 'Coordinación de Calidad', 'level' => 'Coordinación', 'parent_code' => 'GER_TRAT'],
             ],
         ],
-        // LogVerde (SUBGESTOR, tax_id 900345678-3): estructura de un
+        // LogVerde (SUBGESTOR, tax_id 900345678): estructura de un
         // subgestor/transportador.
         'LOGVERDE' => [
-            'tax_id' => '900345678-3',
+            'tax_id' => '900345678',
             'areas' => [
                 ['code' => 'DIR', 'name' => 'Dirección General', 'level' => 'Dirección', 'parent_code' => null],
                 ['code' => 'GER_LOG', 'name' => 'Gerencia de Logística', 'level' => 'Gerencia', 'parent_code' => 'DIR'],

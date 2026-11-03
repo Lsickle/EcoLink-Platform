@@ -73,7 +73,7 @@ async function renderLoaded() {
 
 function fillRequired({ withType = true }: { withType?: boolean } = {}) {
   fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
-  fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
+  fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-8' } })
   fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
   if (withType) fireEvent.click(screen.getByRole('checkbox', { name: 'Generador' }))
 }
@@ -142,7 +142,7 @@ describe('CreateOrganizationForm', () => {
     // envío queda deshabilitado hasta entonces (ver catalogsLoading).
     await screen.findByRole('checkbox', { name: 'Generador' })
 
-    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
+    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-8' } })
     fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
 
     expect(await screen.findByText('Ingresa la razón social.')).toBeInTheDocument()
@@ -157,10 +157,22 @@ describe('CreateOrganizationForm', () => {
     await screen.findByRole('checkbox', { name: 'Generador' })
 
     fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
-    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
+    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-8' } })
     fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
 
     expect(await screen.findByText('Ingresa el correo electrónico.')).toBeInTheDocument()
+    expect(createOrganizationMock).not.toHaveBeenCalled()
+  })
+
+  // Dígito de verificación DIAN validado antes de enviar (spec
+  // 002-normalizacion-nit): el error aparece sin llamar al backend.
+  test('shows the check digit error for a NIT and does not submit', async () => {
+    await renderLoaded()
+    fillRequired()
+    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900.123.456-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
+
+    expect(await screen.findByText('El dígito de verificación no corresponde a este NIT.')).toBeInTheDocument()
     expect(createOrganizationMock).not.toHaveBeenCalled()
   })
 
@@ -175,7 +187,7 @@ describe('CreateOrganizationForm', () => {
     expect(createOrganizationMock).toHaveBeenCalledWith(
       expect.objectContaining({
         legal_name: 'EcoRecicla S.A.S.',
-        tax_id: '900123456-1',
+        tax_id: '900123456-8',
         tax_id_type: 'NIT',
         email: 'contacto@ecorecicla.com',
         business_role_ids: [1],
@@ -378,7 +390,7 @@ describe('CreateOrganizationForm', () => {
       await screen.findByRole('checkbox', { name: 'Gestor' })
 
       fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'Gestor Externo S.A.S.' } })
-      fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900555444-1' } })
+      fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900555444-3' } })
       fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@externo.com' } })
       fireEvent.click(screen.getByRole('checkbox', { name: 'Gestor' }))
       fireEvent.click(screen.getByRole('checkbox', { name: 'Este Gestor opera dentro de EcoLink' }))

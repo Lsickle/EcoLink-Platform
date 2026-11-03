@@ -16,6 +16,7 @@ use App\Models\SecurityLog;
 use App\Models\TransportSchedule;
 use App\Models\User;
 use App\Policies\TransportSchedulePolicy;
+use App\Services\TaxIdNormalizer;
 use Database\Seeders\PlatformOrganizationSeeder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -113,6 +114,9 @@ class OrganizationController extends Controller
     {
         abort_unless($request->user()->isPlatformStaff(), 403, 'Solo el staff de la plataforma puede gestionar organizaciones.');
 
+        // Tope de longitud (hallazgo J, especialista-seguridad, 2026-11-03).
+        $request->validate(['search' => ['nullable', 'string', 'max:100']]);
+
         $search = $request->input('search');
         $status = $request->input('status');
         $businessRole = $request->input('business_role');
@@ -138,7 +142,10 @@ class OrganizationController extends Controller
                 $query->where(function ($query) use ($search) {
                     $query->where('legal_name', 'ILIKE', "%{$search}%")
                         ->orWhere('trade_name', 'ILIKE', "%{$search}%")
-                        ->orWhere('tax_id', 'ILIKE', "%{$search}%");
+                        ->orWhere('tax_id', 'ILIKE', "%{$search}%")
+                        // `900.123.456-8` encuentra `900123456` (spec
+                        // 002-normalizacion-nit).
+                        ->when(TaxIdNormalizer::searchKey($search), fn ($query, $taxIdKey) => $query->orWhere('tax_id', 'ILIKE', "%{$taxIdKey}%"));
                 });
             })
             ->when($status, fn ($query) => $query->whereHas('status', fn ($query) => $query->where('code', $status)))
@@ -228,6 +235,19 @@ class OrganizationController extends Controller
     public function store(Request $request)
     {
         abort_unless($request->user()->isPlatformStaff(), 403, 'Solo el staff de la plataforma puede gestionar organizaciones.');
+
+        // RN-002 compara números, no formatos (spec 002-normalizacion-nit):
+        // la identificación se normaliza ANTES de validar, así la regla de
+        // unicidad de abajo ve `900123456` aunque se haya escrito
+        // `900.123.456-8`. Un valor inválido se deja tal cual para que la
+        // regla `tax_id` lo rechace con su mensaje.
+        if (is_string($request->input('tax_id')) && is_string($request->input('tax_id_type'))) {
+            $normalizedTaxId = TaxIdNormalizer::normalize($request->input('tax_id_type'), $request->input('tax_id'));
+
+            if ($normalizedTaxId !== null) {
+                $request->merge(['tax_id' => $normalizedTaxId]);
+            }
+        }
 
         $rules = $this->validationRules($request);
         // RN-003: "toda organización debe pertenecer a una categoría
@@ -1113,7 +1133,7 @@ class OrganizationController extends Controller
     public function search(Request $request)
     {
         $data = $request->validate([
-            'q' => ['nullable', 'string'],
+            'q' => ['nullable', 'string', 'max:100'],
             'exclude_id' => ['nullable', 'integer', 'exists:organizations,id'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
             // Filtra por capacidad de negocio (ej. 'can_treat_waste' para el
@@ -1149,16 +1169,25 @@ class OrganizationController extends Controller
         // decidir qué campos aplican (licencia ambiental solo si es GESTOR,
         // capacidad si es GESTOR o SUBGESTOR). Sin esto el frontend elegía a
         // ciegas. Se limita a `id, code` -- no se expone el catálogo completo.
+        $isPlatformStaff = $request->user()->isPlatformStaff();
+
         $organizations = Organization::query()
             ->select(['id', 'legal_name', 'tax_id'])
             ->with(['businessRoles' => fn ($query) => $query
                 ->select(['business_roles.id', 'business_roles.code'])
                 ->wherePivot('is_active', true)
                 ->where('business_roles.is_active', true)])
-            ->when($data['q'] ?? null, function ($query) use ($data) {
-                $query->where(function ($query) use ($data) {
+            ->when($data['q'] ?? null, function ($query) use ($data, $isPlatformStaff) {
+                $query->where(function ($query) use ($data, $isPlatformStaff) {
                     $query->where('legal_name', 'ILIKE', "%{$data['q']}%")
-                        ->orWhere('trade_name', 'ILIKE', "%{$data['q']}%");
+                        ->orWhere('trade_name', 'ILIKE', "%{$data['q']}%")
+                        // Búsqueda por NIT, en cualquier formato (spec
+                        // 002-normalizacion-nit), SOLO para platform staff
+                        // (hallazgo D, especialista-seguridad, 2026-11-03):
+                        // este endpoint también lo usan tenants filtrando por
+                        // capacidad, y para ellos sería una consulta directa
+                        // "¿este NIT es Generador y cómo se llama?".
+                        ->when($isPlatformStaff ? TaxIdNormalizer::searchKey($data['q']) : null, fn ($query, $taxIdKey) => $query->orWhere('tax_id', 'ILIKE', "%{$taxIdKey}%"));
                 });
             })
             ->when($data['exclude_id'] ?? null, fn ($query) => $query->where('id', '!=', $data['exclude_id']))
@@ -1189,6 +1218,28 @@ class OrganizationController extends Controller
             'trade_name' => ['nullable', 'string', 'max:255'],
             'tax_id' => [
                 'required', 'string', 'max:30',
+                // Formato según el tipo y dígito de verificación del NIT (spec
+                // 002-normalizacion-nit). `store()` ya normalizó el valor si
+                // era válido.
+                function (string $attribute, mixed $value, \Closure $fail) use ($request) {
+                    $type = (string) $request->input('tax_id_type');
+                    $error = is_string($value) ? TaxIdNormalizer::errorFor($type, $value) : null;
+
+                    if ($error !== null) {
+                        $fail($error);
+
+                        return;
+                    }
+
+                    // Hallazgo B (especialista-seguridad, 2026-11-03;
+                    // decisión del usuario): `9001234568` es `900123456`
+                    // con el dígito pegado si ese NIT ya existe.
+                    $base = is_string($value) ? TaxIdNormalizer::attachedCheckDigitBase($type, $value) : null;
+
+                    if ($base !== null && Organization::query()->where('tax_id', $base)->where('tax_id_type', 'NIT')->exists()) {
+                        $fail("Ya existe una organización con el NIT {$base}: el último dígito parece ser su dígito de verificación. Escríbelo con guion ({$base}-".TaxIdNormalizer::checkDigit($base).').');
+                    }
+                },
                 // Hallazgo Medio (especialista-seguridad, 2026-07-15): sin
                 // `whereNull('deleted_at')`, `Rule::unique()` NO excluye
                 // filas soft-eliminadas por defecto -- contradiría la

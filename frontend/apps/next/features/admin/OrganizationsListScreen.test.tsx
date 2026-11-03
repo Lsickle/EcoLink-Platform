@@ -40,7 +40,7 @@ function organization(overrides: Partial<Record<string, unknown>> = {}) {
     uuid: 'org-1',
     legal_name: 'EcoRecicla S.A.S.',
     trade_name: null,
-    tax_id: '900123456-1',
+    tax_id: '900123456',
     tax_id_type: 'NIT',
     email: null,
     phone: null,
@@ -161,10 +161,11 @@ describe('OrganizationsListScreen', () => {
 
     const toggle = screen.getByRole('checkbox', { name: 'Ver NIT' })
     expect(toggle).not.toBeChecked()
-    expect(screen.queryByText('900123456-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('900.123.456-8')).not.toBeInTheDocument()
 
     fireEvent.click(toggle)
-    expect(within(screen.getByRole('table')).getByText('900123456-1')).toBeInTheDocument()
+    // Formateado con puntos y dígito de verificación (spec 002-normalizacion-nit).
+    expect(within(screen.getByRole('table')).getByText('900.123.456-8')).toBeInTheDocument()
   })
 
   // Antes las 3 columnas salían siempre en "—" porque index() no traía los

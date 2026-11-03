@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { documentTypeOptions } from '../auth/schemas'
 import { CURRENCIES, TAX_ID_TYPES, TIMEZONES } from './organizationCatalogs'
+import { normalizeTaxId } from './taxId'
 import { ORGANIZATIONAL_AREA_LEVELS, TREATMENT_RISK_LEVELS, TREATMENT_TYPES } from './types'
 
 export { documentTypeOptions }
@@ -229,13 +230,11 @@ export type CreateVehicleTypeFormValues = z.infer<typeof createVehicleTypeSchema
 // ese límite se deja como validación server-side (422) en vez de duplicarlo
 // aquí -- mismo criterio ya usado en el resto de este archivo para no
 // arriesgar divergencia silenciosa si el backend cambia el límite.
-// Formato de NIT -- decisión confirmada por el usuario (2026-08-09):
-// validación básica SOLO cuando `taxIdType === 'NIT'` (dígitos, con guión y
-// dígito de verificación opcional -- ej. `900123456-1` o `900123456`), SIN
-// el algoritmo módulo 11 DIAN (decisión explícita de no implementarlo). Los
-// otros 4 tipos de `TAX_ID_TYPES` (CC/CE/Pasaporte/Tax ID) no llevan
-// restricción de formato, solo siguen siendo obligatorios.
-const nitFormatPattern = /^\d{6,15}(-\d)?$/
+// Formato de la identificación según su tipo y dígito de verificación DIAN
+// del NIT (spec 002-normalizacion-nit, aprobada por el usuario el 2026-11-03;
+// reemplaza la decisión del 2026-08-09 de validar solo un formato básico y
+// sin módulo 11). Misma regla que el backend (`TaxIdNormalizer`), vía
+// `normalizeTaxId()`.
 
 export const createOrganizationSchema = z
   .object({
@@ -285,12 +284,9 @@ export const createOrganizationSchema = z
     gestorOperatesInPlatform: z.boolean().default(true),
   })
   .superRefine((data, ctx) => {
-    if (data.taxIdType === 'NIT' && !nitFormatPattern.test(data.taxId.trim())) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['taxId'],
-        message: 'Formato de NIT inválido (ej. 900123456-1).',
-      })
+    const taxId = normalizeTaxId(data.taxIdType, data.taxId)
+    if ('error' in taxId) {
+      ctx.addIssue({ code: 'custom', path: ['taxId'], message: taxId.error })
     }
   })
 

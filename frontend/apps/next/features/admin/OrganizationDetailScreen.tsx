@@ -48,6 +48,7 @@ import {
   normalizeOptionalRiskLevel,
 } from 'app/features/admin/riskLevel'
 import { formatDate } from 'app/features/admin/formatDate'
+import { formatTaxId } from 'app/features/admin/taxId'
 import { useRequireAuth } from 'app/provider/auth'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
 import {
@@ -692,7 +693,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                   </Badge>
                 ))}
               </div>
-              <p className="text-sm text-muted-foreground">{organization.tax_id}</p>
+              <p className="text-sm text-muted-foreground">{formatTaxId(organization.tax_id_type, organization.tax_id)}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -831,7 +832,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                 </div>
 
                 <InfoField label="NIT / Identificación">
-                  {organization.tax_id} ({organization.tax_id_type})
+                  {formatTaxId(organization.tax_id_type, organization.tax_id)} ({organization.tax_id_type})
                 </InfoField>
                 <InfoField label="Ciudad Principal (sucursal principal)">{cityLabel}</InfoField>
                 <InfoField label="País (sucursal principal)">

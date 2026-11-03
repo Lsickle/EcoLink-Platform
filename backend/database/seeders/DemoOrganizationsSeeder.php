@@ -71,7 +71,7 @@ class DemoOrganizationsSeeder extends Seeder
                 'business_role_code' => 'GENERATOR',
                 'legal_name' => 'Industrias Metálicas del Norte S.A.S.',
                 'trade_name' => 'Immetal',
-                'tax_id' => '900123456-1',
+                'tax_id' => '900123456',
                 'branch_type_code' => 'PLT', // Planta -- coherente con un Generador industrial.
                 'branch_code_prefix' => 'IMMETAL',
                 'contacts' => [
@@ -86,7 +86,7 @@ class DemoOrganizationsSeeder extends Seeder
                 'business_role_code' => 'GESTOR',
                 'legal_name' => 'Gestión Ambiental Integral EcoTrata S.A.S.',
                 'trade_name' => 'EcoTrata',
-                'tax_id' => '900234567-2',
+                'tax_id' => '900234567',
                 'branch_type_code' => 'ACO', // Centro de Acopio -- coherente con un Gestor.
                 'branch_code_prefix' => 'ECOTRATA',
                 'contacts' => [
@@ -101,7 +101,7 @@ class DemoOrganizationsSeeder extends Seeder
                 'business_role_code' => 'SUBGESTOR',
                 'legal_name' => 'Transportes y Logística Verde S.A.S.',
                 'trade_name' => 'LogVerde',
-                'tax_id' => '900345678-3',
+                'tax_id' => '900345678',
                 'branch_type_code' => 'OPR', // Operativa -- coherente con un Subgestor de transporte.
                 'branch_code_prefix' => 'LOGVERDE',
                 'contacts' => [

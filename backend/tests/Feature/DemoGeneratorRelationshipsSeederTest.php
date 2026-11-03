@@ -39,9 +39,9 @@ beforeEach(function () {
 test('vincula a Immetal (Generador) con LogVerde (Subgestor) y EcoTrata (Gestor), ambas relaciones ACTIVAS', function () {
     $this->seed(DemoGeneratorRelationshipsSeeder::class);
 
-    $immetal = Organization::query()->where('tax_id', '900123456-1')->firstOrFail();
-    $ecotrata = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
-    $logverde = Organization::query()->where('tax_id', '900345678-3')->firstOrFail();
+    $immetal = Organization::query()->where('tax_id', '900123456')->firstOrFail();
+    $ecotrata = Organization::query()->where('tax_id', '900234567')->firstOrFail();
+    $logverde = Organization::query()->where('tax_id', '900345678')->firstOrFail();
 
     expect(GeneratorSubgestorRelationship::query()
         ->where('generator_organization_id', $immetal->id)

@@ -54,8 +54,8 @@ beforeEach(function () {
 });
 
 dataset('organizaciones no-gestor', [
-    'Immetal (GENERATOR)' => ['900123456-1'],
-    'LogVerde (SUBGESTOR)' => ['900345678-3'],
+    'Immetal (GENERATOR)' => ['900123456'],
+    'LogVerde (SUBGESTOR)' => ['900345678'],
 ]);
 
 test('siembra 5 residuos con el organization_id correcto para cada organización no-gestor', function (string $taxId) {
@@ -71,7 +71,7 @@ test('siembra 5 residuos con el organization_id correcto para cada organización
 })->with('organizaciones no-gestor');
 
 test('NO siembra ningún residuo para EcoTrata (GESTOR)', function () {
-    $ecotrata = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+    $ecotrata = Organization::query()->where('tax_id', '900234567')->firstOrFail();
 
     expect(Waste::query()->where('organization_id', $ecotrata->id)->count())->toBe(0);
 });
@@ -146,7 +146,7 @@ test('el seeder es idempotente (correr dos veces no duplica residuos ni asignaci
 });
 
 test('si una organización demo no existe, el seeder la omite sin fallar', function () {
-    Organization::query()->where('tax_id', '900123456-1')->delete();
+    Organization::query()->where('tax_id', '900123456')->delete();
 
     $this->seed(DemoWastesSeeder::class);
 })->throwsNoExceptions();

@@ -49,7 +49,10 @@ class GeneratorBulkImportTemplate
         'localidad', 'direccion_sede',
     ];
 
-    public const TAX_ID_TYPES = ['NIT', 'CC', 'CE', 'Pasaporte', 'Tax ID'];
+    // Solo NIT, CC y CE (hallazgo C, especialista-seguridad, 2026-11-03;
+    // decisión del usuario): con Pasaporte o Tax ID el mismo número creaba
+    // otro Generador. Los extranjeros los da de alta el staff.
+    public const TAX_ID_TYPES = ['NIT', 'CC', 'CE'];
 
     /** Mismo tope que la carga (`GeneratorBulkImportService::MAX_ROWS`) + encabezado. */
     public const LAST_ROW = 10001;

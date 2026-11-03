@@ -35,7 +35,7 @@ function organizationSummary(overrides: Partial<Record<string, unknown>> = {}) {
     id: 42,
     legal_name: 'Distribuidora Ejemplo Uno S.A.S.',
     trade_name: 'Ejemplo Uno',
-    tax_id: '901111111-1',
+    tax_id: '901111111',
     tax_id_type: 'NIT',
     email: 'contacto@ejemplouno.com',
     phone: '6011234567',
@@ -109,7 +109,8 @@ describe('LinkedGeneratorDetailScreen', () => {
 
     await screen.findByText('Distribuidora Ejemplo Uno S.A.S.')
     expect(screen.getByText('Ejemplo Uno')).toBeInTheDocument()
-    expect(screen.getByText('NIT 901111111-1')).toBeInTheDocument()
+    // Formateado con puntos y dígito de verificación (spec 002-normalizacion-nit).
+    expect(screen.getByText('NIT 901.111.111-4')).toBeInTheDocument()
     expect(screen.getByText('Generador')).toBeInTheDocument()
   })
 

@@ -18,7 +18,7 @@ use Illuminate\Database\Seeder;
  * Datos de demostración (no de catálogo crítico) de "Residuos Preaprobados":
  * 3 residuos de referencia (`wastes.waste_type_id` = catálogo `PREAPPROVED`)
  * para EcoTrata ("Gestión Ambiental Integral EcoTrata S.A.S.", `tax_id
- * 900234567-2`, la ÚNICA organización demo con `branch_treatments` --
+ * 900234567`, la ÚNICA organización demo con `branch_treatments` --
  * ver `DemoBranchTreatmentsSeeder`), cada uno con clasificación (corrientes
  * Y/A reales) y una `WasteTreatmentApproval` YA aprobada (ambos ejes) contra
  * el `branch_treatment` correspondiente de EcoTrata.
@@ -104,7 +104,7 @@ class DemoPreapprovedWastesSeeder extends Seeder
 
     public function run(): void
     {
-        $organization = Organization::query()->where('tax_id', '900234567-2')->first();
+        $organization = Organization::query()->where('tax_id', '900234567')->first();
 
         if (! $organization) {
             return;

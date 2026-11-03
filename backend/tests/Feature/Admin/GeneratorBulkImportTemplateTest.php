@@ -147,6 +147,9 @@ test('departamento, municipio, localidad y tipo de identificación tienen listas
             ->and($validation->getShowDropDown())->toBeTrue();
     }
 
+    // Solo NIT, CC y CE (hallazgo C, decisión del usuario 2026-11-03).
+    expect($capture->getCell(gbtColumnLetter($capture, 'tipo_identificacion').'2')->getDataValidation()->getFormula1())->toBe('"NIT,CC,CE"');
+
     // Municipio dependiente: solo el bloque del departamento de la MISMA fila.
     $municipality = $capture->getCell(gbtColumnLetter($capture, 'municipio').'2')->getDataValidation()->getFormula1();
     expect($municipality)->toContain('OFFSET', 'MATCH', 'COUNTIF', '$'.$department.'2');

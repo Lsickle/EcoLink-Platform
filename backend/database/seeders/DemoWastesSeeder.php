@@ -19,8 +19,8 @@ use Illuminate\Database\Seeder;
  * Datos de demostración (no de catálogo crítico) del Módulo Residuos: 5
  * residuos cada una para las 2 organizaciones demo que NO son EcoLink
  * (plataforma) ni Gestor -- "Industrias Metálicas del Norte S.A.S." / Immetal
- * (tax_id 900123456-1, business_role GENERATOR) y "Transportes y Logística
- * Verde S.A.S." / LogVerde (tax_id 900345678-3, business_role SUBGESTOR).
+ * (tax_id 900123456, business_role GENERATOR) y "Transportes y Logística
+ * Verde S.A.S." / LogVerde (tax_id 900345678, business_role SUBGESTOR).
  * NO se siembran residuos para EcoTrata (Gestor) -- pedido explícito del
  * usuario.
  *
@@ -80,7 +80,7 @@ class DemoWastesSeeder extends Seeder
      */
     private const WASTES_BY_TAX_ID = [
         // Industrias Metálicas del Norte S.A.S. (Immetal) -- Generador.
-        '900123456-1' => [
+        '900123456' => [
             [
                 'code' => 'RES-IMMETAL-001',
                 'name' => 'Aceite usado de mecanizado y corte',
@@ -153,7 +153,7 @@ class DemoWastesSeeder extends Seeder
             ],
         ],
         // Transportes y Logística Verde S.A.S. (LogVerde) -- Subgestor.
-        '900345678-3' => [
+        '900345678' => [
             [
                 'code' => 'RES-LOGVERDE-001',
                 'name' => 'Baterías usadas de plomo-ácido de la flota vehicular',

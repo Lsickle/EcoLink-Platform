@@ -525,7 +525,7 @@ test('store guarda el nivel de riesgo elegido, normalizado, o NULL si no viene',
         ->assertCreated()->assertJsonPath('organization.risk_level', 'medio');
 
     $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
-        'legal_name' => 'Sin Riesgo S.A.S.', 'tax_id' => '900999888-1', 'risk_level' => null,
+        'legal_name' => 'Sin Riesgo S.A.S.', 'tax_id' => '900999888', 'risk_level' => null,
     ]))->assertCreated()->assertJsonPath('organization.risk_level', null);
 });
 
@@ -1337,4 +1337,148 @@ test('una organización nueva siempre nace activa, aunque el cliente mande is_ac
 
     $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['is_active' => false]))
         ->assertCreated()->assertJsonPath('organization.is_active', true);
+});
+
+// ---- Normalización de la identificación (spec 002-normalizacion-nit, RN-002) ----
+// Hallazgo #11 (especialista-seguridad, 2026-11-03): `900111222`,
+// `900.111.222` y `900111222-7` eran organizaciones distintas.
+
+test('store guarda la identificación normalizada según su tipo', function (string $type, string $raw, string $stored) {
+    $actor = organizationTestActor();
+
+    $response = $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => $raw, 'tax_id_type' => $type]))
+        ->assertCreated();
+
+    expect($response->json('organization.tax_id'))->toBe($stored)
+        ->and(Organization::query()->find($response->json('organization.id'))->tax_id)->toBe($stored);
+})->with([
+    'NIT con puntos y dígito de verificación' => ['NIT', '900.123.456-8', '900123456'],
+    'NIT con espacios' => ['NIT', ' 900 123 456 ', '900123456'],
+    'CC con puntos' => ['CC', '1.127.607.127', '1127607127'],
+    'Pasaporte en minúsculas' => ['Pasaporte', 'ab 123456', 'AB123456'],
+]);
+
+test('RN-002: el mismo NIT escrito con otro formato es un duplicado', function (string $variant) {
+    $actor = organizationTestActor();
+    Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT']);
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => $variant, 'tax_id_type' => 'NIT']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('tax_id');
+})->with(['900.123.456', '900123456-8', ' 900 123 456 ']);
+
+test('store rechaza un NIT con dígito de verificación que no corresponde', function () {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '900123456-1', 'tax_id_type' => 'NIT']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['tax_id' => 'El dígito de verificación no corresponde a este NIT.']);
+
+    expect(Organization::query()->where('tax_id', '900123456')->exists())->toBeFalse();
+});
+
+test('store rechaza una identificación con formato inválido para su tipo', function (string $type, string $raw) {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => $raw, 'tax_id_type' => $type]))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('tax_id');
+})->with([['NIT', '90012A456'], ['CC', '1127607127-5'], ['Pasaporte', 'AB/123']]);
+
+test('store rechaza la identificación reservada de la organización Plataforma', function () {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => 'ecolink-platform', 'tax_id_type' => 'Tax ID']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['tax_id' => 'Esta identificación está reservada.']);
+});
+
+test('CC y NIT de una persona natural con el mismo número siguen siendo organizaciones distintas (decisión del usuario, 2026-11-03)', function () {
+    $actor = organizationTestActor();
+    Organization::factory()->create(['tax_id' => '1127607127', 'tax_id_type' => 'CC']);
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '1127607127-5', 'tax_id_type' => 'NIT']))
+        ->assertCreated();
+});
+
+test('index encuentra un NIT aunque se busque con puntos, espacios o dígito de verificación', function (string $search) {
+    $actor = organizationTestActor();
+    $organization = Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT']);
+    Organization::factory()->create(['tax_id' => '800555444', 'tax_id_type' => 'NIT']);
+
+    $ids = collect($this->actingAs($actor)->getJson('/api/admin/organizations?search='.urlencode($search))->assertOk()->json('data'))->pluck('id');
+
+    expect($ids->all())->toBe([$organization->id]);
+})->with(['900.123.456-8', '900 123 456', '900.123']);
+
+test('search encuentra un NIT aunque se busque con puntos o dígito de verificación', function () {
+    $actor = organizationTestActor();
+    $organization = Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT']);
+
+    $ids = collect($this->actingAs($actor)->getJson('/api/admin/organizations/search?q='.urlencode('900.123.456-8'))->assertOk()->json('data'))->pluck('id');
+
+    expect($ids)->toContain($organization->id);
+});
+
+test('hallazgo A: un NIT con ceros a la izquierda es un duplicado', function () {
+    $actor = organizationTestActor();
+    Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT']);
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '0900123456-8', 'tax_id_type' => 'NIT']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('tax_id');
+});
+
+// Hallazgo D (especialista-seguridad, 2026-11-03): `search()` también lo usa
+// quien no es staff (filtrando por capacidad). Buscar por NIT ahí convertía
+// el selector en una consulta directa "¿este NIT es Generador y cómo se
+// llama?". La búsqueda por NIT queda solo para platform staff.
+test('hallazgo D: quien no es platform staff no puede buscar organizaciones por NIT en search', function () {
+    $tenant = Organization::factory()->create();
+    $actor = organizationTestActor([], $tenant->id);
+    $generator = Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT', 'legal_name' => 'Generador Buscado S.A.S.']);
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $generator->id,
+        'business_role_id' => BusinessRole::factory()->create(['can_generate_waste' => true])->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+
+    $byTaxId = $this->actingAs($actor)->getJson('/api/admin/organizations/search?capability=can_generate_waste&q='.urlencode('900.123.456-8'))->assertOk();
+    $byName = $this->actingAs($actor)->getJson('/api/admin/organizations/search?capability=can_generate_waste&q=Buscado')->assertOk();
+
+    expect(collect($byTaxId->json('data'))->pluck('id'))->not->toContain($generator->id)
+        ->and(collect($byName->json('data'))->pluck('id'))->toContain($generator->id);
+});
+
+// Hallazgo J (especialista-seguridad, 2026-11-03): sin tope de longitud.
+test('hallazgo J: la búsqueda tiene tope de longitud', function (string $url) {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)->getJson($url.str_repeat('9', 101))->assertUnprocessable();
+})->with(['/api/admin/organizations/search?q=', '/api/admin/organizations?search=']);
+
+test('hallazgo B: un NIT con el dígito de verificación pegado se rechaza si su número base ya existe', function () {
+    $actor = organizationTestActor();
+    Organization::factory()->create(['tax_id' => '900123456', 'tax_id_type' => 'NIT']);
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '9001234568', 'tax_id_type' => 'NIT']))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['tax_id' => 'Ya existe una organización con el NIT 900123456: el último dígito parece ser su dígito de verificación. Escríbelo con guion (900123456-8).']);
+});
+
+test('hallazgo B: un NIT de 10 dígitos se acepta si su número base no existe (persona natural)', function () {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '9001234568', 'tax_id_type' => 'NIT']))
+        ->assertCreated();
 });

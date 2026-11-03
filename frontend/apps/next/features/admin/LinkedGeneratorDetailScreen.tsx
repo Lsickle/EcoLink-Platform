@@ -16,6 +16,7 @@ import {
   type LinkedGeneratorContact,
   type LinkedOrganizationSummary,
 } from 'app/features/admin/api'
+import { formatTaxId } from 'app/features/admin/taxId'
 import { useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
@@ -184,7 +185,7 @@ export function LinkedGeneratorDetailScreen({ organizationId }: { organizationId
             <div>
               <dt className="text-sm font-medium">NIT</dt>
               <dd className="text-sm text-muted-foreground">
-                {organization.tax_id_type} {organization.tax_id}
+                {organization.tax_id_type} {formatTaxId(organization.tax_id_type, organization.tax_id)}
               </dd>
             </div>
             <div>

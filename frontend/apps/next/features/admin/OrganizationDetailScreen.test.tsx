@@ -75,7 +75,7 @@ function organizationDetail(overrides: Partial<Record<string, unknown>> = {}) {
     uuid: 'org-7',
     legal_name: 'EcoRecicla S.A.S.',
     trade_name: 'EcoRecicla',
-    tax_id: '900123456-1',
+    tax_id: '900123456',
     tax_id_type: 'NIT',
     email: 'contacto@ecorecicla.co',
     phone: null,
@@ -201,6 +201,15 @@ describe('OrganizationDetailScreen', () => {
     await screen.findByText('EcoRecicla S.A.S.')
 
     expect(useRequireAuthMock).toHaveBeenCalledWith(undefined, { requirePlatformStaff: true })
+  })
+
+  // Formato legible (spec 002-normalizacion-nit): se guarda `900123456`.
+  test('shows the NIT with dots and its check digit', async () => {
+    render(<OrganizationDetailScreen organizationId={7} />)
+
+    const title = await screen.findByText('EcoRecicla S.A.S.')
+    const headerCard = title.closest('[data-slot="card"]') as HTMLElement
+    expect(within(headerCard).getByText('900.123.456-8')).toBeInTheDocument()
   })
 
   test('shows the header with real status badge and type badges', async () => {

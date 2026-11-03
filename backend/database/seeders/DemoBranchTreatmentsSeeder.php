@@ -14,7 +14,7 @@ use Illuminate\Database\Seeder;
  * habilita 2-3 `branch_treatments` (del catálogo de 15 sembrado por
  * `TreatmentSeeder`) en cada una de las 3 sedes de la organización demo
  * Gestor ("Gestión Ambiental Integral EcoTrata S.A.S.", `tax_id
- * 900234567-2`, la ÚNICA de las 3 organizaciones demo con business_role
+ * 900234567`, la ÚNICA de las 3 organizaciones demo con business_role
  * GESTOR / `can_treat_waste=true` -- ver `DemoOrganizationsSeeder`), cada
  * uno con 2-4 corrientes de residuo asociadas vía
  * `branch_treatment_allowed_waste_streams`.
@@ -73,7 +73,7 @@ class DemoBranchTreatmentsSeeder extends Seeder
 
     public function run(): void
     {
-        $organization = Organization::query()->where('tax_id', '900234567-2')->first();
+        $organization = Organization::query()->where('tax_id', '900234567')->first();
 
         if (! $organization) {
             return;

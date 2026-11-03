@@ -170,7 +170,8 @@ describe('GeneratorBulkImportScreen', () => {
       // diligencia un Generador.
       expect(screen.queryByText('licencia_ambiental')).not.toBeInTheDocument()
       expect(screen.queryByText('fecha_vencimiento_licencia')).not.toBeInTheDocument()
-      expect(screen.getByText('NIT, CC, CE, Pasaporte o Tax ID')).toBeInTheDocument()
+      // Solo NIT, CC y CE (hallazgo C, decisión del usuario 2026-11-03).
+      expect(screen.getByText('NIT, CC o CE')).toBeInTheDocument()
       // identificacion, tipo_identificacion, razon_social, correo_organizacion,
       // nombre_sede + la ubicación obligatoria (decisión del usuario,
       // 2026-11-02): departamento, municipio y direccion_sede. La localidad

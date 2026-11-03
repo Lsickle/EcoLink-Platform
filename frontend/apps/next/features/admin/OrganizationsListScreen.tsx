@@ -26,6 +26,7 @@ import {
   type OrganizationKpi,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
+import { formatTaxId } from 'app/features/admin/taxId'
 import { useRequireAuth } from 'app/provider/auth'
 import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -311,7 +312,11 @@ export function OrganizationsListScreen() {
                         onClick={() => router.push(`/admin/organizations/${organization.id}`)}
                       >
                         <div className="font-medium">{organization.legal_name}</div>
-                        {showsTaxIds && <div className="text-xs text-muted-foreground">{organization.tax_id}</div>}
+                        {showsTaxIds && (
+                          <div className="text-xs text-muted-foreground">
+                            {formatTaxId(organization.tax_id_type, organization.tax_id)}
+                          </div>
+                        )}
                       </button>
                     </TableCell>
                     <TableCell>

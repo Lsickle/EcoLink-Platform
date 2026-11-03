@@ -59,7 +59,7 @@ beforeEach(function () {
 });
 
 test('siembra 3 residuos preaprobados para EcoTrata, con waste_type_id=PREAPPROVED', function () {
-    $ecotrata = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+    $ecotrata = Organization::query()->where('tax_id', '900234567')->firstOrFail();
     $preapprovedWasteTypeId = WasteType::query()->where('code', 'PREAPPROVED')->value('id');
 
     $wastes = Waste::query()->where('organization_id', $ecotrata->id)->where('waste_type_id', $preapprovedWasteTypeId)->get();
@@ -75,7 +75,7 @@ test('siembra 3 residuos preaprobados para EcoTrata, con waste_type_id=PREAPPROV
 });
 
 test('cada residuo preaprobado tiene al menos una corriente Y/A asignada', function () {
-    $ecotrata = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+    $ecotrata = Organization::query()->where('tax_id', '900234567')->firstOrFail();
 
     $wastes = Waste::query()->whereIn('code', ['RES-PREAPROB-001', 'RES-PREAPROB-002', 'RES-PREAPROB-003'])
         ->where('organization_id', $ecotrata->id)
@@ -90,7 +90,7 @@ test('cada residuo preaprobado tiene al menos una corriente Y/A asignada', funct
 });
 
 test('cada residuo preaprobado tiene una WasteTreatmentApproval con AMBOS ejes APPROVED contra un branch_treatment de EcoTrata', function () {
-    $ecotrata = Organization::query()->where('tax_id', '900234567-2')->firstOrFail();
+    $ecotrata = Organization::query()->where('tax_id', '900234567')->firstOrFail();
 
     $wastes = Waste::query()->whereIn('code', ['RES-PREAPROB-001', 'RES-PREAPROB-002', 'RES-PREAPROB-003'])
         ->where('organization_id', $ecotrata->id)
@@ -125,7 +125,7 @@ test('las corrientes de los residuos preaprobados calzan con corrientes ya usada
 });
 
 test('si EcoTrata no existe, el seeder no falla', function () {
-    Organization::query()->where('tax_id', '900234567-2')->delete();
+    Organization::query()->where('tax_id', '900234567')->delete();
 
     $this->seed(DemoPreapprovedWastesSeeder::class);
 })->throwsNoExceptions();

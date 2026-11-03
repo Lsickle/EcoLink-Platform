@@ -36,7 +36,7 @@ class DemoVehiclesSeeder extends Seeder
 
         $organizationsVehicles = [
             // Industrias Metálicas del Norte S.A.S. (Immetal) -- Generador.
-            '900123456-1' => [
+            '900123456' => [
                 ['plate' => 'ABC123', 'type' => 'CAM', 'brand' => 'Chevrolet', 'model' => 'NPR', 'year' => 2020, 'capacity' => 3000, 'hazmat' => false, 'gps' => true],
                 ['plate' => 'ABC456', 'type' => 'FURGON', 'brand' => 'Hino', 'model' => '300', 'year' => 2019, 'capacity' => 2000, 'hazmat' => false, 'gps' => false],
                 ['plate' => 'ABC789', 'type' => 'TRACTO', 'brand' => 'Kenworth', 'model' => 'T800', 'year' => 2021, 'capacity' => 30000, 'hazmat' => true, 'gps' => true],
@@ -44,7 +44,7 @@ class DemoVehiclesSeeder extends Seeder
                 ['plate' => 'ABD456', 'type' => 'CAM', 'brand' => 'Chevrolet', 'model' => 'NPR', 'year' => 2022, 'capacity' => 3500, 'hazmat' => false, 'gps' => true],
             ],
             // Gestión Ambiental Integral EcoTrata S.A.S. (EcoTrata) -- Gestor.
-            '900234567-2' => [
+            '900234567' => [
                 ['plate' => 'ECO123', 'type' => 'TRACTO', 'brand' => 'Kenworth', 'model' => 'T800', 'year' => 2020, 'capacity' => 32000, 'hazmat' => true, 'gps' => true],
                 ['plate' => 'ECO456', 'type' => 'CAM', 'brand' => 'Foton', 'model' => 'Aumark', 'year' => 2021, 'capacity' => 4000, 'hazmat' => false, 'gps' => false],
                 ['plate' => 'ECO789', 'type' => 'CISTERNA', 'brand' => 'Hino', 'model' => '500', 'year' => 2019, 'capacity' => 18000, 'hazmat' => true, 'gps' => true],
@@ -52,7 +52,7 @@ class DemoVehiclesSeeder extends Seeder
                 ['plate' => 'ECO654', 'type' => 'CAM', 'brand' => 'Chevrolet', 'model' => 'NPR', 'year' => 2020, 'capacity' => 3200, 'hazmat' => false, 'gps' => false],
             ],
             // Transportes y Logística Verde S.A.S. (LogVerde) -- Subgestor.
-            '900345678-3' => [
+            '900345678' => [
                 ['plate' => 'LGV123', 'type' => 'TRACTO', 'brand' => 'Kenworth', 'model' => 'T800', 'year' => 2023, 'capacity' => 32000, 'hazmat' => true, 'gps' => true],
                 ['plate' => 'LGV456', 'type' => 'TRACTO', 'brand' => 'International', 'model' => 'Lonestar', 'year' => 2021, 'capacity' => 30000, 'hazmat' => true, 'gps' => true],
                 ['plate' => 'LGV789', 'type' => 'CISTERNA', 'brand' => 'Freightliner', 'model' => 'M2', 'year' => 2020, 'capacity' => 20000, 'hazmat' => true, 'gps' => true],

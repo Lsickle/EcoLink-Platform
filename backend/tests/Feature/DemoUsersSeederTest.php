@@ -39,9 +39,9 @@ beforeEach(function () {
 });
 
 dataset('usuarios demo OPERACIONES por organización', [
-    'Immetal' => ['900123456-1', 'natalia.cardenas', 'natalia.cardenas@immetal.com'],
-    'EcoTrata' => ['900234567-2', 'hernan.castillo', 'hernan.castillo@ecotrata.com'],
-    'LogVerde' => ['900345678-3', 'carolina.vargas', 'carolina.vargas@logverde.com'],
+    'Immetal' => ['900123456', 'natalia.cardenas', 'natalia.cardenas@immetal.com'],
+    'EcoTrata' => ['900234567', 'hernan.castillo', 'hernan.castillo@ecotrata.com'],
+    'LogVerde' => ['900345678', 'carolina.vargas', 'carolina.vargas@logverde.com'],
 ]);
 
 test('cada organización demo con usuario LOGÍSTICA recibe un usuario con SOLO el rol OPERACIONES, activo y con la misma contraseña de desarrollo', function (string $taxId, string $username, string $email) {
@@ -74,7 +74,7 @@ test('siembra 15 usuarios demo (5 por organización: 1 ADMINISTRADOR, 3 LOGÍSTI
     $this->seed(DemoUsersSeeder::class);
     $this->seed(DemoUsersSeeder::class);
 
-    $organizationIds = Organization::query()->whereIn('tax_id', ['900123456-1', '900234567-2', '900345678-3'])->pluck('id');
+    $organizationIds = Organization::query()->whereIn('tax_id', ['900123456', '900234567', '900345678'])->pluck('id');
 
     expect($organizationIds)->toHaveCount(3)
         ->and(User::query()->whereIn('tenant_organization_id', $organizationIds)->count())->toBe(15)

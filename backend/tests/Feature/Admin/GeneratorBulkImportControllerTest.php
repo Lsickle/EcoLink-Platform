@@ -889,3 +889,86 @@ test('hallazgo #9: la descarga de la plantilla tiene límite de frecuencia', fun
 
     $this->actingAs($actor)->get('/api/admin/generators/bulk-import/template')->assertStatus(429);
 });
+
+// ---- Normalización de la identificación (spec 002-normalizacion-nit, RN-002) ----
+
+test('filas con el mismo NIT escrito con distinto formato forman un solo Generador', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".implode("\n", [
+        gbiNewGeneratorRow(['identificacion' => '900.555.666']),
+        gbiNewGeneratorRow(['identificacion' => '900555666', 'nombre_sede' => 'Sede Norte']),
+    ]));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(1)
+        ->and($response->json('generators.0.tax_id'))->toBe('900555666');
+    $organization = Organization::query()->where('tax_id', '900555666')->firstOrFail();
+    expect($organization->branches()->count())->toBe(2);
+});
+
+test('un Generador existente escrito con puntos y dígito de verificación se reconoce y solo se vincula', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    $existing = gbiGeneratorOrganization('900123456');
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(gbiOneNewGeneratorCsv('900.123.456-8')),
+    ])->assertOk();
+
+    expect($response->json('linked_existing'))->toBe(1)
+        ->and(Organization::query()->where('tax_id', 'like', '900123456%')->count())->toBe(1)
+        ->and(GeneratorSubgestorRelationship::query()->where('generator_organization_id', $existing->id)->exists())->toBeTrue();
+});
+
+test('una identificación inválida es un error de fila con el mismo mensaje del formulario', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => '900555666-2']));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'El dígito de verificación no corresponde a este NIT.']]);
+    expect(Organization::query()->where('tax_id', 'like', '900555666%')->exists())->toBeFalse();
+});
+
+test('hallazgo #2: el error de formato de la identificación no distingue un NIT registrado de uno nuevo', function () {
+    Organization::factory()->create(['tax_id' => '900111222', 'tax_id_type' => 'NIT']);
+    $import = fn (string $taxId) => gbiImportAsSubgestor($this, gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => $taxId])))
+        ->assertOk()->json('errors');
+
+    // Mismo dígito de verificación equivocado (5) para ambos.
+    expect($import('900111222-5'))->toBe($import('900333444-5'));
+});
+
+// Hallazgo C (especialista-seguridad, 2026-11-03; decisión del usuario): la
+// carga masiva solo acepta NIT, CC y CE. Con Pasaporte o Tax ID, el mismo
+// número creaba otro Generador distinto del NIT.
+test('hallazgo C: la carga masiva rechaza Pasaporte y Tax ID como error de fila', function (string $type) {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => '900555666', 'tipo_identificacion' => $type]));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'tipo_identificacion debe ser uno de: NIT, CC, CE.']]);
+})->with(['Pasaporte', 'Tax ID']);
+
+// Hallazgo B: el NIT con el dígito pegado no crea un Generador "sombra" y
+// responde igual que un NIT de una organización que no es Generadora (sin
+// confirmar que el número existe).
+test('hallazgo B: un NIT con el dígito de verificación pegado de un Generador existente no crea otro Generador', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    $existing = gbiGeneratorOrganization('900111222');
+    Organization::factory()->create(['tax_id' => '900333444', 'tax_id_type' => 'NIT']);
+
+    $import = fn (string $taxId) => $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(gbiOneNewGeneratorCsv($taxId)),
+    ])->assertOk();
+
+    $attached = $import('9001112221');
+    expect($attached->json('created'))->toBe(0)
+        ->and($attached->json('linked_existing'))->toBe(0)
+        ->and(Organization::query()->where('tax_id', '9001112221')->exists())->toBeFalse()
+        ->and(GeneratorSubgestorRelationship::query()->where('generator_organization_id', $existing->id)->exists())->toBeFalse();
+
+    expect($attached->json('errors'))->toBe($import('900333444')->json('errors'));
+});

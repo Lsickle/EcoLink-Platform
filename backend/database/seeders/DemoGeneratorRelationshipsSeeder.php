@@ -29,9 +29,9 @@ class DemoGeneratorRelationshipsSeeder extends Seeder
 {
     public function run(): void
     {
-        $immetal = Organization::query()->where('tax_id', '900123456-1')->first();
-        $ecotrata = Organization::query()->where('tax_id', '900234567-2')->first();
-        $logverde = Organization::query()->where('tax_id', '900345678-3')->first();
+        $immetal = Organization::query()->where('tax_id', '900123456')->first();
+        $ecotrata = Organization::query()->where('tax_id', '900234567')->first();
+        $logverde = Organization::query()->where('tax_id', '900345678')->first();
 
         if (! $immetal || ! $ecotrata || ! $logverde) {
             return;

@@ -54,7 +54,7 @@ class DemoUsersSeeder extends Seeder
 
         $organizationsUsers = [
             // Industrias Metálicas del Norte S.A.S. (Immetal) -- Generador.
-            '900123456-1' => [
+            '900123456' => [
                 'domain' => 'immetal.com',
                 'users' => [
                     ['first' => 'Camilo', 'last' => 'Mendoza', 'username' => 'camilo.mendoza', 'doc' => '100000001', 'role' => 'ADMINISTRADOR'],
@@ -66,7 +66,7 @@ class DemoUsersSeeder extends Seeder
                 ],
             ],
             // Gestión Ambiental Integral EcoTrata S.A.S. (EcoTrata) -- Gestor.
-            '900234567-2' => [
+            '900234567' => [
                 'domain' => 'ecotrata.com',
                 'users' => [
                     ['first' => 'Diana', 'last' => 'López', 'username' => 'diana.lopez', 'doc' => '100000005', 'role' => 'ADMINISTRADOR'],
@@ -78,7 +78,7 @@ class DemoUsersSeeder extends Seeder
                 ],
             ],
             // Transportes y Logística Verde S.A.S. (LogVerde) -- Subgestor.
-            '900345678-3' => [
+            '900345678' => [
                 'domain' => 'logverde.com',
                 'users' => [
                     ['first' => 'Ricardo', 'last' => 'Peña', 'username' => 'ricardo.pena', 'doc' => '100000009', 'role' => 'ADMINISTRADOR'],

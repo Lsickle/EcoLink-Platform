@@ -35,7 +35,7 @@ use Illuminate\Support\Str;
  * localidad con sedes demo hasta este lote, ver `DemoOrganizationsSeeder`) --
  * sin este seeder, el mapa se vería vacío al probarlo.
  *
- * 1. 5 sedes NUEVAS para Immetal (Generador, `tax_id 900123456-1`) en
+ * 1. 5 sedes NUEVAS para Immetal (Generador, `tax_id 900123456`) en
  *    localidades de Bogotá distintas a Chapinero (Usaquén/Kennedy/Suba/
  *    Engativá/Fontibón -- norte/sur/occidente), resolviendo `locality_id`
  *    por `code` REAL de `localities` (mismo criterio anti-hardcode que
@@ -43,7 +43,7 @@ use Illuminate\Support\Str;
  *    ya sembrada (`IMMETAL_BOGOTA`) como 6ª localidad -- total 6 sedes de
  *    origen.
  * 2. 2 `TransportPersonnel` demo para EcoTrata (Gestor, `tax_id
- *    900234567-2` -- única organización demo con `can_transport_waste=true`
+ *    900234567` -- única organización demo con `can_transport_waste=true`
  *    y `branch_treatments` reales, ver `DemoBranchTreatmentsSeeder`; no
  *    existía ningún seeder de `TransportPersonnel` hasta este lote).
  * 3. Por cada una de las 6 sedes de origen: 2 cadenas completas `Waste`
@@ -100,8 +100,8 @@ class DemoTransportSchedulesSeeder extends Seeder
 
     public function run(): void
     {
-        $generator = Organization::query()->where('tax_id', '900123456-1')->first();
-        $gestor = Organization::query()->where('tax_id', '900234567-2')->first();
+        $generator = Organization::query()->where('tax_id', '900123456')->first();
+        $gestor = Organization::query()->where('tax_id', '900234567')->first();
 
         if (! $generator || ! $gestor) {
             return;

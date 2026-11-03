@@ -167,8 +167,30 @@ class GeneratorBulkImportService
                 continue;
             }
 
-            $taxId = trim((string) $data['identificacion']);
             $taxIdType = trim((string) $data['tipo_identificacion']);
+
+            // Solo NIT, CC y CE (hallazgo C, especialista-seguridad,
+            // 2026-11-03; decisión del usuario): con Pasaporte o Tax ID el
+            // mismo número creaba otro Generador. Los extranjeros los da de
+            // alta el staff desde el formulario. Se rechaza aquí, sin
+            // consultar la base, así no revela nada sobre el NIT.
+            if (! in_array($taxIdType, GeneratorBulkImportTemplate::TAX_ID_TYPES, true)) {
+                $errors[] = ['row' => $rowNumber, 'message' => self::taxIdTypeError()];
+
+                continue;
+            }
+            // Normalizada ANTES de agrupar (spec 002-normalizacion-nit, RN-002):
+            // `900.111.222` y `900111222` son el mismo Generador y se
+            // deduplican contra el mismo valor guardado. Misma regla y mismo
+            // mensaje que el formulario de organizaciones.
+            $taxId = TaxIdNormalizer::normalize($taxIdType, (string) $data['identificacion']);
+
+            if ($taxId === null) {
+                $errors[] = ['row' => $rowNumber, 'message' => TaxIdNormalizer::errorFor($taxIdType, (string) $data['identificacion'])];
+
+                continue;
+            }
+
             $key = $taxId.'|'.$taxIdType;
 
             $groups[$key]['tax_id'] ??= $taxId;
@@ -294,6 +316,17 @@ class GeneratorBulkImportService
             ->where('tax_id_type', $group['tax_id_type'])
             ->first();
 
+        // Hallazgo B (especialista-seguridad, 2026-11-03; decisión del
+        // usuario): `9001112227` es `900111222` con el dígito pegado si ese
+        // NIT ya existe. No se crea un Generador "sombra" y se responde igual
+        // que para un NIT de una organización que no es Generadora, sin
+        // confirmar que el número existe ni de qué tipo es.
+        $attachedBase = $existing === null ? TaxIdNormalizer::attachedCheckDigitBase($group['tax_id_type'], $group['tax_id']) : null;
+
+        if ($attachedBase !== null && Organization::query()->where('tax_id', $attachedBase)->where('tax_id_type', 'NIT')->exists()) {
+            $this->rejectWithoutRevealingExistence($group);
+        }
+
         $wasExisting = $existing !== null;
         $branchIds = [];
 
@@ -314,12 +347,7 @@ class GeneratorBulkImportService
                 // Generador nuevo. Queda una diferencia que no se puede
                 // cerrar: con una fila válida, un NIT nuevo SÍ crea el
                 // Generador, y eso queda auditado.
-                $this->assertRowsValidForNewGenerator($group);
-                UserProvisioningService::assertRequestedUsernameAvailable($this->nullableTrim($firstRowData['nombre_usuario'] ?? null));
-
-                throw ValidationException::withMessages([
-                    'identificacion' => ['No fue posible vincular esta fila.'],
-                ]);
+                $this->rejectWithoutRevealingExistence($group);
             }
 
             // Hallazgo #8 (2026-11-03): mismo bloqueo que el alta individual
@@ -378,6 +406,24 @@ class GeneratorBulkImportService
             // de responder.
             'relationship' => $relationship + ['generator_organization_id' => $organization->id, 'acting_organization_id' => $actingOrganization->id],
         ];
+    }
+
+    /**
+     * Rechazo de una fila cuyo NIT ya existe sin poder vincularse, que no
+     * revela que existe (hallazgo #2, ver `processGenerator()`): primero las
+     * mismas validaciones que un Generador nuevo y en el mismo orden, luego
+     * el mensaje genérico.
+     *
+     * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
+     */
+    private function rejectWithoutRevealingExistence(array $group): never
+    {
+        $this->assertRowsValidForNewGenerator($group);
+        UserProvisioningService::assertRequestedUsernameAvailable($this->nullableTrim($group['rows'][0]['data']['nombre_usuario'] ?? null));
+
+        throw ValidationException::withMessages([
+            'identificacion' => ['No fue posible vincular esta fila.'],
+        ]);
     }
 
     /**
@@ -572,13 +618,16 @@ class GeneratorBulkImportService
      */
     private function assertValidTaxIdType(string $taxIdType): void
     {
-        $allowed = ['NIT', 'CC', 'CE', 'Pasaporte', 'Tax ID'];
-
-        if (! in_array($taxIdType, $allowed, true)) {
+        if (! in_array($taxIdType, GeneratorBulkImportTemplate::TAX_ID_TYPES, true)) {
             throw ValidationException::withMessages([
-                'tipo_identificacion' => ['tipo_identificacion debe ser uno de: '.implode(', ', $allowed).'.'],
+                'tipo_identificacion' => [self::taxIdTypeError()],
             ]);
         }
+    }
+
+    private static function taxIdTypeError(): string
+    {
+        return 'tipo_identificacion debe ser uno de: '.implode(', ', GeneratorBulkImportTemplate::TAX_ID_TYPES).'.';
     }
 
     /**

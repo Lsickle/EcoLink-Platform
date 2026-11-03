@@ -30,9 +30,9 @@ beforeEach(function () {
 });
 
 dataset('organizaciones demo', [
-    'Immetal (GENERATOR)' => ['900123456-1'],
-    'EcoTrata (GESTOR)' => ['900234567-2'],
-    'LogVerde (SUBGESTOR)' => ['900345678-3'],
+    'Immetal (GENERATOR)' => ['900123456'],
+    'EcoTrata (GESTOR)' => ['900234567'],
+    'LogVerde (SUBGESTOR)' => ['900345678'],
 ]);
 
 test('siembra 4 áreas (1 raíz + 3 hijas) por cada organización demo', function (string $taxId) {
@@ -87,7 +87,7 @@ test('el seeder es idempotente (correr dos veces no duplica áreas)', function (
 });
 
 test('si una organización demo no existe, el seeder la omite sin fallar', function () {
-    Organization::query()->where('tax_id', '900123456-1')->delete();
+    Organization::query()->where('tax_id', '900123456')->delete();
 
     $this->seed(OrganizationalAreaSeeder::class);
 })->throwsNoExceptions();
