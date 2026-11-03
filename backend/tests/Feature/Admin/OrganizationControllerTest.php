@@ -237,6 +237,26 @@ test('index calcula los KPIs con las 5 organization_statuses reales (una fila po
         ->and($kpis['BLO']['count'])->toBe(0);
 });
 
+// Cierra el gap declarado en OrganizationsListScreen.tsx: las columnas
+// Sucursales/Contactos/Usuarios del listado salían siempre en "—" porque
+// index() no traía estos conteos. Mismo criterio de conteo que show().
+test('index trae por fila los mismos 3 conteos que show()', function () {
+    $actor = organizationTestActor();
+    $organization = Organization::factory()->create(['legal_name' => 'Conteos Listado S.A.S.']);
+
+    Branch::factory()->count(2)->create(['organization_id' => $organization->id, 'is_active' => true]);
+    Branch::factory()->create(['organization_id' => $organization->id, 'is_active' => false]);
+    OrganizationContact::factory()->count(3)->create(['organization_id' => $organization->id, 'is_active' => true]);
+    OrganizationContact::factory()->create(['organization_id' => $organization->id, 'is_active' => false]);
+    User::factory()->count(2)->create(['organization_id' => $organization->id]);
+
+    $response = $this->actingAs($actor)->getJson('/api/admin/organizations?search=Conteos Listado')->assertOk();
+
+    $response->assertJsonPath('data.0.branches_count', 2)
+        ->assertJsonPath('data.0.contacts_count', 3)
+        ->assertJsonPath('data.0.users_count', 2);
+});
+
 // ---- show() ----
 
 test('show carga status/businessRoles activos/createdBy y los 3 conteos', function () {

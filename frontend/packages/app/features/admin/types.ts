@@ -1015,9 +1015,18 @@ export type AdminOrganization = {
   primary_branch: OrganizationPrimaryBranch
 }
 
+// Fila de GET /api/admin/organizations -- `index()` trae los MISMOS 3
+// conteos que `show()`, con el mismo criterio (ver
+// `OrganizationController::summaryCounts()`).
+export type AdminOrganizationListItem = AdminOrganization & {
+  branches_count: number
+  contacts_count: number
+  users_count: number
+}
+
 // GET /api/admin/organizations/{id} -- ver OrganizationController::show().
-// `branches_count`/`contacts_count`/`users_count` SOLO existen aquí (index()
-// NO los trae por fila, ver AVISO en OrganizationsListScreen.tsx).
+// `branches_count`/`contacts_count`/`users_count` también viajan en el
+// listado (`AdminOrganizationListItem`).
 // `contacts_count` (antes `people_count`) -- renombrado junto con el pivote
 // N:N `organization_contacts` (D-P02/L-08, plan "CRUD de Sedes + Contactos"):
 // ahora cuenta vínculos ACTIVOS del pivote, no filas de `people` con

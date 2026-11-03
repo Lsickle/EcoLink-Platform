@@ -21,7 +21,7 @@ import {
   fetchOrganizations,
   type AdminBusinessRole,
   type AdminDepartment,
-  type AdminOrganization,
+  type AdminOrganizationListItem,
   type OrganizationKpi,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
@@ -62,18 +62,14 @@ function statusBadgeStyle(colorHex: string | null): React.CSSProperties {
 // filtros con debounce/paginación server-side que RolesListScreen.tsx/
 // UsersListScreen.tsx.
 //
-// AVISO -- gap declarado explícitamente (plan del lote): `index()` NO trae
-// `branches_count`/`contacts_count`/`users_count` por fila (solo `show()` los
-// calcula, ver OrganizationController::index()/show()) -- las columnas
-// Sedes/Contactos/Usuarios de abajo muestran "—" a propósito, NUNCA un
-// cálculo client-side (implicaría N requests adicionales, uno por fila).
-// Cerrar este gap requiere que el backend agregue esos 3 conteos a
-// index() (mismo patrón `withCount()` que ya usa `show()`).
+// Las columnas Sucursales/Contactos/Usuarios vienen de `index()`, que trae
+// por fila los mismos 3 conteos que `show()` (ver
+// `OrganizationController::summaryCounts()`).
 export function OrganizationsListScreen() {
   const router = useRouter()
   const { isAuthorized } = useRequireAuth(undefined, { requirePlatformStaff: true })
 
-  const [organizations, setOrganizations] = useState<AdminOrganization[]>([])
+  const [organizations, setOrganizations] = useState<AdminOrganizationListItem[]>([])
   const [kpis, setKpis] = useState<OrganizationKpi[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -317,11 +313,9 @@ export function OrganizationsListScreen() {
                       </div>
                     </TableCell>
                     <TableCell className="text-muted-foreground">{cityLabel}</TableCell>
-                    {/* AVISO: index() no trae estos 3 conteos por fila -- ver
-                        docblock de esta pantalla. */}
-                    <TableCell className="text-muted-foreground">—</TableCell>
-                    <TableCell className="text-muted-foreground">—</TableCell>
-                    <TableCell className="text-muted-foreground">—</TableCell>
+                    <TableCell className="text-muted-foreground">{organization.branches_count}</TableCell>
+                    <TableCell className="text-muted-foreground">{organization.contacts_count}</TableCell>
+                    <TableCell className="text-muted-foreground">{organization.users_count}</TableCell>
                     <TableCell>
                       <Badge style={statusBadgeStyle(organization.status.color_hex)}>{organization.status.name}</Badge>
                     </TableCell>

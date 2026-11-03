@@ -69,6 +69,9 @@ function organization(overrides: Partial<Record<string, unknown>> = {}) {
     type: ['Generador'],
     gestor_operates_in_platform: null,
     primary_branch: { municipality: { id: 1, name: 'Bogotá' }, department: { id: 1, name: 'Cundinamarca' } },
+    branches_count: 7,
+    contacts_count: 8,
+    users_count: 9,
     ...overrides,
   }
 }
@@ -149,6 +152,18 @@ describe('OrganizationsListScreen', () => {
     expect(within(table).getByText('Generador')).toBeInTheDocument()
     expect(within(table).getByText('Bogotá, Cundinamarca')).toBeInTheDocument()
     expect(within(table).getByText('ACTIVA')).toBeInTheDocument()
+  })
+
+  // Antes las 3 columnas salían siempre en "—" porque index() no traía los
+  // conteos; ahora llegan por fila (ver OrganizationController::summaryCounts()).
+  test('muestra los conteos reales de sucursales, contactos y usuarios por fila', async () => {
+    render(<OrganizationsListScreen />)
+
+    expect(await screen.findByText('EcoRecicla S.A.S.')).toBeInTheDocument()
+    const row = screen.getByText('EcoRecicla S.A.S.').closest('tr') as HTMLElement
+    expect(within(row).getByText('7')).toBeInTheDocument()
+    expect(within(row).getByText('8')).toBeInTheDocument()
+    expect(within(row).getByText('9')).toBeInTheDocument()
   })
 
   test('shows "—" for city when the organization has no active branch', async () => {

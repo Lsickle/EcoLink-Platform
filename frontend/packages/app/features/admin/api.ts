@@ -29,6 +29,7 @@ import type {
   AdminOrganizationalArea,
   AdminOrganizationContact,
   AdminOrganizationDetail,
+  AdminOrganizationListItem,
   AdminOrganizationSidebarModule,
   AdminOrganizationStatusOption,
   LinkedGeneratorBranch,
@@ -1244,7 +1245,7 @@ export async function fetchOrganizations(
     sort?: string
     direction?: 'asc' | 'desc'
   } = {}
-): Promise<Paginated<AdminOrganization> & { kpis: OrganizationKpi[] }> {
+): Promise<Paginated<AdminOrganizationListItem> & { kpis: OrganizationKpi[] }> {
   const query = buildQuery({
     page: params.page,
     per_page: params.perPage,

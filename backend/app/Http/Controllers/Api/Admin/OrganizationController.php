@@ -130,6 +130,10 @@ class OrganizationController extends Controller
                 'primaryBranch.municipality',
                 'primaryBranch.department',
             ])
+            // Mismos 3 conteos que `show()`, en la MISMA consulta (subselects,
+            // sin N+1): sin ellos las columnas Sucursales/Contactos/Usuarios
+            // del listado salían siempre vacías.
+            ->withCount($this->summaryCounts())
             ->when($search, function ($query) use ($search) {
                 $query->where(function ($query) use ($search) {
                     $query->where('legal_name', 'ILIKE', "%{$search}%")
@@ -195,18 +199,7 @@ class OrganizationController extends Controller
         ]);
 
         $organization->loadCount([
-            'branches' => fn ($query) => $query->where('is_active', true),
-            // D-P02 / L-08: `people()` (HasMany sobre `people.organization_id`,
-            // 1:1) se reemplazó por `contacts()` (BelongsToMany vía
-            // `organization_contacts`) -- se cuenta por vínculo ACTIVO del
-            // pivote, no por `Person.is_active` (ese booleano describe a la
-            // persona, no la vigencia del vínculo).
-            'contacts' => fn ($query) => $query->where('organization_contacts.is_active', true),
-            // esquema-bd: users tiene tanto `is_active` (booleano) como
-            // `user_status_id` -- para esta card se cuenta por ESTADO
-            // (código ACTIVE), no por el booleano, a pedido explícito del
-            // plan de este lote.
-            'users' => fn ($query) => $query->whereHas('status', fn ($query) => $query->where('code', 'ACTIVE')),
+            ...$this->summaryCounts(),
             // Los dos conteos que faltaban para saber si el alta de un Gestor
             // DE REFERENCIA quedó completa: sin tratamiento no hay qué
             // asignarle a un residuo, y sin Subgestor vinculado no hay quién
@@ -1301,6 +1294,32 @@ class OrganizationController extends Controller
      * ya vengan eager-cargadas en `$organization` (no dispara queries
      * nuevas aquí).
      */
+    /**
+     * Conteos de sedes/contactos/usuarios que comparten `index()` (columnas
+     * del listado) y `show()` (tarjeta de resumen), para que ambos cuenten
+     * con el MISMO criterio.
+     *
+     * - `branches`: solo sedes activas.
+     * - `contacts`: D-P02 / L-08 -- `people()` (HasMany sobre
+     *   `people.organization_id`, 1:1) se reemplazó por `contacts()`
+     *   (BelongsToMany vía `organization_contacts`); se cuenta por vínculo
+     *   ACTIVO del pivote, no por `Person.is_active` (ese booleano describe a
+     *   la persona, no la vigencia del vínculo).
+     * - `users`: esquema-bd -- users tiene tanto `is_active` (booleano) como
+     *   `user_status_id`; se cuenta por ESTADO (código ACTIVE), no por el
+     *   booleano, a pedido explícito del plan del lote.
+     *
+     * @return array<string, \Closure>
+     */
+    private function summaryCounts(): array
+    {
+        return [
+            'branches' => fn ($query) => $query->where('is_active', true),
+            'contacts' => fn ($query) => $query->where('organization_contacts.is_active', true),
+            'users' => fn ($query) => $query->whereHas('status', fn ($query) => $query->where('code', 'ACTIVE')),
+        ];
+    }
+
     private function transformOrganization(Organization $organization): array
     {
         $data = $organization->toArray();
