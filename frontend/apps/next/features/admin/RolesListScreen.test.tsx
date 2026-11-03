@@ -109,6 +109,26 @@ describe('RolesListScreen', () => {
     expect(screen.queryByRole('button', { name: /crear rol/i })).not.toBeInTheDocument()
   })
 
+  // Ayuda del nivel jerárquico (pedido del usuario, 2026-11-03).
+  // Ayuda del nivel de riesgo (pedido del usuario, 2026-11-03).
+  test('explains the risk level from the Nivel de Riesgo column header', async () => {
+    render(<RolesListScreen />)
+    await screen.findByText('Administrador')
+
+    const header = screen.getAllByRole('columnheader').find((th) => th.textContent === 'Nivel de Riesgo?')
+    expect(header).toBeDefined()
+    expect(within(header as HTMLElement).getByRole('button', { name: 'Ver cómo se calcula el nivel de riesgo' })).toBeInTheDocument()
+  })
+
+  test('explains the role level from the Nivel column header', async () => {
+    render(<RolesListScreen />)
+    await screen.findByText('Administrador')
+
+    const header = screen.getAllByRole('columnheader').find((th) => th.textContent === 'Nivel?')
+    expect(header).toBeDefined()
+    expect(within(header as HTMLElement).getByRole('button', { name: 'Ver qué significa el nivel del rol' })).toBeInTheDocument()
+  })
+
   test('renders the new columns: users_count, permissions badge, risk level and formatted creation date', async () => {
     render(<RolesListScreen />)
 

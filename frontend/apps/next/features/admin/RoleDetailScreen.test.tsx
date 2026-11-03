@@ -175,6 +175,22 @@ describe('RoleDetailScreen', () => {
 
   // Hallazgo menor de la revisión de seguridad: el módulo "audit" aparecía
   // sin traducir en pantalla.
+  // Ayuda del nivel jerárquico (pedido del usuario, 2026-11-03).
+  // Ayuda del nivel de riesgo (pedido del usuario, 2026-11-03).
+  test('explains the risk level in the Nivel de Riesgo card', async () => {
+    render(<RoleDetailScreen roleId={3} />)
+    await screen.findByText('Coordinador')
+
+    expect(screen.getByRole('button', { name: 'Ver cómo se calcula el nivel de riesgo' })).toBeInTheDocument()
+  })
+
+  test('explains the role level next to the Nivel de Acceso field', async () => {
+    render(<RoleDetailScreen roleId={3} />)
+    await screen.findByText('Coordinador')
+
+    expect(screen.getByRole('button', { name: 'Ver qué significa el nivel del rol' })).toBeInTheDocument()
+  })
+
   test('translates the "audit" module label to "Auditoría"', async () => {
     fetchRoleMock.mockResolvedValueOnce({ role: roleDetail({ permissions: [] }) })
     fetchPermissionsMock.mockResolvedValueOnce({

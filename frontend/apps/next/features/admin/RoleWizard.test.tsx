@@ -136,6 +136,15 @@ describe('RoleWizard', () => {
     expect(screen.queryByLabelText(/código/i)).not.toBeInTheDocument()
   })
 
+  // Ayuda del nivel jerárquico (pedido del usuario, 2026-11-03).
+  test('explains the role level next to the Nivel field', async () => {
+    render(<RoleWizard />)
+    await screen.findByLabelText(/código/i)
+    await goToStep2()
+
+    expect(screen.getByRole('button', { name: 'Ver qué significa el nivel del rol' })).toBeInTheDocument()
+  })
+
   test('starts on step 1 with a 4-step indicator', async () => {
     render(<RoleWizard />)
     await screen.findByLabelText(/código/i)

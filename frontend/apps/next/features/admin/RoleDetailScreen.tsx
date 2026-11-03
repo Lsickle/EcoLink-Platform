@@ -34,6 +34,8 @@ import {
   type RoleActivityEvent,
 } from 'app/features/admin/api'
 import { priorityLevelOptions } from 'app/features/admin/schemas'
+import { RolePriorityLevelInfo } from './RolePriorityLevelInfo'
+import { RoleRiskLevelInfo } from './RoleRiskLevelInfo'
 import { RISK_LEVEL_BAR_CLASSES, RISK_LEVEL_CLASSES, RISK_LEVEL_LABELS } from 'app/features/admin/riskLevel'
 import { formatDate } from 'app/features/admin/formatDate'
 import { moduleLabel } from 'app/features/admin/moduleLabels'
@@ -537,7 +539,10 @@ export function RoleDetailScreen({ roleId }: { roleId: number | string }) {
                 </InfoField>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editPriorityLevel" required>Nivel de Acceso</Label>
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="editPriorityLevel" required>Nivel de Acceso</Label>
+                    <RolePriorityLevelInfo />
+                  </div>
                   <Select
                     items={priorityLevelItems}
                     value={String(editPriorityLevel)}
@@ -801,7 +806,10 @@ export function RoleDetailScreen({ roleId }: { roleId: number | string }) {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Nivel de Riesgo</CardTitle>
+              <CardTitle className="flex items-center gap-1.5 text-base">
+                Nivel de Riesgo
+                <RoleRiskLevelInfo />
+              </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
               <div className="flex gap-1">

@@ -19,6 +19,7 @@ import {
   type AdminRole,
 } from 'app/features/admin/api'
 import { priorityLevelOptions, roleGeneralInfoSchema } from 'app/features/admin/schemas'
+import { RolePriorityLevelInfo } from './RolePriorityLevelInfo'
 import { moduleLabel } from 'app/features/admin/moduleLabels'
 import { useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -266,7 +267,10 @@ export function RoleWizard() {
         {step === 2 && (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="priorityLevel" required>Nivel</Label>
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor="priorityLevel" required>Nivel</Label>
+                <RolePriorityLevelInfo />
+              </div>
               <Select
                 value={String(state.priorityLevel)}
                 onValueChange={(value) =>

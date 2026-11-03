@@ -33,6 +33,8 @@ import {
   type AdminRole,
 } from 'app/features/admin/api'
 import { priorityLevelOptions } from 'app/features/admin/schemas'
+import { RolePriorityLevelInfo } from './RolePriorityLevelInfo'
+import { RoleRiskLevelInfo } from './RoleRiskLevelInfo'
 import { RISK_LEVEL_CLASSES, RISK_LEVEL_LABELS } from 'app/features/admin/riskLevel'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
@@ -265,12 +267,22 @@ export function RolesListScreen() {
               <TableRow>
                 <TableHead>Nombre</TableHead>
                 <TableHead>Código</TableHead>
-                <TableHead>Nivel</TableHead>
+                <TableHead>
+                  <span className="flex items-center gap-1.5">
+                    Nivel
+                    <RolePriorityLevelInfo />
+                  </span>
+                </TableHead>
                 <TableHead>Tipo</TableHead>
                 <TableHead>Activo</TableHead>
                 <TableHead>Usuarios</TableHead>
                 <TableHead>Permisos</TableHead>
-                <TableHead>Nivel de Riesgo</TableHead>
+                <TableHead>
+                  <span className="flex items-center gap-1.5">
+                    Nivel de Riesgo
+                    <RoleRiskLevelInfo />
+                  </span>
+                </TableHead>
                 <TableHead>Creación</TableHead>
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
