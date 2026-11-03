@@ -313,6 +313,27 @@ test('la contraseña temporal nunca se persiste en claro (password_hash queda ha
 
 // ---- Deduplicación ----
 
+// La plantilla marca los obligatorios con un `*` en el encabezado (decisión
+// del usuario, 2026-11-03): la carga debe reconocer la columna igual.
+test('reconoce los encabezados marcados como obligatorios con asterisco', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+
+    $lines = explode("\n", gbiOneNewGeneratorCsv('900111222'));
+    $lines[0] = implode(',', array_map(
+        fn ($column) => in_array($column, GeneratorBulkImportTemplate::REQUIRED_COLUMNS, true) ? "{$column} *" : $column,
+        GBI_CSV_COLUMNS,
+    ));
+
+    $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(implode("\n", $lines)),
+    ])->assertOk()
+        ->assertJsonPath('created', 1)
+        ->assertJsonPath('errors', []);
+
+    expect(Organization::query()->where('tax_id', '900111222')->firstOrFail()->branches()->count())->toBe(2);
+});
+
 test('si el NIT YA existe como Generador, NO se tocan sus datos/sedes -- solo se crea el vínculo', function () {
     $subgestor = gbiSubgestorOrganization();
     $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);

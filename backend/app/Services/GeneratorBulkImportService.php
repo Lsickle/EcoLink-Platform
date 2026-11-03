@@ -51,7 +51,7 @@ class GeneratorBulkImportService
      * con 10.000 filas podía cortarse por tiempo y dejar Generadores creados
      * sin terminar el lote. 1000 lo fijó el usuario (2026-11-03).
      */
-    private const MAX_ROWS = 1000;
+    public const MAX_ROWS = 1000;
 
     /**
      * Tope del contenido DESCOMPRIMIDO del .xlsx (es un zip): defensa contra
@@ -132,7 +132,9 @@ class GeneratorBulkImportService
         $rows = $this->readCaptureSheet($file->getRealPath());
         // No `array_shift()`: renumeraría las claves y se perdería el número
         // de fila de Excel que se reporta en los errores.
-        $header = array_map(fn ($column) => trim((string) $column), $rows[1] ?? []);
+        // El `*` rojo que marca los obligatorios en la plantilla
+        // (2026-11-03) no forma parte del nombre de la columna.
+        $header = array_map(fn ($column) => preg_replace('/\s*\*$/', '', trim((string) $column)), $rows[1] ?? []);
         unset($rows[1]);
 
         $groups = [];

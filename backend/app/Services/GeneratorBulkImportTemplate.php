@@ -9,6 +9,7 @@ use App\Models\Municipality;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\NamedRange;
+use PhpOffice\PhpSpreadsheet\RichText\RichText;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
@@ -54,8 +55,47 @@ class GeneratorBulkImportTemplate
     // otro Generador. Los extranjeros los da de alta el staff.
     public const TAX_ID_TYPES = ['NIT', 'CC', 'CE'];
 
+    /**
+     * Columnas marcadas con `*` rojo en el encabezado (decisión del usuario,
+     * 2026-11-03). Son las que la carga rechaza vacías: las de
+     * `GeneratorBulkImportService::REQUIRED_COLUMNS`, el correo
+     * (`assertOrganizationEmailProvided()`, que también se exige a un
+     * Generador ya existente, hallazgo #2) y la ubicación (`resolveLocation()`).
+     * `localidad` es condicional y lo explica su nota.
+     */
+    public const REQUIRED_COLUMNS = [
+        'identificacion', 'tipo_identificacion', 'razon_social', 'correo_organizacion',
+        'nombre_sede', 'departamento', 'municipio', 'direccion_sede',
+    ];
+
+    /**
+     * Nota de Excel de cada encabezado. Las reglas de `identificacion` son
+     * las de `TaxIdNormalizer` (spec 002-normalizacion-nit, RN-002): si
+     * cambian allá, se actualizan aquí.
+     */
+    private const NOTES = [
+        'identificacion' => "Número de identificación del Generador.\n\n"
+            ."NIT: entre 2 y 15 dígitos; puedes usar puntos o espacios. El dígito de verificación es opcional; "
+            ."si lo incluyes, sepáralo con un guion (900.123.456-8) y debe coincidir con el cálculo de la DIAN. "
+            ."Sin guion, todos los dígitos se toman como el NIT: no pegues el dígito de verificación al número.\n\n"
+            ."CC y CE: solo dígitos, hasta 10 dígitos; puntos o espacios opcionales.\n\n"
+            ."Los ceros a la izquierda se ignoran. Repite la misma identificación en varias filas para registrar varias sedes del mismo Generador.",
+        'tipo_identificacion' => "Elige de la lista: NIT, CC o CE.\n\nPasaporte y Tax ID no se admiten en la carga masiva; esos Generadores los registra el equipo de EcoLink.",
+        'razon_social' => "Nombre legal de la organización.\n\nSi el Generador tiene varias sedes, se toma el de su primera fila.",
+        'nombre_comercial' => "Opcional. Nombre con el que se conoce la organización, si es distinto de la razón social.",
+        'correo_organizacion' => "Correo de contacto de la organización. Debe ser un correo válido.\n\nSe usa para avisarle del vínculo comercial. Si el Generador tiene varias sedes, se toma el de su primera fila.",
+        'telefono_organizacion' => "Opcional. Teléfono de la organización. Se guarda como texto, así que se conservan los ceros a la izquierda.",
+        'nombre_usuario' => "Opcional. Nombre de usuario del administrador que se crea para un Generador nuevo.\n\nSi lo dejas vacío, el sistema lo genera. Si ya está en uso, la fila da error.",
+        'nombre_sede' => "Nombre de la sede. Cada fila es una sede.",
+        'codigo_sede' => "Opcional. Código interno de la sede.",
+        'departamento' => "Elige el departamento de la sede de la lista.",
+        'municipio' => "Elige primero el departamento: la lista solo muestra sus municipios.",
+        'localidad' => "Obligatoria solo para sedes en Bogotá D.C. (o en otro municipio con localidades). En los demás casos déjala vacía.",
+        'direccion_sede' => "Dirección de la sede.",
+    ];
+
     /** Mismo tope que la carga (`GeneratorBulkImportService::MAX_ROWS`) + encabezado. */
-    public const LAST_ROW = 10001;
+    public const LAST_ROW = GeneratorBulkImportService::MAX_ROWS + 1;
 
     /** Columnas que Excel no debe convertir a número (ceros a la izquierda, guiones). */
     private const TEXT_COLUMNS = ['identificacion', 'telefono_organizacion', 'codigo_sede'];
@@ -67,11 +107,10 @@ class GeneratorBulkImportTemplate
 
         [$departmentCount, $municipalityCount, $localityCount] = self::addCatalogSheets($spreadsheet);
 
-        foreach (self::COLUMNS as $index => $header) {
-            $capture->setCellValue([$index + 1, 1], $header);
-            $capture->getColumnDimensionByColumn($index + 1)->setAutoSize(true);
-        }
         $capture->getStyle('A1:'.self::column(self::COLUMNS[count(self::COLUMNS) - 1]).'1')->getFont()->setBold(true);
+        foreach (self::COLUMNS as $index => $header) {
+            self::writeHeader($capture, $index + 1, $header);
+        }
         $capture->freezePane('A2');
 
         foreach (self::TEXT_COLUMNS as $header) {
@@ -94,6 +133,35 @@ class GeneratorBulkImportTemplate
         $spreadsheet->setActiveSheetIndex(0);
 
         return $spreadsheet;
+    }
+
+    /**
+     * Encabezado en negrita, con `*` rojo si es obligatorio, y su nota.
+     * La carga quita el `*` al leer el encabezado
+     * (`GeneratorBulkImportService::parseAndGroup()`).
+     */
+    private static function writeHeader(Worksheet $sheet, int $column, string $header): void
+    {
+        $cell = Coordinate::stringFromColumnIndex($column).'1';
+
+        if (in_array($header, self::REQUIRED_COLUMNS, true)) {
+            $text = new RichText;
+            $text->createTextRun($header)->getFont()->setBold(true);
+            $asterisk = $text->createTextRun(' *')->getFont();
+            $asterisk->setBold(true);
+            $asterisk->getColor()->setRGB('FF0000');
+            $sheet->setCellValue($cell, $text);
+        } else {
+            $sheet->setCellValue($cell, $header);
+        }
+
+        $note = $sheet->getComment($cell);
+        $note->setAuthor('EcoLink');
+        $note->getText()->createText(self::NOTES[$header]);
+        $note->setWidth('320pt');
+        $note->setHeight('150pt');
+
+        $sheet->getColumnDimensionByColumn($column)->setAutoSize(true);
     }
 
     /**

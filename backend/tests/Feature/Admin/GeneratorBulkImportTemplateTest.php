@@ -15,6 +15,7 @@ use App\Models\UserRole;
 use App\Services\GeneratorBulkImportTemplate;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\RichText\RichText;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
@@ -82,10 +83,16 @@ function gbtDownload($test, User $actor): Spreadsheet
     return IOFactory::createReader('Xlsx')->load($path);
 }
 
+/** El nombre de la columna sin el `*` rojo de los obligatorios. */
+function gbtHeaderName(mixed $value): string
+{
+    return preg_replace('/\s*\*$/', '', (string) $value);
+}
+
 function gbtColumnLetter(Worksheet $sheet, string $header): string
 {
     foreach ($sheet->getRowIterator(1, 1)->current()->getCellIterator() as $cell) {
-        if ($cell->getValue() === $header) {
+        if (gbtHeaderName($cell->getValue()) === $header) {
             return $cell->getColumn();
         }
     }
@@ -105,7 +112,7 @@ test('la hoja de captura trae los encabezados en orden y los catálogos van ocul
     $spreadsheet = gbtDownload($this, gbtActor('can_transport_waste', ['generator_subgestor_relationships.create']));
 
     $capture = $spreadsheet->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
-    $headers = $capture->rangeToArray('A1:'.$capture->getHighestColumn().'1')[0];
+    $headers = array_map(gbtHeaderName(...), $capture->rangeToArray('A1:'.$capture->getHighestColumn().'1')[0]);
     expect($headers)->toBe(GeneratorBulkImportTemplate::COLUMNS)
         ->and($headers)->toContain('departamento', 'municipio', 'localidad', 'direccion_sede')
         // Licencia ambiental fuera (decisión del usuario, 2026-11-02): no es
@@ -154,7 +161,57 @@ test('departamento, municipio, localidad y tipo de identificación tienen listas
     $municipality = $capture->getCell(gbtColumnLetter($capture, 'municipio').'2')->getDataValidation()->getFormula1();
     expect($municipality)->toContain('OFFSET', 'MATCH', 'COUNTIF', '$'.$department.'2');
 
-    // La validación cubre el máximo de filas de la carga, no solo la primera.
-    expect($capture->getCell(gbtColumnLetter($capture, 'municipio').'10001')->getDataValidation()->getType())
-        ->toBe(DataValidation::TYPE_LIST);
+    // La validación cubre exactamente el máximo de filas de la carga (1000
+    // filas de datos + encabezado, decisión del usuario 2026-11-03): ni solo
+    // la primera, ni filas que la carga no procesaría.
+    expect($capture->getCell(gbtColumnLetter($capture, 'municipio').'1001')->getDataValidation()->getType())
+        ->toBe(DataValidation::TYPE_LIST)
+        ->and($capture->getCell(gbtColumnLetter($capture, 'municipio').'1002')->getDataValidation()->getType())
+        ->toBe(DataValidation::TYPE_NONE);
+});
+
+// Encabezados guiados (decisión del usuario, 2026-11-03): los obligatorios
+// llevan un `*` en rojo y cada encabezado trae una nota de Excel que explica
+// cómo diligenciar la columna.
+test('los encabezados obligatorios llevan un asterisco rojo y los opcionales no', function () {
+    gbtGeography();
+    $spreadsheet = gbtDownload($this, gbtActor('can_transport_waste', ['generator_subgestor_relationships.create']));
+    $capture = $spreadsheet->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
+
+    expect(GeneratorBulkImportTemplate::REQUIRED_COLUMNS)->toBe([
+        'identificacion', 'tipo_identificacion', 'razon_social', 'correo_organizacion',
+        'nombre_sede', 'departamento', 'municipio', 'direccion_sede',
+    ]);
+
+    foreach (GeneratorBulkImportTemplate::COLUMNS as $header) {
+        $value = $capture->getCell(gbtColumnLetter($capture, $header).'1')->getValue();
+
+        if (in_array($header, GeneratorBulkImportTemplate::REQUIRED_COLUMNS, true)) {
+            expect($value)->toBeInstanceOf(RichText::class);
+            $runs = $value->getRichTextElements();
+            $asterisk = end($runs);
+            expect($asterisk->getText())->toBe(' *')
+                ->and($asterisk->getFont()->getColor()->getRGB())->toBe('FF0000')
+                ->and($runs[0]->getFont()->getBold())->toBeTrue();
+        } else {
+            expect((string) $value)->toBe($header);
+        }
+    }
+});
+
+test('cada encabezado trae una nota con instrucciones; la del NIT explica sus condiciones', function () {
+    gbtGeography();
+    $spreadsheet = gbtDownload($this, gbtActor('can_transport_waste', ['generator_subgestor_relationships.create']));
+    $capture = $spreadsheet->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
+
+    foreach (GeneratorBulkImportTemplate::COLUMNS as $header) {
+        $note = $capture->getComment(gbtColumnLetter($capture, $header).'1')->getText()->getPlainText();
+        expect(trim($note))->not->toBeEmpty("La columna {$header} no tiene nota");
+    }
+
+    $nitNote = $capture->getComment(gbtColumnLetter($capture, 'identificacion').'1')->getText()->getPlainText();
+    expect($nitNote)->toContain('dígito de verificación', 'guion', '900.123.456-8', '15 dígitos', '10 dígitos');
+
+    expect($capture->getComment(gbtColumnLetter($capture, 'localidad').'1')->getText()->getPlainText())
+        ->toContain('Bogotá');
 });
