@@ -131,6 +131,10 @@ export function OrganizationQuickSelect({
                 <li key={organization.id}>
                   <button
                     type="button"
+                    // Sin esto, presionar la opción le quitaba el foco al input y la lista
+                    // se cerraba a los 150 ms (onBlur): un clic más lento nunca llegaba a
+                    // seleccionar (bug 2026-11-03, Crear Contacto).
+                    onMouseDown={(event) => event.preventDefault()}
                     className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
                     onClick={() => {
                       onSelect(organization)

@@ -71,13 +71,18 @@ export function ContactSearchSelect({
       setSearchError(null)
       return
     }
+    // `isCurrent`: cada tecla lanza otra búsqueda y una respuesta vieja que
+    // llegara tarde reemplazaba la lista bajo el cursor (bug 2026-11-03).
+    let isCurrent = true
     const timeout = setTimeout(() => {
       searchContacts({ q: query.trim() || undefined, perPage: 10, transportScheduleId })
         .then((result) => {
+          if (!isCurrent) return
           setResults(result.data)
           setSearchError(null)
         })
         .catch((error) => {
+          if (!isCurrent) return
           setResults([])
           if (error instanceof ApiValidationError) {
             // 422 "falta q" -- no debería pasar (ver guarda de arriba), se ignora.
@@ -87,7 +92,10 @@ export function ContactSearchSelect({
           setSearchError(error instanceof Error ? error.message : 'Error al buscar contactos.')
         })
     }, SEARCH_DEBOUNCE_MS)
-    return () => clearTimeout(timeout)
+    return () => {
+      isCurrent = false
+      clearTimeout(timeout)
+    }
   }, [query, transportScheduleId, isOpen])
 
   const placeholder = transportScheduleId
@@ -124,6 +132,10 @@ export function ContactSearchSelect({
                 <li key={result.id}>
                   <button
                     type="button"
+                    // Sin esto, presionar la opción le quitaba el foco al input y la lista
+                    // se cerraba a los 150 ms (onBlur): un clic más lento nunca llegaba a
+                    // seleccionar (bug 2026-11-03, Crear Contacto).
+                    onMouseDown={(event) => event.preventDefault()}
                     className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
                     onClick={() => {
                       onSelect(result)

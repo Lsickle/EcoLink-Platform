@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { ContactSearchSelect } from './ContactSearchSelect'
@@ -208,5 +208,41 @@ describe('ContactSearchSelect', () => {
 
       expect(await screen.findByRole('alert')).toHaveTextContent('No tiene acceso a esta programación de transporte.')
     })
+  })
+
+  // Bug (2026-11-03): mismo problema que OrganizationSearchSelect -- un clic
+  // lento perdía la selección y una respuesta vieja pisaba la lista.
+  test('pressing an option keeps the input focused, so a slow click still selects it', async () => {
+    const juan = { id: 42, first_name: 'Juan', last_name: 'Pérez', document_number: '123456', email: null, position_title: null }
+    searchContactsMock.mockResolvedValue({ ...emptyPage, data: [juan], total: 1 })
+    const onSelect = vi.fn()
+    render(<ContactSearchSelect label="Contacto" htmlId="contact" selectedId={null} selectedLabel={null} onSelect={onSelect} onClear={() => {}} />)
+
+    fireEvent.focus(screen.getByLabelText('Contacto'))
+    const option = await screen.findByRole('button', { name: /Juan Pérez/ })
+
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+
+    expect(onSelect).toHaveBeenCalledWith(juan)
+  })
+
+  test('ignores a stale response that arrives after a newer one', async () => {
+    const contact = (id: number, firstName: string) => ({ id, first_name: firstName, last_name: 'Prueba', document_number: String(id), email: null, position_title: null })
+    const pending = new Map<string | undefined, (value: unknown) => void>()
+    searchContactsMock.mockImplementation(({ q }: { q?: string }) => new Promise((resolve) => pending.set(q, resolve)))
+    render(<ContactSearchSelect label="Contacto" htmlId="contact" selectedId={null} selectedLabel={null} onSelect={() => {}} onClear={() => {}} />)
+    const input = screen.getByLabelText('Contacto')
+
+    fireEvent.change(input, { target: { value: 'a' } })
+    await waitFor(() => expect(pending.has('a')).toBe(true))
+    fireEvent.change(input, { target: { value: 'ana' } })
+    await waitFor(() => expect(pending.has('ana')).toBe(true))
+
+    await act(async () => pending.get('ana')!({ ...emptyPage, data: [contact(1, 'Ana')] }))
+    await act(async () => pending.get('a')!({ ...emptyPage, data: [contact(1, 'Ana'), contact(2, 'Andrés')] }))
+
+    expect(screen.getByRole('button', { name: /Ana Prueba/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Andrés Prueba/ })).not.toBeInTheDocument()
   })
 })

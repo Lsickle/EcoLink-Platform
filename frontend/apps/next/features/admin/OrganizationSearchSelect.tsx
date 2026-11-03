@@ -71,12 +71,18 @@ export function OrganizationSearchSelect({
     if (!isOpen) {
       return
     }
+    // `isCurrent`: cada tecla lanza otra búsqueda y una respuesta vieja que
+    // llegara tarde reemplazaba la lista bajo el cursor (bug 2026-11-03).
+    let isCurrent = true
     const timeout = setTimeout(() => {
       searchOrganizations({ q: query.trim() || undefined, excludeId, capability, perPage: 10 })
-        .then((result) => setResults(result.data))
-        .catch(() => setResults([]))
+        .then((result) => isCurrent && setResults(result.data))
+        .catch(() => isCurrent && setResults([]))
     }, SEARCH_DEBOUNCE_MS)
-    return () => clearTimeout(timeout)
+    return () => {
+      isCurrent = false
+      clearTimeout(timeout)
+    }
   }, [query, excludeId, capability, isOpen])
 
   return (
@@ -111,6 +117,10 @@ export function OrganizationSearchSelect({
                 <li key={result.id}>
                   <button
                     type="button"
+                    // Sin esto, presionar la opción le quitaba el foco al input y la lista
+                    // se cerraba a los 150 ms (onBlur): un clic más lento nunca llegaba a
+                    // seleccionar (bug 2026-11-03, Crear Contacto).
+                    onMouseDown={(event) => event.preventDefault()}
                     className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
                     onClick={() => {
                       onSelect(result)

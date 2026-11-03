@@ -134,4 +134,29 @@ describe('OrganizationQuickSelect', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Quitar' }))
     expect(onClear).toHaveBeenCalled()
   })
+
+  // Bug (2026-11-03): al presionar una opción el input perdía el foco y la
+  // lista se cerraba a los 150 ms; un clic más lento no llegaba a seleccionar.
+  test('pressing an option keeps the input focused, so a slow click still selects it', async () => {
+    const onSelect = vi.fn()
+    render(
+      <OrganizationQuickSelect
+        label="Organización"
+        htmlId="orgId"
+        selectedId={null}
+        selectedLabel={null}
+        onSelect={onSelect}
+        onClear={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(searchOrganizationsMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.focus(screen.getByLabelText('Organización'))
+    const option = await screen.findByRole('button', { name: /Hospital San José/ })
+
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+
+    expect(onSelect).toHaveBeenCalledWith(organizations[1])
+  })
 })
