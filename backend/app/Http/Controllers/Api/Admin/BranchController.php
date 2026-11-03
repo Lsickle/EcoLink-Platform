@@ -100,6 +100,12 @@ class BranchController extends Controller
         ]);
         $branch->loadCount('users');
 
+        // Tipos de negocio activos de la organización dueña: el formulario de
+        // edición los usa para mostrar solo los campos que aplican (licencia:
+        // GESTOR; capacidad: GESTOR/SUBGESTOR) -- misma regla que
+        // `stripFieldsNotApplicableToOrganization()` y que la creación.
+        $branch->organization->setAttribute('business_role_codes', $branch->organization->activeBusinessRoleCodes());
+
         return response()->json(['branch' => $branch]);
     }
 

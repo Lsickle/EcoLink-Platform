@@ -40,14 +40,23 @@ import {
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
+import {
+  showsEnvironmentalLicenseFields,
+  showsOperationalCapacityFields,
+} from 'app/features/admin/branchFieldVisibility'
+import {
+  BranchAdditionalSections,
+  BranchLocationFields,
+  branchLocationErrors,
+  type BranchAdditionalValues,
+  type BranchLocationErrors,
+  type BranchLocationValues,
+  type BranchSection,
+} from './BranchFormSections'
 import { BranchLocationsPanel } from './BranchLocationsPanel'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
-
-// Dirección completa obligatoria (decisión del usuario, 2026-11-02) -- mismos
-// mensajes que `createBranchSchema`.
-type AddressFieldErrors = Partial<Record<'countryId' | 'departmentId' | 'municipalityId' | 'localityId' | 'address', string>>
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -106,31 +115,35 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   const [municipalities, setMunicipalities] = useState<AdminMunicipality[]>([])
   const [localities, setLocalities] = useState<AdminLocality[]>([])
 
-  // Formulario de edición (sección "Información General")
+  // Formulario de edición, en las mismas secciones que la creación
+  // (BranchFormSections.tsx, decisión del usuario, 2026-11-02).
   const [branchTypeId, setBranchTypeId] = useState<number | null>(null)
-  const [code, setCode] = useState('')
   const [name, setName] = useState('')
-  const [countryId, setCountryId] = useState<number | null>(null)
-  const [departmentId, setDepartmentId] = useState<number | null>(null)
-  const [municipalityId, setMunicipalityId] = useState<number | null>(null)
-  const [localityId, setLocalityId] = useState<number | null>(null)
-  const [address, setAddress] = useState('')
-  const [phone, setPhone] = useState('')
-  const [email, setEmail] = useState('')
-  const [environmentalLicense, setEnvironmentalLicense] = useState('')
-  const [licenseExpirationDate, setLicenseExpirationDate] = useState('')
-  // Punto 11 del lote de correcciones -- 3 campos independientes por
-  // unidad (backend: `operational_capacity_kg`/`_liters`/`_m3`), mismo
-  // criterio que CreateBranchForm.tsx.
-  const [operationalCapacityKg, setOperationalCapacityKg] = useState('')
-  const [operationalCapacityLiters, setOperationalCapacityLiters] = useState('')
-  const [operationalCapacityM3, setOperationalCapacityM3] = useState('')
-  const [observations, setObservations] = useState('')
+  const [location, setLocation] = useState<BranchLocationValues>({
+    countryId: null,
+    departmentId: null,
+    municipalityId: null,
+    localityId: null,
+    address: '',
+  })
+  const { countryId, departmentId, municipalityId } = location
+  const [additional, setAdditional] = useState<BranchAdditionalValues>({
+    code: '',
+    phone: '',
+    email: '',
+    environmentalLicense: '',
+    licenseExpirationDate: '',
+    operationalCapacityKg: '',
+    operationalCapacityLiters: '',
+    operationalCapacityM3: '',
+    observations: '',
+  })
+  const [openSections, setOpenSections] = useState<BranchSection[]>([])
   const [isActiveField, setIsActiveField] = useState(true)
   const [isPrimaryField, setIsPrimaryField] = useState(false)
 
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [fieldErrors, setFieldErrors] = useState<AddressFieldErrors>({})
+  const [fieldErrors, setFieldErrors] = useState<BranchLocationErrors>({})
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
 
@@ -181,21 +194,26 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
         setBranchTypes(branchTypesResult.data)
         setCountries(countriesResult.data)
         setBranchTypeId(b.branch_type_id)
-        setCode(b.code ?? '')
         setName(b.name)
-        setCountryId(b.country_id)
-        setDepartmentId(b.department_id)
-        setMunicipalityId(b.municipality_id)
-        setLocalityId(b.locality_id)
-        setAddress(b.address ?? '')
-        setPhone(b.phone ?? '')
-        setEmail(b.email ?? '')
-        setEnvironmentalLicense(b.environmental_license ?? '')
-        setLicenseExpirationDate(b.license_expiration_date ?? '')
-        setOperationalCapacityKg(b.operational_capacity_kg != null ? String(b.operational_capacity_kg) : '')
-        setOperationalCapacityLiters(b.operational_capacity_liters != null ? String(b.operational_capacity_liters) : '')
-        setOperationalCapacityM3(b.operational_capacity_m3 != null ? String(b.operational_capacity_m3) : '')
-        setObservations(b.observations ?? '')
+        setLocation({
+          countryId: b.country_id,
+          departmentId: b.department_id,
+          municipalityId: b.municipality_id,
+          localityId: b.locality_id,
+          address: b.address ?? '',
+        })
+        setAdditional({
+          code: b.code ?? '',
+          phone: b.phone ?? '',
+          email: b.email ?? '',
+          environmentalLicense: b.environmental_license ?? '',
+          // `type="date"` exige AAAA-MM-DD; el backend puede devolver la hora.
+          licenseExpirationDate: b.license_expiration_date?.slice(0, 10) ?? '',
+          operationalCapacityKg: b.operational_capacity_kg != null ? String(b.operational_capacity_kg) : '',
+          operationalCapacityLiters: b.operational_capacity_liters != null ? String(b.operational_capacity_liters) : '',
+          operationalCapacityM3: b.operational_capacity_m3 != null ? String(b.operational_capacity_m3) : '',
+          observations: b.observations ?? '',
+        })
         setIsActiveField(b.is_active)
         setIsPrimaryField(b.is_primary)
       })
@@ -353,12 +371,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
 
     // Se valida aquí y no solo en el backend para señalar cada campo: el 422
     // del servidor llega como un único mensaje en este formulario.
-    const errors: AddressFieldErrors = {}
-    if (!countryId) errors.countryId = 'Selecciona un país.'
-    if (!departmentId) errors.departmentId = 'Selecciona un departamento.'
-    if (!municipalityId) errors.municipalityId = 'Selecciona un municipio.'
-    if (localities.length > 0 && !localityId) errors.localityId = 'Selecciona una localidad.'
-    if (!address.trim()) errors.address = 'Ingresa una dirección.'
+    const errors = branchLocationErrors(location, localities)
     setFieldErrors(errors)
     if (Object.keys(errors).length > 0) return
 
@@ -366,24 +379,26 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
     try {
       const { branch: updated } = await updateBranch(branch.id, {
         branch_type_id: branchTypeId,
-        code: code || undefined,
+        code: additional.code || undefined,
         name,
         // `null` explícito, no `undefined`: el backend conserva el valor
         // guardado de todo campo ausente del payload, y una localidad vieja
         // chocaría con el municipio nuevo (ver `BranchController::update()`).
-        country_id: countryId,
-        department_id: departmentId,
-        municipality_id: municipalityId,
-        locality_id: localityId,
-        address: address || undefined,
-        phone: phone || undefined,
-        email: email || undefined,
-        environmental_license: environmentalLicense || undefined,
-        license_expiration_date: licenseExpirationDate || undefined,
-        operational_capacity_kg: operationalCapacityKg ? Number(operationalCapacityKg) : undefined,
-        operational_capacity_liters: operationalCapacityLiters ? Number(operationalCapacityLiters) : undefined,
-        operational_capacity_m3: operationalCapacityM3 ? Number(operationalCapacityM3) : undefined,
-        observations: observations || undefined,
+        country_id: location.countryId,
+        department_id: location.departmentId,
+        municipality_id: location.municipalityId,
+        locality_id: location.localityId,
+        address: location.address || undefined,
+        phone: additional.phone || undefined,
+        email: additional.email || undefined,
+        environmental_license: additional.environmentalLicense || undefined,
+        license_expiration_date: additional.licenseExpirationDate || undefined,
+        operational_capacity_kg: additional.operationalCapacityKg ? Number(additional.operationalCapacityKg) : undefined,
+        operational_capacity_liters: additional.operationalCapacityLiters
+          ? Number(additional.operationalCapacityLiters)
+          : undefined,
+        operational_capacity_m3: additional.operationalCapacityM3 ? Number(additional.operationalCapacityM3) : undefined,
+        observations: additional.observations || undefined,
         is_active: isActiveField,
         // Solo se envía al MARCARLA: la principal no se desmarca (se marca
         // otra), así que nunca viaja `false`.
@@ -498,13 +513,16 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
         <div className="flex flex-col gap-4">
-          <Card ref={infoCardRef}>
-            <CardHeader>
-              <CardTitle className="text-base">Información General</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
-                <InfoField label="Organización">{branch.organization.legal_name}</InfoField>
+          <form onSubmit={handleSave} className="flex flex-col gap-4" noValidate>
+            <Card ref={infoCardRef}>
+              <CardHeader>
+                <CardTitle className="text-base">Datos básicos</CardTitle>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="name">Nombre</Label>
+                  <Input id="name" value={name} onChange={(event) => setName(event.target.value)} />
+                </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="branchTypeId">Tipo de Sucursal</Label>
                   <Select
@@ -525,22 +543,16 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   </Select>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="name">Nombre</Label>
-                  <Input id="name" value={name} onChange={(event) => setName(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="code">
-                    Código <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input id="code" value={code} onChange={(event) => setCode(event.target.value)} />
-                </div>
+                <InfoField label="Organización">{branch.organization.legal_name}</InfoField>
+                <InfoField label="Fecha de Creación">
+                  {formatDate(branch.created_at)} · {branch.created_by?.username ?? '—'}
+                </InfoField>
 
                 {/* Sin select de "Estado": `status` lo deriva el backend de
                     `is_active` (decisión del usuario, 2026-11-02, UX-12
                     abierto) -- la columna queda reservada para una regla
                     futura, ver `BranchController::update()`. */}
-                <div className="flex items-center gap-2 self-end pb-2">
+                <div className="flex items-center gap-2">
                   <Checkbox
                     id="isActiveField"
                     checked={isActiveField}
@@ -555,7 +567,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                     ella sale la Ciudad Principal de la organización. La
                     principal no se desmarca (se marca otra) y una sede
                     inactiva no puede serlo -- ver `BranchPrimaryService`. */}
-                <div className="flex flex-col gap-1 sm:col-span-2">
+                <div className="flex flex-col gap-1">
                   <div className="flex items-center gap-2">
                     <Checkbox
                       id="isPrimaryField"
@@ -577,246 +589,67 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                     )
                   )}
                 </div>
+              </CardContent>
+            </Card>
 
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="countryId">País</Label>
-                  <Select
-                    items={countries.map((c) => ({ value: String(c.id), label: c.name }))}
-                    value={countryId !== null ? String(countryId) : null}
-                    onValueChange={(value) => {
-                      setCountryId(value !== null ? Number(value) : null)
-                      setDepartmentId(null)
-                      setMunicipalityId(null)
-                      setLocalityId(null)
-                    }}
-                  >
-                    <SelectTrigger id="countryId" aria-invalid={Boolean(fieldErrors.countryId)}>
-                      <SelectValue placeholder="Selecciona un país" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {countries.map((country) => (
-                        <SelectItem key={country.id} value={String(country.id)}>
-                          {country.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {fieldErrors.countryId && (
-                    <p className="text-xs text-destructive" role="alert">
-                      {fieldErrors.countryId}
-                    </p>
-                  )}
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="departmentId">Departamento</Label>
-                  <Select
-                    items={departments.map((d) => ({ value: String(d.id), label: d.name }))}
-                    value={departmentId !== null ? String(departmentId) : null}
-                    disabled={!countryId}
-                    onValueChange={(value) => {
-                      setDepartmentId(value !== null ? Number(value) : null)
-                      setMunicipalityId(null)
-                      setLocalityId(null)
-                    }}
-                  >
-                    <SelectTrigger id="departmentId" aria-invalid={Boolean(fieldErrors.departmentId)}>
-                      <SelectValue placeholder={countryId ? 'Selecciona un departamento' : 'Elige un país'} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {departments.map((department) => (
-                        <SelectItem key={department.id} value={String(department.id)}>
-                          {department.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {fieldErrors.departmentId && (
-                    <p className="text-xs text-destructive" role="alert">
-                      {fieldErrors.departmentId}
-                    </p>
-                  )}
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="municipalityId">Municipio</Label>
-                  <Select
-                    items={municipalities.map((m) => ({ value: String(m.id), label: m.name }))}
-                    value={municipalityId !== null ? String(municipalityId) : null}
-                    disabled={!departmentId}
-                    onValueChange={(value) => {
-                      setMunicipalityId(value !== null ? Number(value) : null)
-                      setLocalityId(null)
-                    }}
-                  >
-                    <SelectTrigger id="municipalityId" aria-invalid={Boolean(fieldErrors.municipalityId)}>
-                      <SelectValue placeholder={departmentId ? 'Selecciona un municipio' : 'Elige un departamento'} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {municipalities.map((municipality) => (
-                        <SelectItem key={municipality.id} value={String(municipality.id)}>
-                          {municipality.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {fieldErrors.municipalityId && (
-                    <p className="text-xs text-destructive" role="alert">
-                      {fieldErrors.municipalityId}
-                    </p>
-                  )}
-                </div>
-                {/* Solo aparece (y es obligatoria) si el municipio tiene
-                    localidades -- dato, en la práctica solo Bogotá. Mismo
-                    criterio que el formulario de creación. */}
-                {localities.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="localityId">Localidad</Label>
-                    <Select
-                      items={localities.map((l) => ({ value: String(l.id), label: l.name }))}
-                      value={localityId !== null ? String(localityId) : null}
-                      onValueChange={(value) => setLocalityId(value !== null ? Number(value) : null)}
-                    >
-                      <SelectTrigger id="localityId" aria-invalid={Boolean(fieldErrors.localityId)}>
-                        <SelectValue placeholder="Selecciona una localidad" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {localities.map((locality) => (
-                          <SelectItem key={locality.id} value={String(locality.id)}>
-                            {locality.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {fieldErrors.localityId && (
-                      <p className="text-xs text-destructive" role="alert">
-                        {fieldErrors.localityId}
-                      </p>
-                    )}
-                  </div>
-                )}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Ubicación</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <BranchLocationFields
+                  values={location}
+                  onChange={(patch) => setLocation((current) => ({ ...current, ...patch }))}
+                  errors={fieldErrors}
+                  countries={countries}
+                  departments={departments}
+                  municipalities={municipalities}
+                  localities={localities}
+                />
+              </CardContent>
+            </Card>
 
-                <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <Label htmlFor="address">Dirección</Label>
-                  <Input
-                    id="address"
-                    value={address}
-                    aria-invalid={Boolean(fieldErrors.address)}
-                    onChange={(event) => setAddress(event.target.value)}
-                  />
-                  {fieldErrors.address && (
-                    <p className="text-xs text-destructive" role="alert">
-                      {fieldErrors.address}
-                    </p>
-                  )}
-                </div>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Información adicional</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <BranchAdditionalSections
+                  values={additional}
+                  onChange={(patch) => setAdditional((current) => ({ ...current, ...patch }))}
+                  // Misma regla que la creación según los tipos de la
+                  // organización dueña. Sin el dato (respuesta vieja), se
+                  // muestran: el backend descarta igual lo que no aplique.
+                  showsLicenseFields={
+                    branch.organization.business_role_codes === undefined ||
+                    showsEnvironmentalLicenseFields(branch.organization.business_role_codes)
+                  }
+                  showsCapacityFields={
+                    branch.organization.business_role_codes === undefined ||
+                    showsOperationalCapacityFields(branch.organization.business_role_codes)
+                  }
+                  openSections={openSections}
+                  onOpenSectionsChange={setOpenSections}
+                />
+              </CardContent>
+            </Card>
 
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="phone">
-                    Teléfono <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input id="phone" value={phone} onChange={(event) => setPhone(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="email">
-                    Correo <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="environmentalLicense">
-                    Licencia Ambiental <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input
-                    id="environmentalLicense"
-                    value={environmentalLicense}
-                    onChange={(event) => setEnvironmentalLicense(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="licenseExpirationDate">
-                    Vencimiento de Licencia <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input
-                    id="licenseExpirationDate"
-                    type="date"
-                    value={licenseExpirationDate}
-                    onChange={(event) => setLicenseExpirationDate(event.target.value)}
-                  />
-                </div>
-                {/* Punto 11 del lote de correcciones -- 3 campos
-                    independientes por unidad, mismo criterio que
-                    CreateBranchForm.tsx. */}
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="operationalCapacityKg">
-                    Capacidad Operativa (KG) <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input
-                    id="operationalCapacityKg"
-                    type="number"
-                    min={0}
-                    value={operationalCapacityKg}
-                    onChange={(event) => setOperationalCapacityKg(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="operationalCapacityLiters">
-                    Capacidad Operativa (Litros) <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input
-                    id="operationalCapacityLiters"
-                    type="number"
-                    min={0}
-                    value={operationalCapacityLiters}
-                    onChange={(event) => setOperationalCapacityLiters(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="operationalCapacityM3">
-                    Capacidad Operativa (M³) <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Input
-                    id="operationalCapacityM3"
-                    type="number"
-                    min={0}
-                    value={operationalCapacityM3}
-                    onChange={(event) => setOperationalCapacityM3(event.target.value)}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <Label htmlFor="observations">
-                    Observaciones <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <textarea
-                    id="observations"
-                    className="min-h-20 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                    value={observations}
-                    onChange={(event) => setObservations(event.target.value)}
-                  />
-                </div>
-
-                <InfoField label="Fecha de Creación">{formatDate(branch.created_at)}</InfoField>
-                <InfoField label="Creado Por">{branch.created_by?.username ?? '—'}</InfoField>
-
-                {saveError && (
-                  <p className="text-sm text-destructive sm:col-span-2" role="alert">
-                    {saveError}
-                  </p>
-                )}
-                {saveMessage && (
-                  <p className="text-sm text-muted-foreground sm:col-span-2" role="status">
-                    {saveMessage}
-                  </p>
-                )}
-
-                <div className="flex justify-end sm:col-span-2">
-                  <Button type="submit" disabled={isSaving}>
-                    {isSaving ? 'Guardando…' : 'Guardar cambios'}
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
+            {saveError && (
+              <p className="text-sm text-destructive" role="alert">
+                {saveError}
+              </p>
+            )}
+            {saveMessage && (
+              <p className="text-sm text-muted-foreground" role="status">
+                {saveMessage}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <Button type="submit" disabled={isSaving}>
+                {isSaving ? 'Guardando…' : 'Guardar cambios'}
+              </Button>
+            </div>
+          </form>
 
           <Card>
             <CardContent>

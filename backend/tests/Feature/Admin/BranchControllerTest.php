@@ -877,3 +877,16 @@ test('la base de datos impide dos principales en la misma organización', functi
     expect(fn () => Branch::factory()->create(['organization_id' => $organization->id, 'is_primary' => true]))
         ->toThrow(\Illuminate\Database\UniqueConstraintViolationException::class);
 });
+
+// El formulario de edición aplica la misma regla de campos por tipo de
+// organización que la creación (licencia: GESTOR; capacidad: GESTOR/SUBGESTOR):
+// show() expone los códigos de tipo activos de la organización dueña.
+test('show expone los tipos de negocio activos de la organización dueña', function () {
+    $organization = branchOrganizationWithRole('GESTOR');
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $actor = branchActor(['branches.read'], $organization->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/branches/{$branch->id}")
+        ->assertOk()
+        ->assertJsonPath('branch.organization.business_role_codes', ['GESTOR']);
+});

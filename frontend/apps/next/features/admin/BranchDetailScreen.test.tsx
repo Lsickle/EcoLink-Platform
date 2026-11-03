@@ -237,6 +237,47 @@ describe('BranchDetailScreen', () => {
     })
   })
 
+  // Mismas secciones que la creación (decisión del usuario, 2026-11-02):
+  // "Datos básicos" y "Ubicación" a la vista, lo opcional en un acordeón.
+  describe('secciones', () => {
+    test('Datos básicos y Ubicación a la vista; lo opcional cerrado y resumido', async () => {
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ code: 'S-001', phone: '6015550000' }) })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(screen.getByText('Datos básicos')).toBeInTheDocument()
+      expect(screen.getByText('Ubicación')).toBeInTheDocument()
+      expect(screen.queryByLabelText(/Teléfono/)).not.toBeInTheDocument()
+      const contact = screen.getByRole('button', { name: /^Identificación y contacto/ })
+      expect(contact).toHaveTextContent('Código S-001')
+      expect(contact).toHaveTextContent('6015550000')
+    })
+
+    // Antes el detalle mostraba siempre licencia y capacidad, aunque la
+    // creación (y el backend) solo las aplican según el tipo de organización.
+    test('un Generador no ve licencia ambiental ni capacidad', async () => {
+      fetchBranchMock.mockResolvedValue({
+        branch: branchDetail({ organization: { id: 1, legal_name: 'EcoRecicla S.A.S.', business_role_codes: ['GENERATOR'] } }),
+      })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(screen.queryByRole('button', { name: /^Licencia ambiental/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Capacidad operativa/ })).not.toBeInTheDocument()
+    })
+
+    test('un Gestor ve licencia ambiental y capacidad', async () => {
+      fetchBranchMock.mockResolvedValue({
+        branch: branchDetail({ organization: { id: 1, legal_name: 'EcoRecicla S.A.S.', business_role_codes: ['GESTOR'] } }),
+      })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(screen.getByRole('button', { name: /^Licencia ambiental/ })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Capacidad operativa/ })).toBeInTheDocument()
+    })
+  })
+
   test('el badge del encabezado sigue a is_active, no a status', async () => {
     fetchBranchMock.mockResolvedValue({ branch: branchDetail({ status: 'SUSPENDED', is_active: true }) })
     render(<BranchDetailScreen branchId={10} />)

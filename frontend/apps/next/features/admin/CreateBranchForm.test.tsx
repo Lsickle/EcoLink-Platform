@@ -68,6 +68,18 @@ async function fillGeography() {
   await vi.waitFor(() => expect(fetchLocalitiesMock).toHaveBeenCalled())
 }
 
+// Formulario en secciones (decisión del usuario, 2026-11-02): "Datos básicos"
+// y "Ubicación" a la vista; código, contacto, licencia, capacidad y
+// observaciones en un acordeón cerrado (BranchFormSections.tsx).
+function openSection(title: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${title}`) }))
+}
+
+function fillCode(value: string) {
+  openSection('Identificación y contacto')
+  fireEvent.change(screen.getByLabelText(/código/i), { target: { value } })
+}
+
 describe('CreateBranchForm', () => {
   beforeEach(() => {
     currentUser = { id: 1, is_platform_staff: false }
@@ -130,7 +142,7 @@ describe('CreateBranchForm', () => {
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
+    fillCode('S-001')
     fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
@@ -200,7 +212,7 @@ describe('CreateBranchForm', () => {
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
+    fillCode('S-001')
     fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
@@ -325,7 +337,7 @@ describe('CreateBranchForm', () => {
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
+    fillCode('S-001')
     fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
@@ -358,7 +370,7 @@ describe('CreateBranchForm', () => {
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
+    fillCode('S-001')
     fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
@@ -386,10 +398,11 @@ describe('CreateBranchForm', () => {
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
-    fireEvent.change(screen.getByLabelText(/código/i), { target: { value: 'S-001' } })
+    fillCode('S-001')
     fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
 
+    openSection('Capacidad operativa')
     fireEvent.change(screen.getByLabelText(/Capacidad Operativa \(Litros\)/), { target: { value: '500' } })
 
     fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
@@ -453,9 +466,8 @@ describe('CreateBranchForm', () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
 
-    expect(screen.queryByLabelText(/Licencia Ambiental/)).not.toBeInTheDocument()
-    expect(screen.queryByLabelText(/Capacidad Operativa \(KG\)/)).not.toBeInTheDocument()
-    expect(screen.queryByText('Regulatorio')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Licencia ambiental/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Capacidad operativa/ })).not.toBeInTheDocument()
   })
 
   test('un SUBGESTOR ve capacidad pero NO licencia ambiental', async () => {
@@ -463,8 +475,8 @@ describe('CreateBranchForm', () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
 
-    expect(screen.getByLabelText(/Capacidad Operativa \(KG\)/)).toBeInTheDocument()
-    expect(screen.queryByLabelText(/Licencia Ambiental/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Capacidad operativa/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Licencia ambiental/ })).not.toBeInTheDocument()
   })
 
   test('un GESTOR ve licencia ambiental y capacidad', async () => {
@@ -472,8 +484,8 @@ describe('CreateBranchForm', () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
 
-    expect(screen.getByLabelText(/Licencia Ambiental/)).toBeInTheDocument()
-    expect(screen.getByLabelText(/Capacidad Operativa \(KG\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Licencia ambiental/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Capacidad operativa/ })).toBeInTheDocument()
   })
 
   // Caso señalado por el usuario: la relación organización-rol es N:N, basta
@@ -483,7 +495,35 @@ describe('CreateBranchForm', () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
 
-    expect(screen.getByLabelText(/Licencia Ambiental/)).toBeInTheDocument()
-    expect(screen.getByLabelText(/Capacidad Operativa \(KG\)/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Licencia ambiental/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Capacidad operativa/ })).toBeInTheDocument()
+  })
+
+  describe('secciones', () => {
+    test('a la vista solo Datos básicos y Ubicación; lo opcional arranca cerrado', async () => {
+      render(<CreateBranchForm />)
+      await screen.findByLabelText('Nombre')
+
+      expect(screen.getByText('Datos básicos')).toBeInTheDocument()
+      expect(screen.getByText('Ubicación')).toBeInTheDocument()
+      expect(screen.getByLabelText('Dirección')).toBeInTheDocument()
+      expect(screen.queryByLabelText(/código/i)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Identificación y contacto/ })).toHaveTextContent('Sin datos')
+      expect(screen.getByRole('button', { name: /^Observaciones/ })).toBeInTheDocument()
+    })
+
+    test('un correo inválido abre su sección para mostrar el error', async () => {
+      render(<CreateBranchForm />)
+      await screen.findByLabelText('Nombre')
+      openSection('Identificación y contacto')
+      fireEvent.change(screen.getByLabelText(/^Correo/), { target: { value: 'no-es-correo' } })
+      openSection('Identificación y contacto')
+      expect(screen.queryByLabelText(/^Correo/)).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
+
+      expect(await screen.findByText('Ingresa un correo válido.')).toBeInTheDocument()
+      expect(createBranchMock).not.toHaveBeenCalled()
+    })
   })
 })

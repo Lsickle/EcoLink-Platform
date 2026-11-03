@@ -1334,7 +1334,9 @@ export type AdminBranch = {
 // (país/departamento/municipio/localidad)/`created_by`/`updated_by`
 // ({id, username})/`users_count`.
 export type AdminBranchDetail = Omit<AdminBranch, 'organization' | 'branch_type' | 'created_by' | 'updated_by' | 'users_count'> & {
-  organization: { id: number; legal_name: string }
+  // `business_role_codes`: tipos de negocio activos de la organización dueña,
+  // para mostrar solo los campos que aplican (ver `branchFieldVisibility.ts`).
+  organization: { id: number; legal_name: string; business_role_codes?: string[] }
   branch_type: AdminBranchType | null
   country: AdminCountry | null
   department: AdminDepartment | null
