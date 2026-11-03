@@ -615,9 +615,10 @@ export function UserDetailScreen({ userId }: { userId: number | string }) {
             <CardContent>
               <form ref={editFormRef} onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="firstName">Nombres</Label>
+                  <Label htmlFor="firstName" required>Nombres</Label>
                   <Input
                     id="firstName"
+                    aria-required="true"
                     ref={firstNameInputRef}
                     value={firstName}
                     disabled={!canManageUser}
@@ -625,9 +626,10 @@ export function UserDetailScreen({ userId }: { userId: number | string }) {
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="lastName">Apellidos</Label>
+                  <Label htmlFor="lastName" required>Apellidos</Label>
                   <Input
                     id="lastName"
+                    aria-required="true"
                     value={lastName}
                     disabled={!canManageUser}
                     onChange={(event) => setLastName(event.target.value)}
@@ -640,9 +642,10 @@ export function UserDetailScreen({ userId }: { userId: number | string }) {
                 </InfoField>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="email">Correo electrónico</Label>
+                  <Label htmlFor="email" required>Correo electrónico</Label>
                   <Input
                     id="email"
+                    aria-required="true"
                     type="email"
                     value={email}
                     disabled={!canManageUser}

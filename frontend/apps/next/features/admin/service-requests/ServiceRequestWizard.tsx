@@ -586,6 +586,7 @@ export function ServiceRequestWizard() {
                 <OrganizationQuickSelect
                   label="Organización"
                   htmlId="serviceRequestOrganizationId"
+                  required
                   capability="can_generate_waste"
                   selectedId={state.organizationId}
                   selectedLabel={state.organizationLabel}
@@ -600,7 +601,7 @@ export function ServiceRequestWizard() {
                   con relación comercial activa Y con residuos listos, para no
                   llevar a un paso 2 vacío. */}
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="counterpartyId">Destinatario de la Solicitud *</Label>
+                <Label htmlFor="counterpartyId" required>Destinatario de la Solicitud</Label>
                 {isLoadingCounterparties ? (
                   <EcoLinkSpinner label='Cargando destinatarios…' />
                 ) : counterparties.length === 0 ? (
@@ -619,7 +620,7 @@ export function ServiceRequestWizard() {
                       setState({ counterpartyId: value !== null ? Number(value) : null })
                     }}
                   >
-                    <SelectTrigger id="counterpartyId" disabled={itemsLocked}>
+                    <SelectTrigger id="counterpartyId" aria-required="true" disabled={itemsLocked}>
                       <SelectValue placeholder="Selecciona a quién va dirigida" />
                     </SelectTrigger>
                     <SelectContent>
@@ -635,13 +636,13 @@ export function ServiceRequestWizard() {
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="branchId">Sede Solicitante *</Label>
+                <Label htmlFor="branchId" required>Sede Solicitante</Label>
                 <Select
                   items={branches.map((b) => ({ value: String(b.id), label: b.name }))}
                   value={state.branchId !== null ? String(state.branchId) : null}
                   onValueChange={(value) => setState({ branchId: value !== null ? Number(value) : null })}
                 >
-                  <SelectTrigger id="branchId">
+                  <SelectTrigger id="branchId" aria-required="true">
                     <SelectValue placeholder="Selecciona una sede" />
                   </SelectTrigger>
                   <SelectContent>
@@ -656,7 +657,7 @@ export function ServiceRequestWizard() {
 
               <div className="grid grid-cols-1 gap-4 border-t border-border pt-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="requestedCollectionDate">Fecha Deseada de Recolección *</Label>
+                  <Label htmlFor="requestedCollectionDate">Fecha Deseada de Recolección</Label>
                   <Input
                     id="requestedCollectionDate"
                     type="date"
@@ -666,7 +667,7 @@ export function ServiceRequestWizard() {
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="estimatedReadyDate">
-                    Fecha Disponibilidad de Residuos <span className="text-muted-foreground">(opcional)</span>
+                    Fecha Disponibilidad de Residuos
                   </Label>
                   <Input
                     id="estimatedReadyDate"
@@ -678,7 +679,7 @@ export function ServiceRequestWizard() {
               </div>
 
               <div className="flex flex-col gap-2 border-t border-border pt-3">
-                <span className="text-xs font-semibold text-muted-foreground">PRIORIDAD *</span>
+                <span className="text-xs font-semibold text-muted-foreground">PRIORIDAD</span>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                   {PRIORITY_OPTIONS.map((option) => (
                     <label
@@ -725,7 +726,7 @@ export function ServiceRequestWizard() {
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="observations">
-                  Observaciones Generales <span className="text-muted-foreground">(opcional)</span>
+                  Observaciones Generales
                 </Label>
                 <Textarea
                   id="observations"
@@ -832,7 +833,7 @@ export function ServiceRequestWizard() {
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                       <div className="flex flex-col gap-1">
-                        <Label htmlFor={`treatment-${item.wasteId}`}>Tratamiento</Label>
+                        <Label htmlFor={`treatment-${item.wasteId}`} required>Tratamiento</Label>
                         {item.approvals.length > 1 ? (
                           <Select
                             items={item.approvals.map((a) => ({ value: String(a.id), label: approvalLabel(a) }))}
@@ -841,7 +842,7 @@ export function ServiceRequestWizard() {
                               updateItem(item.wasteId, { wasteTreatmentApprovalId: value !== null ? Number(value) : null })
                             }
                           >
-                            <SelectTrigger id={`treatment-${item.wasteId}`} disabled={itemsLocked}>
+                            <SelectTrigger id={`treatment-${item.wasteId}`} aria-required="true" disabled={itemsLocked}>
                               <SelectValue placeholder="Selecciona un tratamiento" />
                             </SelectTrigger>
                             <SelectContent>
@@ -853,13 +854,14 @@ export function ServiceRequestWizard() {
                             </SelectContent>
                           </Select>
                         ) : (
-                          <Input id={`treatment-${item.wasteId}`} value={approvalLabel(item.approvals[0])} disabled />
+                          <Input id={`treatment-${item.wasteId}`} aria-required="true" value={approvalLabel(item.approvals[0])} disabled />
                         )}
                       </div>
                       <div className="flex flex-col gap-1">
-                        <Label htmlFor={`quantity-${item.wasteId}`}>Cantidad</Label>
+                        <Label htmlFor={`quantity-${item.wasteId}`} required>Cantidad</Label>
                         <Input
                           id={`quantity-${item.wasteId}`}
+                          aria-required="true"
                           type="number"
                           min={0}
                           disabled={itemsLocked}
@@ -868,13 +870,13 @@ export function ServiceRequestWizard() {
                         />
                       </div>
                       <div className="flex flex-col gap-1">
-                        <Label htmlFor={`unit-${item.wasteId}`}>Unidad</Label>
+                        <Label htmlFor={`unit-${item.wasteId}`} required>Unidad</Label>
                         <Select
                           items={measurementUnits.map((u) => ({ value: String(u.id), label: u.code }))}
                           value={item.measurementUnitId !== null ? String(item.measurementUnitId) : null}
                           onValueChange={(value) => updateItem(item.wasteId, { measurementUnitId: value !== null ? Number(value) : null })}
                         >
-                          <SelectTrigger id={`unit-${item.wasteId}`} disabled={itemsLocked}>
+                          <SelectTrigger id={`unit-${item.wasteId}`} aria-required="true" disabled={itemsLocked}>
                             <SelectValue placeholder="Unidad" />
                           </SelectTrigger>
                           <SelectContent>
@@ -1140,7 +1142,7 @@ export function ServiceRequestWizard() {
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="operationalNotes">
-                  Observaciones Operativas <span className="text-muted-foreground">(opcional)</span>
+                  Observaciones Operativas
                 </Label>
                 <Textarea
                   id="operationalNotes"

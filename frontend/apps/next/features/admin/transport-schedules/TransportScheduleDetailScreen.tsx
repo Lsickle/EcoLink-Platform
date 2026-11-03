@@ -291,6 +291,7 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
                     <ContactSearchSelect
                       label="Firmante del Generador"
                       htmlId="manifestGeneratorSignerPersonId"
+                      required
                       selectedId={generatorSignerPersonId}
                       selectedLabel={generatorSignerPersonLabel}
                       transportScheduleId={scheduleId}
@@ -309,7 +310,7 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
                     </p>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestLoadDate">
-                        Fecha de Cargue <span className="text-muted-foreground">(opcional)</span>
+                        Fecha de Cargue
                       </Label>
                       <Input
                         id="manifestLoadDate"
@@ -320,7 +321,7 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestObservations">
-                        Observaciones <span className="text-muted-foreground">(opcional)</span>
+                        Observaciones
                       </Label>
                       <Input
                         id="manifestObservations"

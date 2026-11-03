@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { AdminCountry, AdminDepartment, AdminLocality, AdminMunicipality } from 'app/features/admin/api'
-import { displayDate, FieldError, OptionalLabel, SectionTrigger, sectionSummary, textareaClassName } from './formSections'
+import { displayDate, FieldError, SectionTrigger, sectionSummary, textareaClassName } from './formSections'
 
 // Secciones del formulario de Sucursal, COMPARTIDAS por la creación
 // (CreateBranchForm.tsx) y la edición del detalle (BranchDetailScreen.tsx) --
@@ -74,7 +74,7 @@ export function BranchLocationFields({
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="countryId">País</Label>
+          <Label htmlFor="countryId" required>País</Label>
           <Select
             items={countries.map((c) => ({ value: String(c.id), label: c.name }))}
             value={values.countryId !== null ? String(values.countryId) : null}
@@ -83,7 +83,7 @@ export function BranchLocationFields({
               onChange({ countryId: value !== null ? Number(value) : null, departmentId: null, municipalityId: null, localityId: null })
             }
           >
-            <SelectTrigger id="countryId" aria-invalid={Boolean(errors.countryId)}>
+            <SelectTrigger id="countryId" aria-required="true" aria-invalid={Boolean(errors.countryId)}>
               <SelectValue placeholder="Selecciona un país" />
             </SelectTrigger>
             <SelectContent>
@@ -97,7 +97,7 @@ export function BranchLocationFields({
           <FieldError message={errors.countryId} />
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="departmentId">Departamento</Label>
+          <Label htmlFor="departmentId" required>Departamento</Label>
           <Select
             items={sortedDepartments.map((d) => ({ value: String(d.id), label: d.name }))}
             value={values.departmentId !== null ? String(values.departmentId) : null}
@@ -106,7 +106,7 @@ export function BranchLocationFields({
               onChange({ departmentId: value !== null ? Number(value) : null, municipalityId: null, localityId: null })
             }
           >
-            <SelectTrigger id="departmentId" aria-invalid={Boolean(errors.departmentId)}>
+            <SelectTrigger id="departmentId" aria-required="true" aria-invalid={Boolean(errors.departmentId)}>
               <SelectValue placeholder={values.countryId ? 'Selecciona un departamento' : 'Elige un país'} />
             </SelectTrigger>
             <SelectContent>
@@ -122,14 +122,14 @@ export function BranchLocationFields({
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="municipalityId">Municipio</Label>
+          <Label htmlFor="municipalityId" required>Municipio</Label>
           <Select
             items={municipalities.map((m) => ({ value: String(m.id), label: m.name }))}
             value={values.municipalityId !== null ? String(values.municipalityId) : null}
             disabled={!values.departmentId}
             onValueChange={(value) => onChange({ municipalityId: value !== null ? Number(value) : null, localityId: null })}
           >
-            <SelectTrigger id="municipalityId" aria-invalid={Boolean(errors.municipalityId)}>
+            <SelectTrigger id="municipalityId" aria-required="true" aria-invalid={Boolean(errors.municipalityId)}>
               <SelectValue placeholder={values.departmentId ? 'Selecciona un municipio' : 'Elige un departamento'} />
             </SelectTrigger>
             <SelectContent>
@@ -149,13 +149,13 @@ export function BranchLocationFields({
             string. */}
         {localities.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="localityId">Localidad</Label>
+            <Label htmlFor="localityId" required>Localidad</Label>
             <Select
               items={localities.map((l) => ({ value: String(l.id), label: l.name }))}
               value={values.localityId !== null ? String(values.localityId) : null}
               onValueChange={(value) => onChange({ localityId: value !== null ? Number(value) : null })}
             >
-              <SelectTrigger id="localityId" aria-invalid={Boolean(errors.localityId)}>
+              <SelectTrigger id="localityId" aria-required="true" aria-invalid={Boolean(errors.localityId)}>
                 <SelectValue placeholder="Selecciona una localidad" />
               </SelectTrigger>
               <SelectContent>
@@ -171,9 +171,12 @@ export function BranchLocationFields({
         )}
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="address">Dirección</Label>
+        <Label htmlFor="address" required>
+          Dirección
+        </Label>
         <Input
           id="address"
+          aria-required="true"
           value={values.address}
           aria-invalid={Boolean(errors.address)}
           onChange={(event) => onChange({ address: event.target.value })}
@@ -184,7 +187,7 @@ export function BranchLocationFields({
   )
 }
 
-// ---- Información adicional (opcional) ----
+// ---- Información adicional ----
 
 export type BranchAdditionalValues = {
   code: string
@@ -236,7 +239,7 @@ export function BranchAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="code">Código</OptionalLabel>
+              <Label htmlFor="code">Código</Label>
               <Input
                 id="code"
                 value={values.code}
@@ -248,11 +251,11 @@ export function BranchAdditionalSections({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="phone">Teléfono</OptionalLabel>
+              <Label htmlFor="phone">Teléfono</Label>
               <Input id="phone" value={values.phone} onChange={(event) => onChange({ phone: event.target.value })} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="email">Correo</OptionalLabel>
+              <Label htmlFor="email">Correo</Label>
               <Input
                 id="email"
                 type="email"
@@ -283,7 +286,7 @@ export function BranchAdditionalSections({
           <AccordionContent className="flex flex-col gap-4 pt-2">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <OptionalLabel htmlFor="environmentalLicense">Licencia Ambiental</OptionalLabel>
+                <Label htmlFor="environmentalLicense">Licencia Ambiental</Label>
                 <Input
                   id="environmentalLicense"
                   value={values.environmentalLicense}
@@ -291,7 +294,7 @@ export function BranchAdditionalSections({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <OptionalLabel htmlFor="licenseExpirationDate">Vencimiento de Licencia</OptionalLabel>
+                <Label htmlFor="licenseExpirationDate">Vencimiento de Licencia</Label>
                 <Input
                   id="licenseExpirationDate"
                   type="date"
@@ -320,7 +323,7 @@ export function BranchAdditionalSections({
           <AccordionContent className="pt-2">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="flex flex-col gap-1.5">
-                <OptionalLabel htmlFor="operationalCapacityKg">Capacidad Operativa (KG)</OptionalLabel>
+                <Label htmlFor="operationalCapacityKg">Capacidad Operativa (KG)</Label>
                 <Input
                   id="operationalCapacityKg"
                   type="number"
@@ -330,7 +333,7 @@ export function BranchAdditionalSections({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <OptionalLabel htmlFor="operationalCapacityLiters">Capacidad Operativa (Litros)</OptionalLabel>
+                <Label htmlFor="operationalCapacityLiters">Capacidad Operativa (Litros)</Label>
                 <Input
                   id="operationalCapacityLiters"
                   type="number"
@@ -340,7 +343,7 @@ export function BranchAdditionalSections({
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <OptionalLabel htmlFor="operationalCapacityM3">Capacidad Operativa (M³)</OptionalLabel>
+                <Label htmlFor="operationalCapacityM3">Capacidad Operativa (M³)</Label>
                 <Input
                   id="operationalCapacityM3"
                   type="number"
@@ -357,7 +360,7 @@ export function BranchAdditionalSections({
       <AccordionItem value="observaciones">
         <SectionTrigger title="Observaciones" description={values.observations ? 'Con observaciones' : 'Sin datos'} />
         <AccordionContent className="flex flex-col gap-1.5 pt-2">
-          <OptionalLabel htmlFor="observations">Observaciones</OptionalLabel>
+          <Label htmlFor="observations">Observaciones</Label>
           <textarea
             id="observations"
             className={textareaClassName}

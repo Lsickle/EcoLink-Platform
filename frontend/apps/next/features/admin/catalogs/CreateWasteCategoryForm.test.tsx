@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { CreateWasteCategoryForm } from './CreateWasteCategoryForm'
@@ -84,5 +84,16 @@ describe('CreateWasteCategoryForm', () => {
     })
 
     expect(await screen.findByText('Ya existe ese código.')).toBeInTheDocument()
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<CreateWasteCategoryForm />)
+    await waitFor(() => expect(document.querySelector('label[for="code"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="code"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('code')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="name"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('name')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="description"]')).not.toHaveAttribute('data-required')
   })
 })

@@ -200,10 +200,10 @@ export function CreateWorkflowTransitionForm({
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="fromStatusCode">Desde (estado origen)</Label>
+              <Label htmlFor="fromStatusCode" required={mode === 'create'}>Desde (estado origen)</Label>
               {mode === 'create' ? (
                 <Select value={fromStatusCode} onValueChange={(value) => setFromStatusCode(value ?? '')}>
-                  <SelectTrigger id="fromStatusCode">
+                  <SelectTrigger id="fromStatusCode" aria-required="true">
                     <SelectValue placeholder="Selecciona un estado" />
                   </SelectTrigger>
                   <SelectContent>
@@ -219,10 +219,10 @@ export function CreateWorkflowTransitionForm({
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="toStatusCode">Hasta (estado destino)</Label>
+              <Label htmlFor="toStatusCode" required={mode === 'create'}>Hasta (estado destino)</Label>
               {mode === 'create' ? (
                 <Select value={toStatusCode} onValueChange={(value) => setToStatusCode(value ?? '')}>
-                  <SelectTrigger id="toStatusCode">
+                  <SelectTrigger id="toStatusCode" aria-required="true">
                     <SelectValue placeholder="Selecciona un estado" />
                   </SelectTrigger>
                   <SelectContent>

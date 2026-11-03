@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { UnCodeDetailScreen } from './UnCodeDetailScreen'
@@ -130,5 +130,27 @@ describe('UnCodeDetailScreen', () => {
 
     expect(deactivateUnCodeMock).toHaveBeenCalledWith(1)
     expect(await screen.findByText('Inactivo')).toBeInTheDocument()
+  })
+
+  test('marca Nombre con * y deja el código sin * si no es editable (código UN de sistema) (convención de formularios 2026-11-03)', async () => {
+    render(<UnCodeDetailScreen unCodeId={1} />)
+    await waitFor(() => expect(document.querySelector('label[for="editName"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editCode"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="editHazardClass"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="editPackingGroup"]')).not.toHaveAttribute('data-required')
+  })
+
+  test('marca el código con * cuando es editable (código UN no de sistema) (convención de formularios 2026-11-03)', async () => {
+    fetchUnCodeMock.mockResolvedValueOnce({ un_code: makeDetail({ is_system: false }) })
+    render(<UnCodeDetailScreen unCodeId={1} />)
+    await waitFor(() => expect(document.querySelector('label[for="editCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
   })
 })

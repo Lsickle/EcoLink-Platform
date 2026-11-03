@@ -59,6 +59,18 @@ describe('CreateTransportPersonnelForm', () => {
     expect(await screen.findByLabelText('Organización dueña')).toBeInTheDocument()
   })
 
+  test('marks Contacto and Organización dueña as required and the license fields as optional', async () => {
+    currentUser = { id: 1, is_platform_staff: true }
+    render(<CreateTransportPersonnelForm />)
+    await screen.findByLabelText('Contacto')
+
+    expect(screen.getByText('Contacto', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Contacto')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Organización dueña', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Número de Licencia', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('requires selecting a contact before submitting', async () => {
     render(<CreateTransportPersonnelForm />)
     await screen.findByLabelText('Contacto')

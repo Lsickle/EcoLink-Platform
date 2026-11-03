@@ -1,6 +1,4 @@
-import type { ReactNode } from 'react'
 import { AccordionTrigger } from '@/components/ui/accordion'
-import { Label } from '@/components/ui/label'
 
 // Piezas comunes de los formularios organizados en secciones (decisión del
 // usuario, 2026-11-02): obligatorios a la vista y lo opcional en un acordeón
@@ -32,14 +30,6 @@ export function SectionTrigger({ title, description }: { title: string; descript
         <span className="text-xs font-normal text-muted-foreground">{description}</span>
       </span>
     </AccordionTrigger>
-  )
-}
-
-export function OptionalLabel({ htmlFor, children }: { htmlFor: string; children: ReactNode }) {
-  return (
-    <Label htmlFor={htmlFor}>
-      {children} <span className="text-muted-foreground">(opcional)</span>
-    </Label>
   )
 }
 

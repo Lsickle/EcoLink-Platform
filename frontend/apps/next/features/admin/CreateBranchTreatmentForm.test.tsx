@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { CreateBranchTreatmentForm } from './CreateBranchTreatmentForm'
@@ -177,5 +177,21 @@ describe('CreateBranchTreatmentForm', () => {
       expect(await screen.findByLabelText('Organización')).toBeInTheDocument()
       expect(screen.queryByText(/Organización #999/)).not.toBeInTheDocument()
     })
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<CreateBranchTreatmentForm />)
+    await waitFor(() => expect(document.querySelector('label[for="branchId"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="branchId"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('branchId')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="treatmentId"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('treatmentId')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="capacityUnit"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('capacityUnit')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="internalCode"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="maxCapacity"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="validFrom"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="observations"]')).not.toHaveAttribute('data-required')
   })
 })

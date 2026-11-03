@@ -67,6 +67,14 @@ describe('TransportPersonnelDetailScreen', () => {
     expect(screen.getByDisplayValue('LIC-001')).toBeInTheDocument()
   })
 
+  test('license fields are optional: no required mark and no "(opcional)" text', async () => {
+    render(<TransportPersonnelDetailScreen transportPersonnelId={10} />)
+    await screen.findByDisplayValue('LIC-001')
+
+    expect(screen.getByText('Número de Licencia', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('saves license changes via updateTransportPersonnel', async () => {
     updateTransportPersonnelMock.mockResolvedValueOnce({
       transport_personnel: { ...driverDetail(), license_number: 'LIC-002' },

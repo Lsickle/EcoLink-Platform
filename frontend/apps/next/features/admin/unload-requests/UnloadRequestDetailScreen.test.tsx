@@ -189,6 +189,8 @@ describe('UnloadRequestDetailScreen', () => {
     await screen.findByText('SOL-1-ABCDEFGH')
 
     fireEvent.click(screen.getByRole('button', { name: 'Rechazar' }))
+    expect(screen.getByText('Motivo de Rechazo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Motivo de Rechazo')).toHaveAttribute('aria-required', 'true')
     fireEvent.change(screen.getByLabelText('Motivo de Rechazo'), { target: { value: 'Documentación incompleta' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar rechazo' }))
 
@@ -325,6 +327,10 @@ describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto de Descargue' }))
     expect(await screen.findByRole('heading', { name: 'Generar Manifiesto de Descargue' })).toBeInTheDocument()
+    expect(screen.getByText('Firmante del Receptor', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Fecha de Descargue', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
 
     // Sin seleccionar firmante -- debe mostrar el error de validación local.
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))

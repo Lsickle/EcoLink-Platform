@@ -339,13 +339,13 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           {isCancelling && (
             <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="cancellationReasonId">Motivo de Cancelación *</Label>
+                <Label htmlFor="cancellationReasonId" required>Motivo de Cancelación</Label>
                 <Select
                   items={cancellationReasons.map((reason) => ({ value: String(reason.id), label: reason.name }))}
                   value={cancellationReasonId !== null ? String(cancellationReasonId) : null}
                   onValueChange={(value) => setCancellationReasonId(value !== null ? Number(value) : null)}
                 >
-                  <SelectTrigger id="cancellationReasonId" disabled={isLoadingCancellationReasons}>
+                  <SelectTrigger id="cancellationReasonId" aria-required="true" disabled={isLoadingCancellationReasons}>
                     <SelectValue placeholder={isLoadingCancellationReasons ? 'Cargando motivos…' : 'Selecciona un motivo'} />
                   </SelectTrigger>
                   <SelectContent>
@@ -358,11 +358,17 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                 </Select>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="cancelDetails">
-                  Detalle de la cancelación{' '}
-                  {cancellationDetailsRequired ? '*' : <span className="text-muted-foreground">(opcional)</span>}
+                {/* Obligatorio solo con el motivo "Otra razón" (`is_other`), igual que
+                    `ServiceRequestController::cancel()`: `*` dinámico. */}
+                <Label htmlFor="cancelDetails" required={cancellationDetailsRequired}>
+                  Detalle de la cancelación
                 </Label>
-                <Input id="cancelDetails" value={cancelDetails} onChange={(event) => setCancelDetails(event.target.value)} />
+                <Input
+                  id="cancelDetails"
+                  aria-required={cancellationDetailsRequired}
+                  value={cancelDetails}
+                  onChange={(event) => setCancelDetails(event.target.value)}
+                />
               </div>
               {cancelError && (
                 <p className="text-sm text-destructive" role="alert">

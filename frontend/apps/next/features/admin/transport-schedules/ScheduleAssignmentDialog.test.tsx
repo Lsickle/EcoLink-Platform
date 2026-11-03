@@ -124,6 +124,12 @@ describe('ScheduleAssignmentDialog', () => {
     )
     await screen.findByText('Programar Servicio')
 
+    expect(screen.getByText('Conductor', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Vehículo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Sede de Destino', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Auxiliar', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+
     selectOption('Conductor', /Ana Gómez/)
     selectOption('Vehículo', 'XYZ789')
     selectOption('Sede de Destino', 'Planta de Tratamiento')

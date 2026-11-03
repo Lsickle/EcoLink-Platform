@@ -76,9 +76,9 @@ export function CreatePhysicalStateForm() {
       <CardContent>
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="code">Código</Label>
+            <Label htmlFor="code" required>Código</Label>
             <Input
-              id="code"
+              id="code" aria-required="true"
               value={code}
               onChange={(event) => setCode(event.target.value)}
               aria-invalid={Boolean(fieldErrors.code)}
@@ -91,9 +91,9 @@ export function CreatePhysicalStateForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="name">Nombre</Label>
+            <Label htmlFor="name" required>Nombre</Label>
             <Input
-              id="name"
+              id="name" aria-required="true"
               value={name}
               onChange={(event) => setName(event.target.value)}
               aria-invalid={Boolean(fieldErrors.name)}

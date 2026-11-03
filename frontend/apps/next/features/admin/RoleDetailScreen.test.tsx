@@ -193,6 +193,18 @@ describe('RoleDetailScreen', () => {
     expect(screen.queryByText('audit')).not.toBeInTheDocument()
   })
 
+  // Convención de etiquetas (2026-11-03): nombre y nivel no admiten vacío en
+  // RoleController::update(); descripción es `nullable`.
+  test('marca con * nombre y nivel de acceso, y no la descripción', async () => {
+    render(<RoleDetailScreen roleId={3} />)
+    await screen.findByText('Coordinador')
+
+    expect(screen.getByText('Nombre', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Nivel de Acceso', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Descripción', { selector: 'label' })).not.toHaveAttribute('data-required')
+  })
+
   test('shows the risk_level badge and permissions grouped by module', async () => {
     render(<RoleDetailScreen roleId={3} />)
 

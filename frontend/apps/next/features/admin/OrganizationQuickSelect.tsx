@@ -33,6 +33,7 @@ import { searchOrganizations, type OrganizationSearchResult } from 'app/features
 // `trade_name` -- hasta que el backend agregue esa columna al `select()`.
 export function OrganizationQuickSelect({
   label,
+  required = false,
   htmlId,
   excludeId,
   capability,
@@ -43,6 +44,8 @@ export function OrganizationQuickSelect({
   onClear,
 }: {
   label: string
+  /** Marca la etiqueta con el `*` rojo de obligatorio y el campo con `aria-required`. */
+  required?: boolean
   htmlId: string
   excludeId?: number | string
   capability?: string
@@ -88,7 +91,7 @@ export function OrganizationQuickSelect({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlId}>{label}</Label>
+      <Label htmlFor={htmlId} required={required}>{label}</Label>
       {selectedId ? (
         <div className="flex items-center gap-2">
           <span className="rounded-md border border-border px-2.5 py-1.5 text-sm">{selectedLabel}</span>
@@ -104,6 +107,7 @@ export function OrganizationQuickSelect({
         <div className="relative">
           <Input
             id={htmlId}
+            aria-required={required || undefined}
             disabled={disabled}
             placeholder={`Buscar ${label.toLowerCase()}…`}
             value={query}

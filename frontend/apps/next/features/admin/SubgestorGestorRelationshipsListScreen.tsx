@@ -301,6 +301,7 @@ function CreateRelationshipDialog({
           {isPlatformStaff && (
             <OrganizationSearchSelect
               label="Organización Subgestora"
+              required
               htmlId="subgestorGestorRel-subgestor"
               // Un Subgestor se identifica por `can_transport_waste`, NO por
               // `can_treat_waste` -- misma convención que
@@ -321,6 +322,7 @@ function CreateRelationshipDialog({
           )}
           <OrganizationSearchSelect
             label="Organización Gestor"
+            required
             htmlId="subgestorGestorRel-gestor"
             capability="can_treat_waste"
             selectedId={gestorOrganizationId}
@@ -335,9 +337,7 @@ function CreateRelationshipDialog({
             }}
           />
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="subgestorGestorRel-observations">
-              Observaciones <span className="text-muted-foreground">(opcional)</span>
-            </Label>
+            <Label htmlFor="subgestorGestorRel-observations">Observaciones</Label>
             <textarea
               id="subgestorGestorRel-observations"
               className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"

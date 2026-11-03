@@ -60,6 +60,8 @@ describe('ResetPasswordForm', () => {
     render(<ResetPasswordForm />)
 
     expect(screen.getByLabelText('Código de verificación')).toBeInTheDocument()
+    expect(screen.getByText('Código de verificación', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Código de verificación')).toHaveAttribute('aria-required', 'true')
     expect(screen.queryByLabelText('Nueva contraseña')).not.toBeInTheDocument()
     expect(pushMock).not.toHaveBeenCalledWith('/forgot-password')
   })
@@ -76,6 +78,11 @@ describe('ResetPasswordForm', () => {
     expect(verifyPasswordRecoveryCodeMock).toHaveBeenCalledWith('ana@example.com', '123456')
     expect(screen.getByLabelText('Nueva contraseña')).toBeInTheDocument()
     expect(screen.queryByLabelText('Código de verificación')).not.toBeInTheDocument()
+    // Convención de etiquetas (2026-11-03): ambos campos del paso 2, con *.
+    for (const name of ['Nueva contraseña', 'Confirmar nueva contraseña']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
   })
 
   test('step 1: invalid code shows only the generic backend message, nothing more revealing', async () => {

@@ -70,3 +70,16 @@ describe('LoginForm - rate limiting (429)', () => {
     expect(screen.queryByText(/Demasiados intentos/)).not.toBeInTheDocument()
   })
 })
+
+// Convención de etiquetas (decisión del usuario, 2026-11-03): en el login
+// todos sus campos llevan el `*` de obligatorio (loginSchema exige ambos).
+describe('LoginForm - campos obligatorios', () => {
+  test('marca correo y contraseña con *', () => {
+    render(<LoginForm />)
+
+    for (const name of ['Correo electrónico', 'Contraseña']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+  })
+})

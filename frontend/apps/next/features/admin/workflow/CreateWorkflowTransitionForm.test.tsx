@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CreateWorkflowTransitionForm } from './CreateWorkflowTransitionForm'
 
@@ -152,5 +152,24 @@ describe('CreateWorkflowTransitionForm', () => {
     await screen.findByLabelText('Desde (estado origen)')
 
     expect(fetchRolesMock).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 7 }))
+  })
+
+  test('marca origen y destino con * al crear (convención de formularios 2026-11-03)', async () => {
+    render(<CreateWorkflowTransitionForm workflowId={1} mode="create" open={true} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(document.querySelector('label[for="fromStatusCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="fromStatusCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('fromStatusCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="toStatusCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('toStatusCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="addRole"]')).not.toHaveAttribute('data-required')
+  })
+
+  test('no marca origen ni destino al editar (no se pueden modificar) (convención de formularios 2026-11-03)', async () => {
+    render(<CreateWorkflowTransitionForm workflowId={1} mode="edit" transition={{ id: 10, uuid: 't-10', workflow_version_id: 2, from_status_code: 'TECH_PENDING', to_status_code: 'TECH_UNDER_REVIEW', is_automatic: false, requires_approval: false, roles: [] }} open={true} onOpenChange={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(document.querySelector('label[for="fromStatusCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="fromStatusCode"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="toStatusCode"]')).not.toHaveAttribute('data-required')
   })
 })

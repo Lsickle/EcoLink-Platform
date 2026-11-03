@@ -235,10 +235,11 @@ export function TransportDispatchBoardScreen() {
             <CardContent className="flex flex-col gap-4">
               {showNewRouteForm && (
                 <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
-                  <Label htmlFor="newRouteName">Nombre de la Nueva Ruta</Label>
+                  <Label htmlFor="newRouteName" required>Nombre de la Nueva Ruta</Label>
                   <div className="flex gap-2">
                     <Input
                       id="newRouteName"
+                      aria-required="true"
                       value={newRouteName}
                       onChange={(event) => setNewRouteName(event.target.value)}
                       placeholder="Ej. Ruta Zona Norte"

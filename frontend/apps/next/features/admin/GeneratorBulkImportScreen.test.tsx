@@ -90,6 +90,18 @@ describe('GeneratorBulkImportScreen', () => {
     expect(screen.getByLabelText('En nombre de')).toBeInTheDocument()
   })
 
+  // Convención de etiquetas (2026-11-03): "En nombre de" (solo staff) y el
+  // archivo son `required` en GeneratorBulkImportController y bloquean la carga.
+  test('marca con * "En nombre de" y el archivo', () => {
+    currentUser = { id: 1, is_platform_staff: true, permissions: [] }
+    render(<GeneratorBulkImportScreen />)
+
+    for (const name of ['En nombre de', 'Archivo Excel']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+  })
+
   test('el botón de carga queda deshabilitado sin archivo seleccionado', () => {
     render(<GeneratorBulkImportScreen />)
 

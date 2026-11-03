@@ -521,9 +521,10 @@ function DelegatedTreatmentApprovalDialog({
         )}
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="delegatedTechnicalNotes">Resultado de la evaluación</Label>
+          <Label htmlFor="delegatedTechnicalNotes" required>Resultado de la evaluación</Label>
           <Input
             id="delegatedTechnicalNotes"
+            aria-required="true"
             value={technicalNotes}
             onChange={(event) => setTechnicalNotes(event.target.value)}
             placeholder="Qué se evaluó y con qué resultado"
@@ -994,9 +995,10 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
           {isSuspending && (
             <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
               <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="suspendReason">Motivo de la suspensión</Label>
+                <Label htmlFor="suspendReason" required>Motivo de la suspensión</Label>
                 <Input
                   id="suspendReason"
+                  aria-required="true"
                   value={suspendReason}
                   onChange={(event) => setSuspendReason(event.target.value)}
                 />
@@ -1014,8 +1016,8 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
           {isRejecting && (
             <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
               <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="rejectReason">Motivo del rechazo</Label>
-                <Input id="rejectReason" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
+                <Label htmlFor="rejectReason" required>Motivo del rechazo</Label>
+                <Input id="rejectReason" aria-required="true" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
               </div>
               <div className="flex gap-2">
                 <Button size="sm" disabled={isTransitioning || !rejectReason.trim()} onClick={handleConfirmReject}>

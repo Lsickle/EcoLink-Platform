@@ -168,6 +168,8 @@ describe('TransportDispatchBoardScreen', () => {
     await screen.findByText('PRG-10-BBBBBBBB')
 
     fireEvent.click(screen.getByRole('button', { name: '+ Nueva Ruta' }))
+    expect(screen.getByText('Nombre de la Nueva Ruta', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre de la Nueva Ruta')).toHaveAttribute('aria-required', 'true')
     fireEvent.change(screen.getByLabelText('Nombre de la Nueva Ruta'), { target: { value: 'Ruta Zona Sur' } })
     fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
 

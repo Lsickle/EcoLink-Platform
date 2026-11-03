@@ -220,6 +220,26 @@ describe('ContactsListScreen', () => {
     })
   })
 
+  // Convención de etiquetas (2026-11-03): en "Crear Contacto" son
+  // obligatorios organización (solo staff), documento, tipo, nombres y
+  // apellidos (OrganizationController::storeContact()); el resto, opcional.
+  test('Crear Contacto marca con * los obligatorios y no los opcionales', async () => {
+    currentUser = platformStaffWithCreate
+    render(<ContactsListScreen />)
+    await screen.findByText('Ana García')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Crear Contacto' }))
+    for (const name of ['Organización', 'Número de Documento', 'Tipo', 'Nombres', 'Apellidos']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+    expect(screen.getByLabelText('Organización')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByLabelText('Número de Documento')).toHaveAttribute('aria-required', 'true')
+    for (const name of ['Correo', 'Teléfono', 'Cargo', 'Tipo de Relación']) {
+      expect(screen.getByText(name, { selector: 'label' })).not.toHaveAttribute('data-required')
+    }
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('platform staff: requires choosing an organization before creating', async () => {
     currentUser = platformStaffWithCreate
     render(<ContactsListScreen />)

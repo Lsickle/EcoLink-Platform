@@ -305,6 +305,7 @@ function CreateContactFromListDialog({
         isPlatformStaff ? (
           <OrganizationSearchSelect
             label="Organización"
+            required
             htmlId="create-contact-organization"
             selectedId={selectedOrganization?.id ?? null}
             selectedLabel={selectedOrganization?.label ?? null}

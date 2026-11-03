@@ -131,13 +131,13 @@ export function ScheduleAssignmentDialog({
             )}
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="scheduleAssignmentDriver">Conductor</Label>
+              <Label htmlFor="scheduleAssignmentDriver" required>Conductor</Label>
               <Select
                 items={drivers.map((driver) => ({ value: String(driver.id), label: personnelLabel(driver, 'Conductor') }))}
                 value={driverId !== null ? String(driverId) : null}
                 onValueChange={(value) => setDriverId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="scheduleAssignmentDriver" aria-label="Conductor" className="w-full">
+                <SelectTrigger id="scheduleAssignmentDriver" aria-required="true" aria-label="Conductor" className="w-full">
                   <SelectValue placeholder="Selecciona un conductor" />
                 </SelectTrigger>
                 <SelectContent>
@@ -155,7 +155,7 @@ export function ScheduleAssignmentDialog({
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="scheduleAssignmentAssistant">
-                Auxiliar <span className="text-muted-foreground">(opcional)</span>
+                Auxiliar
               </Label>
               <Select
                 items={assistants.map((assistant) => ({ value: String(assistant.id), label: personnelLabel(assistant, 'Auxiliar') }))}
@@ -176,13 +176,13 @@ export function ScheduleAssignmentDialog({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="scheduleAssignmentVehicle">Vehículo</Label>
+              <Label htmlFor="scheduleAssignmentVehicle" required>Vehículo</Label>
               <Select
                 items={vehicles.map((vehicle) => ({ value: String(vehicle.id), label: vehicle.plate_number }))}
                 value={vehicleId !== null ? String(vehicleId) : null}
                 onValueChange={(value) => setVehicleId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="scheduleAssignmentVehicle" aria-label="Vehículo" className="w-full">
+                <SelectTrigger id="scheduleAssignmentVehicle" aria-required="true" aria-label="Vehículo" className="w-full">
                   <SelectValue placeholder="Selecciona un vehículo" />
                 </SelectTrigger>
                 <SelectContent>
@@ -196,13 +196,13 @@ export function ScheduleAssignmentDialog({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="scheduleAssignmentDestinationBranch">Sede de Destino</Label>
+              <Label htmlFor="scheduleAssignmentDestinationBranch" required>Sede de Destino</Label>
               <Select
                 items={branches.map((branch) => ({ value: String(branch.id), label: branch.name }))}
                 value={destinationBranchId !== null ? String(destinationBranchId) : null}
                 onValueChange={(value) => setDestinationBranchId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="scheduleAssignmentDestinationBranch" aria-label="Sede de Destino" className="w-full">
+                <SelectTrigger id="scheduleAssignmentDestinationBranch" aria-required="true" aria-label="Sede de Destino" className="w-full">
                   <SelectValue placeholder="Selecciona una sede" />
                 </SelectTrigger>
                 <SelectContent>

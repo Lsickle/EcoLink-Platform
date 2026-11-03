@@ -100,9 +100,9 @@ export function CreateWasteStreamForm() {
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_auto]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="code">Código</Label>
+              <Label htmlFor="code" required>Código</Label>
               <Input
-                id="code"
+                id="code" aria-required="true"
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.code)}
@@ -114,9 +114,9 @@ export function CreateWasteStreamForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="tipo">Tipo (Y/A)</Label>
+              <Label htmlFor="tipo" required>Tipo (Y/A)</Label>
               <Select items={tipoOptions} value={tipo} onValueChange={(value) => setTipo(value as WasteStreamTipo)}>
-                <SelectTrigger id="tipo" className="w-full sm:w-24">
+                <SelectTrigger id="tipo" aria-required="true" className="w-full sm:w-24">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -132,9 +132,9 @@ export function CreateWasteStreamForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="name">Nombre</Label>
+            <Label htmlFor="name" required>Nombre</Label>
             <textarea
-              id="name"
+              id="name" aria-required="true"
               className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive"
               value={name}
               onChange={(event) => setName(event.target.value)}
@@ -149,7 +149,7 @@ export function CreateWasteStreamForm() {
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="description">
-              Descripción <span className="text-muted-foreground">(opcional)</span>
+              Descripción
             </Label>
             <textarea
               id="description"

@@ -333,6 +333,8 @@ describe('WasteDetailScreen', () => {
     await screen.findByText('Aceite Lubricante Usado')
 
     fireEvent.click(screen.getByRole('button', { name: 'Rechazar' }))
+    expect(screen.getByText('Motivo del rechazo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Motivo del rechazo')).toHaveAttribute('aria-required', 'true')
     fireEvent.change(screen.getByLabelText('Motivo del rechazo'), { target: { value: 'Datos incompletos' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar Rechazo' }))
 
@@ -777,6 +779,7 @@ describe('WasteDetailScreen', () => {
       const confirm = screen.getByRole('button', { name: 'Confirmar Suspensión' })
       expect(confirm).toBeDisabled()
 
+      expect(screen.getByText('Motivo de la suspensión', { selector: 'label' })).toHaveAttribute('data-required')
       fireEvent.change(screen.getByLabelText('Motivo de la suspensión'), {
         target: { value: 'Licencia ambiental del Gestor vencida.' },
       })
@@ -900,6 +903,7 @@ describe('WasteDetailScreen', () => {
       // El resultado es obligatorio: es la constancia de qué se evaluó.
       expect(screen.getByRole('button', { name: 'Registrar' })).toBeDisabled()
 
+      expect(screen.getByText('Resultado de la evaluación', { selector: 'label' })).toHaveAttribute('data-required')
       fireEvent.change(screen.getByLabelText('Resultado de la evaluación'), {
         target: { value: 'Aprobado en la plataforma del Gestor.' },
       })

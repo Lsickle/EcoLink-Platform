@@ -315,7 +315,7 @@ export function InvitationRequestsListScreen() {
             <AlertDialogTitle>Aprobar solicitud de {approving ? fullName(approving) : ''}</AlertDialogTitle>
           </AlertDialogHeader>
           <div className="flex flex-col gap-2">
-            <Label>Roles</Label>
+            <Label required>Roles</Label>
             <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
               {roles.length === 0 && <p className="text-sm text-muted-foreground">No hay roles disponibles.</p>}
               {roles.map((role) => (
@@ -354,9 +354,7 @@ export function InvitationRequestsListScreen() {
             <AlertDialogTitle>Rechazar solicitud de {rejecting ? fullName(rejecting) : ''}</AlertDialogTitle>
           </AlertDialogHeader>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="rejectReason">
-              Motivo <span className="text-muted-foreground">(opcional)</span>
-            </Label>
+            <Label htmlFor="rejectReason">Motivo</Label>
             <Input id="rejectReason" value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} />
             {rejectError && (
               <p className="text-sm text-destructive" role="alert">

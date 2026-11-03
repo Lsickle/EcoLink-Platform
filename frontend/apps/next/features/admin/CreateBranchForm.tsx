@@ -93,7 +93,7 @@ export function CreateBranchForm() {
   })
   const { countryId, departmentId, municipalityId, localityId } = location
 
-  // Información adicional (opcional)
+  // Información adicional
   const [additional, setAdditional] = useState<BranchAdditionalValues>({
     code: '',
     phone: '',
@@ -304,6 +304,7 @@ export function CreateBranchForm() {
           {isPlatformStaff && (
             <OrganizationSearchSelect
               label="Organización dueña"
+              required
               htmlId="organizationId"
               selectedId={organizationId}
               selectedLabel={organizationLabel}
@@ -321,9 +322,12 @@ export function CreateBranchForm() {
           )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="name">Nombre</Label>
+              <Label htmlFor="name" required>
+                Nombre
+              </Label>
               <Input
                 id="name"
+                aria-required="true"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.name)}
@@ -335,13 +339,13 @@ export function CreateBranchForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="branchTypeId">Tipo de Sucursal</Label>
+              <Label htmlFor="branchTypeId" required>Tipo de Sucursal</Label>
               <Select
                 items={branchTypes.map((type) => ({ value: String(type.id), label: type.name }))}
                 value={branchTypeId !== null ? String(branchTypeId) : null}
                 onValueChange={(value) => setBranchTypeId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="branchTypeId" aria-invalid={Boolean(fieldErrors.branchTypeId)}>
+                <SelectTrigger id="branchTypeId" aria-required="true" aria-invalid={Boolean(fieldErrors.branchTypeId)}>
                   <SelectValue placeholder="Selecciona un tipo" />
                 </SelectTrigger>
                 <SelectContent>
@@ -385,7 +389,7 @@ export function CreateBranchForm() {
           siguen editando desde el detalle de la sede. */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Información adicional (opcional)</CardTitle>
+          <CardTitle className="text-base">Información adicional</CardTitle>
         </CardHeader>
         <CardContent>
           <BranchAdditionalSections

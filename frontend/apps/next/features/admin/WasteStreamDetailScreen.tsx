@@ -186,9 +186,9 @@ export function WasteStreamDetailScreen({ wasteStreamId }: { wasteStreamId: numb
         <CardContent>
           <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="editCode">Código</Label>
+              <Label htmlFor="editCode" required={canEditCode}>Código</Label>
               <Input
-                id="editCode"
+                id="editCode" aria-required={canEditCode}
                 value={editCode}
                 disabled={!canEditCode}
                 onChange={(event) => setEditCode(event.target.value)}
@@ -207,9 +207,9 @@ export function WasteStreamDetailScreen({ wasteStreamId }: { wasteStreamId: numb
             </InfoField>
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="editName">Nombre</Label>
+              <Label htmlFor="editName" required>Nombre</Label>
               <textarea
-                id="editName"
+                id="editName" aria-required="true"
                 className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
                 value={editName}
                 onChange={(event) => setEditName(event.target.value)}
@@ -218,7 +218,7 @@ export function WasteStreamDetailScreen({ wasteStreamId }: { wasteStreamId: numb
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="editDescription">
-                Descripción <span className="text-muted-foreground">(opcional)</span>
+                Descripción
               </Label>
               <textarea
                 id="editDescription"

@@ -304,6 +304,9 @@ describe('TransportScheduleDetailScreen -- Generar Manifiesto de Cargue', () => 
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto de Cargue' }))
     expect(await screen.findByRole('heading', { name: 'Generar Manifiesto de Cargue' })).toBeInTheDocument()
+    expect(screen.getByText('Firmante del Generador', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Fecha de Cargue', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
 
     // Sin seleccionar firmante -- debe mostrar el error de validación local.
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { CreateTreatmentForm } from './CreateTreatmentForm'
@@ -98,5 +98,25 @@ describe('CreateTreatmentForm', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Crear Tratamiento' }))
 
     expect(await screen.findByText('Ya existe un tratamiento con este código.')).toBeInTheDocument()
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<CreateTreatmentForm />)
+    await waitFor(() => expect(document.querySelector('label[for="code"]')).toBeInTheDocument())
+    // La Unidad vive en la sección colapsable de temperatura, pero el schema la exige siempre (viene prellenada en 'C').
+    fireEvent.click(screen.getByRole('button', { name: /mostrar campos de temperatura/i }))
+
+    expect(document.querySelector('label[for="code"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('code')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="name"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('name')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="treatmentType"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('treatmentType')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="riskLevel"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('riskLevel')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="temperatureUnit"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('temperatureUnit')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="description"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="estimatedProcessingTimeHours"]')).not.toHaveAttribute('data-required')
   })
 })

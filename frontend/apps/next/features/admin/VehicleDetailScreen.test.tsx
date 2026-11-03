@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { VehicleDetailScreen } from './VehicleDetailScreen'
 
@@ -134,5 +134,21 @@ describe('VehicleDetailScreen', () => {
 
     await screen.findByText('Cambios guardados.')
     expect(updateVehicleMock).toHaveBeenCalledWith(10, expect.objectContaining({ brand: 'Volvo' }))
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<VehicleDetailScreen vehicleId={10} />)
+    await waitFor(() => expect(document.querySelector('label[for="plateNumber"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="plateNumber"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('plateNumber')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="vehicleTypeId"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('vehicleTypeId')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="capacityUnit"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('capacityUnit')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="code"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="vin"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="brand"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="soatExpirationDate"]')).not.toHaveAttribute('data-required')
   })
 })

@@ -156,9 +156,9 @@ export function CreateTreatmentForm() {
             <SectionHeading>Identificación</SectionHeading>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="code">Código</Label>
+                <Label htmlFor="code" required>Código</Label>
                 <Input
-                  id="code"
+                  id="code" aria-required="true"
                   value={code}
                   onChange={(event) => setCode(event.target.value)}
                   aria-invalid={Boolean(fieldErrors.code)}
@@ -170,9 +170,9 @@ export function CreateTreatmentForm() {
                 )}
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="name">Nombre</Label>
+                <Label htmlFor="name" required>Nombre</Label>
                 <Input
-                  id="name"
+                  id="name" aria-required="true"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   aria-invalid={Boolean(fieldErrors.name)}
@@ -186,13 +186,13 @@ export function CreateTreatmentForm() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="treatmentType">Tipo de Tratamiento</Label>
+                <Label htmlFor="treatmentType" required>Tipo de Tratamiento</Label>
                 <Select
                   items={TREATMENT_TYPES.map((type) => ({ value: type, label: TREATMENT_TYPE_LABELS[type] }))}
                   value={treatmentType}
                   onValueChange={(value) => setTreatmentType(value as TreatmentType)}
                 >
-                  <SelectTrigger id="treatmentType">
+                  <SelectTrigger id="treatmentType" aria-required="true">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -205,13 +205,13 @@ export function CreateTreatmentForm() {
                 </Select>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="riskLevel">Nivel de Riesgo</Label>
+                <Label htmlFor="riskLevel" required>Nivel de Riesgo</Label>
                 <Select
                   items={TREATMENT_RISK_LEVELS.map((level) => ({ value: level, label: RISK_LEVEL_LABELS[level] }))}
                   value={riskLevel}
                   onValueChange={(value) => setRiskLevel(value as TreatmentRiskLevel)}
                 >
-                  <SelectTrigger id="riskLevel">
+                  <SelectTrigger id="riskLevel" aria-required="true">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -227,7 +227,7 @@ export function CreateTreatmentForm() {
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="description">
-                Descripción <span className="text-muted-foreground">(opcional)</span>
+                Descripción
               </Label>
               <textarea
                 id="description"
@@ -294,7 +294,7 @@ export function CreateTreatmentForm() {
             </div>
             <div className="flex flex-col gap-1.5 sm:w-64">
               <Label htmlFor="estimatedProcessingTimeHours">
-                Tiempo Estimado de Proceso (horas) <span className="text-muted-foreground">(opcional)</span>
+                Tiempo Estimado de Proceso (horas)
               </Label>
               <Input
                 id="estimatedProcessingTimeHours"
@@ -337,9 +337,9 @@ export function CreateTreatmentForm() {
                   )}
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="temperatureUnit">Unidad</Label>
+                  <Label htmlFor="temperatureUnit" required>Unidad</Label>
                   <Input
-                    id="temperatureUnit"
+                    id="temperatureUnit" aria-required="true"
                     value={temperatureUnit}
                     onChange={(event) => setTemperatureUnit(event.target.value)}
                   />

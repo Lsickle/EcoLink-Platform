@@ -103,6 +103,10 @@ describe('PlantReceptionSchedulePanel', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: '+ Programar Recepción' }))
+    expect(screen.getByText('Fecha de Recepción', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Fecha de Recepción')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Hora de Inicio', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Hora de Fin Estimada', { selector: 'label' })).toHaveAttribute('data-required')
     fireEvent.change(screen.getByLabelText('Fecha de Recepción'), { target: { value: '2026-07-23' } })
     fireEvent.change(screen.getByLabelText('Hora de Inicio'), { target: { value: '2026-07-23T07:00' } })
     fireEvent.change(screen.getByLabelText('Hora de Fin Estimada'), { target: { value: '2026-07-23T10:00' } })

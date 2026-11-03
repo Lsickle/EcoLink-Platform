@@ -41,6 +41,17 @@ describe('AcceptInvitationForm', () => {
     expect(screen.queryByLabelText('Contraseña')).not.toBeInTheDocument()
   })
 
+  // Convención de etiquetas (2026-11-03): ambos campos son obligatorios (*).
+  test('marca contraseña y confirmación como obligatorias (*)', () => {
+    searchParams = new URLSearchParams({ token: 'a-valid-token' })
+    render(<AcceptInvitationForm />)
+
+    for (const name of ['Contraseña', 'Confirmar contraseña']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+  })
+
   test('submits token + password and redirects to /login on success', async () => {
     searchParams = new URLSearchParams({ token: 'a-valid-token' })
     acceptInvitationMock.mockResolvedValueOnce({ message: 'Cuenta activada correctamente. Ya puedes iniciar sesión.' })

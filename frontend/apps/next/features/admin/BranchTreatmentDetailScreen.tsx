@@ -420,13 +420,13 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
 
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="internalCode">
-                      Código Interno <span className="text-muted-foreground">(opcional)</span>
+                      Código Interno
                     </Label>
                     <Input id="internalCode" value={internalCode} onChange={(event) => setInternalCode(event.target.value)} />
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="operationalName">
-                      Nombre Operativo <span className="text-muted-foreground">(opcional)</span>
+                      Nombre Operativo
                     </Label>
                     <Input
                       id="operationalName"
@@ -447,14 +447,14 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
                       />
                     </div>
                     <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="capacityUnit">Unidad</Label>
-                      <Input id="capacityUnit" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
+                      <Label htmlFor="capacityUnit" required>Unidad</Label>
+                      <Input id="capacityUnit" aria-required="true" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="dailyCapacity">
-                        Capacidad Diaria <span className="text-muted-foreground">(opcional)</span>
+                        Capacidad Diaria
                       </Label>
                       <Input
                         id="dailyCapacity"
@@ -466,7 +466,7 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="monthlyCapacity">
-                        Capacidad Mensual <span className="text-muted-foreground">(opcional)</span>
+                        Capacidad Mensual
                       </Label>
                       <Input
                         id="monthlyCapacity"
@@ -480,7 +480,7 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
 
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="environmentalLicenseNumber">
-                      Nº Licencia Ambiental <span className="text-muted-foreground">(opcional)</span>
+                      Nº Licencia Ambiental
                     </Label>
                     <Input
                       id="environmentalLicenseNumber"
@@ -491,13 +491,13 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
                   <div className="grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="validFrom">
-                        Vigente Desde <span className="text-muted-foreground">(opcional)</span>
+                        Vigente Desde
                       </Label>
                       <Input id="validFrom" type="date" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="validUntil">
-                        Vigente Hasta <span className="text-muted-foreground">(opcional)</span>
+                        Vigente Hasta
                       </Label>
                       <Input id="validUntil" type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
                     </div>
@@ -538,7 +538,7 @@ export function BranchTreatmentDetailScreen({ branchTreatmentId }: { branchTreat
 
                   <div className="flex flex-col gap-1.5 sm:col-span-2">
                     <Label htmlFor="observations">
-                      Observaciones <span className="text-muted-foreground">(opcional)</span>
+                      Observaciones
                     </Label>
                     <textarea
                       id="observations"

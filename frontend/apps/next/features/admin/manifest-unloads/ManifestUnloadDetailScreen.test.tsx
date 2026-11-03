@@ -332,6 +332,10 @@ describe('ManifestUnloadDetailScreen -- Inspección de Ítems', () => {
     render(<ManifestUnloadDetailScreen manifestUnloadId={77} />)
     await screen.findByText('MUN-2-ABCDEFGH')
 
+    expect(screen.getByText('Peso Total Recibido (kg)', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Peso Total Rechazado (kg)', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+
     // Sin peso total recibido -- error de validación local.
     fireEvent.click(screen.getByRole('button', { name: 'Guardar Inspección' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('El peso total recibido es obligatorio')

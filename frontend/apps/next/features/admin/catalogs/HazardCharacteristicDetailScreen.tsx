@@ -185,13 +185,13 @@ export function HazardCharacteristicDetailScreen({
           <CardContent>
             <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editCode">Código</Label>
-                <Input id="editCode" value={editCode} onChange={(event) => setEditCode(event.target.value)} />
+                <Label htmlFor="editCode" required>Código</Label>
+                <Input id="editCode" aria-required="true" value={editCode} onChange={(event) => setEditCode(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editRiskLevel">Nivel de Riesgo (1-9)</Label>
+                <Label htmlFor="editRiskLevel" required>Nivel de Riesgo (1-9)</Label>
                 <Input
-                  id="editRiskLevel"
+                  id="editRiskLevel" aria-required="true"
                   type="number"
                   min={1}
                   max={9}
@@ -204,8 +204,8 @@ export function HazardCharacteristicDetailScreen({
               </div>
 
               <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <Label htmlFor="editName">Nombre</Label>
-                <Input id="editName" value={editName} onChange={(event) => setEditName(event.target.value)} />
+                <Label htmlFor="editName" required>Nombre</Label>
+                <Input id="editName" aria-required="true" value={editName} onChange={(event) => setEditName(event.target.value)} />
               </div>
 
               <div className="flex flex-col gap-1.5 sm:col-span-2">

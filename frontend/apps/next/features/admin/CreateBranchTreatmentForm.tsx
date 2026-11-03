@@ -232,6 +232,7 @@ export function CreateBranchTreatmentForm() {
               <OrganizationSearchSelect
                 label="Organización"
                 htmlId="organizationId"
+                required
                 capability="can_treat_waste"
                 selectedId={organizationId}
                 selectedLabel={organizationLabel}
@@ -249,14 +250,14 @@ export function CreateBranchTreatmentForm() {
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="branchId">Sede</Label>
+                <Label htmlFor="branchId" required>Sede</Label>
                 <Select
                   items={branches.map((branch) => ({ value: String(branch.id), label: branch.name }))}
                   value={branchId !== null ? String(branchId) : null}
                   disabled={isPlatformStaff && !organizationId}
                   onValueChange={(value) => setBranchId(value !== null ? Number(value) : null)}
                 >
-                  <SelectTrigger id="branchId" aria-invalid={Boolean(fieldErrors.branchId)}>
+                  <SelectTrigger id="branchId" aria-required="true" aria-invalid={Boolean(fieldErrors.branchId)}>
                     <SelectValue placeholder="Selecciona una sede" />
                   </SelectTrigger>
                   <SelectContent>
@@ -274,13 +275,13 @@ export function CreateBranchTreatmentForm() {
                 )}
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="treatmentId">Tratamiento</Label>
+                <Label htmlFor="treatmentId" required>Tratamiento</Label>
                 <Select
                   items={treatments.map((treatment) => ({ value: String(treatment.id), label: treatment.name }))}
                   value={treatmentId !== null ? String(treatmentId) : null}
                   onValueChange={(value) => setTreatmentId(value !== null ? Number(value) : null)}
                 >
-                  <SelectTrigger id="treatmentId" aria-invalid={Boolean(fieldErrors.treatmentId)}>
+                  <SelectTrigger id="treatmentId" aria-required="true" aria-invalid={Boolean(fieldErrors.treatmentId)}>
                     <SelectValue placeholder="Selecciona un tratamiento" />
                   </SelectTrigger>
                   <SelectContent>
@@ -301,13 +302,13 @@ export function CreateBranchTreatmentForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="internalCode">
-                  Código Interno <span className="text-muted-foreground">(opcional)</span>
+                  Código Interno
                 </Label>
                 <Input id="internalCode" value={internalCode} onChange={(event) => setInternalCode(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="operationalName">
-                  Nombre Operativo <span className="text-muted-foreground">(opcional)</span>
+                  Nombre Operativo
                 </Label>
                 <Input
                   id="operationalName"
@@ -323,7 +324,7 @@ export function CreateBranchTreatmentForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="maxCapacity">
-                  Capacidad Máxima <span className="text-muted-foreground">(opcional)</span>
+                  Capacidad Máxima
                 </Label>
                 <Input
                   id="maxCapacity"
@@ -334,14 +335,14 @@ export function CreateBranchTreatmentForm() {
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="capacityUnit">Unidad</Label>
-                <Input id="capacityUnit" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
+                <Label htmlFor="capacityUnit" required>Unidad</Label>
+                <Input id="capacityUnit" aria-required="true" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="dailyCapacity">
-                  Capacidad Diaria <span className="text-muted-foreground">(opcional)</span>
+                  Capacidad Diaria
                 </Label>
                 <Input
                   id="dailyCapacity"
@@ -353,7 +354,7 @@ export function CreateBranchTreatmentForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="monthlyCapacity">
-                  Capacidad Mensual <span className="text-muted-foreground">(opcional)</span>
+                  Capacidad Mensual
                 </Label>
                 <Input
                   id="monthlyCapacity"
@@ -371,7 +372,7 @@ export function CreateBranchTreatmentForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="environmentalLicenseNumber">
-                  Nº Licencia Ambiental <span className="text-muted-foreground">(opcional)</span>
+                  Nº Licencia Ambiental
                 </Label>
                 <Input
                   id="environmentalLicenseNumber"
@@ -383,13 +384,13 @@ export function CreateBranchTreatmentForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validFrom">
-                  Vigente Desde <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Desde
                 </Label>
                 <Input id="validFrom" type="date" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validUntil">
-                  Vigente Hasta <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Hasta
                 </Label>
                 <Input
                   id="validUntil"
@@ -443,7 +444,7 @@ export function CreateBranchTreatmentForm() {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="observations">
-                Observaciones <span className="text-muted-foreground">(opcional)</span>
+                Observaciones
               </Label>
               <textarea
                 id="observations"

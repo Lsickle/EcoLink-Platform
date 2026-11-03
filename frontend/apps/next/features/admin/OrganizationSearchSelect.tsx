@@ -16,6 +16,7 @@ const SEARCH_DEBOUNCE_MS = 300
 // OrganizationDetailScreen.tsx.
 export function OrganizationSearchSelect({
   label,
+  required = false,
   htmlId,
   hideLabel = false,
   excludeId,
@@ -26,6 +27,8 @@ export function OrganizationSearchSelect({
   onClear,
 }: {
   label: string
+  /** Marca la etiqueta con el `*` rojo de obligatorio y el campo con `aria-required`. */
+  required?: boolean
   htmlId: string
   /**
    * Oculta el `<Label>` VISUALMENTE (sigue en el árbol de accesibilidad vía
@@ -78,7 +81,7 @@ export function OrganizationSearchSelect({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlId} className={hideLabel ? 'sr-only' : undefined}>
+      <Label htmlFor={htmlId} required={required} className={hideLabel ? 'sr-only' : undefined}>
         {label}
       </Label>
       {selectedId ? (
@@ -92,6 +95,7 @@ export function OrganizationSearchSelect({
         <div className="relative">
           <Input
             id={htmlId}
+            aria-required={required || undefined}
             placeholder={`Buscar ${label.toLowerCase()}…`}
             value={query}
             onChange={(event) => {

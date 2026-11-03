@@ -202,9 +202,10 @@ export function RoleWizard() {
         {step === 1 && (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="code">Código</Label>
+              <Label htmlFor="code" required>Código</Label>
               <Input
                 id="code"
+                aria-required="true"
                 value={state.code}
                 onChange={(event) => setState((current) => ({ ...current, code: event.target.value }))}
               />
@@ -213,9 +214,10 @@ export function RoleWizard() {
               </p>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="name">Nombre</Label>
+              <Label htmlFor="name" required>Nombre</Label>
               <Input
                 id="name"
+                aria-required="true"
                 value={state.name}
                 onChange={(event) => setState((current) => ({ ...current, name: event.target.value }))}
               />
@@ -230,9 +232,7 @@ export function RoleWizard() {
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="templateRoleId">
-                Usar como plantilla <span className="text-muted-foreground">(opcional)</span>
-              </Label>
+              <Label htmlFor="templateRoleId">Usar como plantilla</Label>
               <Select
                 value={state.templateRoleId ? String(state.templateRoleId) : 'none'}
                 onValueChange={handleTemplateChange}
@@ -266,14 +266,14 @@ export function RoleWizard() {
         {step === 2 && (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="priorityLevel">Nivel</Label>
+              <Label htmlFor="priorityLevel" required>Nivel</Label>
               <Select
                 value={String(state.priorityLevel)}
                 onValueChange={(value) =>
                   setState((current) => ({ ...current, priorityLevel: Number(value) as WizardState['priorityLevel'] }))
                 }
               >
-                <SelectTrigger id="priorityLevel">
+                <SelectTrigger id="priorityLevel" aria-required="true">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

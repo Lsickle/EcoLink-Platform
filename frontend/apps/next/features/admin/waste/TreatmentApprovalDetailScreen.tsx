@@ -506,9 +506,10 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
           {isRejectingTechnical && (
             <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
               <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="technicalRejectReason">Motivo del rechazo técnico</Label>
+                <Label htmlFor="technicalRejectReason" required>Motivo del rechazo técnico</Label>
                 <Input
                   id="technicalRejectReason"
+                  aria-required="true"
                   value={technicalRejectReason}
                   onChange={(event) => setTechnicalRejectReason(event.target.value)}
                 />
@@ -529,9 +530,10 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
               <div className="flex flex-1 flex-col gap-1.5">
                 {/* Obligatorio desde 2026-08-14, por simetría con el rechazo
                     técnico: el backend ya responde 422 sin motivo. */}
-                <Label htmlFor="commercialRejectReason">Motivo del rechazo comercial</Label>
+                <Label htmlFor="commercialRejectReason" required>Motivo del rechazo comercial</Label>
                 <Input
                   id="commercialRejectReason"
+                  aria-required="true"
                   value={commercialRejectReason}
                   onChange={(event) => setCommercialRejectReason(event.target.value)}
                 />
@@ -643,7 +645,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="minimumQuantity">
-                Cantidad Mínima <span className="text-muted-foreground">(opcional)</span>
+                Cantidad Mínima
               </Label>
               <Input
                 id="minimumQuantity"
@@ -656,7 +658,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="maximumQuantity">
-                Cantidad Máxima <span className="text-muted-foreground">(opcional)</span>
+                Cantidad Máxima
               </Label>
               <Input
                 id="maximumQuantity"
@@ -722,13 +724,13 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validFrom">
-                  Vigente Desde <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Desde
                 </Label>
                 <Input id="validFrom" type="date" disabled={!canEditTerms} value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validUntil">
-                  Vigente Hasta <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Hasta
                 </Label>
                 <Input id="validUntil" type="date" disabled={!canEditTerms} value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
               </div>
@@ -736,7 +738,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
 
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="restrictions">
-                Restricciones <span className="text-muted-foreground">(opcional)</span>
+                Restricciones
               </Label>
               <textarea
                 id="restrictions"
@@ -748,7 +750,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="commercialNotes">
-                Notas Comerciales <span className="text-muted-foreground">(opcional)</span>
+                Notas Comerciales
               </Label>
               <textarea
                 id="commercialNotes"
@@ -760,7 +762,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="technicalNotes">
-                Notas Técnicas <span className="text-muted-foreground">(opcional)</span>
+                Notas Técnicas
               </Label>
               <textarea
                 id="technicalNotes"
@@ -772,7 +774,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="detailedNotes">
-                Descripción Detallada <span className="text-muted-foreground">(opcional)</span>
+                Descripción Detallada
               </Label>
               <textarea
                 id="detailedNotes"

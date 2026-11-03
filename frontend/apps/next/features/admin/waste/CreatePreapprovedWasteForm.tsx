@@ -31,8 +31,20 @@ import { MultiChipPicker } from './MultiChipPicker'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
-function SectionHeading({ children }: { children: React.ReactNode }) {
-  return <h3 className="text-sm font-semibold text-foreground">{children}</h3>
+// `required` reutiliza la misma marca `*` de `<Label required>` (regla CSS
+// `[data-slot='label'][data-required]` en globals.css) para secciones cuyo
+// requisito es del GRUPO y no de un campo suelto (Clasificación: al menos una
+// corriente Y/A o un código UN).
+function SectionHeading({ children, required }: { children: React.ReactNode; required?: boolean }) {
+  return (
+    <h3
+      className="flex items-center gap-2 text-sm font-semibold text-foreground"
+      data-slot={required ? 'label' : undefined}
+      data-required={required || undefined}
+    >
+      {children}
+    </h3>
+  )
 }
 
 type FieldErrors = Partial<Record<'name' | 'branchTreatmentId' | 'classification', string>>
@@ -255,6 +267,7 @@ export function CreatePreapprovedWasteForm() {
               <OrganizationSearchSelect
                 label="Organización"
                 htmlId="preapprovedWasteOrganizationId"
+                required
                 capability="can_treat_waste"
                 selectedId={organizationId}
                 selectedLabel={organizationLabel}
@@ -272,9 +285,10 @@ export function CreatePreapprovedWasteForm() {
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="name">Nombre</Label>
+                <Label htmlFor="name" required>Nombre</Label>
                 <Input
                   id="name"
+                  aria-required="true"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   aria-invalid={Boolean(fieldErrors.name)}
@@ -287,14 +301,14 @@ export function CreatePreapprovedWasteForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="code">
-                  Código <span className="text-muted-foreground">(opcional)</span>
+                  Código
                 </Label>
                 <Input id="code" value={code} onChange={(event) => setCode(event.target.value)} />
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="description">
-                Descripción <span className="text-muted-foreground">(opcional)</span>
+                Descripción
               </Label>
               <textarea
                 id="description"
@@ -306,7 +320,7 @@ export function CreatePreapprovedWasteForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="wasteCategoryId">
-                  Categoría de Residuo <span className="text-muted-foreground">(opcional)</span>
+                  Categoría de Residuo
                 </Label>
                 <Select
                   items={wasteCategories.map((c) => ({ value: String(c.id), label: c.name }))}
@@ -327,7 +341,7 @@ export function CreatePreapprovedWasteForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="physicalStateId">
-                  Estado Físico <span className="text-muted-foreground">(opcional)</span>
+                  Estado Físico
                 </Label>
                 <Select
                   items={physicalStates.map((p) => ({ value: String(p.id), label: p.name }))}
@@ -350,7 +364,7 @@ export function CreatePreapprovedWasteForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="measurementUnitId">
-                  Unidad de Medida <span className="text-muted-foreground">(opcional, por defecto KG)</span>
+                  Unidad de Medida <span className="text-muted-foreground">(por defecto KG)</span>
                 </Label>
                 <Select
                   items={measurementUnits.map((u) => ({ value: String(u.id), label: u.name }))}
@@ -371,7 +385,7 @@ export function CreatePreapprovedWasteForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="averageWeight">
-                  Peso Promedio <span className="text-muted-foreground">(opcional)</span>
+                  Peso Promedio
                 </Label>
                 <Input
                   id="averageWeight"
@@ -384,7 +398,7 @@ export function CreatePreapprovedWasteForm() {
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="generationFrequencyId">
-                Frecuencia de Generación <span className="text-muted-foreground">(opcional)</span>
+                Frecuencia de Generación
               </Label>
               <Select
                 items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
@@ -448,7 +462,8 @@ export function CreatePreapprovedWasteForm() {
           </div>
 
           <div className="flex flex-col gap-4 border-t border-border pt-4">
-            <SectionHeading>Clasificación</SectionHeading>
+            <SectionHeading required>Clasificación</SectionHeading>
+            <p className="-mt-2 text-xs text-muted-foreground">Obligatorio: al menos una corriente Y/A o un código UN.</p>
             <MultiChipPicker
               label="Corrientes Y"
               addLabel="+ Agregar Y"
@@ -480,7 +495,7 @@ export function CreatePreapprovedWasteForm() {
           <div className="flex flex-col gap-4 border-t border-border pt-4">
             <SectionHeading>Tratamiento de Sede</SectionHeading>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="branchTreatmentId">Tratamiento de Sede</Label>
+              <Label htmlFor="branchTreatmentId" required>Tratamiento de Sede</Label>
               <Select
                 items={branchTreatments.map((bt) => ({
                   value: String(bt.id),
@@ -490,7 +505,7 @@ export function CreatePreapprovedWasteForm() {
                 disabled={isPlatformStaff && !organizationId}
                 onValueChange={(value) => setBranchTreatmentId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="branchTreatmentId" aria-invalid={Boolean(fieldErrors.branchTreatmentId)}>
+                <SelectTrigger id="branchTreatmentId" aria-required="true" aria-invalid={Boolean(fieldErrors.branchTreatmentId)}>
                   <SelectValue placeholder="Selecciona un tratamiento de sede" />
                 </SelectTrigger>
                 <SelectContent>
@@ -514,7 +529,7 @@ export function CreatePreapprovedWasteForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="unitPrice">
-                  Precio Unitario <span className="text-muted-foreground">(opcional)</span>
+                  Precio Unitario
                 </Label>
                 <Input id="unitPrice" type="number" min={0} value={unitPrice} onChange={(event) => setUnitPrice(event.target.value)} />
               </div>
@@ -532,7 +547,7 @@ export function CreatePreapprovedWasteForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="minimumQuantity">
-                  Cantidad Mínima <span className="text-muted-foreground">(opcional)</span>
+                  Cantidad Mínima
                 </Label>
                 <Input
                   id="minimumQuantity"
@@ -544,7 +559,7 @@ export function CreatePreapprovedWasteForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="maximumQuantity">
-                  Cantidad Máxima <span className="text-muted-foreground">(opcional)</span>
+                  Cantidad Máxima
                 </Label>
                 <Input
                   id="maximumQuantity"
@@ -580,20 +595,20 @@ export function CreatePreapprovedWasteForm() {
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validFrom">
-                  Vigente Desde <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Desde
                 </Label>
                 <Input id="validFrom" type="date" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="validUntil">
-                  Vigente Hasta <span className="text-muted-foreground">(opcional)</span>
+                  Vigente Hasta
                 </Label>
                 <Input id="validUntil" type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="restrictions">
-                Restricciones <span className="text-muted-foreground">(opcional)</span>
+                Restricciones
               </Label>
               <textarea
                 id="restrictions"

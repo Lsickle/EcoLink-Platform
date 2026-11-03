@@ -12,7 +12,6 @@ import { RISK_LEVEL_LABELS } from 'app/features/admin/riskLevel'
 import {
   displayDate,
   FieldError,
-  OptionalLabel,
   SectionTrigger,
   sectionSummary as summary,
   textareaClassName,
@@ -123,13 +122,13 @@ export function OrganizationAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="tradeName">Nombre Comercial</OptionalLabel>
+              <Label htmlFor="tradeName">Nombre Comercial</Label>
               <Input id="tradeName" value={values.tradeName} onChange={(event) => onChange({ tradeName: event.target.value })} />
             </div>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="companySize">Tamaño de la Empresa</OptionalLabel>
+              <Label htmlFor="companySize">Tamaño de la Empresa</Label>
               <Select
                 items={COMPANY_SIZES.map((v) => ({ value: v, label: v }))}
                 value={values.companySize || null}
@@ -148,7 +147,7 @@ export function OrganizationAdditionalSections({
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="employeeCount">Número de Empleados</OptionalLabel>
+              <Label htmlFor="employeeCount">Número de Empleados</Label>
               <Input
                 id="employeeCount"
                 type="number"
@@ -169,17 +168,17 @@ export function OrganizationAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="phone">Teléfono</OptionalLabel>
+              <Label htmlFor="phone">Teléfono</Label>
               <Input id="phone" type="tel" value={values.phone} onChange={(event) => onChange({ phone: event.target.value })} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="website">Sitio Web</OptionalLabel>
+              <Label htmlFor="website">Sitio Web</Label>
               <Input id="website" value={values.website} onChange={(event) => onChange({ website: event.target.value })} />
             </div>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="billingEmail">Correo de Facturación</OptionalLabel>
+              <Label htmlFor="billingEmail">Correo de Facturación</Label>
               <Input
                 id="billingEmail"
                 type="email"
@@ -190,7 +189,7 @@ export function OrganizationAdditionalSections({
               <FieldError message={errors.billingEmail} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="supportEmail">Correo de Soporte</OptionalLabel>
+              <Label htmlFor="supportEmail">Correo de Soporte</Label>
               <Input
                 id="supportEmail"
                 type="email"
@@ -217,14 +216,14 @@ export function OrganizationAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="organizationStatusId">Estado</Label>
+              <Label htmlFor="organizationStatusId" required>Estado</Label>
               <Select
                 items={organizationStatuses.map((s) => ({ value: String(s.id), label: s.name }))}
                 value={values.organizationStatusId !== null ? String(values.organizationStatusId) : null}
                 disabled={statusesLoading || organizationStatuses.length === 0}
                 onValueChange={(v) => onChange({ organizationStatusId: v !== null ? Number(v) : null })}
               >
-                <SelectTrigger id="organizationStatusId" aria-invalid={Boolean(errors.organizationStatusId)}>
+                <SelectTrigger id="organizationStatusId" aria-required="true" aria-invalid={Boolean(errors.organizationStatusId)}>
                   <SelectValue placeholder={statusesLoading ? 'Cargando…' : 'Selecciona un estado'} />
                 </SelectTrigger>
                 <SelectContent>
@@ -238,7 +237,7 @@ export function OrganizationAdditionalSections({
               <FieldError message={errors.organizationStatusId} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="riskLevel">Nivel de Riesgo</OptionalLabel>
+              <Label htmlFor="riskLevel">Nivel de Riesgo</Label>
               <Select
                 items={[
                   { value: 'none', label: 'Sin especificar' },
@@ -263,7 +262,7 @@ export function OrganizationAdditionalSections({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="customerSince">Cliente Desde</OptionalLabel>
+              <Label htmlFor="customerSince">Cliente Desde</Label>
               <Input
                 id="customerSince"
                 type="date"
@@ -272,7 +271,7 @@ export function OrganizationAdditionalSections({
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="contractExpirationDate">Vencimiento de Contrato</OptionalLabel>
+              <Label htmlFor="contractExpirationDate">Vencimiento de Contrato</Label>
               <Input
                 id="contractExpirationDate"
                 type="date"
@@ -297,7 +296,7 @@ export function OrganizationAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="economicActivityCode">Código de Actividad Económica</OptionalLabel>
+              <Label htmlFor="economicActivityCode">Código de Actividad Económica</Label>
               <Input
                 id="economicActivityCode"
                 value={values.economicActivityCode}
@@ -305,7 +304,7 @@ export function OrganizationAdditionalSections({
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="economicActivityName">Actividad Económica</OptionalLabel>
+              <Label htmlFor="economicActivityName">Actividad Económica</Label>
               <Input
                 id="economicActivityName"
                 value={values.economicActivityName}
@@ -315,7 +314,7 @@ export function OrganizationAdditionalSections({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="environmentalAuthority">Autoridad Ambiental</OptionalLabel>
+              <Label htmlFor="environmentalAuthority">Autoridad Ambiental</Label>
               <Input
                 id="environmentalAuthority"
                 value={values.environmentalAuthority}
@@ -323,7 +322,7 @@ export function OrganizationAdditionalSections({
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <OptionalLabel htmlFor="environmentalRegistration">Registro Ambiental</OptionalLabel>
+              <Label htmlFor="environmentalRegistration">Registro Ambiental</Label>
               <Input
                 id="environmentalRegistration"
                 value={values.environmentalRegistration}
@@ -347,13 +346,13 @@ export function OrganizationAdditionalSections({
         <AccordionContent className="flex flex-col gap-4 pt-2">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="countryCode">País</Label>
+              <Label htmlFor="countryCode" required>País</Label>
               <Select
                 items={countries.map((c) => ({ value: c.iso_code, label: c.name }))}
                 value={values.countryCode || null}
                 onValueChange={(v) => onChange({ countryCode: (v as string) ?? '' })}
               >
-                <SelectTrigger id="countryCode" aria-invalid={Boolean(errors.countryCode)}>
+                <SelectTrigger id="countryCode" aria-required="true" aria-invalid={Boolean(errors.countryCode)}>
                   <SelectValue placeholder="Selecciona un país" />
                 </SelectTrigger>
                 <SelectContent>
@@ -367,13 +366,13 @@ export function OrganizationAdditionalSections({
               <FieldError message={errors.countryCode} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="timezone">Zona Horaria</Label>
+              <Label htmlFor="timezone" required>Zona Horaria</Label>
               <Select
                 items={TIMEZONES.map((v) => ({ value: v, label: v }))}
                 value={values.timezone}
                 onValueChange={(v) => onChange({ timezone: v as string })}
               >
-                <SelectTrigger id="timezone" aria-invalid={Boolean(errors.timezone)}>
+                <SelectTrigger id="timezone" aria-required="true" aria-invalid={Boolean(errors.timezone)}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -387,13 +386,13 @@ export function OrganizationAdditionalSections({
               <FieldError message={errors.timezone} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="currencyCode">Moneda</Label>
+              <Label htmlFor="currencyCode" required>Moneda</Label>
               <Select
                 items={CURRENCIES.map((v) => ({ value: v, label: v }))}
                 value={values.currencyCode}
                 onValueChange={(v) => onChange({ currencyCode: v as string })}
               >
-                <SelectTrigger id="currencyCode" aria-invalid={Boolean(errors.currencyCode)}>
+                <SelectTrigger id="currencyCode" aria-required="true" aria-invalid={Boolean(errors.currencyCode)}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -408,7 +407,7 @@ export function OrganizationAdditionalSections({
             </div>
           </div>
           <div className="flex flex-col gap-1.5 sm:w-1/2">
-            <OptionalLabel htmlFor="storageQuotaGb">Cuota de Almacenamiento (GB)</OptionalLabel>
+            <Label htmlFor="storageQuotaGb">Cuota de Almacenamiento (GB)</Label>
             <Input
               id="storageQuotaGb"
               type="number"
@@ -444,7 +443,7 @@ export function OrganizationAdditionalSections({
             </div>
           </div>
           <div className="flex flex-col gap-1.5">
-            <OptionalLabel htmlFor="observations">Observaciones</OptionalLabel>
+            <Label htmlFor="observations">Observaciones</Label>
             <textarea
               id="observations"
               className={textareaClassName}

@@ -41,7 +41,7 @@ vi.mock('app/provider/auth', () => ({
 
 // Formulario simplificado (decisión del usuario, 2026-11-02): visibles solo
 // "Tipo de Organización" y "Datos básicos"; el resto va en "Información
-// adicional (opcional)", un acordeón de secciones cerradas al entrar, cada una
+// adicional", un acordeón de secciones cerradas al entrar, cada una
 // con el resumen de su contenido (OrganizationAdditionalSections.tsx).
 
 function isoDate(date: Date): string {
@@ -264,7 +264,7 @@ describe('CreateOrganizationForm', () => {
     await renderLoaded()
     openSection('Comercial')
 
-    expect(screen.getByText('Nivel de Riesgo').parentElement).toHaveTextContent('(opcional)')
+    expect(screen.getByText('Nivel de Riesgo', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByRole('combobox', { name: /Nivel de Riesgo/ })).toHaveTextContent('Sin especificar')
 
     fillRequired()
@@ -272,6 +272,37 @@ describe('CreateOrganizationForm', () => {
 
     await vi.waitFor(() => expect(createOrganizationMock).toHaveBeenCalled())
     expect(createOrganizationMock.mock.calls[0][0].risk_level).toBeUndefined()
+  })
+
+  // Convención de etiquetas (decisión del usuario, 2026-11-03): obligatorio
+  // con `*` (data-required en la etiqueta + aria-required en el control),
+  // opcional sin marca. Fuente: `required` de
+  // OrganizationController::validationRules() + createOrganizationSchema.
+  test('marca con * los obligatorios y deja sin marca los opcionales', async () => {
+    await renderLoaded()
+
+    for (const name of ['Razón Social', 'NIT / Identificación Tributaria', 'Correo Electrónico']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+    expect(screen.getByText('Tipo de Identificación', { selector: 'label' })).toHaveAttribute('data-required')
+    // RN-003: grupo de casillas, el `*` va en el título (oculto a lectores).
+    expect(screen.getByTestId('business-roles-required-mark')).toHaveAttribute('aria-hidden', 'true')
+
+    openSection('Identificación comercial')
+    expect(screen.getByText('Nombre Comercial', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre Comercial')).not.toHaveAttribute('aria-required')
+
+    openSection('Comercial')
+    expect(screen.getByText('Estado', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Organización Matriz', { selector: 'label' })).not.toHaveAttribute('data-required')
+
+    openSection('Configuración regional')
+    for (const name of ['País', 'Zona Horaria', 'Moneda']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
   })
 
   test('shows the backend validation error (e.g. duplicate tax_id) without navigating', async () => {
@@ -312,7 +343,7 @@ describe('CreateOrganizationForm', () => {
     await renderLoaded()
     openSection('Comercial')
 
-    const input = screen.getByLabelText('Organización Matriz (opcional)')
+    const input = screen.getByLabelText('Organización Matriz')
     fireEvent.focus(input)
 
     expect(await screen.findByText(/Matriz Nacional/)).toBeInTheDocument()

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { BranchTreatmentDetailScreen } from './BranchTreatmentDetailScreen'
 
@@ -194,5 +194,17 @@ describe('BranchTreatmentDetailScreen', () => {
 
     expect(await screen.findByText('Tratamiento de sede creado.')).toBeInTheDocument()
     expect(fetchBranchTreatmentActivityMock).toHaveBeenCalledWith(10, expect.any(Object))
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<BranchTreatmentDetailScreen branchTreatmentId={10} />)
+    await waitFor(() => expect(document.querySelector('label[for="capacityUnit"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="capacityUnit"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('capacityUnit')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="internalCode"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="maxCapacity"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="validFrom"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="observations"]')).not.toHaveAttribute('data-required')
   })
 })

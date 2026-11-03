@@ -200,7 +200,15 @@ describe('ServiceRequestWizard', () => {
     await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
 
     expect(screen.queryByLabelText('Organización')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Sede Solicitante *')).toBeInTheDocument()
+    expect(screen.getByLabelText('Sede Solicitante')).toBeInTheDocument()
+    // Convención 2026-11-03: `*` solo en lo que realmente bloquea el envío.
+    expect(screen.getByText('Destinatario de la Solicitud', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Sede Solicitante', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Sede Solicitante')).toHaveAttribute('aria-required', 'true')
+    // Ni el backend (`nullable`) ni el asistente exigen la fecha deseada para enviar.
+    expect(screen.getByText('Fecha Deseada de Recolección', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Fecha Disponibilidad de Residuos', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
   })
 
   // La elegibilidad se resolvía en el cliente: se pedían TODOS los residuos
@@ -291,11 +299,16 @@ describe('ServiceRequestWizard', () => {
 
     expect(await screen.findByText(/RESIDUOS SELECCIONADOS · 1 seleccionado/)).toBeInTheDocument()
     expect(screen.getByLabelText('Cantidad')).toBeInTheDocument()
+    expect(screen.getByText('Tratamiento', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Cantidad', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Unidad', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Empaque', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Estado Físico', { selector: 'label' })).not.toHaveAttribute('data-required')
   })
 
   async function selectBranch() {
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Sede Solicitante *'))
+      fireEvent.click(screen.getByLabelText('Sede Solicitante'))
     })
     const branchOption = await screen.findByRole('option', { name: 'Sede Principal' })
     await act(async () => {
@@ -307,7 +320,7 @@ describe('ServiceRequestWizard', () => {
   test('full happy path: create + submit on the final step', async () => {
     render(<ServiceRequestWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
-    fireEvent.change(screen.getByLabelText('Fecha Deseada de Recolección *'), { target: { value: '2026-08-01' } })
+    fireEvent.change(screen.getByLabelText('Fecha Deseada de Recolección'), { target: { value: '2026-08-01' } })
     await selectBranch()
     await elegirDestinatario()
 

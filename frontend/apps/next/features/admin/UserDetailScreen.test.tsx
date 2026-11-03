@@ -416,6 +416,20 @@ describe('UserDetailScreen', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Cargando…')
   })
 
+  // Convención de etiquetas (2026-11-03): nombres, apellidos y correo no
+  // admiten vacío en UserManagementController::update(); teléfono es
+  // `nullable`.
+  test('marca con * los obligatorios de la edición y no el teléfono', async () => {
+    render(<UserDetailScreen userId={7} />)
+    await screen.findByDisplayValue('Ana')
+
+    for (const name of ['Nombres', 'Apellidos', 'Correo electrónico']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+    expect(screen.getByText('Teléfono', { selector: 'label' })).not.toHaveAttribute('data-required')
+  })
+
   test('loads and shows the user info, avatar initials and status/role badges', async () => {
     render(<UserDetailScreen userId={7} />)
 

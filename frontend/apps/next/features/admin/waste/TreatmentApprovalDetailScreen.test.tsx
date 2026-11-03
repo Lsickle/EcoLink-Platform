@@ -208,6 +208,12 @@ describe('TreatmentApprovalDetailScreen', () => {
     await screen.findByText('Aceite Lubricante Usado')
 
     fireEvent.click(screen.getByRole('button', { name: 'Rechazar Técnico' }))
+    expect(screen.getByText('Motivo del rechazo técnico', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Motivo del rechazo técnico')).toHaveAttribute('aria-required', 'true')
+    // Términos comerciales: ninguno bloquea el guardado (todo `sometimes|nullable` en el backend).
+    expect(screen.getByText('Precio Unitario', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Restricciones', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Motivo del rechazo técnico'), { target: { value: 'Falta caracterización' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar Rechazo Técnico' }))
 

@@ -179,6 +179,7 @@ export function GeneratorBulkImportScreen() {
         {isPlatformStaff && (
           <OrganizationSearchSelect
             label="En nombre de"
+            required
             htmlId="generatorBulkImport-onBehalfOf"
             selectedId={onBehalfOfId}
             selectedLabel={onBehalfOfLabel}
@@ -195,9 +196,10 @@ export function GeneratorBulkImportScreen() {
 
         {needsExplicitLinkAs && (
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="generatorBulkImport-linkAs">Vincular como</Label>
+            <Label htmlFor="generatorBulkImport-linkAs" required>Vincular como</Label>
             <select
               id="generatorBulkImport-linkAs"
+              aria-required="true"
               className="h-9 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
               value={linkAs}
               onChange={(event) => setLinkAs(event.target.value as 'gestor' | 'subgestor' | '')}
@@ -211,13 +213,14 @@ export function GeneratorBulkImportScreen() {
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="generatorBulkImport-file">Archivo Excel</Label>
+            <Label htmlFor="generatorBulkImport-file" required>Archivo Excel</Label>
             <Button type="button" variant="outline" size="sm" disabled={isDownloadingTemplate} onClick={handleDownloadTemplate}>
               Descargar plantilla Excel
             </Button>
           </div>
           <Input
             id="generatorBulkImport-file"
+            aria-required="true"
             type="file"
             accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={(event) => setFile(event.target.files?.[0] ?? null)}

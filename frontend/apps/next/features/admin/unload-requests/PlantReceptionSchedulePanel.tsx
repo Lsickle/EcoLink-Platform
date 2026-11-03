@@ -86,23 +86,25 @@ function SlotFields({
   return (
     <>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-date`}>Fecha de Recepción</Label>
-        <Input id={`${idPrefix}-date`} type="date" value={date} onChange={(event) => onDateChange(event.target.value)} />
+        <Label htmlFor={`${idPrefix}-date`} required>Fecha de Recepción</Label>
+        <Input id={`${idPrefix}-date`} aria-required="true" type="date" value={date} onChange={(event) => onDateChange(event.target.value)} />
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-startAt`}>Hora de Inicio</Label>
+          <Label htmlFor={`${idPrefix}-startAt`} required>Hora de Inicio</Label>
           <Input
             id={`${idPrefix}-startAt`}
+            aria-required="true"
             type="datetime-local"
             value={startAt}
             onChange={(event) => onStartAtChange(event.target.value)}
           />
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-endAt`}>Hora de Fin Estimada</Label>
+          <Label htmlFor={`${idPrefix}-endAt`} required>Hora de Fin Estimada</Label>
           <Input
             id={`${idPrefix}-endAt`}
+            aria-required="true"
             type="datetime-local"
             value={endAt}
             onChange={(event) => onEndAtChange(event.target.value)}
@@ -112,7 +114,7 @@ function SlotFields({
       {dockLocations.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${idPrefix}-dock`}>
-            Muelle Asignado <span className="text-muted-foreground">(opcional)</span>
+            Muelle Asignado
           </Label>
           <Select
             items={[
@@ -515,9 +517,10 @@ export function PlantReceptionSchedulePanel({
                     onEndAtChange={setRescheduleEndAt}
                   />
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="reschedule-reason">Motivo de la Reprogramación</Label>
+                    <Label htmlFor="reschedule-reason" required>Motivo de la Reprogramación</Label>
                     <Input
                       id="reschedule-reason"
+                      aria-required="true"
                       value={rescheduleReason}
                       onChange={(event) => setRescheduleReason(event.target.value)}
                     />

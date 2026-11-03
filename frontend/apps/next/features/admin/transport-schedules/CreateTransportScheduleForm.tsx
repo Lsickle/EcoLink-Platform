@@ -289,6 +289,7 @@ export function CreateTransportScheduleForm() {
           {isPlatformStaff && (
             <OrganizationSearchSelect
               label="Organización que programa"
+              required
               htmlId="transportScheduleOrganizationId"
               capability="can_transport_waste"
               selectedId={organizationId}
@@ -305,7 +306,7 @@ export function CreateTransportScheduleForm() {
           )}
 
           <div className="flex flex-col gap-2">
-            <Label htmlFor="requestSearch">Solicitud de Servicio de Origen</Label>
+            <Label htmlFor="requestSearch" required>Solicitud de Servicio de Origen</Label>
             {selectedRequest ? (
               <div className="flex items-center gap-2">
                 <span className="rounded-md border border-border px-2.5 py-1.5 text-sm">
@@ -327,6 +328,7 @@ export function CreateTransportScheduleForm() {
               <div className="relative">
                 <Input
                   id="requestSearch"
+                  aria-required="true"
                   placeholder="Buscar por código de solicitud…"
                   value={requestSearch}
                   onChange={(event) => setRequestSearch(event.target.value)}
@@ -367,7 +369,7 @@ export function CreateTransportScheduleForm() {
 
           {selectedRequest && !isLoadingRequestDetail && (
             <div className="flex flex-col gap-2">
-              <Label>Ítems Aceptados a Programar</Label>
+              <Label required>Ítems Aceptados a Programar</Label>
               {eligibleItems.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   Esta solicitud no tiene ítems Aceptados pendientes de programar para su organización.
@@ -419,13 +421,13 @@ export function CreateTransportScheduleForm() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="vehicleId">Vehículo</Label>
+              <Label htmlFor="vehicleId" required>Vehículo</Label>
               <Select
                 items={vehicles.map((vehicle) => ({ value: String(vehicle.id), label: vehicle.plate_number }))}
                 value={vehicleId !== null ? String(vehicleId) : null}
                 onValueChange={(value) => setVehicleId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="vehicleId" aria-invalid={Boolean(fieldErrors.vehicleId)}>
+                <SelectTrigger id="vehicleId" aria-required="true" aria-invalid={Boolean(fieldErrors.vehicleId)}>
                   <SelectValue placeholder="Selecciona un vehículo" />
                 </SelectTrigger>
                 <SelectContent>
@@ -444,7 +446,7 @@ export function CreateTransportScheduleForm() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="transportPersonnelId">Conductor</Label>
+              <Label htmlFor="transportPersonnelId" required>Conductor</Label>
               <Select
                 items={personnel.map((driver) => ({
                   value: String(driver.id),
@@ -453,7 +455,7 @@ export function CreateTransportScheduleForm() {
                 value={transportPersonnelId !== null ? String(transportPersonnelId) : null}
                 onValueChange={(value) => setTransportPersonnelId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="transportPersonnelId" aria-invalid={Boolean(fieldErrors.transportPersonnelId)}>
+                <SelectTrigger id="transportPersonnelId" aria-required="true" aria-invalid={Boolean(fieldErrors.transportPersonnelId)}>
                   <SelectValue placeholder="Selecciona un conductor" />
                 </SelectTrigger>
                 <SelectContent>
@@ -478,13 +480,13 @@ export function CreateTransportScheduleForm() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="destinationBranchId">Sede de Destino</Label>
+              <Label htmlFor="destinationBranchId" required>Sede de Destino</Label>
               <Select
                 items={branches.map((branch) => ({ value: String(branch.id), label: branch.name }))}
                 value={destinationBranchId !== null ? String(destinationBranchId) : null}
                 onValueChange={(value) => setDestinationBranchId(value !== null ? Number(value) : null)}
               >
-                <SelectTrigger id="destinationBranchId" aria-invalid={Boolean(fieldErrors.destinationBranchId)}>
+                <SelectTrigger id="destinationBranchId" aria-required="true" aria-invalid={Boolean(fieldErrors.destinationBranchId)}>
                   <SelectValue placeholder="Selecciona una sede" />
                 </SelectTrigger>
                 <SelectContent>
@@ -503,9 +505,10 @@ export function CreateTransportScheduleForm() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="scheduledPickupAt">Fecha y Hora Programada de Recolección</Label>
+              <Label htmlFor="scheduledPickupAt" required>Fecha y Hora Programada de Recolección</Label>
               <Input
                 id="scheduledPickupAt"
+                aria-required="true"
                 type="datetime-local"
                 value={scheduledPickupAt}
                 onChange={(event) => setScheduledPickupAt(event.target.value)}
@@ -548,7 +551,7 @@ export function CreateTransportScheduleForm() {
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="observations">
-              Observaciones <span className="text-muted-foreground">(opcional)</span>
+              Observaciones
             </Label>
             <Input id="observations" value={observations} onChange={(event) => setObservations(event.target.value)} />
           </div>

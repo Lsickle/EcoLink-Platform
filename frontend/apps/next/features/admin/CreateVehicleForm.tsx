@@ -174,6 +174,7 @@ export function CreateVehicleForm() {
               <OrganizationSearchSelect
                 label="Organización dueña"
                 htmlId="organizationId"
+                required
                 selectedId={organizationId}
                 selectedLabel={organizationLabel}
                 onSelect={(result) => {
@@ -188,9 +189,9 @@ export function CreateVehicleForm() {
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="plateNumber">Placa</Label>
+                <Label htmlFor="plateNumber" required>Placa</Label>
                 <Input
-                  id="plateNumber"
+                  id="plateNumber" aria-required="true"
                   value={plateNumber}
                   onChange={(event) => setPlateNumber(event.target.value)}
                   aria-invalid={Boolean(fieldErrors.plateNumber)}
@@ -203,20 +204,20 @@ export function CreateVehicleForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="code">
-                  Código Interno <span className="text-muted-foreground">(opcional)</span>
+                  Código Interno
                 </Label>
                 <Input id="code" value={code} onChange={(event) => setCode(event.target.value)} />
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="vehicleTypeId">Tipo de Vehículo</Label>
+                <Label htmlFor="vehicleTypeId" required>Tipo de Vehículo</Label>
                 <Select
                   items={vehicleTypes.map((type) => ({ value: String(type.id), label: type.name }))}
                   value={vehicleTypeId !== null ? String(vehicleTypeId) : null}
                   onValueChange={(value) => setVehicleTypeId(value !== null ? Number(value) : null)}
                 >
-                  <SelectTrigger id="vehicleTypeId" aria-invalid={Boolean(fieldErrors.vehicleTypeId)}>
+                  <SelectTrigger id="vehicleTypeId" aria-required="true" aria-invalid={Boolean(fieldErrors.vehicleTypeId)}>
                     <SelectValue placeholder="Selecciona un tipo" />
                   </SelectTrigger>
                   <SelectContent>
@@ -235,7 +236,7 @@ export function CreateVehicleForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="vin">
-                  VIN <span className="text-muted-foreground">(opcional)</span>
+                  VIN
                 </Label>
                 <Input id="vin" value={vin} onChange={(event) => setVin(event.target.value)} />
               </div>
@@ -247,13 +248,13 @@ export function CreateVehicleForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="brand">
-                  Marca <span className="text-muted-foreground">(opcional)</span>
+                  Marca
                 </Label>
                 <Input id="brand" value={brand} onChange={(event) => setBrand(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="model">
-                  Modelo <span className="text-muted-foreground">(opcional)</span>
+                  Modelo
                 </Label>
                 <Input id="model" value={model} onChange={(event) => setModel(event.target.value)} />
               </div>
@@ -261,7 +262,7 @@ export function CreateVehicleForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="manufacturingYear">
-                  Año de Fabricación <span className="text-muted-foreground">(opcional)</span>
+                  Año de Fabricación
                 </Label>
                 <Input
                   id="manufacturingYear"
@@ -278,7 +279,7 @@ export function CreateVehicleForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="maxLoadCapacity">
-                  Cap. Máxima <span className="text-muted-foreground">(opcional)</span>
+                  Cap. Máxima
                 </Label>
                 <Input
                   id="maxLoadCapacity"
@@ -295,8 +296,8 @@ export function CreateVehicleForm() {
                 )}
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="capacityUnit">Unidad</Label>
-                <Input id="capacityUnit" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
+                <Label htmlFor="capacityUnit" required>Unidad</Label>
+                <Input id="capacityUnit" aria-required="true" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
               </div>
             </div>
             <div className="flex items-center gap-4">
@@ -324,7 +325,7 @@ export function CreateVehicleForm() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="soatExpirationDate">
-                  Vencimiento SOAT <span className="text-muted-foreground">(opcional)</span>
+                  Vencimiento SOAT
                 </Label>
                 <Input
                   id="soatExpirationDate"
@@ -335,7 +336,7 @@ export function CreateVehicleForm() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="technicalInspectionExpiration">
-                  Vencimiento Tecnomecánica <span className="text-muted-foreground">(opcional)</span>
+                  Vencimiento Tecnomecánica
                 </Label>
                 <Input
                   id="technicalInspectionExpiration"

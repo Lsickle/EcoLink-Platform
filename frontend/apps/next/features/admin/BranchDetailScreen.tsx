@@ -520,17 +520,19 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="name">Nombre</Label>
-                  <Input id="name" value={name} onChange={(event) => setName(event.target.value)} />
+                  <Label htmlFor="name" required>
+                    Nombre
+                  </Label>
+                  <Input id="name" aria-required="true" value={name} onChange={(event) => setName(event.target.value)} />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="branchTypeId">Tipo de Sucursal</Label>
+                  <Label htmlFor="branchTypeId" required>Tipo de Sucursal</Label>
                   <Select
                     items={branchTypes.map((type) => ({ value: String(type.id), label: type.name }))}
                     value={branchTypeId !== null ? String(branchTypeId) : null}
                     onValueChange={(value) => setBranchTypeId(value !== null ? Number(value) : null)}
                   >
-                    <SelectTrigger id="branchTypeId">
+                    <SelectTrigger id="branchTypeId" aria-required="true">
                       <SelectValue placeholder="Selecciona un tipo" />
                     </SelectTrigger>
                     <SelectContent>

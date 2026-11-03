@@ -245,9 +245,7 @@ function LinkFields({
   return (
     <>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-positionTitle`}>
-          Cargo <span className="text-muted-foreground">(opcional)</span>
-        </Label>
+        <Label htmlFor={`${idPrefix}-positionTitle`}>Cargo</Label>
         <Input
           id={`${idPrefix}-positionTitle`}
           value={positionTitle}
@@ -257,9 +255,7 @@ function LinkFields({
       </div>
       {lockedBranchId === undefined && (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-branchId`}>
-            Sucursal <span className="text-muted-foreground">(opcional)</span>
-          </Label>
+          <Label htmlFor={`${idPrefix}-branchId`}>Sucursal</Label>
           <Select
             items={[{ value: 'none', label: 'Sin sucursal específica' }, ...branches.map((b) => ({ value: String(b.id), label: b.name }))]}
             value={branchId !== null ? String(branchId) : 'none'}
@@ -280,9 +276,7 @@ function LinkFields({
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-relationshipType`}>
-          Tipo de Relación <span className="text-muted-foreground">(opcional)</span>
-        </Label>
+        <Label htmlFor={`${idPrefix}-relationshipType`}>Tipo de Relación</Label>
         <Select
           items={[{ value: 'none', label: 'Sin especificar' }, ...RELATIONSHIP_TYPES.map((v) => ({ value: v, label: v }))]}
           value={relationshipType || 'none'}
@@ -430,21 +424,22 @@ export function CreateContactDialog({
           {organizationField}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-documentNumber">Número de Documento</Label>
+              <Label htmlFor="contact-documentNumber" required>Número de Documento</Label>
               <Input
                 id="contact-documentNumber"
+                aria-required="true"
                 value={documentNumber}
                 onChange={(event) => setDocumentNumber(event.target.value)}
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-documentType">Tipo</Label>
+              <Label htmlFor="contact-documentType" required>Tipo</Label>
               <Select
                 items={documentTypeOptions.map((o) => ({ value: o.value, label: o.value }))}
                 value={documentType}
                 onValueChange={(value) => setDocumentType(value as 'CC' | 'CE' | 'PA')}
               >
-                <SelectTrigger id="contact-documentType" className="w-full sm:w-24">
+                <SelectTrigger id="contact-documentType" aria-required="true" className="w-full sm:w-24">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -459,25 +454,21 @@ export function CreateContactDialog({
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-firstName">Nombres</Label>
-              <Input id="contact-firstName" value={firstName} onChange={(event) => setFirstName(event.target.value)} />
+              <Label htmlFor="contact-firstName" required>Nombres</Label>
+              <Input id="contact-firstName" aria-required="true" value={firstName} onChange={(event) => setFirstName(event.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-lastName">Apellidos</Label>
-              <Input id="contact-lastName" value={lastName} onChange={(event) => setLastName(event.target.value)} />
+              <Label htmlFor="contact-lastName" required>Apellidos</Label>
+              <Input id="contact-lastName" aria-required="true" value={lastName} onChange={(event) => setLastName(event.target.value)} />
             </div>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-email">
-                Correo <span className="text-muted-foreground">(opcional)</span>
-              </Label>
+              <Label htmlFor="contact-email">Correo</Label>
               <Input id="contact-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="contact-phone">
-                Teléfono <span className="text-muted-foreground">(opcional)</span>
-              </Label>
+              <Label htmlFor="contact-phone">Teléfono</Label>
               <Input id="contact-phone" value={phone} onChange={(event) => setPhone(event.target.value)} />
             </div>
           </div>
@@ -620,9 +611,10 @@ function LinkExistingContactDialog({
             </div>
           ) : (
             <div className="relative flex flex-col gap-1.5">
-              <Label htmlFor="link-contact-search">Buscar contacto</Label>
+              <Label htmlFor="link-contact-search" required>Buscar contacto</Label>
               <Input
                 id="link-contact-search"
+                aria-required="true"
                 placeholder="Nombre, documento o correo…"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}

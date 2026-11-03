@@ -112,6 +112,13 @@ describe('SubgestorGestorRelationshipsListScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: '+ Vincular Gestor' }))
 
     expect(await screen.findByLabelText(/Organización Subgestora/i)).toBeInTheDocument()
+    // Convención de etiquetas (2026-11-03): ambas organizaciones son
+    // obligatorias (*) para el staff; las observaciones, opcionales.
+    for (const name of ['Organización Subgestora', 'Organización Gestor']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
   })
 
   test('sin permiso de crear no se ofrece vincular', async () => {

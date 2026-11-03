@@ -144,6 +144,23 @@ describe('RoleWizard', () => {
     expect(screen.getByLabelText(/código/i)).toBeInTheDocument()
   })
 
+  // Convención de etiquetas (2026-11-03): código y nombre obligatorios
+  // (RoleController::store() + roleGeneralInfoSchema); descripción y
+  // plantilla, opcionales.
+  test('marca con * los obligatorios del paso 1 y no los opcionales', async () => {
+    render(<RoleWizard />)
+    await screen.findByLabelText(/código/i)
+
+    for (const name of ['Código', 'Nombre']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+    for (const name of ['Descripción', 'Usar como plantilla']) {
+      expect(screen.getByText(name, { selector: 'label' })).not.toHaveAttribute('data-required')
+    }
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('blocks advancing past step 1 with an invalid code (contains spaces)', async () => {
     render(<RoleWizard />)
     await screen.findByLabelText(/código/i)

@@ -176,7 +176,7 @@ export function TransportPersonnelDetailScreen({ transportPersonnelId }: { trans
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseNumber">
-                Número de Licencia <span className="text-muted-foreground">(opcional)</span>
+                Número de Licencia
               </Label>
               <Input
                 id="licenseNumber"
@@ -186,7 +186,7 @@ export function TransportPersonnelDetailScreen({ transportPersonnelId }: { trans
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseCategory">
-                Categoría <span className="text-muted-foreground">(opcional)</span>
+                Categoría
               </Label>
               <Input
                 id="licenseCategory"
@@ -197,7 +197,7 @@ export function TransportPersonnelDetailScreen({ transportPersonnelId }: { trans
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseExpirationDate">
-                Vencimiento de Licencia <span className="text-muted-foreground">(opcional)</span>
+                Vencimiento de Licencia
               </Label>
               <Input
                 id="licenseExpirationDate"

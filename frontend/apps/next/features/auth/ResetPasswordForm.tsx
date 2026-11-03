@@ -150,9 +150,10 @@ export function ResetPasswordForm() {
         <CardContent>
           <form onSubmit={handleVerifyCode} className="flex flex-col gap-6" noValidate>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="code">Código de verificación</Label>
+              <Label htmlFor="code" required>Código de verificación</Label>
               <Input
                 id="code"
+                aria-required="true"
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 maxLength={6}
@@ -195,9 +196,10 @@ export function ResetPasswordForm() {
       <CardContent>
         <form onSubmit={handleResetPassword} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="password">Nueva contraseña</Label>
+            <Label htmlFor="password" required>Nueva contraseña</Label>
             <PasswordInput
               id="password"
+              aria-required="true"
               autoComplete="new-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
@@ -207,9 +209,10 @@ export function ResetPasswordForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="passwordConfirmation">Confirmar nueva contraseña</Label>
+            <Label htmlFor="passwordConfirmation" required>Confirmar nueva contraseña</Label>
             <PasswordInput
               id="passwordConfirmation"
+              aria-required="true"
               autoComplete="new-password"
               value={passwordConfirmation}
               onChange={(event) => setPasswordConfirmation(event.target.value)}

@@ -113,9 +113,10 @@ export function ChangePasswordForm() {
       <CardContent>
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="currentPassword">Contraseña actual</Label>
+            <Label htmlFor="currentPassword" required>Contraseña actual</Label>
             <PasswordInput
               id="currentPassword"
+              aria-required="true"
               autoComplete="current-password"
               value={currentPassword}
               onChange={(event) => setCurrentPassword(event.target.value)}
@@ -130,9 +131,10 @@ export function ChangePasswordForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="newPassword">Nueva contraseña</Label>
+            <Label htmlFor="newPassword" required>Nueva contraseña</Label>
             <PasswordInput
               id="newPassword"
+              aria-required="true"
               autoComplete="new-password"
               value={newPassword}
               onChange={(event) => setNewPassword(event.target.value)}
@@ -142,9 +144,10 @@ export function ChangePasswordForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="newPasswordConfirmation">Confirmar nueva contraseña</Label>
+            <Label htmlFor="newPasswordConfirmation" required>Confirmar nueva contraseña</Label>
             <PasswordInput
               id="newPasswordConfirmation"
+              aria-required="true"
               autoComplete="new-password"
               value={newPasswordConfirmation}
               onChange={(event) => setNewPasswordConfirmation(event.target.value)}

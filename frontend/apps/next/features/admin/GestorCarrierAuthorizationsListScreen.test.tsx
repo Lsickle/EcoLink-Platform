@@ -103,6 +103,11 @@ describe('GestorCarrierAuthorizationsListScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '+ Autorizar Transportador' }))
     expect(screen.queryByLabelText('Organización Gestor')).not.toBeInTheDocument()
+    // Convención de etiquetas (2026-11-03): la organización a vincular es
+    // obligatoria (*); las observaciones, opcionales.
+    expect(screen.getByText('Organización Transportadora', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Organización Transportadora')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
 
     searchOrganizationsMock.mockResolvedValue({
       ...emptyPage,

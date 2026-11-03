@@ -114,6 +114,21 @@ describe('CreatePreapprovedWasteForm', () => {
     expect(useRequireAuthCalls).toContain('preapproved_wastes.manage')
   })
 
+  test('marks the fields the form actually requires with `*` and leaves the optional ones unmarked', async () => {
+    render(<CreatePreapprovedWasteForm />)
+    await screen.findByLabelText('Nombre')
+
+    expect(screen.getByText('Nombre', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Tratamiento de Sede', { selector: 'label' })).toHaveAttribute('data-required')
+    // Requisito de grupo: al menos una corriente Y/A o un código UN.
+    expect(screen.getByRole('heading', { name: 'Clasificación' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Código', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Precio Unitario', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText(/Unidad de Medida/, { selector: 'label' })).toHaveTextContent('Unidad de Medida (por defecto KG)')
+    expect(screen.queryByText(/opcional/)).not.toBeInTheDocument()
+  })
+
   test('shows a validation error when submitting without a name', async () => {
     render(<CreatePreapprovedWasteForm />)
     await screen.findByLabelText('Nombre')

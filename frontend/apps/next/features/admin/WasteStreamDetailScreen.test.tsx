@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { WasteStreamDetailScreen } from './WasteStreamDetailScreen'
@@ -149,5 +149,26 @@ describe('WasteStreamDetailScreen', () => {
     await screen.findByRole('button', { name: /guardar cambios/i })
 
     expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+  })
+
+  test('marca Nombre con * y deja el código sin * si no es editable (corriente de sistema) (convención de formularios 2026-11-03)', async () => {
+    render(<WasteStreamDetailScreen wasteStreamId={1} />)
+    await waitFor(() => expect(document.querySelector('label[for="editName"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editCode"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="editDescription"]')).not.toHaveAttribute('data-required')
+  })
+
+  test('marca el código con * cuando es editable (corriente no de sistema) (convención de formularios 2026-11-03)', async () => {
+    fetchWasteStreamMock.mockResolvedValueOnce({ waste_stream: makeDetail({ is_system: false }) })
+    render(<WasteStreamDetailScreen wasteStreamId={1} />)
+    await waitFor(() => expect(document.querySelector('label[for="editCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
   })
 })

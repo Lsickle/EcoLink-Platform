@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { PackagingConditionDetailScreen } from './PackagingConditionDetailScreen'
@@ -108,5 +108,16 @@ describe('PackagingConditionDetailScreen', () => {
     })
 
     expect(await screen.findByText('Ya existe ese nombre.')).toBeInTheDocument()
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<PackagingConditionDetailScreen packagingConditionId={2} />)
+    await waitFor(() => expect(document.querySelector('label[for="editCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editRiskLevel"]')).not.toHaveAttribute('data-required')
   })
 })

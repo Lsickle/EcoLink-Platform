@@ -239,6 +239,18 @@ describe('PreapprovedWasteDetailScreen', () => {
     expect(screen.getByLabelText('Nombre')).toBeDisabled()
   })
 
+  test('edit form marks Nombre and Tratamiento de Sede as required, the rest unmarked', async () => {
+    render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    expect(screen.getByText('Nombre', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Tratamiento de Sede', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Código', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Restricciones', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('saving submits the nested approval payload and refreshes via fetchPreapprovedWaste', async () => {
     updatePreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 30 } })
     fetchPreapprovedWasteMock

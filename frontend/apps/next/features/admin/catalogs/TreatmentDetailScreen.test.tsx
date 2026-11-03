@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TreatmentDetailScreen } from './TreatmentDetailScreen'
 
@@ -110,5 +110,24 @@ describe('TreatmentDetailScreen', () => {
     })
 
     expect(deactivateTreatmentMock).toHaveBeenCalledWith(1)
+  })
+
+  test('marca con * los obligatorios y deja sin marca los opcionales (convención de formularios 2026-11-03)', async () => {
+    render(<TreatmentDetailScreen treatmentId={1} />)
+    await waitFor(() => expect(document.querySelector('label[for="editCode"]')).toBeInTheDocument())
+
+    expect(document.querySelector('label[for="editCode"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editCode')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editName"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editName')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editTreatmentType"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editTreatmentType')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editRiskLevel"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editRiskLevel')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editTemperatureUnit"]')).toHaveAttribute('data-required')
+    expect(document.getElementById('editTemperatureUnit')).toHaveAttribute('aria-required', 'true')
+    expect(document.querySelector('label[for="editDescription"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="editMinTemperature"]')).not.toHaveAttribute('data-required')
+    expect(document.querySelector('label[for="editMaxTemperature"]')).not.toHaveAttribute('data-required')
   })
 })

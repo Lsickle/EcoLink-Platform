@@ -177,7 +177,7 @@ describe('ServiceRequestDetailScreen', () => {
     expect(confirmButton).toBeDisabled()
 
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Motivo de Cancelación *'))
+      fireEvent.click(screen.getByLabelText('Motivo de Cancelación'))
     })
     const reasonOption = await screen.findByRole('option', { name: 'Ya no se necesita el servicio' })
     await act(async () => {
@@ -204,8 +204,14 @@ describe('ServiceRequestDetailScreen', () => {
     const confirmButton = await screen.findByRole('button', { name: 'Confirmar Cancelación' })
 
     await act(async () => {
-      fireEvent.click(screen.getByLabelText('Motivo de Cancelación *'))
+      fireEvent.click(screen.getByLabelText('Motivo de Cancelación'))
     })
+    // `*` dinámico: el detalle solo es obligatorio con el motivo "Otra razón".
+    expect(screen.getByText('Motivo de Cancelación', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Detalle de la cancelación', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByLabelText(/Detalle de la cancelación/)).toHaveAttribute('aria-required', 'false')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+
     const otherOption = await screen.findByRole('option', { name: 'Otra razón' })
     await act(async () => {
       fireEvent.pointerDown(otherOption)
@@ -213,6 +219,8 @@ describe('ServiceRequestDetailScreen', () => {
     })
 
     expect(confirmButton).toBeDisabled()
+    expect(screen.getByText('Detalle de la cancelación', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText(/Detalle de la cancelación/)).toHaveAttribute('aria-required', 'true')
 
     fireEvent.change(screen.getByLabelText(/Detalle de la cancelación/), { target: { value: 'Cambio de proveedor.' } })
     expect(confirmButton).toBeEnabled()

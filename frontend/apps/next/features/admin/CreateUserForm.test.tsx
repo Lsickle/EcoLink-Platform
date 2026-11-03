@@ -106,6 +106,27 @@ describe('CreateUserForm', () => {
   // Mecanismo de invitación (CU-006.1 modificado): store() ya no acepta
   // password/password_confirmation -- el usuario nace PENDING_ACTIVATION y
   // fija su propia contraseña al aceptar el correo de invitación.
+  // Convención de etiquetas (2026-11-03): obligatorios según
+  // UserManagementController::store() (`required`) -- incluido Roles
+  // (RN-027, `role_ids` required|min:1, que el cliente valida desde
+  // 2026-11-03); segundo nombre/apellido y teléfono son
+  // `nullable`.
+  test('marca con * los obligatorios y no los opcionales', async () => {
+    render(<CreateUserForm />)
+    await screen.findByText('Operador')
+
+    for (const name of ['Tipo de documento', 'Número de documento', 'Nombres', 'Apellidos', 'Nombre de usuario', 'Correo electrónico']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+    expect(screen.getByLabelText('Nombre de usuario')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Roles', { selector: 'label' })).toHaveAttribute('data-required')
+    for (const name of ['Segundo nombre', 'Segundo apellido', 'Teléfono']) {
+      expect(screen.getByText(name, { selector: 'label' })).not.toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).not.toHaveAttribute('aria-required')
+    }
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('does not render password fields -- the backend no longer accepts them', async () => {
     render(<CreateUserForm />)
     await screen.findByText('Operador')
@@ -153,6 +174,7 @@ describe('CreateUserForm', () => {
     await screen.findByText('Operador')
 
     fillRequiredFields()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operador' }))
     fireEvent.change(screen.getByLabelText('Organización'), { target: { value: 'EmpresaGenerador' } })
     fireEvent.click(await screen.findByRole('button', { name: /EmpresaGenerador S\.A\.S\./ }))
     await act(async () => {
@@ -173,6 +195,7 @@ describe('CreateUserForm', () => {
     await screen.findByText('Operador')
 
     fillRequiredFields()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operador' }))
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /crear usuario/i }))
     })
@@ -216,6 +239,7 @@ describe('CreateUserForm', () => {
     await screen.findByText('Operador')
 
     fillRequiredFields()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Operador' }))
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /crear usuario/i }))
     })
@@ -237,6 +261,23 @@ describe('CreateUserForm', () => {
     })
 
     expect(screen.getByText('Ingresa un nombre de usuario.')).toBeInTheDocument()
+    expect(createUserMock).not.toHaveBeenCalled()
+  })
+
+  // RN-027: al menos un rol (`role_ids` required|min:1 en
+  // UserManagementController::store()). Validado en el cliente desde
+  // 2026-11-03 (decisión del usuario) para mostrar el error junto a Roles
+  // en vez del 422 genérico del servidor.
+  test('rejects a user without roles before calling the API', async () => {
+    render(<CreateUserForm />)
+    await screen.findByText('Operador')
+
+    fillRequiredFields()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /crear usuario/i }))
+    })
+
+    expect(screen.getByRole('group', { name: 'Roles' })).toHaveAccessibleDescription('Selecciona al menos un rol.')
     expect(createUserMock).not.toHaveBeenCalled()
   })
 })

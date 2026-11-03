@@ -127,9 +127,9 @@ export function RequestInvitationForm() {
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[auto_1fr]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="documentType">Tipo de documento</Label>
+              <Label htmlFor="documentType" required>Tipo de documento</Label>
               <Select value={documentType} onValueChange={(value) => setDocumentType(value as 'CC' | 'CE' | 'PA')}>
-                <SelectTrigger id="documentType" className="w-full sm:w-auto">
+                <SelectTrigger id="documentType" aria-required="true" className="w-full sm:w-auto">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -142,9 +142,10 @@ export function RequestInvitationForm() {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="documentNumber">Número de documento</Label>
+              <Label htmlFor="documentNumber" required>Número de documento</Label>
               <Input
                 id="documentNumber"
+                aria-required="true"
                 autoComplete="off"
                 value={documentNumber}
                 onChange={(event) => setDocumentNumber(event.target.value)}
@@ -161,9 +162,10 @@ export function RequestInvitationForm() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="firstName">Nombres</Label>
+              <Label htmlFor="firstName" required>Nombres</Label>
               <Input
                 id="firstName"
+                aria-required="true"
                 autoComplete="given-name"
                 value={firstName}
                 onChange={(event) => setFirstName(event.target.value)}
@@ -177,9 +179,10 @@ export function RequestInvitationForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="lastName">Apellidos</Label>
+              <Label htmlFor="lastName" required>Apellidos</Label>
               <Input
                 id="lastName"
+                aria-required="true"
                 autoComplete="family-name"
                 value={lastName}
                 onChange={(event) => setLastName(event.target.value)}
@@ -195,9 +198,10 @@ export function RequestInvitationForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="email">Correo electrónico</Label>
+            <Label htmlFor="email" required>Correo electrónico</Label>
             <Input
               id="email"
+              aria-required="true"
               type="email"
               autoComplete="email"
               placeholder="tu@empresa.com"
@@ -214,9 +218,7 @@ export function RequestInvitationForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="phone">
-              Teléfono <span className="text-muted-foreground">(opcional)</span>
-            </Label>
+            <Label htmlFor="phone">Teléfono</Label>
             <Input
               id="phone"
               type="tel"

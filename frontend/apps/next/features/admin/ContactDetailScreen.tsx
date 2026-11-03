@@ -169,17 +169,17 @@ export function ContactDetailScreen({ contactId }: { contactId: number | string 
             <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
               <div className="grid grid-cols-[1fr_auto] gap-3">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="documentNumber">Número de Documento</Label>
-                  <Input id="documentNumber" value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} />
+                  <Label htmlFor="documentNumber" required>Número de Documento</Label>
+                  <Input id="documentNumber" aria-required="true" value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="documentType">Tipo</Label>
+                  <Label htmlFor="documentType" required>Tipo</Label>
                   <Select
                     items={documentTypeOptions.map((option) => ({ value: option.value, label: option.value }))}
                     value={documentType}
                     onValueChange={(value) => setDocumentType(value as string)}
                   >
-                    <SelectTrigger id="documentType" className="w-24">
+                    <SelectTrigger id="documentType" aria-required="true" className="w-24">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -195,24 +195,20 @@ export function ContactDetailScreen({ contactId }: { contactId: number | string 
               <div />
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="firstName">Nombres</Label>
-                <Input id="firstName" value={firstName} onChange={(event) => setFirstName(event.target.value)} />
+                <Label htmlFor="firstName" required>Nombres</Label>
+                <Input id="firstName" aria-required="true" value={firstName} onChange={(event) => setFirstName(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="lastName">Apellidos</Label>
-                <Input id="lastName" value={lastName} onChange={(event) => setLastName(event.target.value)} />
+                <Label htmlFor="lastName" required>Apellidos</Label>
+                <Input id="lastName" aria-required="true" value={lastName} onChange={(event) => setLastName(event.target.value)} />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="email">
-                  Correo <span className="text-muted-foreground">(opcional)</span>
-                </Label>
+                <Label htmlFor="email">Correo</Label>
                 <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="phone">
-                  Teléfono <span className="text-muted-foreground">(opcional)</span>
-                </Label>
+                <Label htmlFor="phone">Teléfono</Label>
                 <Input id="phone" value={phone} onChange={(event) => setPhone(event.target.value)} />
               </div>
 

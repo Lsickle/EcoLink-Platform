@@ -206,13 +206,14 @@ function CreateBranchLocationDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-3" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="branchLocation-code">Código</Label>
-            <Input id="branchLocation-code" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Ej. M1" />
+            <Label htmlFor="branchLocation-code" required>Código</Label>
+            <Input id="branchLocation-code" aria-required="true" value={code} onChange={(event) => setCode(event.target.value)} placeholder="Ej. M1" />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="branchLocation-name">Nombre</Label>
+            <Label htmlFor="branchLocation-name" required>Nombre</Label>
             <Input
               id="branchLocation-name"
+              aria-required="true"
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Ej. Muelle 1"
@@ -288,12 +289,12 @@ function EditBranchLocationDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-3" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="editBranchLocation-code">Código</Label>
-            <Input id="editBranchLocation-code" value={code} onChange={(event) => setCode(event.target.value)} />
+            <Label htmlFor="editBranchLocation-code" required>Código</Label>
+            <Input id="editBranchLocation-code" aria-required="true" value={code} onChange={(event) => setCode(event.target.value)} />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="editBranchLocation-name">Nombre</Label>
-            <Input id="editBranchLocation-name" value={name} onChange={(event) => setName(event.target.value)} />
+            <Label htmlFor="editBranchLocation-name" required>Nombre</Label>
+            <Input id="editBranchLocation-name" aria-required="true" value={name} onChange={(event) => setName(event.target.value)} />
           </div>
           <div className="flex items-center gap-2">
             <Checkbox

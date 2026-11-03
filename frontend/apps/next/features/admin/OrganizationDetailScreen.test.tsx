@@ -380,6 +380,23 @@ describe('OrganizationDetailScreen', () => {
     })
   })
 
+  // Convención de etiquetas (2026-11-03): al editar, Razón Social sigue siendo
+  // obligatoria; el correo vuelve a ser opcional (OrganizationController::
+  // update() lo devuelve a `nullable`).
+  test('marca con * los obligatorios de la edición y no los opcionales', async () => {
+    fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail() })
+    render(<OrganizationDetailScreen organizationId={7} />)
+    await screen.findByText('EcoRecicla S.A.S.')
+
+    expect(screen.getByText('Razón Social', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Razón Social')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Correo Electrónico', { selector: 'label' })).not.toHaveAttribute('data-required')
+    fireEvent.click(screen.getByRole('button', { name: /^Configuración regional/ }))
+    expect(screen.getByText('Moneda', { selector: 'label' })).toHaveAttribute('data-required')
+    fireEvent.click(screen.getByRole('button', { name: /^Contacto/ }))
+    expect(screen.getByText('Sitio Web', { selector: 'label' })).not.toHaveAttribute('data-required')
+  })
+
   // Vaciar un campo opcional y guardar debe BORRARLO: antes se mandaba
   // `undefined`, que JSON omite, y el backend conservaba el valor anterior.
   test('vaciar campos opcionales los borra al guardar (envía null)', async () => {

@@ -72,9 +72,10 @@ export function ForgotPasswordForm() {
       <CardContent>
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="email">Correo electrónico</Label>
+            <Label htmlFor="email" required>Correo electrónico</Label>
             <Input
               id="email"
+              aria-required="true"
               type="email"
               autoComplete="email"
               placeholder="tu@empresa.com"

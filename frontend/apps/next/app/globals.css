@@ -305,3 +305,17 @@ body {
     @apply font-sans;
   }
 }
+/*
+ * Campo obligatorio: `*` rojo tras la etiqueta (`<Label required>`, decisión
+ * del usuario 2026-11-03). Va en `::after` con texto alternativo vacío
+ * (`"*" / ""`) para que no entre en el texto ni en el nombre accesible de la
+ * etiqueta; lo obligatorio se anuncia con `required`/`aria-required` del
+ * control. La primera declaración es el respaldo para navegadores sin la
+ * sintaxis de texto alternativo.
+ */
+[data-slot='label'][data-required]::after {
+  content: '*';
+  content: '*' / '';
+  margin-left: -0.25rem;
+  color: var(--destructive);
+}

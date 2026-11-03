@@ -248,22 +248,22 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
             {isPlatformStaff ? (
               <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editCode">Código</Label>
-                  <Input id="editCode" value={editCode} onChange={(event) => setEditCode(event.target.value)} />
+                  <Label htmlFor="editCode" required>Código</Label>
+                  <Input id="editCode" aria-required="true" value={editCode} onChange={(event) => setEditCode(event.target.value)} />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editName">Nombre</Label>
-                  <Input id="editName" value={editName} onChange={(event) => setEditName(event.target.value)} />
+                  <Label htmlFor="editName" required>Nombre</Label>
+                  <Input id="editName" aria-required="true" value={editName} onChange={(event) => setEditName(event.target.value)} />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editTreatmentType">Tipo de Tratamiento</Label>
+                  <Label htmlFor="editTreatmentType" required>Tipo de Tratamiento</Label>
                   <Select
                     items={TREATMENT_TYPES.map((type) => ({ value: type, label: TREATMENT_TYPE_LABELS[type] }))}
                     value={editTreatmentType}
                     onValueChange={(value) => setEditTreatmentType(value as TreatmentType)}
                   >
-                    <SelectTrigger id="editTreatmentType">
+                    <SelectTrigger id="editTreatmentType" aria-required="true">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -276,13 +276,13 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
                   </Select>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editRiskLevel">Nivel de Riesgo</Label>
+                  <Label htmlFor="editRiskLevel" required>Nivel de Riesgo</Label>
                   <Select
                     items={TREATMENT_RISK_LEVELS.map((level) => ({ value: level, label: RISK_LEVEL_LABELS[level] }))}
                     value={editRiskLevel}
                     onValueChange={(value) => setEditRiskLevel(value as TreatmentRiskLevel)}
                   >
-                    <SelectTrigger id="editRiskLevel">
+                    <SelectTrigger id="editRiskLevel" aria-required="true">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -297,7 +297,7 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
 
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
                   <Label htmlFor="editDescription">
-                    Descripción <span className="text-muted-foreground">(opcional)</span>
+                    Descripción
                   </Label>
                   <textarea
                     id="editDescription"
@@ -362,7 +362,7 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
 
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editEstimatedProcessingTimeHours">
-                    Tiempo Estimado de Proceso (horas) <span className="text-muted-foreground">(opcional)</span>
+                    Tiempo Estimado de Proceso (horas)
                   </Label>
                   <Input
                     id="editEstimatedProcessingTimeHours"
@@ -376,7 +376,7 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
                 <div className="grid grid-cols-1 gap-4 sm:col-span-2 sm:grid-cols-3">
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="editMinTemperature">
-                      Temperatura Mínima <span className="text-muted-foreground">(opcional)</span>
+                      Temperatura Mínima
                     </Label>
                     <Input
                       id="editMinTemperature"
@@ -387,7 +387,7 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="editMaxTemperature">
-                      Temperatura Máxima <span className="text-muted-foreground">(opcional)</span>
+                      Temperatura Máxima
                     </Label>
                     <Input
                       id="editMaxTemperature"
@@ -397,9 +397,9 @@ export function TreatmentDetailScreen({ treatmentId }: { treatmentId: number | s
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="editTemperatureUnit">Unidad</Label>
+                    <Label htmlFor="editTemperatureUnit" required>Unidad</Label>
                     <Input
-                      id="editTemperatureUnit"
+                      id="editTemperatureUnit" aria-required="true"
                       value={editTemperatureUnit}
                       onChange={(event) => setEditTemperatureUnit(event.target.value)}
                     />

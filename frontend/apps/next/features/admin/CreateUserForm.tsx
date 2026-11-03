@@ -15,7 +15,7 @@ import { OrganizationQuickSelect } from './OrganizationQuickSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 type FieldErrors = Partial<
-  Record<'documentNumber' | 'firstName' | 'lastName' | 'username' | 'email', string>
+  Record<'documentNumber' | 'firstName' | 'lastName' | 'username' | 'email' | 'roleIds', string>
 >
 
 // POST /api/admin/users -- gap de staging (2026-08-08): antes, `organization_id`
@@ -152,9 +152,9 @@ export function CreateUserForm() {
           )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[auto_1fr]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="documentType">Tipo de documento</Label>
+              <Label htmlFor="documentType" required>Tipo de documento</Label>
               <Select value={documentType} onValueChange={(value) => setDocumentType(value as 'CC' | 'CE' | 'PA')}>
-                <SelectTrigger id="documentType" className="w-full sm:w-auto">
+                <SelectTrigger id="documentType" aria-required="true" className="w-full sm:w-auto">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -167,9 +167,10 @@ export function CreateUserForm() {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="documentNumber">Número de documento</Label>
+              <Label htmlFor="documentNumber" required>Número de documento</Label>
               <Input
                 id="documentNumber"
+                aria-required="true"
                 value={documentNumber}
                 onChange={(event) => setDocumentNumber(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.documentNumber)}
@@ -184,9 +185,10 @@ export function CreateUserForm() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="firstName">Nombres</Label>
+              <Label htmlFor="firstName" required>Nombres</Label>
               <Input
                 id="firstName"
+                aria-required="true"
                 value={firstName}
                 onChange={(event) => setFirstName(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.firstName)}
@@ -198,18 +200,17 @@ export function CreateUserForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="middleName">
-                Segundo nombre <span className="text-muted-foreground">(opcional)</span>
-              </Label>
+              <Label htmlFor="middleName">Segundo nombre</Label>
               <Input id="middleName" value={middleName} onChange={(event) => setMiddleName(event.target.value)} />
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="lastName">Apellidos</Label>
+              <Label htmlFor="lastName" required>Apellidos</Label>
               <Input
                 id="lastName"
+                aria-required="true"
                 value={lastName}
                 onChange={(event) => setLastName(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.lastName)}
@@ -221,9 +222,7 @@ export function CreateUserForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="secondLastName">
-                Segundo apellido <span className="text-muted-foreground">(opcional)</span>
-              </Label>
+              <Label htmlFor="secondLastName">Segundo apellido</Label>
               <Input
                 id="secondLastName"
                 value={secondLastName}
@@ -234,9 +233,10 @@ export function CreateUserForm() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="username">Nombre de usuario</Label>
+              <Label htmlFor="username" required>Nombre de usuario</Label>
               <Input
                 id="username"
+                aria-required="true"
                 autoComplete="off"
                 value={username}
                 onChange={(event) => setUsername(event.target.value)}
@@ -249,9 +249,10 @@ export function CreateUserForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="email">Correo electrónico</Label>
+              <Label htmlFor="email" required>Correo electrónico</Label>
               <Input
                 id="email"
+                aria-required="true"
                 type="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
@@ -266,9 +267,7 @@ export function CreateUserForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="phone">
-              Teléfono <span className="text-muted-foreground">(opcional)</span>
-            </Label>
+            <Label htmlFor="phone">Teléfono</Label>
             <Input id="phone" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} />
           </div>
 
@@ -278,8 +277,16 @@ export function CreateUserForm() {
           </p>
 
           <div className="flex flex-col gap-2">
-            <Label>Roles</Label>
-            <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+            <Label id="roles-label" required>
+              Roles
+            </Label>
+            {/* RN-027: al menos un rol, validado antes de enviar (2026-11-03). */}
+            <div
+              role="group"
+              aria-labelledby="roles-label"
+              aria-describedby={fieldErrors.roleIds ? 'roles-error' : undefined}
+              className="flex flex-col gap-2 rounded-lg border border-border p-3"
+            >
               {roles.length === 0 && <p className="text-sm text-muted-foreground">No hay roles disponibles.</p>}
               {roles.map((role) => (
                 <div key={role.id} className="flex items-center gap-2">
@@ -294,6 +301,11 @@ export function CreateUserForm() {
                 </div>
               ))}
             </div>
+            {fieldErrors.roleIds && (
+              <p id="roles-error" className="text-xs text-destructive" role="alert">
+                {fieldErrors.roleIds}
+              </p>
+            )}
           </div>
 
           {formError && (

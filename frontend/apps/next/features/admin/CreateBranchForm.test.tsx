@@ -302,13 +302,22 @@ describe('CreateBranchForm', () => {
     expect(createBranchMock).not.toHaveBeenCalled()
   })
 
-  test('país, departamento, municipio y dirección ya no se marcan como opcionales', async () => {
+  test('país, departamento, municipio y dirección se marcan como obligatorios (*)', async () => {
     render(<CreateBranchForm />)
     await screen.findByLabelText('Nombre')
 
     for (const label of ['País', 'Departamento', 'Municipio', 'Dirección']) {
-      expect(screen.getByText(label, { selector: 'label' })).not.toHaveTextContent('(opcional)')
+      expect(screen.getByText(label, { selector: 'label' })).toHaveAttribute('data-required')
     }
+    for (const label of ['Nombre', 'Tipo de Sucursal']) {
+      expect(screen.getByText(label, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+    expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
+    // La localidad no se pinta (ni se exige) si el municipio no tiene.
+    expect(screen.queryByText('Localidad', { selector: 'label' })).not.toBeInTheDocument()
+    openSection('Identificación y contacto')
+    expect(screen.getByText('Teléfono', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
   })
 
   // Punto 10 del lote de correcciones -- Localidad solo visible/obligatoria
@@ -367,6 +376,9 @@ describe('CreateBranchForm', () => {
 
     const localityCombobox = await screen.findByRole('combobox', { name: 'Localidad' })
     expect(localityCombobox).toBeInTheDocument()
+    // Obligatorio dinámico: el * aparece solo cuando el municipio tiene localidades.
+    expect(screen.getByText('Localidad', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(localityCombobox).toHaveAttribute('aria-required', 'true')
 
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })

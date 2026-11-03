@@ -33,6 +33,7 @@ const SEARCH_DEBOUNCE_MS = 300
  */
 export function ContactSearchSelect({
   label,
+  required = false,
   htmlId,
   selectedId,
   selectedLabel,
@@ -41,6 +42,8 @@ export function ContactSearchSelect({
   transportScheduleId,
 }: {
   label: string
+  /** Marca la etiqueta con el `*` rojo de obligatorio y el campo con `aria-required`. */
+  required?: boolean
   htmlId: string
   selectedId: number | null
   selectedLabel: string | null
@@ -93,7 +96,7 @@ export function ContactSearchSelect({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlId}>{label}</Label>
+      <Label htmlFor={htmlId} required={required}>{label}</Label>
       {selectedId ? (
         <div className="flex items-center gap-2">
           <span className="rounded-md border border-border px-2.5 py-1.5 text-sm">{selectedLabel}</span>
@@ -105,6 +108,7 @@ export function ContactSearchSelect({
         <div className="relative">
           <Input
             id={htmlId}
+            aria-required={required || undefined}
             placeholder={placeholder}
             value={query}
             onChange={(event) => {

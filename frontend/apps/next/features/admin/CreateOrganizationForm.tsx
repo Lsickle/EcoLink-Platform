@@ -45,8 +45,8 @@ function oneYearFromToday(): string {
 // Formulario de creación (POST /api/admin/organizations), simplificado
 // (decisión del usuario, 2026-11-02): a la vista solo lo que el usuario TIENE
 // que decidir -- "Tipo de Organización" (RN-003) y "Datos básicos" (razón
-// social, identificación, correo). Todo lo demás va en "Información adicional
-// (opcional)": un acordeón de secciones compartido con el detalle
+// social, identificación, correo). Todo lo demás va en "Información adicional":
+// un acordeón de secciones compartido con el detalle
 // (OrganizationAdditionalSections.tsx), todas cerradas al entrar, cada una con
 // el resumen de lo que va a guardar -- los valores por defecto (estado,
 // fechas comerciales, configuración regional) no se guardan a ciegas. Sin
@@ -296,7 +296,16 @@ export function CreateOrganizationForm() {
     <form onSubmit={handleSubmit} className="flex w-full max-w-3xl flex-col gap-4" noValidate>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Tipo de Organización</CardTitle>
+          {/* RN-003: al menos un tipo es obligatorio. Es un grupo de casillas,
+              sin <Label> propio que marcar: el `*` va en el título, oculto a
+              lectores de pantalla (el grupo no admite `aria-required`; el
+              error de validación es lo que se anuncia). */}
+          <CardTitle className="text-base">
+            <span>Tipo de Organización</span>
+            <span aria-hidden="true" data-testid="business-roles-required-mark" className="ml-0.5 text-destructive">
+              *
+            </span>
+          </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="Tipo de Organización">
@@ -350,9 +359,10 @@ export function CreateOrganizationForm() {
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="legalName">Razón Social</Label>
+            <Label htmlFor="legalName" required>Razón Social</Label>
             <Input
               id="legalName"
+              aria-required="true"
               value={legalName}
               onChange={(event) => setLegalName(event.target.value)}
               aria-invalid={Boolean(fieldErrors.legalName)}
@@ -365,9 +375,10 @@ export function CreateOrganizationForm() {
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_auto]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="taxId">NIT / Identificación Tributaria</Label>
+              <Label htmlFor="taxId" required>NIT / Identificación Tributaria</Label>
               <Input
                 id="taxId"
+                aria-required="true"
                 value={taxId}
                 onChange={(event) => setTaxId(event.target.value)}
                 aria-invalid={Boolean(fieldErrors.taxId)}
@@ -379,13 +390,13 @@ export function CreateOrganizationForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="taxIdType">Tipo de Identificación</Label>
+              <Label htmlFor="taxIdType" required>Tipo de Identificación</Label>
               <Select
                 items={TAX_ID_TYPES.map((v) => ({ value: v, label: v }))}
                 value={taxIdType}
                 onValueChange={(v) => setTaxIdType(v as string)}
               >
-                <SelectTrigger id="taxIdType" className="w-full sm:w-40">
+                <SelectTrigger id="taxIdType" aria-required="true" className="w-full sm:w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -401,9 +412,10 @@ export function CreateOrganizationForm() {
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="email">Correo Electrónico</Label>
+              <Label htmlFor="email" required>Correo Electrónico</Label>
               <Input
                 id="email"
+                aria-required="true"
                 type="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
@@ -421,7 +433,7 @@ export function CreateOrganizationForm() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Información adicional (opcional)</CardTitle>
+          <CardTitle className="text-base">Información adicional</CardTitle>
         </CardHeader>
         <CardContent>
           <OrganizationAdditionalSections
@@ -438,7 +450,7 @@ export function CreateOrganizationForm() {
               // (carga completa al montar, filtra en memoria) en vez de
               // OrganizationSearchSelect (debounce + red por tecla).
               <OrganizationQuickSelect
-                label="Organización Matriz (opcional)"
+                label="Organización Matriz"
                 htmlId="parentOrganization"
                 selectedId={parentOrganizationId}
                 selectedLabel={parentOrganizationLabel}

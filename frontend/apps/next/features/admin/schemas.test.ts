@@ -38,6 +38,22 @@ describe('admin schemas', () => {
     expect(result.success).toBe(true)
   })
 
+  // RN-027: `role_ids` required|min:1 en UserManagementController::store().
+  test('createUserSchema rejects a user without roles', () => {
+    const result = createUserSchema.safeParse({
+      documentType: 'CC',
+      documentNumber: '123',
+      firstName: 'Ana',
+      lastName: 'Gomez',
+      username: 'ana',
+      email: 'ana@example.com',
+      roleIds: [],
+    })
+
+    expect(result.success).toBe(false)
+    expect(result.error?.issues[0]).toMatchObject({ path: ['roleIds'], message: 'Selecciona al menos un rol.' })
+  })
+
   test('createUserSchema rejects a missing username', () => {
     const result = createUserSchema.safeParse({
       documentType: 'CC',

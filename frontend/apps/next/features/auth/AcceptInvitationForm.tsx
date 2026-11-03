@@ -117,9 +117,10 @@ export function AcceptInvitationForm() {
       <CardContent>
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="password">Contraseña</Label>
+            <Label htmlFor="password" required>Contraseña</Label>
             <PasswordInput
               id="password"
+              aria-required="true"
               autoComplete="new-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
@@ -130,9 +131,10 @@ export function AcceptInvitationForm() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="passwordConfirmation">Confirmar contraseña</Label>
+            <Label htmlFor="passwordConfirmation" required>Confirmar contraseña</Label>
             <PasswordInput
               id="passwordConfirmation"
+              aria-required="true"
               autoComplete="new-password"
               value={passwordConfirmation}
               onChange={(event) => setPasswordConfirmation(event.target.value)}

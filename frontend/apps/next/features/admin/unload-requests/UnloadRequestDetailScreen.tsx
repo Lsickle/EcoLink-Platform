@@ -311,6 +311,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
                     <ContactSearchSelect
                       label="Firmante del Receptor"
                       htmlId="manifestUnloadReceiverPersonId"
+                      required
                       selectedId={receiverPersonId}
                       selectedLabel={receiverPersonLabel}
                       onSelect={(result) => {
@@ -324,7 +325,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
                     />
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestUnloadDate">
-                        Fecha de Descargue <span className="text-muted-foreground">(opcional)</span>
+                        Fecha de Descargue
                       </Label>
                       <Input
                         id="manifestUnloadDate"
@@ -335,7 +336,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestUnloadObservations">
-                        Observaciones <span className="text-muted-foreground">(opcional)</span>
+                        Observaciones
                       </Label>
                       <Input
                         id="manifestUnloadObservations"
@@ -444,9 +445,10 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
             <AlertDialogTitle>Rechazar solicitud {detail.request_number}</AlertDialogTitle>
           </AlertDialogHeader>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="rejectionReason">Motivo de Rechazo</Label>
+            <Label htmlFor="rejectionReason" required>Motivo de Rechazo</Label>
             <textarea
               id="rejectionReason"
+              aria-required="true"
               className="min-h-20 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
               value={rejectionReason}
               onChange={(event) => setRejectionReason(event.target.value)}

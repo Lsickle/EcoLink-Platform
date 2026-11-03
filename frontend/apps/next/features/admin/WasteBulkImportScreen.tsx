@@ -214,6 +214,7 @@ export function WasteBulkImportScreen() {
         {isPlatformStaff && (
           <OrganizationSearchSelect
             label="En nombre de"
+            required
             htmlId="wasteBulkImport-onBehalfOf"
             capability="can_generate_waste"
             selectedId={onBehalfOfId}
@@ -253,9 +254,10 @@ export function WasteBulkImportScreen() {
 
         {!isPlatformStaff && declareFor === 'generator' && (
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="wasteBulkImport-generator">Generador</Label>
+            <Label htmlFor="wasteBulkImport-generator" required>Generador</Label>
             <select
               id="wasteBulkImport-generator"
+              aria-required="true"
               className="h-9 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
               value={onBehalfOfId ?? ''}
               onChange={(event) => {
@@ -276,13 +278,14 @@ export function WasteBulkImportScreen() {
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="wasteBulkImport-file">Archivo CSV</Label>
+            <Label htmlFor="wasteBulkImport-file" required>Archivo CSV</Label>
             <Button type="button" variant="outline" size="sm" onClick={downloadBulkImportTemplate}>
               Descargar plantilla CSV
             </Button>
           </div>
           <Input
             id="wasteBulkImport-file"
+            aria-required="true"
             type="file"
             accept=".csv,.txt,text/csv"
             onChange={(event) => setFile(event.target.files?.[0] ?? null)}

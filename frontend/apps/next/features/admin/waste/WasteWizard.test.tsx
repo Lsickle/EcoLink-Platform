@@ -146,13 +146,46 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
 
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
 
     await vi.waitFor(() => {
       expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ name: 'Aceite Lubricante Usado' }))
     })
     await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+  })
+
+  // Convención 2026-11-03: `*` (data-required) solo en lo que bloquea guardar/enviar.
+  test('marca con `*` los campos que exigen el guardado y el envío, y deja sin marca los opcionales', async () => {
+    createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
+    render(<WasteWizard />)
+    await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+    expect(screen.getByText('Nombre del Residuo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Nombre del Residuo')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Sede Generadora', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Categoría de Residuo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('CORRIENTES REGULATORIAS')).toHaveAttribute('data-required')
+    expect(screen.getByText('Descripción Técnica', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Estado Físico', { selector: 'label' })).not.toHaveAttribute('data-required')
+    // Al crear, el código vacío lo asigna el backend (RN-047): sin `*` hasta guardar.
+    expect(screen.getByText('Código Interno', { selector: 'label' })).not.toHaveAttribute('data-required')
+
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+    await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+
+    expect(screen.getByText('Frecuencia de Generación', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Cantidad estimada', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Unidad', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Referencia Interna', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Observaciones Operativas', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/opcional/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+    await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+    expect(screen.getByText('FOTOGRAFÍAS DEL RESIDUO')).toHaveAttribute('data-required')
+    expect(screen.getByText('FICHA DE SEGURIDAD (SDS)')).not.toHaveAttribute('data-required')
   })
 
   test('"Residuo Existente" and "Residuo Preaprobado" cards are disabled with a "Próximamente" hint', async () => {
@@ -188,7 +221,7 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
 
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
 
     fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
     const option = await screen.findByRole('option', { name: /Y8/ })
@@ -212,13 +245,13 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
 
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
     await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
 
     expect(screen.queryByLabelText(/Fecha de Generación/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/Peso Promedio/)).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Sede Generadora *')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Sede Generadora')).not.toBeInTheDocument()
     expect(screen.getByLabelText(/Referencia Interna/)).toBeInTheDocument()
 
     await vi.waitFor(() => {
@@ -262,7 +295,7 @@ describe('WasteWizard', () => {
 
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
 
     fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
     const option = await screen.findByRole('option', { name: /Y8/ })
@@ -279,7 +312,7 @@ describe('WasteWizard', () => {
     createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
 
     fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
     const option = await screen.findByRole('option', { name: /Y8/ })
@@ -298,7 +331,7 @@ describe('WasteWizard', () => {
 
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
 
     fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
     const option = await screen.findByRole('option', { name: /Y8/ })
@@ -414,7 +447,7 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
-    expect(await screen.findByRole('combobox', { name: 'Categoría de Residuo *' })).toHaveTextContent('Aprovechable')
+    expect(await screen.findByRole('combobox', { name: 'Categoría de Residuo' })).toHaveTextContent('Aprovechable')
   })
 
   test('Paso 1: preselecciona el Estado Físico "Sólido" al crear un residuo nuevo', async () => {
@@ -491,7 +524,7 @@ describe('WasteWizard', () => {
     render(<WasteWizard wasteId={77} />)
 
     expect(await screen.findByDisplayValue('Solvente Usado')).toBeInTheDocument()
-    expect(await screen.findByRole('combobox', { name: 'Categoría de Residuo *' })).toHaveTextContent('Industrial')
+    expect(await screen.findByRole('combobox', { name: 'Categoría de Residuo' })).toHaveTextContent('Industrial')
     expect(screen.getByRole('combobox', { name: 'Estado Físico' })).toHaveTextContent('Líquido')
   })
 
@@ -500,7 +533,7 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
 
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
 
     await vi.waitFor(() => {
@@ -527,7 +560,7 @@ describe('WasteWizard', () => {
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
     expect(screen.getByLabelText('Organización')).toBeInTheDocument()
-    expect(screen.getByLabelText('Sede Generadora *')).toBeInTheDocument()
+    expect(screen.getByLabelText('Sede Generadora')).toBeInTheDocument()
 
     const html = container.innerHTML
     const organizacionIndex = html.indexOf('Organización')
@@ -641,7 +674,7 @@ describe('WasteWizard', () => {
     const { container } = render(<WasteWizard />)
 
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
     await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
@@ -672,17 +705,17 @@ describe('WasteWizard', () => {
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Categoría de Residuo *' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Categoría de Residuo' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Industrial' }))
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Sede Generadora *' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Sede Generadora' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Sede Principal' }))
 
-    fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
     await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Frecuencia de Generación *' }))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Frecuencia de Generación' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Mensual' }))
 
     const panel = screen.getByText('INFORMACIÓN DEL RESIDUO').closest('div') as HTMLElement
@@ -720,7 +753,7 @@ describe('WasteWizard', () => {
 
       expect(await screen.findByDisplayValue('RES-0004')).toBeEnabled()
       expect(fetchNextWasteCodeMock).toHaveBeenCalledWith(undefined)
-      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite' } })
       fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
 
       await vi.waitFor(() => {
@@ -734,7 +767,7 @@ describe('WasteWizard', () => {
 
       const codeInput = await screen.findByDisplayValue('RES-0004')
       fireEvent.change(codeInput, { target: { value: 'ACEITE-01' } })
-      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite' } })
       fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
 
       await vi.waitFor(() => {
@@ -747,7 +780,7 @@ describe('WasteWizard', () => {
       render(<WasteWizard />)
 
       fireEvent.change(await screen.findByDisplayValue('RES-0004'), { target: { value: '' } })
-      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite' } })
       fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
 
       await vi.waitFor(() => {
@@ -766,7 +799,7 @@ describe('WasteWizard', () => {
       await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
       expect(fetchNextWasteCodeMock).not.toHaveBeenCalled()
-      expect(screen.getByLabelText('Código Interno *')).toHaveValue('')
+      expect(screen.getByLabelText('Código Interno')).toHaveValue('')
     })
 
     test('al editar, muestra el código guardado sin pedir una propuesta nueva', async () => {
@@ -776,6 +809,16 @@ describe('WasteWizard', () => {
 
       expect(await screen.findByDisplayValue('RES-0077')).toBeEnabled()
       expect(fetchNextWasteCodeMock).not.toHaveBeenCalled()
+    })
+
+    test('Código Interno pasa a obligatorio (`*` dinámico) cuando el residuo ya está guardado', async () => {
+      fetchWasteMock.mockResolvedValue(draftWaste('RES-0077'))
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('RES-0077')
+
+      expect(screen.getByText('Código Interno', { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText('Código Interno')).toHaveAttribute('aria-required', 'true')
     })
 
     test('al editar, no deja guardar el residuo sin código', async () => {
@@ -800,7 +843,7 @@ describe('WasteWizard', () => {
       render(<WasteWizard />)
 
       await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
-      fireEvent.change(screen.getByLabelText('Nombre del Residuo *'), { target: { value: 'Aceite Lubricante Usado' } })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
       fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
       await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
 

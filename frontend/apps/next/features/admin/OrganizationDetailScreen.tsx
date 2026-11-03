@@ -823,8 +823,10 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="legalName">Razón Social</Label>
-                  <Input id="legalName" value={legalName} onChange={(event) => setLegalName(event.target.value)} />
+                  <Label htmlFor="legalName" required>
+                    Razón Social
+                  </Label>
+                  <Input id="legalName" aria-required="true" value={legalName} onChange={(event) => setLegalName(event.target.value)} />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="email">Correo Electrónico</Label>

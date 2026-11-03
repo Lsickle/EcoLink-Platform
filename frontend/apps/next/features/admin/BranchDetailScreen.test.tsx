@@ -378,6 +378,7 @@ describe('BranchDetailScreen', () => {
       render(<BranchDetailScreen branchId={10} />)
       await screen.findByText('Planta Norte')
       await screen.findByRole('combobox', { name: 'Localidad' })
+      expect(screen.getByText('Localidad', { selector: 'label' })).toHaveAttribute('data-required')
 
       fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
 
@@ -393,13 +394,18 @@ describe('BranchDetailScreen', () => {
       expect(screen.queryByRole('combobox', { name: /Localidad/ })).not.toBeInTheDocument()
     })
 
-    test('país, departamento, municipio y dirección ya no se marcan como opcionales', async () => {
+    test('país, departamento, municipio y dirección se marcan como obligatorios (*)', async () => {
       render(<BranchDetailScreen branchId={10} />)
       await screen.findByText('Planta Norte')
 
-      for (const label of ['País', 'Departamento', 'Municipio', 'Dirección']) {
-        expect(screen.getByText(label, { selector: 'label' })).not.toHaveTextContent('(opcional)')
+      for (const label of ['País', 'Departamento', 'Municipio', 'Dirección', 'Nombre', 'Tipo de Sucursal']) {
+        expect(screen.getByText(label, { selector: 'label' })).toHaveAttribute('data-required')
       }
+      expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
+      // Sin localidades en el municipio, la Localidad ni se pinta ni se exige.
+      expect(screen.queryByText('Localidad', { selector: 'label' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /^Identificación y contacto/ }))
+      expect(screen.getByText('Teléfono', { selector: 'label' })).not.toHaveAttribute('data-required')
     })
   })
 

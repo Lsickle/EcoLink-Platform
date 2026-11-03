@@ -82,6 +82,19 @@ describe('BranchLocationsPanel', () => {
     )
   })
 
+  // Convención de etiquetas (2026-11-03): código y nombre son `required` en
+  // BranchLocationController::validationRules() y el diálogo los exige.
+  test('marca código y nombre como obligatorios (*) en los diálogos', async () => {
+    render(<BranchLocationsPanel branchId={3} />)
+    await screen.findByText('M3')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Agregar Muelle' }))
+    for (const name of ['Código', 'Nombre']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+  })
+
   test('edits an existing dock', async () => {
     updateBranchLocationMock.mockResolvedValue({ branch_location: branchLocation({ name: 'Muelle 3 Renombrado' }) })
     render(<BranchLocationsPanel branchId={3} />)

@@ -51,6 +51,16 @@ describe('ChangePasswordForm', () => {
     pushMock.mockReset()
   })
 
+  // Convención de etiquetas (2026-11-03): los tres campos son obligatorios (*).
+  test('marca con * los tres campos de contraseña', () => {
+    render(<ChangePasswordForm />)
+
+    for (const name of ['Contraseña actual', 'Nueva contraseña', 'Confirmar nueva contraseña']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+      expect(screen.getByLabelText(name)).toHaveAttribute('aria-required', 'true')
+    }
+  })
+
   test('modo voluntario: muestra el botón "Volver" y el copy genérico', () => {
     render(<ChangePasswordForm />)
 

@@ -99,9 +99,10 @@ export function LoginForm() {
         )}
         <form onSubmit={handleSubmit} className="flex flex-col gap-6" noValidate>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="login">Correo electrónico</Label>
+            <Label htmlFor="login" required>Correo electrónico</Label>
             <Input
               id="login"
+              aria-required="true"
               type="email"
               autoComplete="username"
               placeholder="tu@empresa.com"
@@ -114,13 +115,14 @@ export function LoginForm() {
 
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
-              <Label htmlFor="password">Contraseña</Label>
+              <Label htmlFor="password" required>Contraseña</Label>
               <a href="/forgot-password" className="text-sm underline underline-offset-4">
                 ¿Olvidaste tu contraseña?
               </a>
             </div>
             <PasswordInput
               id="password"
+              aria-required="true"
               autoComplete="current-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}

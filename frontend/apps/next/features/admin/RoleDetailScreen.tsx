@@ -504,9 +504,10 @@ export function RoleDetailScreen({ roleId }: { roleId: number | string }) {
             <CardContent>
               <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editName">Nombre</Label>
+                  <Label htmlFor="editName" required>Nombre</Label>
                   <Input
                     id="editName"
+                    aria-required="true"
                     value={editName}
                     disabled={!role.is_editable}
                     onChange={(event) => setEditName(event.target.value)}
@@ -536,14 +537,14 @@ export function RoleDetailScreen({ roleId }: { roleId: number | string }) {
                 </InfoField>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editPriorityLevel">Nivel de Acceso</Label>
+                  <Label htmlFor="editPriorityLevel" required>Nivel de Acceso</Label>
                   <Select
                     items={priorityLevelItems}
                     value={String(editPriorityLevel)}
                     disabled={!role.is_editable}
                     onValueChange={(value) => setEditPriorityLevel(Number(value) as 1 | 2 | 3 | 4 | 5)}
                   >
-                    <SelectTrigger id="editPriorityLevel">
+                    <SelectTrigger id="editPriorityLevel" aria-required="true">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

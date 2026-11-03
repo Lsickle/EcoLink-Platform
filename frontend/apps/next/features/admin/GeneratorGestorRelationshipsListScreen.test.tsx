@@ -116,6 +116,11 @@ describe('GeneratorGestorRelationshipsListScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '+ Registrar Generador Cliente' }))
     expect(screen.queryByLabelText('Organización Gestor')).not.toBeInTheDocument()
+    // Convención de etiquetas (2026-11-03): la organización a vincular es
+    // obligatoria (*); las observaciones, opcionales.
+    expect(screen.getByText('Organización Generadora', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Organización Generadora')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
 
     searchOrganizationsMock.mockResolvedValue({
       ...emptyPage,

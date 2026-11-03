@@ -94,6 +94,16 @@ describe('WasteBulkImportScreen', () => {
     clickSpy.mockRestore()
   })
 
+  // Convención de etiquetas (2026-11-03): el archivo es `required` en
+  // WasteBulkImportController y sin él no se puede cargar.
+  test('marca con * el archivo CSV', async () => {
+    render(<WasteBulkImportScreen />)
+
+    const input = await screen.findByLabelText('Archivo CSV')
+    expect(screen.getByText('Archivo CSV', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(input).toHaveAttribute('aria-required', 'true')
+  })
+
   test('autoservicio: sube el archivo y llama importWastesBulk sin on_behalf_of cuando no hay Generadores vinculados', async () => {
     importWastesBulkMock.mockResolvedValue(bulkImportResult())
     render(<WasteBulkImportScreen />)

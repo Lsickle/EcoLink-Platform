@@ -539,9 +539,10 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
             {canInspect && (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="receivedTotalWeightKg">Peso Total Recibido (kg)</Label>
+                  <Label htmlFor="receivedTotalWeightKg" required>Peso Total Recibido (kg)</Label>
                   <Input
                     id="receivedTotalWeightKg"
+                    aria-required="true"
                     type="number"
                     step="0.001"
                     min={0}
@@ -552,7 +553,7 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="rejectedTotalWeightKg">
-                    Peso Total Rechazado (kg) <span className="text-muted-foreground">(opcional)</span>
+                    Peso Total Rechazado (kg)
                   </Label>
                   <Input
                     id="rejectedTotalWeightKg"

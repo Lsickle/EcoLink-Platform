@@ -167,6 +167,8 @@ describe('InvitationRequestsListScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }))
 
     const dialog = await screen.findByRole('alertdialog')
+    // Convención de etiquetas (2026-11-03): Roles obligatorio (RN-027).
+    expect(within(dialog).getByText('Roles', { selector: 'label' })).toHaveAttribute('data-required')
     // Sin roles seleccionados -- exige al menos uno antes de llamar al API.
     fireEvent.click(within(dialog).getByRole('button', { name: /confirmar aprobación/i }))
     expect(await within(dialog).findByText('Selecciona al menos un rol.')).toBeInTheDocument()
@@ -197,6 +199,7 @@ describe('InvitationRequestsListScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rechazar' }))
 
     const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('Motivo', { selector: 'label' })).not.toHaveAttribute('data-required')
     fireEvent.change(within(dialog).getByLabelText(/motivo/i), { target: { value: 'Documentación insuficiente.' } })
     await act(async () => {
       fireEvent.click(within(dialog).getByRole('button', { name: /confirmar rechazo/i }))

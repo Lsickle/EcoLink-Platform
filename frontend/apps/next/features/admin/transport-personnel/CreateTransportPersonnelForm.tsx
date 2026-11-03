@@ -142,6 +142,7 @@ export function CreateTransportPersonnelForm() {
             <OrganizationSearchSelect
               label="Organización dueña"
               htmlId="organizationId"
+              required
               selectedId={organizationId}
               selectedLabel={organizationLabel}
               onSelect={(result) => {
@@ -159,6 +160,7 @@ export function CreateTransportPersonnelForm() {
             <ContactSearchSelect
               label="Contacto"
               htmlId="personId"
+              required
               selectedId={personId}
               selectedLabel={personLabel}
               onSelect={(result) => {
@@ -184,13 +186,13 @@ export function CreateTransportPersonnelForm() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseNumber">
-                Número de Licencia <span className="text-muted-foreground">(opcional)</span>
+                Número de Licencia
               </Label>
               <Input id="licenseNumber" value={licenseNumber} onChange={(event) => setLicenseNumber(event.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseCategory">
-                Categoría <span className="text-muted-foreground">(opcional)</span>
+                Categoría
               </Label>
               <Input
                 id="licenseCategory"
@@ -203,7 +205,7 @@ export function CreateTransportPersonnelForm() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="licenseExpirationDate">
-                Vencimiento de Licencia <span className="text-muted-foreground">(opcional)</span>
+                Vencimiento de Licencia
               </Label>
               <Input
                 id="licenseExpirationDate"

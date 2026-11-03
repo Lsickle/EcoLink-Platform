@@ -120,6 +120,24 @@ describe('ContactDetailScreen', () => {
     await screen.findByText('Cambios guardados.')
   })
 
+  // Convención de etiquetas (2026-11-03): documento, tipo, nombres y
+  // apellidos no admiten vacío en ContactController::update(); correo y
+  // teléfono son `nullable`.
+  test('marca con * los obligatorios de la persona y no los opcionales', async () => {
+    currentUser = { id: 1, is_platform_staff: true, permissions: ['contacts.read'] }
+    render(<ContactDetailScreen contactId={5} />)
+    await screen.findByText('Ana García')
+
+    for (const name of ['Número de Documento', 'Tipo', 'Nombres', 'Apellidos']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+    expect(screen.getByLabelText('Nombres')).toHaveAttribute('aria-required', 'true')
+    for (const name of ['Correo', 'Teléfono']) {
+      expect(screen.getByText(name, { selector: 'label' })).not.toHaveAttribute('data-required')
+    }
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('renders organization_links with null branch as "—" and Principal/Estado badges', async () => {
     render(<ContactDetailScreen contactId={5} />)
 

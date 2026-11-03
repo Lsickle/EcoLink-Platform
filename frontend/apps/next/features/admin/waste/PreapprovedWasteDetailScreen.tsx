@@ -342,19 +342,19 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               <h3 className="text-sm font-semibold">Identificación</h3>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editName">Nombre</Label>
-                  <Input id="editName" disabled={!canManage} value={name} onChange={(event) => setName(event.target.value)} />
+                  <Label htmlFor="editName" required>Nombre</Label>
+                  <Input id="editName" aria-required="true" disabled={!canManage} value={name} onChange={(event) => setName(event.target.value)} />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editCode">
-                    Código <span className="text-muted-foreground">(opcional)</span>
+                    Código
                   </Label>
                   <Input id="editCode" disabled={!canManage} value={code} onChange={(event) => setCode(event.target.value)} />
                 </div>
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="editDescription">
-                  Descripción <span className="text-muted-foreground">(opcional)</span>
+                  Descripción
                 </Label>
                 <textarea
                   id="editDescription"
@@ -367,7 +367,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editWasteCategoryId">
-                    Categoría de Residuo <span className="text-muted-foreground">(opcional)</span>
+                    Categoría de Residuo
                   </Label>
                   <Select
                     items={wasteCategories.map((c) => ({ value: String(c.id), label: c.name }))}
@@ -389,7 +389,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editPhysicalStateId">
-                    Estado Físico <span className="text-muted-foreground">(opcional)</span>
+                    Estado Físico
                   </Label>
                   <Select
                     items={physicalStates.map((p) => ({ value: String(p.id), label: p.name }))}
@@ -433,7 +433,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editAverageWeight">
-                    Peso Promedio <span className="text-muted-foreground">(opcional)</span>
+                    Peso Promedio
                   </Label>
                   <Input
                     id="editAverageWeight"
@@ -447,7 +447,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="editGenerationFrequencyId">
-                  Frecuencia de Generación <span className="text-muted-foreground">(opcional)</span>
+                  Frecuencia de Generación
                 </Label>
                 <Select
                   items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
@@ -543,7 +543,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
             <div className="flex flex-col gap-4 border-t border-border pt-4">
               <h3 className="text-sm font-semibold">Tratamiento de Sede</h3>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editBranchTreatmentId">Tratamiento de Sede</Label>
+                <Label htmlFor="editBranchTreatmentId" required>Tratamiento de Sede</Label>
                 <Select
                   items={branchTreatments.map((bt) => ({
                     value: String(bt.id),
@@ -553,7 +553,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                   disabled={!canManage}
                   onValueChange={(value) => setBranchTreatmentId(value !== null ? Number(value) : null)}
                 >
-                  <SelectTrigger id="editBranchTreatmentId">
+                  <SelectTrigger id="editBranchTreatmentId" aria-required="true">
                     <SelectValue placeholder="Selecciona un tratamiento de sede" />
                   </SelectTrigger>
                   <SelectContent>
@@ -572,7 +572,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editUnitPrice">
-                    Precio Unitario <span className="text-muted-foreground">(opcional)</span>
+                    Precio Unitario
                   </Label>
                   <Input
                     id="editUnitPrice"
@@ -602,7 +602,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editMinimumQuantity">
-                    Cantidad Mínima <span className="text-muted-foreground">(opcional)</span>
+                    Cantidad Mínima
                   </Label>
                   <Input
                     id="editMinimumQuantity"
@@ -615,7 +615,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editMaximumQuantity">
-                    Cantidad Máxima <span className="text-muted-foreground">(opcional)</span>
+                    Cantidad Máxima
                   </Label>
                   <Input
                     id="editMaximumQuantity"
@@ -654,7 +654,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editValidFrom">
-                    Vigente Desde <span className="text-muted-foreground">(opcional)</span>
+                    Vigente Desde
                   </Label>
                   <Input
                     id="editValidFrom"
@@ -666,7 +666,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="editValidUntil">
-                    Vigente Hasta <span className="text-muted-foreground">(opcional)</span>
+                    Vigente Hasta
                   </Label>
                   <Input
                     id="editValidUntil"
@@ -679,7 +679,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="editRestrictions">
-                  Restricciones <span className="text-muted-foreground">(opcional)</span>
+                  Restricciones
                 </Label>
                 <textarea
                   id="editRestrictions"

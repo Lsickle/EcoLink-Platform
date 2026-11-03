@@ -712,6 +712,8 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     <OrganizationQuickSelect
                       label="Organización"
                       htmlId="wasteOrganizationId"
+                      // Solo se exige al crear (`persistCore()`); después es inmutable.
+                      required={wasteId == null}
                       // Inmutable al EDITAR: el update nunca manda
                       // `organization_id` (el frontend lo omite y el backend
                       // además lo descarta), así que dejarlo editable era un
@@ -738,13 +740,13 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     organizaciones (tenant), Sede queda sola en este lugar,
                     precargada con las sedes de su propia organización. */}
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="branchId">Sede Generadora *</Label>
+                  <Label htmlFor="branchId" required>Sede Generadora</Label>
                   <Select
                     items={branches.map((b) => ({ value: String(b.id), label: b.name }))}
                     value={state.branchId !== null ? String(state.branchId) : null}
                     onValueChange={(value) => setState({ branchId: value !== null ? Number(value) : null })}
                   >
-                    <SelectTrigger id="branchId">
+                    <SelectTrigger id="branchId" aria-required="true">
                       <SelectValue placeholder="Selecciona una sede" />
                     </SelectTrigger>
                     <SelectContent>
@@ -758,9 +760,14 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="wasteCode">Código Interno *</Label>
+                    {/* RN-047: al crear, vacío = el backend asigna el consecutivo;
+                        una vez guardado ya no puede quedar vacío -- `*` dinámico. */}
+                    <Label htmlFor="wasteCode" required={wasteId != null}>
+                      Código Interno
+                    </Label>
                     <Input
                       id="wasteCode"
+                      aria-required={wasteId != null}
                       value={state.code}
                       maxLength={50}
                       onChange={(event) => {
@@ -771,8 +778,8 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     <p className="text-xs text-muted-foreground">Propuesto por el sistema; puedes cambiarlo.</p>
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="wasteName">Nombre del Residuo *</Label>
-                    <Input id="wasteName" value={state.name} onChange={(event) => setState({ name: event.target.value })} />
+                    <Label htmlFor="wasteName" required>Nombre del Residuo</Label>
+                    <Input id="wasteName" aria-required="true" value={state.name} onChange={(event) => setState({ name: event.target.value })} />
                   </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -786,13 +793,13 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="wasteCategoryId">Categoría de Residuo *</Label>
+                    <Label htmlFor="wasteCategoryId" required>Categoría de Residuo</Label>
                     <Select
                       items={wasteCategories.map((c) => ({ value: String(c.id), label: c.name }))}
                       value={state.wasteCategoryId !== null ? String(state.wasteCategoryId) : null}
                       onValueChange={(value) => setState({ wasteCategoryId: value !== null ? Number(value) : null })}
                     >
-                      <SelectTrigger id="wasteCategoryId">
+                      <SelectTrigger id="wasteCategoryId" aria-required="true">
                         <SelectValue placeholder="Selecciona una categoría" />
                       </SelectTrigger>
                       <SelectContent>
@@ -835,7 +842,16 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   usa el resto del proyecto (ver CreateOrganizationForm.tsx). */}
               <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 lg:grid-cols-2 lg:gap-6">
                 <div className="flex flex-col gap-3">
-                  <span className="text-xs font-semibold text-muted-foreground">CORRIENTES REGULATORIAS</span>
+                  {/* Requisito de GRUPO para enviar: al menos una corriente Y/A o un
+                      código UN -- misma marca `*` que `<Label required>`. */}
+                  <span
+                    className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"
+                    data-slot="label"
+                    data-required
+                  >
+                    CORRIENTES REGULATORIAS
+                  </span>
+                  <p className="-mt-2 text-xs text-muted-foreground">Al menos una corriente Y/A o un código UN.</p>
                   <MultiChipPicker
                     label="Corrientes Y"
                     addLabel="+ Agregar Y"
@@ -959,13 +975,13 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   pedido explícito de UX, 2026-09-28) -- ya no vive aquí. */}
               <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="generationFrequencyId">Frecuencia de Generación *</Label>
+                  <Label htmlFor="generationFrequencyId" required>Frecuencia de Generación</Label>
                   <Select
                     items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
                     value={state.generationFrequencyId !== null ? String(state.generationFrequencyId) : null}
                     onValueChange={(value) => setState({ generationFrequencyId: value !== null ? Number(value) : null })}
                   >
-                    <SelectTrigger id="generationFrequencyId">
+                    <SelectTrigger id="generationFrequencyId" aria-required="true">
                       <SelectValue placeholder="Selecciona una frecuencia" />
                     </SelectTrigger>
                     <SelectContent>
@@ -979,7 +995,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="internalReference">
-                    Referencia Interna <span className="text-muted-foreground">(opcional)</span>
+                    Referencia Interna
                   </Label>
                   <Input
                     id="internalReference"
@@ -991,17 +1007,17 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
 
               <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="quantity">Cantidad estimada *</Label>
-                  <Input id="quantity" type="number" min={0} value={state.quantity} onChange={(event) => setState({ quantity: event.target.value })} />
+                  <Label htmlFor="quantity" required>Cantidad estimada</Label>
+                  <Input id="quantity" aria-required="true" type="number" min={0} value={state.quantity} onChange={(event) => setState({ quantity: event.target.value })} />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="measurementUnitId">Unidad *</Label>
+                  <Label htmlFor="measurementUnitId" required>Unidad</Label>
                   <Select
                     items={measurementUnits.map((u) => ({ value: String(u.id), label: u.name }))}
                     value={state.measurementUnitId !== null ? String(state.measurementUnitId) : null}
                     onValueChange={(value) => setState({ measurementUnitId: value !== null ? Number(value) : null })}
                   >
-                    <SelectTrigger id="measurementUnitId">
+                    <SelectTrigger id="measurementUnitId" aria-required="true">
                       <SelectValue placeholder="Selecciona una unidad" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1017,7 +1033,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="operationalNotes">
-                  Observaciones Operativas <span className="text-muted-foreground">(opcional)</span>
+                  Observaciones Operativas
                 </Label>
                 <Textarea
                   id="operationalNotes"
@@ -1032,8 +1048,14 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           {step === 3 && (
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2 border-b border-border pb-4">
-                <span className="text-xs font-semibold text-muted-foreground">FOTOGRAFÍAS DEL RESIDUO</span>
-                <p className="text-xs text-muted-foreground">Obligatorio · Mínimo 1 foto, máximo {MAX_PHOTOS}</p>
+                <span
+                  className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"
+                  data-slot="label"
+                  data-required
+                >
+                  FOTOGRAFÍAS DEL RESIDUO
+                </span>
+                <p className="text-xs text-muted-foreground">Mínimo 1 foto, máximo {MAX_PHOTOS}</p>
                 <label
                   className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-blue-300 bg-blue-50/40 p-4 text-center dark:bg-blue-950/10"
                   onDragOver={(event) => event.preventDefault()}
@@ -1085,7 +1107,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
               <div className="flex flex-col gap-2 border-b border-border pb-4">
                 <span className="text-xs font-semibold text-muted-foreground">FICHA DE SEGURIDAD (SDS)</span>
                 <p className="text-xs text-muted-foreground">
-                  Opcional · Formato PDF · Adjúntela si la tiene; el Gestor puede solicitarla al evaluar
+                  Formato PDF · Adjúntela si la tiene; el Gestor puede solicitarla al evaluar
                 </p>
                   {sdsFile ? (
                     <div className="flex items-center justify-between rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-sm dark:bg-emerald-950/20">
@@ -1129,7 +1151,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
 
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">DOCUMENTOS ADICIONALES</span>
-                <p className="text-xs text-muted-foreground">Manifiestos, permisos, autorizaciones (Opcional)</p>
+                <p className="text-xs text-muted-foreground">Manifiestos, permisos, autorizaciones</p>
                 <label
                   className="cursor-pointer rounded-lg border border-dashed border-border p-3 text-center text-sm text-muted-foreground"
                   onDragOver={(event) => event.preventDefault()}

@@ -82,9 +82,10 @@ export function ImportCsvDialog({ resourceLabel, headersHint, onImport, onImport
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <Label htmlFor="import-csv-file">Archivo</Label>
+          <Label htmlFor="import-csv-file" required>Archivo</Label>
           <Input
             id="import-csv-file"
+            aria-required="true"
             type="file"
             accept=".csv,.txt,text/csv"
             onChange={(event) => setFile(event.target.files?.[0] ?? null)}

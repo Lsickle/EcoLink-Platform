@@ -23,7 +23,9 @@ export const createUserSchema = z.object({
   username: z.string().trim().min(1, 'Ingresa un nombre de usuario.'),
   email: z.string().trim().email('Ingresa un correo válido.'),
   phone: z.string().trim().optional().or(z.literal('')),
-  roleIds: z.array(z.number()).default([]),
+  // RN-027: al menos un rol, igual que `role_ids` required|min:1 en
+  // UserManagementController::store() (validado aquí desde 2026-11-03).
+  roleIds: z.array(z.number()).min(1, 'Selecciona al menos un rol.'),
   organizationId: z.number().int().positive().optional(),
 })
 

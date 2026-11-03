@@ -34,6 +34,14 @@ describe('ForgotPasswordForm', () => {
     window.sessionStorage.clear()
   })
 
+  // Convención de etiquetas (2026-11-03): único campo, obligatorio (*).
+  test('marca el correo como obligatorio (*)', () => {
+    render(<ForgotPasswordForm />)
+
+    expect(screen.getByText('Correo electrónico', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Correo electrónico')).toHaveAttribute('aria-required', 'true')
+  })
+
   // Hallazgo especialista-seguridad (Baja-Media, minimización de PII, Ley
   // 1581): el email ya NO viaja por query string -- se guarda en
   // sessionStorage (nunca localStorage) y ResetPasswordForm lo lee de ahí,

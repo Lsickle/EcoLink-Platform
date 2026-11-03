@@ -131,6 +131,16 @@ describe('CreateTransportScheduleForm', () => {
     render(<CreateTransportScheduleForm />)
     await selectServiceRequest()
 
+    // Convención 2026-11-03: obligatorios con `*` (data-required), opcionales sin marca.
+    expect(screen.getByText('Solicitud de Servicio de Origen', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Ítems Aceptados a Programar', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Vehículo', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Vehículo')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Fecha y Hora Programada de Recolección', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.getByText('Prioridad', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+
     fireEvent.click(screen.getByRole('button', { name: 'Crear Programación' }))
 
     expect(await screen.findByText('Selecciona al menos un ítem para programar.')).toBeInTheDocument()

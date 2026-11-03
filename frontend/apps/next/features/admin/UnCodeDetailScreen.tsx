@@ -175,9 +175,9 @@ export function UnCodeDetailScreen({ unCodeId }: { unCodeId: number | string }) 
         <CardContent>
           <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="editCode">Código</Label>
+              <Label htmlFor="editCode" required={canEditCode}>Código</Label>
               <Input
-                id="editCode"
+                id="editCode" aria-required={canEditCode}
                 value={editCode}
                 disabled={!canEditCode}
                 onChange={(event) => setEditCode(event.target.value)}
@@ -189,13 +189,13 @@ export function UnCodeDetailScreen({ unCodeId }: { unCodeId: number | string }) 
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="editName">Nombre</Label>
-              <Input id="editName" value={editName} onChange={(event) => setEditName(event.target.value)} />
+              <Label htmlFor="editName" required>Nombre</Label>
+              <Input id="editName" aria-required="true" value={editName} onChange={(event) => setEditName(event.target.value)} />
             </div>
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="editHazardClass">
-                Clase de Riesgo <span className="text-muted-foreground">(opcional)</span>
+                Clase de Riesgo
               </Label>
               <Input
                 id="editHazardClass"
@@ -205,7 +205,7 @@ export function UnCodeDetailScreen({ unCodeId }: { unCodeId: number | string }) 
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="editPackingGroup">
-                Grupo de Embalaje <span className="text-muted-foreground">(opcional)</span>
+                Grupo de Embalaje
               </Label>
               <Input
                 id="editPackingGroup"

@@ -33,6 +33,21 @@ describe('RequestInvitationForm', () => {
     expect(screen.queryByLabelText(/contraseña/i)).not.toBeInTheDocument()
   })
 
+  // Convención de etiquetas (2026-11-03): obligatorios según
+  // InvitationRequestController (`required`) y requestInvitationSchema;
+  // teléfono es `nullable`.
+  test('marca con * los obligatorios y no el teléfono', () => {
+    render(<RequestInvitationForm />)
+
+    for (const name of ['Tipo de documento', 'Número de documento', 'Nombres', 'Apellidos', 'Correo electrónico']) {
+      expect(screen.getByText(name, { selector: 'label' })).toHaveAttribute('data-required')
+    }
+    expect(screen.getByLabelText('Correo electrónico')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByText('Teléfono', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByLabelText('Teléfono')).not.toHaveAttribute('aria-required')
+    expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
+  })
+
   test('submits the identity fields and shows the generic confirmation message', async () => {
     requestInvitationMock.mockResolvedValueOnce({ message: 'Tu solicitud fue enviada. Un administrador la revisará.' })
     render(<RequestInvitationForm />)
