@@ -21,12 +21,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makeWasteCategory(overrides: Partial<Record<string, unknown>> = {}) {
@@ -70,7 +71,7 @@ describe('WasteCategoriesListScreen', () => {
     render(<WasteCategoriesListScreen />)
     await screen.findByText('Ordinario')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('waste_categories.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('waste_categories.read', { requirePlatformStaff: true })
   })
 
   test('navigates to /admin/catalogs/waste-categories/new when clicking "+ Crear Categoría"', async () => {

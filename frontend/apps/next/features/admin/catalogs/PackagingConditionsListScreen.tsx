@@ -70,7 +70,8 @@ function ConditionRiskLevelBadge({ riskLevel }: { riskLevel: number | null }) {
 // visible en cualquier filtro/página.
 export function PackagingConditionsListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('packaging_conditions.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('packaging_conditions.read', { requirePlatformStaff: true })
 
   const [packagingConditions, setPackagingConditions] = useState<AdminPackagingCondition[]>([])
   const [isLoading, setIsLoading] = useState(true)

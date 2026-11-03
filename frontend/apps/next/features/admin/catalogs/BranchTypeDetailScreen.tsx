@@ -50,7 +50,8 @@ function errorMessage(error: unknown, key: string): string {
 // esos botones (mismo criterio que WasteStreamDetailScreen.tsx, el 403 del
 // backend se muestra tal cual si el actor solo tiene `.read`).
 export function BranchTypeDetailScreen({ branchTypeId }: { branchTypeId: number | string }) {
-  const { isAuthorized } = useRequireAuth('branch_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('branch_types.read', { requirePlatformStaff: true })
   const [branchType, setBranchType] = useState<AdminBranchType | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

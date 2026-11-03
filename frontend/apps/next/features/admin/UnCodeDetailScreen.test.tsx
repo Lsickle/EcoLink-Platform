@@ -19,12 +19,13 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   }
 })
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makeDetail(overrides: Partial<Record<string, unknown>> = {}) {
@@ -64,7 +65,7 @@ describe('UnCodeDetailScreen', () => {
     render(<UnCodeDetailScreen unCodeId={1} />)
     await screen.findByText('Dióxido de carbono')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('un_codes.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('un_codes.read', { requirePlatformStaff: true })
   })
 
   test('renders general info and audit fields', async () => {

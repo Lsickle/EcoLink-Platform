@@ -23,7 +23,8 @@ type FieldErrors = Partial<Record<'code' | 'name' | 'category', string>>
 // desde el inicio para no depender de un 403 tardío.
 export function CreateBranchTypeForm() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('branch_types.manage')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('branch_types.manage', { requirePlatformStaff: true })
 
   const [code, setCode] = useState('')
   const [name, setName] = useState('')

@@ -68,6 +68,10 @@ export function NavMain({
     title: string
     url: string
     icon?: React.ReactNode
+    // Color del ícono distinto al del grupo (opcional): lo usan los ítems de
+    // "Catálogos del Sistema" para conservar el color de la sección de la que
+    // salieron (pedido del usuario, 2026-11-03). Sin él, el ícono toma `colorVar`.
+    iconColorVar?: string
   }[]
   // Encabezado opcional de sección (p. ej. "Administración") -- sin label,
   // se comporta exactamente igual que antes (grupo "Inicio" sin encabezado,
@@ -99,7 +103,7 @@ export function NavMain({
             isActive={item === activeItem}
             render={<Link href={item.url} />}
           >
-            {colorVar ? tintIcon(item.icon, colorVar) : item.icon}
+            {item.iconColorVar || colorVar ? tintIcon(item.icon, (item.iconColorVar ?? colorVar) as string) : item.icon}
             <span>{item.title}</span>
           </SidebarMenuButton>
         </SidebarMenuItem>

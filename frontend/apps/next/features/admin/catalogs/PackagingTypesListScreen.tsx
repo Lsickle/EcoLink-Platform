@@ -54,7 +54,8 @@ function errorMessage(error: unknown, key: string): string {
 // REALES confirmados -- NO lleva ProvisionalDataNotice.
 export function PackagingTypesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('packaging_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('packaging_types.read', { requirePlatformStaff: true })
 
   const [packagingTypes, setPackagingTypes] = useState<AdminPackagingType[]>([])
   const [isLoading, setIsLoading] = useState(true)

@@ -23,6 +23,7 @@ import { useAuth } from "app/provider/auth"
 import {
   navHomeItems,
   navPlatformItems,
+  navSystemCatalogItems,
   sidebarModuleGroups,
   type SidebarModuleCode,
 } from "@/config/sidebar-nav"
@@ -91,6 +92,11 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   // no `user.permissions` ni el mecanismo de módulos (ver `navPlatformItems`
   // en config/sidebar-nav.tsx).
   const visiblePlatformItems = user?.is_platform_staff ? navPlatformItems : []
+  // "Catálogos del Sistema" (2026-11-03): solo staff de EcoLink, y dentro de
+  // eso, solo los ítems cuyo permiso tiene (ver config/sidebar-nav.tsx).
+  const visibleSystemCatalogItems = user?.is_platform_staff
+    ? navSystemCatalogItems.filter((item) => hasRequiredPermission(item.permission))
+    : []
 
   // Comportamiento tipo "acordeón" (pedido explícito, 2026-09-30): al abrir
   // una sección, la que estuviera abierta se cierra -- por eso "cuál está
@@ -102,6 +108,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const accordionSections = [
     ...visibleGroups.map((group) => ({ key: group.code as string, items: group.items })),
     ...(visiblePlatformItems.length > 0 ? [{ key: "PLATAFORMA", items: visiblePlatformItems }] : []),
+    ...(visibleSystemCatalogItems.length > 0 ? [{ key: "CATALOGOS_SISTEMA", items: visibleSystemCatalogItems }] : []),
   ]
   const activeSectionKey = accordionSections.find((section) => findActiveItem(section.items, pathname))?.key ?? null
 
@@ -148,6 +155,15 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             label="Plataforma"
             isOpen={openSection === "PLATAFORMA"}
             onOpenChange={(open) => setOpenSection(open ? "PLATAFORMA" : null)}
+          />
+        )}
+        {visibleSystemCatalogItems.length > 0 && (
+          <NavMain
+            items={visibleSystemCatalogItems}
+            label="Catálogos del Sistema"
+            colorVar="--sidebar-group-catalogos-sistema"
+            isOpen={openSection === "CATALOGOS_SISTEMA"}
+            onOpenChange={(open) => setOpenSection(open ? "CATALOGOS_SISTEMA" : null)}
           />
         )}
         <NavSecondary items={navSecondary} className="mt-auto" />

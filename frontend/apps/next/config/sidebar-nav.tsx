@@ -72,6 +72,8 @@ export type SidebarNavItem = {
   url: string
   icon: React.ReactNode
   permission?: string | string[]
+  // Ver `iconColorVar` en nav-main.tsx.
+  iconColorVar?: string
 }
 
 export type SidebarNavGroup = {
@@ -96,12 +98,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/catalogs/organizational-areas",
         icon: <NetworkIcon />,
         permission: "organizational_areas.read",
-      },
-      {
-        title: "Tipos de Sucursal",
-        url: "/admin/catalogs/branch-types",
-        icon: <Building2Icon />,
-        permission: "branch_types.read",
       },
       // Cadena Generador -> Subgestor -> Gestor (confirmado 2026-08-09).
       {
@@ -132,21 +128,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <UploadCloudIcon />,
         permission: ["generator_subgestor_relationships.create", "generator_gestor_relationships.create"],
       },
-      // Batch 1/3 de Catálogos Maestros (geografía en cascada, D-P01).
-      { title: "Países", url: "/admin/catalogs/countries", icon: <GlobeIcon />, permission: "geography.read" },
-      { title: "Departamentos", url: "/admin/catalogs/departments", icon: <MapIcon />, permission: "geography.read" },
-      {
-        title: "Municipios",
-        url: "/admin/catalogs/municipalities",
-        icon: <MapPinIcon />,
-        permission: "geography.read",
-      },
-      {
-        title: "Localidades",
-        url: "/admin/catalogs/localities",
-        icon: <LandPlotIcon />,
-        permission: "geography.read",
-      },
     ],
   },
   {
@@ -169,39 +150,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/preapproved-wastes",
         icon: <ClipboardCheckIcon />,
         permission: "preapproved_wastes.read",
-      },
-      { title: "Corrientes Y/A", url: "/admin/waste-streams", icon: <RecycleIcon />, permission: "waste_streams.read" },
-      // Batch 2/3 de Catálogos Maestros (RESPEL).
-      {
-        title: "Categoría de Residuo",
-        url: "/admin/catalogs/waste-categories",
-        icon: <LayersIcon />,
-        permission: "waste_categories.read",
-      },
-      {
-        title: "Estado Físico",
-        url: "/admin/catalogs/physical-states",
-        icon: <DropletsIcon />,
-        permission: "physical_states.read",
-      },
-      // Batch 3/3 (último) de Catálogos Maestros.
-      {
-        title: "Tipos de Embalaje",
-        url: "/admin/catalogs/packaging-types",
-        icon: <PackageIcon />,
-        permission: "packaging_types.read",
-      },
-      {
-        title: "Estados del Embalaje",
-        url: "/admin/catalogs/packaging-conditions",
-        icon: <ShieldAlertIcon />,
-        permission: "packaging_conditions.read",
-      },
-      {
-        title: "Características de Peligrosidad",
-        url: "/admin/catalogs/hazard-characteristics",
-        icon: <AlertTriangleIcon />,
-        permission: "hazard_characteristics.read",
       },
     ],
   },
@@ -300,13 +248,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <UserCheckIcon />,
         permission: "gestor_carrier_authorizations.read",
       },
-      {
-        title: "Tipos de Vehículo",
-        url: "/admin/catalogs/vehicle-types",
-        icon: <TruckIcon />,
-        permission: "vehicle_types.read",
-      },
-      { title: "Códigos UN", url: "/admin/un-codes", icon: <TruckIcon />, permission: "un_codes.read" },
     ],
   },
   {
@@ -375,6 +316,63 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
       { title: "Workflows", url: "/admin/workflows", icon: <WorkflowIcon />, permission: "workflows.manage" },
     ],
   },
+]
+
+// "Catálogos del Sistema" (decisión del usuario, 2026-11-03): catálogos
+// GLOBALES que solo gestiona el personal de EcoLink -- salieron de
+// "Organización" (ubicación, tipos de sucursal) y "Residuos" (RESPEL). Fuera
+// del mecanismo de módulos: gate por `is_platform_staff` como "Plataforma", y
+// además por el permiso de cada ítem. El backend rechaza la escritura a quien
+// no sea staff; la LECTURA sigue abierta porque los formularios de todas las
+// organizaciones usan estos valores.
+export const navSystemCatalogItems: SidebarNavItem[] = [
+  // Batch 1/3 de Catálogos Maestros (geografía en cascada, D-P01).
+  { title: "Países", url: "/admin/catalogs/countries", icon: <GlobeIcon />, permission: "geography.read", iconColorVar: "--sidebar-group-organizacion" },
+  { title: "Departamentos", url: "/admin/catalogs/departments", icon: <MapIcon />, permission: "geography.read", iconColorVar: "--sidebar-group-organizacion" },
+  { title: "Municipios", url: "/admin/catalogs/municipalities", icon: <MapPinIcon />, permission: "geography.read", iconColorVar: "--sidebar-group-organizacion" },
+  { title: "Localidades", url: "/admin/catalogs/localities", icon: <LandPlotIcon />, permission: "geography.read", iconColorVar: "--sidebar-group-organizacion" },
+  { title: "Tipos de Sucursal", url: "/admin/catalogs/branch-types", icon: <Building2Icon />, permission: "branch_types.read", iconColorVar: "--sidebar-group-organizacion" },
+  // Batch 2/3 y 3/3 de Catálogos Maestros (RESPEL).
+  {
+    title: "Categoría de Residuo",
+    url: "/admin/catalogs/waste-categories",
+    icon: <LayersIcon />,
+    permission: "waste_categories.read",
+    iconColorVar: "--sidebar-group-residuos",
+  },
+  { title: "Estado Físico", url: "/admin/catalogs/physical-states", icon: <DropletsIcon />, permission: "physical_states.read", iconColorVar: "--sidebar-group-residuos" },
+  { title: "Tipos de Embalaje", url: "/admin/catalogs/packaging-types", icon: <PackageIcon />, permission: "packaging_types.read", iconColorVar: "--sidebar-group-residuos" },
+  {
+    title: "Estados del Embalaje",
+    url: "/admin/catalogs/packaging-conditions",
+    icon: <ShieldAlertIcon />,
+    permission: "packaging_conditions.read",
+    iconColorVar: "--sidebar-group-residuos",
+  },
+  {
+    title: "Características de Peligrosidad",
+    url: "/admin/catalogs/hazard-characteristics",
+    icon: <AlertTriangleIcon />,
+    permission: "hazard_characteristics.read",
+    iconColorVar: "--sidebar-group-residuos",
+  },
+  // Segunda tanda (decisión del usuario, 2026-11-03): Corrientes Y/A salió de
+  // "Residuos"; Tipos de Vehículo y Códigos UN, de "Logística".
+  {
+    title: "Corrientes Y/A",
+    url: "/admin/waste-streams",
+    icon: <RecycleIcon />,
+    permission: "waste_streams.read",
+    iconColorVar: "--sidebar-group-residuos",
+  },
+  {
+    title: "Tipos de Vehículo",
+    url: "/admin/catalogs/vehicle-types",
+    icon: <TruckIcon />,
+    permission: "vehicle_types.read",
+    iconColorVar: "--sidebar-group-logistica",
+  },
+  { title: "Códigos UN", url: "/admin/un-codes", icon: <TruckIcon />, permission: "un_codes.read", iconColorVar: "--sidebar-group-logistica" },
 ]
 
 // Fuera del mecanismo de 2 capas -- siempre visible, sin gate de permiso ni

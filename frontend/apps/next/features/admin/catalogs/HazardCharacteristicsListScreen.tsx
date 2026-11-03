@@ -70,7 +70,8 @@ export function RiskLevelBadge({ riskLevel }: { riskLevel: number }) {
 // alfabético/`code` como el resto de catálogos del lote.
 export function HazardCharacteristicsListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('hazard_characteristics.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('hazard_characteristics.read', { requirePlatformStaff: true })
 
   const [hazardCharacteristics, setHazardCharacteristics] = useState<AdminHazardCharacteristic[]>([])
   const [isLoading, setIsLoading] = useState(true)

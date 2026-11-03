@@ -21,7 +21,8 @@ type FieldErrors = Partial<Record<'code' | 'name' | 'category', string>>
 // visible (ver AVISO en VehicleTypeSeeder.php).
 export function CreateVehicleTypeForm() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('vehicle_types.manage')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('vehicle_types.manage', { requirePlatformStaff: true })
 
   const [code, setCode] = useState('')
   const [name, setName] = useState('')

@@ -83,7 +83,8 @@ export function CapabilityBadges({ branchType }: { branchType: AdminBranchType }
 // geográficas (que sí pueden tener miles de filas).
 export function BranchTypesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('branch_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('branch_types.read', { requirePlatformStaff: true })
 
   const [branchTypes, setBranchTypes] = useState<AdminBranchType[]>([])
   const [isLoading, setIsLoading] = useState(true)

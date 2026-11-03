@@ -56,7 +56,8 @@ function errorMessage(error: unknown, key: string): string {
 // principal como mejora de UX, no una desviación silenciosa (solo Bogotá
 // tiene localidades sembradas hoy, ver LocalitySeeder).
 export function LocalitiesListScreen() {
-  const { isAuthorized } = useRequireAuth('geography.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('geography.read', { requirePlatformStaff: true })
 
   const [localities, setLocalities] = useState<AdminLocality[]>([])
   const [isLoading, setIsLoading] = useState(true)

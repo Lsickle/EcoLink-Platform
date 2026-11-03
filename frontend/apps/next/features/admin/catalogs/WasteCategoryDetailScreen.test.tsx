@@ -19,12 +19,13 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   }
 })
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makeWasteCategory(overrides: Partial<Record<string, unknown>> = {}) {
@@ -59,7 +60,7 @@ describe('WasteCategoryDetailScreen', () => {
     render(<WasteCategoryDetailScreen wasteCategoryId={4} />)
     await screen.findByText('Aprovechable')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('waste_categories.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('waste_categories.read', { requirePlatformStaff: true })
   })
 
   test('saves changes via updateWasteCategory', async () => {

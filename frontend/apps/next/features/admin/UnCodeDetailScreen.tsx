@@ -40,7 +40,8 @@ function errorMessage(error: unknown, key: string): string {
 // auditoría que WasteStreamDetailScreen.tsx. `code` solo es editable si
 // is_system=false (mismo criterio que WasteStream).
 export function UnCodeDetailScreen({ unCodeId }: { unCodeId: number | string }) {
-  const { isAuthorized } = useRequireAuth('un_codes.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('un_codes.read', { requirePlatformStaff: true })
   const [unCode, setUnCode] = useState<AdminUnCodeDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

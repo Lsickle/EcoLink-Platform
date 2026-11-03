@@ -42,7 +42,8 @@ function errorMessage(error: unknown, key: string): string {
 // BranchTypeDetailScreen.tsx (edición inline sin modo separado), el más
 // simple de los 3 (solo code/name, sin description).
 export function PhysicalStateDetailScreen({ physicalStateId }: { physicalStateId: number | string }) {
-  const { isAuthorized } = useRequireAuth('physical_states.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('physical_states.read', { requirePlatformStaff: true })
   const [physicalState, setPhysicalState] = useState<AdminPhysicalState | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

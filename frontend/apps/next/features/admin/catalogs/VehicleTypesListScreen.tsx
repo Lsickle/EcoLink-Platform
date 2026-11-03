@@ -59,7 +59,8 @@ function errorMessage(error: unknown, key: string): string {
 // construido todavía.
 export function VehicleTypesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('vehicle_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('vehicle_types.read', { requirePlatformStaff: true })
 
   const [vehicleTypes, setVehicleTypes] = useState<AdminVehicleType[]>([])
   const [isLoading, setIsLoading] = useState(true)

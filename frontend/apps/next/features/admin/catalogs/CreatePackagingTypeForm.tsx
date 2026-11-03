@@ -18,7 +18,8 @@ type FieldErrors = Partial<Record<'code' | 'name', string>>
 // code/name).
 export function CreatePackagingTypeForm() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('packaging_types.manage')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('packaging_types.manage', { requirePlatformStaff: true })
 
   const [code, setCode] = useState('')
   const [name, setName] = useState('')

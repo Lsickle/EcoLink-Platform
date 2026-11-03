@@ -51,7 +51,8 @@ export function PackagingConditionDetailScreen({
 }: {
   packagingConditionId: number | string
 }) {
-  const { isAuthorized } = useRequireAuth('packaging_conditions.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('packaging_conditions.read', { requirePlatformStaff: true })
   const [packagingCondition, setPackagingCondition] = useState<AdminPackagingCondition | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

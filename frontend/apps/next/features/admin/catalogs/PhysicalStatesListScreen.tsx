@@ -53,7 +53,8 @@ function errorMessage(error: unknown, key: string): string {
 // tabla).
 export function PhysicalStatesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('physical_states.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('physical_states.read', { requirePlatformStaff: true })
 
   const [physicalStates, setPhysicalStates] = useState<AdminPhysicalState[]>([])
   const [isLoading, setIsLoading] = useState(true)

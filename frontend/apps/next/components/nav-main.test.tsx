@@ -186,6 +186,28 @@ describe("NavMain -- color por grupo (colorVar)", () => {
     })
   })
 
+  // "Catálogos del Sistema" (2026-11-03): cada ícono conserva el color de la
+  // sección de la que salió; la barra usa el color propio de la sección.
+  test("un ítem con iconColorVar tiñe su ícono con ese color, no con el del grupo", () => {
+    mockPathname = "/admin/catalogs/countries"
+    const mixedItems = [
+      { title: "Países", url: "/admin/catalogs/countries", icon: <svg data-testid="geo-icon" />, iconColorVar: "--sidebar-group-organizacion" },
+      { title: "Otro", url: "/admin/otro", icon: <svg data-testid="plain-icon" /> },
+    ]
+    const { container } = render(
+      <SidebarProvider>
+        <NavMain items={mixedItems} label="Catálogos del Sistema" colorVar="--sidebar-group-catalogos-sistema" isOpen onOpenChange={() => {}} />
+      </SidebarProvider>
+    )
+
+    expect(screen.getByTestId("geo-icon")).toHaveStyle({ color: "var(--sidebar-group-organizacion-to)" })
+    expect(screen.getByTestId("plain-icon")).toHaveStyle({ color: "var(--sidebar-group-catalogos-sistema-to)" })
+    expect(container.querySelector('[data-slot="nav-main-color-bar"]')).toHaveStyle({
+      background:
+        "linear-gradient(180deg, var(--sidebar-group-catalogos-sistema-from), var(--sidebar-group-catalogos-sistema-to))",
+    })
+  })
+
   test("no rompe el render si item.icon no es un elemento React válido", () => {
     mockPathname = "/admin/wastes"
     const itemsWithBadIcon = [{ title: "Residuos", url: "/admin/wastes", icon: "not-a-react-element" as unknown as React.ReactNode }]

@@ -188,8 +188,9 @@ describe('AppSidebar -- grupo "Organización"', () => {
 
     expect(screen.getByText('Organización')).toBeInTheDocument()
     expect(screen.getByText('Sucursales')).toBeInTheDocument()
-    expect(screen.getByText('Países')).toBeInTheDocument()
-    expect(screen.getByText('Departamentos')).toBeInTheDocument()
+    // Geografía ahora vive en "Catálogos del Sistema" (solo EcoLink, 2026-11-03).
+    expect(screen.queryByText('Países')).not.toBeInTheDocument()
+    expect(screen.queryByText('Departamentos')).not.toBeInTheDocument()
     expect(screen.queryByText('Contactos')).not.toBeInTheDocument()
     // Vehículos ahora vive en "Logística", no en "Organización".
     expect(screen.queryByText('Vehículos')).not.toBeInTheDocument()
@@ -221,10 +222,91 @@ describe('AppSidebar -- grupo "Residuos"', () => {
     renderSidebar()
 
     expect(screen.getByText('Residuos', { selector: 'span' })).toBeInTheDocument()
-    expect(screen.getByText('Corrientes Y/A')).toBeInTheDocument()
-    expect(screen.getByText('Características de Peligrosidad')).toBeInTheDocument()
+    // Los catálogos RESPEL globales (incluidas las Corrientes Y/A) ahora viven
+    // en "Catálogos del Sistema".
+    expect(screen.queryByText('Corrientes Y/A')).not.toBeInTheDocument()
+    expect(screen.queryByText('Características de Peligrosidad')).not.toBeInTheDocument()
     // "Solicitudes de Servicio" ahora vive en "Servicios", no en "Residuos".
     expect(screen.queryByText('Solicitudes de Servicio')).not.toBeInTheDocument()
+  })
+})
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario,
+// 2026-11-03): ubicación, tipos de sucursal y los catálogos RESPEL salen de
+// "Organización" y "Residuos" a una sección propia, visible solo para
+// `is_platform_staff` (mismo criterio que "Plataforma").
+const SYSTEM_CATALOGS = [
+  'Países',
+  'Departamentos',
+  'Municipios',
+  'Localidades',
+  'Tipos de Sucursal',
+  'Categoría de Residuo',
+  'Estado Físico',
+  'Tipos de Embalaje',
+  'Estados del Embalaje',
+  'Características de Peligrosidad',
+  'Corrientes Y/A',
+  'Tipos de Vehículo',
+  'Códigos UN',
+]
+
+describe('AppSidebar -- sección "Catálogos del Sistema"', () => {
+  test('la ve el personal de EcoLink, con los 13 catálogos globales', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      is_platform_staff: true,
+      permissions: [
+        'geography.read',
+        'branch_types.read',
+        'waste_categories.read',
+        'physical_states.read',
+        'packaging_types.read',
+        'packaging_conditions.read',
+        'hazard_characteristics.read',
+        'waste_streams.read',
+        'vehicle_types.read',
+        'un_codes.read',
+      ],
+      organization_enabled_sidebar_modules: [],
+    }
+    mockPathname = '/admin/catalogs/countries'
+    renderSidebar()
+
+    expect(screen.getByText('Catálogos del Sistema')).toBeInTheDocument()
+    for (const title of SYSTEM_CATALOGS) {
+      expect(screen.getByText(title)).toBeInTheDocument()
+    }
+
+    // Color propio de la sección en la barra; cada ícono conserva el color de
+    // la sección de la que salió (pedido del usuario, 2026-11-03).
+    const iconColor = (title: string) => screen.getByText(title).closest('a')?.querySelector('svg')?.getAttribute('style')
+    expect(iconColor('Países')).toContain('--sidebar-group-organizacion-to')
+    expect(iconColor('Tipos de Sucursal')).toContain('--sidebar-group-organizacion-to')
+    expect(iconColor('Estado Físico')).toContain('--sidebar-group-residuos-to')
+    expect(iconColor('Características de Peligrosidad')).toContain('--sidebar-group-residuos-to')
+    expect(iconColor('Corrientes Y/A')).toContain('--sidebar-group-residuos-to')
+    expect(iconColor('Tipos de Vehículo')).toContain('--sidebar-group-logistica-to')
+    expect(iconColor('Códigos UN')).toContain('--sidebar-group-logistica-to')
+    const bars = Array.from(document.querySelectorAll('[data-slot="nav-main-color-bar"]')).map((bar) => bar.getAttribute('style'))
+    expect(bars.some((style) => style?.includes('--sidebar-group-catalogos-sistema-from'))).toBe(true)
+  })
+
+  test('no la ve un administrador de una organización cliente, aunque tenga los permisos de lectura', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['geography.read', 'branch_types.read', 'waste_categories.read', 'hazard_characteristics.read', 'branches.read', 'waste_streams.read', 'vehicle_types.read', 'un_codes.read'],
+      organization_enabled_sidebar_modules: ['ORGANIZACION', 'RESIDUOS', 'LOGISTICA'],
+    }
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(screen.queryByText('Catálogos del Sistema')).not.toBeInTheDocument()
+    for (const title of SYSTEM_CATALOGS) {
+      expect(screen.queryByText(title)).not.toBeInTheDocument()
+    }
   })
 })
 

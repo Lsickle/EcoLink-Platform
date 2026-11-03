@@ -18,7 +18,8 @@ type FieldErrors = Partial<Record<'code' | 'name', string>>
 // catálogos del lote (solo code/name).
 export function CreatePhysicalStateForm() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('physical_states.manage')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('physical_states.manage', { requirePlatformStaff: true })
 
   const [code, setCode] = useState('')
   const [name, setName] = useState('')

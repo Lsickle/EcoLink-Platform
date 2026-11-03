@@ -18,12 +18,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 describe('CreateVehicleTypeForm', () => {
@@ -38,7 +39,7 @@ describe('CreateVehicleTypeForm', () => {
   test('requires the vehicle_types.manage permission via useRequireAuth', () => {
     render(<CreateVehicleTypeForm />)
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('vehicle_types.manage')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('vehicle_types.manage', { requirePlatformStaff: true })
   })
 
   test('renders the provisional data notice', () => {

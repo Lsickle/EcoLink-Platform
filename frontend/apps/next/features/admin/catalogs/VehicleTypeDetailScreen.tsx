@@ -44,7 +44,8 @@ function errorMessage(error: unknown, key: string): string {
 // capacidad -- `category` es texto libre opcional (ver AdminVehicleType en
 // types.ts). AVISO -- PROVISIONAL (ver ProvisionalDataNotice).
 export function VehicleTypeDetailScreen({ vehicleTypeId }: { vehicleTypeId: number | string }) {
-  const { isAuthorized } = useRequireAuth('vehicle_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('vehicle_types.read', { requirePlatformStaff: true })
   const [vehicleType, setVehicleType] = useState<AdminVehicleType | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

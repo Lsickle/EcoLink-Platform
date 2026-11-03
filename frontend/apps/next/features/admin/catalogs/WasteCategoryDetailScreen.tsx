@@ -42,7 +42,8 @@ function errorMessage(error: unknown, key: string): string {
 // BranchTypeDetailScreen.tsx (edición inline sin modo separado), sin
 // particularidades (catálogo simple, sin flags ni número derivado).
 export function WasteCategoryDetailScreen({ wasteCategoryId }: { wasteCategoryId: number | string }) {
-  const { isAuthorized } = useRequireAuth('waste_categories.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('waste_categories.read', { requirePlatformStaff: true })
   const [wasteCategory, setWasteCategory] = useState<AdminWasteCategory | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

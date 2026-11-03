@@ -208,6 +208,9 @@ body {
   --sidebar-group-certificados-to: oklch(0.4 0.2 300);
   --sidebar-group-administracion-from: oklch(0.75 0 0); /* plateado claro */
   --sidebar-group-administracion-to: oklch(0.5 0 0); /* plateado oscuro */
+  /* "Catálogos del Sistema" (2026-11-03): ámbar dorado, hue libre entre los demás grupos. */
+  --sidebar-group-catalogos-sistema-from: oklch(0.8 0.15 85);
+  --sidebar-group-catalogos-sistema-to: oklch(0.6 0.15 85);
 }
 
 .dark {
@@ -260,6 +263,8 @@ body {
   --sidebar-group-certificados-to: oklch(0.5 0.19 300);
   --sidebar-group-administracion-from: oklch(0.85 0 0);
   --sidebar-group-administracion-to: oklch(0.6 0 0);
+  --sidebar-group-catalogos-sistema-from: oklch(0.86 0.14 85);
+  --sidebar-group-catalogos-sistema-to: oklch(0.68 0.14 85);
 }
 
 /* Acento "blue" del calendario de Programación de Servicios de Transporte

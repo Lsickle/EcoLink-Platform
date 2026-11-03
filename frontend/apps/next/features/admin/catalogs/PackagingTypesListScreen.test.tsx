@@ -21,12 +21,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makePackagingType(overrides: Partial<Record<string, unknown>> = {}) {
@@ -69,7 +70,7 @@ describe('PackagingTypesListScreen', () => {
     render(<PackagingTypesListScreen />)
     await screen.findByText('Big Bag')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('packaging_types.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('packaging_types.read', { requirePlatformStaff: true })
   })
 
   test('navigates to /admin/catalogs/packaging-types/new when clicking "+ Crear Tipo de Embalaje"', async () => {

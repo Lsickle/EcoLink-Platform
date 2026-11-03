@@ -50,7 +50,8 @@ function errorMessage(error: unknown, key: string): string {
 // puebla con `fetchCountries({perPage: 300})` una sola vez, no hay endpoint
 // de "países con departamentos" dedicado.
 export function DepartmentsListScreen() {
-  const { isAuthorized } = useRequireAuth('geography.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('geography.read', { requirePlatformStaff: true })
 
   const [departments, setDepartments] = useState<AdminDepartment[]>([])
   const [isLoading, setIsLoading] = useState(true)

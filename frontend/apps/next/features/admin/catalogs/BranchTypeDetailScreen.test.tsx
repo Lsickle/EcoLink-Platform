@@ -19,12 +19,13 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   }
 })
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makeBranchType(overrides: Partial<Record<string, unknown>> = {}) {
@@ -63,7 +64,7 @@ describe('BranchTypeDetailScreen', () => {
     render(<BranchTypeDetailScreen branchTypeId={4} />)
     await screen.findByText('Laboratorio')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('branch_types.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('branch_types.read', { requirePlatformStaff: true })
   })
 
   test('renders the capability badges in the sidebar', async () => {

@@ -26,7 +26,8 @@ const tipoOptions: { value: WasteStreamTipo; label: string }[] = [
 // inmutable tras crear, WasteStreamDetailScreen.tsx nunca lo edita.
 export function CreateWasteStreamForm() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('waste_streams.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('waste_streams.read', { requirePlatformStaff: true })
 
   const [code, setCode] = useState('')
   const [name, setName] = useState('')

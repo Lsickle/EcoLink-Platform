@@ -21,12 +21,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makeHazardCharacteristic(overrides: Partial<Record<string, unknown>> = {}) {
@@ -71,7 +72,7 @@ describe('HazardCharacteristicsListScreen', () => {
     render(<HazardCharacteristicsListScreen />)
     await screen.findByText('Irritante')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('hazard_characteristics.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('hazard_characteristics.read', { requirePlatformStaff: true })
   })
 
   test('sorts by risk_level descending by default', async () => {

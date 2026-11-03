@@ -21,12 +21,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 function makePhysicalState(overrides: Partial<Record<string, unknown>> = {}) {
@@ -69,7 +70,7 @@ describe('PhysicalStatesListScreen', () => {
     render(<PhysicalStatesListScreen />)
     await screen.findByText('Líquido')
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('physical_states.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('physical_states.read', { requirePlatformStaff: true })
   })
 
   test('navigates to /admin/catalogs/physical-states/new when clicking "+ Crear Estado Físico"', async () => {

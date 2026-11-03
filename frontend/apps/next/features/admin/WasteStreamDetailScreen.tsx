@@ -45,7 +45,8 @@ function errorMessage(error: unknown, key: string): string {
 // editable si is_system=false (el backend rechaza el cambio con 422 en caso
 // contrario, la UI deshabilita el campo para no depender de ese 422).
 export function WasteStreamDetailScreen({ wasteStreamId }: { wasteStreamId: number | string }) {
-  const { isAuthorized } = useRequireAuth('waste_streams.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('waste_streams.read', { requirePlatformStaff: true })
   const [wasteStream, setWasteStream] = useState<AdminWasteStreamDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

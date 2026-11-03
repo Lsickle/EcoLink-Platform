@@ -61,7 +61,8 @@ function errorMessage(error: unknown, key: string): string {
 // importación CSV compartido (ImportCsvDialog).
 export function WasteStreamsListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('waste_streams.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('waste_streams.read', { requirePlatformStaff: true })
 
   const [wasteStreams, setWasteStreams] = useState<AdminWasteStream[]>([])
   const [isLoading, setIsLoading] = useState(true)

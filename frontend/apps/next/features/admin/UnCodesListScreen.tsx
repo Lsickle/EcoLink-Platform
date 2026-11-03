@@ -53,7 +53,8 @@ function errorMessage(error: unknown, key: string): string {
 // campo).
 export function UnCodesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('un_codes.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('un_codes.read', { requirePlatformStaff: true })
 
   const [unCodes, setUnCodes] = useState<AdminUnCode[]>([])
   const [isLoading, setIsLoading] = useState(true)

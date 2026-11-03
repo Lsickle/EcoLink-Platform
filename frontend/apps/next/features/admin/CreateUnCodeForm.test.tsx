@@ -18,12 +18,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 describe('CreateUnCodeForm', () => {
@@ -39,7 +40,7 @@ describe('CreateUnCodeForm', () => {
 
   test('requires the un_codes.read permission via useRequireAuth', () => {
     render(<CreateUnCodeForm />)
-    expect(useRequireAuthMock).toHaveBeenCalledWith('un_codes.read')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('un_codes.read', { requirePlatformStaff: true })
   })
 
   test('shows field errors and does not submit when code/name are empty', async () => {

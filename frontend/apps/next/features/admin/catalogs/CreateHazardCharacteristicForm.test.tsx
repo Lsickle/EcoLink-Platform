@@ -18,12 +18,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
+const useRequireAuthMock = vi.fn<(permission?: string, options?: unknown) => { user: { id: number } | null; isLoading: boolean; isAuthorized: boolean }>(
   () => ({ user: { id: 1 }, isLoading: false, isAuthorized: true })
 )
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
+  useRequireAuth: (permission?: string, options?: unknown) =>
+    options === undefined ? useRequireAuthMock(permission) : useRequireAuthMock(permission, options),
 }))
 
 describe('CreateHazardCharacteristicForm', () => {
@@ -38,7 +39,7 @@ describe('CreateHazardCharacteristicForm', () => {
   test('requires the hazard_characteristics.manage permission via useRequireAuth', () => {
     render(<CreateHazardCharacteristicForm />)
 
-    expect(useRequireAuthMock).toHaveBeenCalledWith('hazard_characteristics.manage')
+    expect(useRequireAuthMock).toHaveBeenCalledWith('hazard_characteristics.manage', { requirePlatformStaff: true })
   })
 
   test('shows validation errors when submitting without required fields', async () => {

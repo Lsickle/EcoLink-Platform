@@ -53,7 +53,8 @@ function errorMessage(error: unknown, key: string): string {
 // HazardCharacteristicsListScreen.tsx).
 export function WasteCategoriesListScreen() {
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('waste_categories.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('waste_categories.read', { requirePlatformStaff: true })
 
   const [wasteCategories, setWasteCategories] = useState<AdminWasteCategory[]>([])
   const [isLoading, setIsLoading] = useState(true)

@@ -51,7 +51,8 @@ export function HazardCharacteristicDetailScreen({
 }: {
   hazardCharacteristicId: number | string
 }) {
-  const { isAuthorized } = useRequireAuth('hazard_characteristics.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('hazard_characteristics.read', { requirePlatformStaff: true })
   const [hazardCharacteristic, setHazardCharacteristic] = useState<AdminHazardCharacteristic | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

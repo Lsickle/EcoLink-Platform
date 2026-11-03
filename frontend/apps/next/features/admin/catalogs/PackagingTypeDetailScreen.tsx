@@ -42,7 +42,8 @@ function errorMessage(error: unknown, key: string): string {
 // PhysicalStateDetailScreen.tsx (edición inline sin modo separado, solo
 // code/name). Datos REALES confirmados -- sin ProvisionalDataNotice.
 export function PackagingTypeDetailScreen({ packagingTypeId }: { packagingTypeId: number | string }) {
-  const { isAuthorized } = useRequireAuth('packaging_types.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('packaging_types.read', { requirePlatformStaff: true })
   const [packagingType, setPackagingType] = useState<AdminPackagingType | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)

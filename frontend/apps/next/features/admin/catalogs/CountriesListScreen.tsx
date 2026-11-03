@@ -44,7 +44,8 @@ function errorMessage(error: unknown, key: string): string {
 // UnCodesListScreen.tsx (fetch/paginación/filtros idénticos a esos, solo
 // cambia el layout visual).
 export function CountriesListScreen() {
-  const { isAuthorized } = useRequireAuth('geography.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('geography.read', { requirePlatformStaff: true })
 
   const [countries, setCountries] = useState<AdminCountry[]>([])
   const [isLoading, setIsLoading] = useState(true)

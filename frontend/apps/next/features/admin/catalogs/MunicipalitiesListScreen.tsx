@@ -54,7 +54,8 @@ function errorMessage(error: unknown, key: string): string {
 // `fetchDepartments({perPage: 40})` (33 departamentos reales, holgura para
 // crecimiento) una sola vez.
 export function MunicipalitiesListScreen() {
-  const { isAuthorized } = useRequireAuth('geography.read')
+  // Catálogo global gestionado solo por EcoLink (decisión del usuario, 2026-11-03).
+  const { isAuthorized } = useRequireAuth('geography.read', { requirePlatformStaff: true })
 
   const [municipalities, setMunicipalities] = useState<AdminMunicipality[]>([])
   const [isLoading, setIsLoading] = useState(true)
