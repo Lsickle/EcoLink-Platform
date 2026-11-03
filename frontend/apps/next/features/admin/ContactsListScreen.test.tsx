@@ -71,6 +71,10 @@ function contactsPage(overrides: Partial<Record<string, unknown>> = {}) {
         email: 'ana@example.com',
         phone: '3001234567',
         has_user_account: true,
+        organizations: [
+          { id: 1, legal_name: 'Alfa Reciclaje S.A.S.' },
+          { id: 2, legal_name: 'Zeta Ambiental S.A.S.' },
+        ],
         organizations_count: 2,
       },
     ],
@@ -116,14 +120,47 @@ describe('ContactsListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('renders contacts with organizations_count badge and account status', async () => {
+  // Columna "Organizaciones" (pedido del usuario, 2026-11-03): el nombre de
+  // cada organización vinculada en vez del conteo; con varias, una lista.
+  test('renders the linked organizations as a list and the account status', async () => {
     render(<ContactsListScreen />)
 
     await screen.findByText('Ana García')
     const row = screen.getByText('Ana García').closest('tr') as HTMLElement
-    expect(within(row).getByText('2 organizaciones')).toBeInTheDocument()
+    const list = within(row).getByRole('list')
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Alfa Reciclaje S.A.S.',
+      'Zeta Ambiental S.A.S.',
+    ])
+    expect(within(row).queryByText('2 organizaciones')).not.toBeInTheDocument()
     expect(within(row).getByText('Sí')).toBeInTheDocument()
     expect(within(row).getByText('CC 1000123456')).toBeInTheDocument()
+  })
+
+  test('with a single organization shows its name, not a list', async () => {
+    fetchContactsMock.mockResolvedValueOnce(
+      contactsPage({
+        data: [
+          {
+            id: 6,
+            document_type: 'CC',
+            document_number: '1000999888',
+            first_name: 'Luis',
+            last_name: 'Pérez',
+            email: null,
+            phone: null,
+            has_user_account: false,
+            organizations: [{ id: 1, legal_name: 'Alfa Reciclaje S.A.S.' }],
+            organizations_count: 1,
+          },
+        ],
+      })
+    )
+    render(<ContactsListScreen />)
+
+    const row = (await screen.findByText('Luis Pérez')).closest('tr') as HTMLElement
+    expect(within(row).getByText('Alfa Reciclaje S.A.S.')).toBeInTheDocument()
+    expect(within(row).queryByRole('list')).not.toBeInTheDocument()
   })
 
   test('does not render "+ Crear Contacto" without the contacts.create permission', async () => {

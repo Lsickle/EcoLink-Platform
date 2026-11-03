@@ -1426,6 +1426,10 @@ export type AdminContact = {
   email: string | null
   phone: string | null
   has_user_account: boolean
+  // Organizaciones de los vínculos ACTIVOS visibles para quien consulta (un
+  // tenant admin solo ve la suya), sin repetir y por nombre -- ver
+  // `ContactController::index()`.
+  organizations: { id: number; legal_name: string }[]
   organizations_count: number
 }
 

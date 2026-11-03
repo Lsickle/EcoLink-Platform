@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\OrganizationContact;
 use App\Models\Permission;
@@ -223,4 +224,42 @@ test('update() devuelve 200 para platform staff, cambia los campos de Person y a
     expect(SecurityLog::query()->where('event_type', 'CONTACT_UPDATED')
         ->where('metadata->person_id', $person->id)
         ->exists())->toBeTrue();
+});
+
+// Columna "Organizaciones" del listado (pedido del usuario, 2026-11-03): en vez
+// de solo el conteo, el nombre de cada organización vinculada -- con la MISMA
+// visibilidad que el resto del listado.
+test('index() devuelve las organizaciones vinculadas, sin repetir y ordenadas por nombre', function () {
+    $zeta = Organization::factory()->create(['legal_name' => 'Zeta Ambiental S.A.S.']);
+    $alfa = Organization::factory()->create(['legal_name' => 'Alfa Reciclaje S.A.S.']);
+    $revoked = Organization::factory()->create(['legal_name' => 'Revocada S.A.S.']);
+    $person = Person::factory()->create();
+    OrganizationContact::factory()->create(['contact_id' => $person->id, 'organization_id' => $zeta->id]);
+    // Dos vínculos con la misma organización (uno por sede): una sola vez.
+    foreach (Branch::factory()->count(2)->create(['organization_id' => $alfa->id]) as $branch) {
+        OrganizationContact::factory()->create(['contact_id' => $person->id, 'organization_id' => $alfa->id, 'branch_id' => $branch->id]);
+    }
+    OrganizationContact::factory()->create(['contact_id' => $person->id, 'organization_id' => $revoked->id, 'is_active' => false]);
+
+    $actor = adminContactPlatformStaffActor(['contacts.read']);
+    $row = collect($this->actingAs($actor)->getJson('/api/admin/contacts')->assertOk()->json('data'))->firstWhere('id', $person->id);
+
+    expect($row['organizations'])->toBe([
+        ['id' => $alfa->id, 'legal_name' => 'Alfa Reciclaje S.A.S.'],
+        ['id' => $zeta->id, 'legal_name' => 'Zeta Ambiental S.A.S.'],
+    ])->and($row['organizations_count'])->toBe(2);
+});
+
+test('index() a un tenant admin solo le muestra SU organización entre las vinculadas', function () {
+    $own = Organization::factory()->create(['legal_name' => 'Propia S.A.S.']);
+    $foreign = Organization::factory()->create(['legal_name' => 'Ajena S.A.S.']);
+    $person = Person::factory()->create();
+    OrganizationContact::factory()->create(['contact_id' => $person->id, 'organization_id' => $own->id]);
+    OrganizationContact::factory()->create(['contact_id' => $person->id, 'organization_id' => $foreign->id]);
+
+    $actor = adminContactActor(['contacts.read'], $own->id);
+    $row = collect($this->actingAs($actor)->getJson('/api/admin/contacts')->assertOk()->json('data'))->firstWhere('id', $person->id);
+
+    expect($row['organizations'])->toBe([['id' => $own->id, 'legal_name' => 'Propia S.A.S.']])
+        ->and($row['organizations_count'])->toBe(1);
 });

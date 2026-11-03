@@ -37,10 +37,10 @@ class ContactController extends Controller
     /**
      * Filtros: `search` (ILIKE nombre/apellido/nombre completo/documento/
      * correo), `sort`/`direction` (whitelist, default por nombre),
-     * paginado. `organizations_count` se cuenta con la MISMA visibilidad que
-     * el listado (para un tenant admin, solo cuenta los vínculos activos de
-     * SU organización -- no el total real de vínculos de la persona, que
-     * podría incluir organizaciones que no puede ver).
+     * paginado. `organizations` (id + razón social) y `organizations_count`
+     * salen con la MISMA visibilidad que el listado (para un tenant admin,
+     * solo los vínculos activos de SU organización -- no las demás
+     * organizaciones de la persona, que no puede ver).
      */
     public function index(Request $request)
     {
@@ -62,8 +62,16 @@ class ContactController extends Controller
 
         $people = Person::query()
             ->whereHas('organizationLinks', $visibleLinksScope)
-            ->withCount(['organizationLinks as organizations_count' => $visibleLinksScope])
-            ->with('user:id,person_id')
+            // Las organizaciones de los vínculos VISIBLES (pedido del usuario,
+            // 2026-11-03): la columna "Organizaciones" muestra sus nombres, no
+            // solo el conteo. Mismo `$visibleLinksScope`: un tenant admin
+            // nunca ve las otras organizaciones a las que está vinculada la
+            // persona.
+            ->with([
+                'organizationLinks' => $visibleLinksScope,
+                'organizationLinks.organization:id,legal_name',
+                'user:id,person_id',
+            ])
             ->when($search, function ($query) use ($search) {
                 $query->where(function ($query) use ($search) {
                     $query->where('first_name', 'ILIKE', "%{$search}%")
@@ -79,7 +87,18 @@ class ContactController extends Controller
         $people->getCollection()->transform(function (Person $person) {
             $data = $person->only(['id', 'document_type', 'document_number', 'first_name', 'last_name', 'email', 'phone']);
             $data['has_user_account'] = $person->user !== null;
-            $data['organizations_count'] = $person->organizations_count;
+            // Una organización con varios vínculos (uno por sede) cuenta una
+            // sola vez; antes el conteo sumaba vínculos, no organizaciones.
+            $organizations = $person->organizationLinks
+                ->pluck('organization')
+                ->filter()
+                ->unique('id')
+                ->sortBy('legal_name')
+                ->map(fn ($organization) => ['id' => $organization->id, 'legal_name' => $organization->legal_name])
+                ->values()
+                ->all();
+            $data['organizations'] = $organizations;
+            $data['organizations_count'] = count($organizations);
 
             return $data;
         });

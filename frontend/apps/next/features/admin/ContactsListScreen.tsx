@@ -177,8 +177,18 @@ export function ContactsListScreen() {
                   </TableCell>
                   <TableCell className="text-muted-foreground">{contact.email ?? '—'}</TableCell>
                   <TableCell className="text-muted-foreground">{contact.phone ?? '—'}</TableCell>
+                  {/* Nombres en vez del conteo (pedido del usuario, 2026-11-03):
+                      una sola organización va como texto, varias como lista. */}
                   <TableCell className="text-muted-foreground">
-                    {contact.organizations_count} {contact.organizations_count === 1 ? 'organización' : 'organizaciones'}
+                    {contact.organizations.length === 1 ? (
+                      contact.organizations[0].legal_name
+                    ) : (
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {contact.organizations.map((organization) => (
+                          <li key={organization.id}>{organization.legal_name}</li>
+                        ))}
+                      </ul>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Badge variant={contact.has_user_account ? 'default' : 'secondary'}>
