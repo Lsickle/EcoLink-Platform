@@ -26,6 +26,7 @@ import {
   type PermissionMatrixByModule,
   type RiskLevel,
 } from 'app/features/admin/api'
+import { fetchAllPages } from 'app/features/admin/fetchAllPages'
 import { actionLabel, sortActions } from 'app/features/admin/actionLabels'
 import { moduleLabel } from 'app/features/admin/moduleLabels'
 import { permissionPriorityLevel } from 'app/features/admin/permissionPriority'
@@ -153,11 +154,13 @@ function RoleMatrixView({
     let cancelled = false
     setIsLoading(true)
     setToggleError(null)
-    Promise.all([fetchRole(selectedRoleId), fetchPermissions({ perPage: 100 })])
-      .then(([roleResult, permissionsResult]) => {
+    // Catálogo COMPLETO (bug 2026-11-03: con `perPage: 100` faltaban 33 de
+    // 133 permisos, entre ellos todo el módulo Usuarios).
+    Promise.all([fetchRole(selectedRoleId), fetchAllPages((page) => fetchPermissions({ page, perPage: 100 }))])
+      .then(([roleResult, allPermissions]) => {
         if (cancelled) return
         setRole(roleResult.role)
-        setCatalog(permissionsResult.data)
+        setCatalog(allPermissions)
         setLoadError(null)
       })
       .catch((error) => {

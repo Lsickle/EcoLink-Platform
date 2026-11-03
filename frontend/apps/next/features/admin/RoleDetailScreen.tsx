@@ -33,6 +33,7 @@ import {
   type RiskLevel,
   type RoleActivityEvent,
 } from 'app/features/admin/api'
+import { fetchAllPages } from 'app/features/admin/fetchAllPages'
 import { priorityLevelOptions } from 'app/features/admin/schemas'
 import { RolePriorityLevelInfo } from './RolePriorityLevelInfo'
 import { RoleRiskLevelInfo } from './RoleRiskLevelInfo'
@@ -173,14 +174,16 @@ export function RoleDetailScreen({ roleId }: { roleId: number | string }) {
   useEffect(() => {
     if (!isAuthorized) return
     let cancelled = false
-    Promise.all([fetchRole(roleId), fetchPermissions({ perPage: 50 }), fetchUsers({ perPage: 100 })])
-      .then(([roleResult, permissionsResult, usersResult]) => {
+    // Catálogo COMPLETO (bug 2026-11-03: con `perPage: 50` solo se veían 50
+    // de 133 permisos).
+    Promise.all([fetchRole(roleId), fetchAllPages((page) => fetchPermissions({ page, perPage: 100 })), fetchUsers({ perPage: 100 })])
+      .then(([roleResult, allPermissionsResult, usersResult]) => {
         if (cancelled) return
         setRole(roleResult.role)
         setEditName(roleResult.role.name)
         setEditDescription(roleResult.role.description ?? '')
         setEditPriorityLevel(roleResult.role.priority_level as 1 | 2 | 3 | 4 | 5)
-        setAllPermissions(permissionsResult.data)
+        setAllPermissions(allPermissionsResult)
         setUsers(usersResult.data)
       })
       .catch((error) => {

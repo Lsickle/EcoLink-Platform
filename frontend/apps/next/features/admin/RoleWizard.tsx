@@ -18,6 +18,7 @@ import {
   type AdminPermission,
   type AdminRole,
 } from 'app/features/admin/api'
+import { fetchAllPages } from 'app/features/admin/fetchAllPages'
 import { priorityLevelOptions, roleGeneralInfoSchema } from 'app/features/admin/schemas'
 import { RolePriorityLevelInfo } from './RolePriorityLevelInfo'
 import { moduleLabel } from 'app/features/admin/moduleLabels'
@@ -68,8 +69,10 @@ export function RoleWizard() {
     fetchRoles({ perPage: 100 })
       .then((result) => setTemplates(result.data))
       .catch(() => setTemplates([]))
-    fetchPermissions({ perPage: 50 })
-      .then((result) => setPermissions(result.data))
+    // Catálogo COMPLETO (bug 2026-11-03: con `perPage: 50` solo se podían
+    // asignar 50 de 133 permisos).
+    fetchAllPages((page) => fetchPermissions({ page, perPage: 100 }))
+      .then(setPermissions)
       .catch(() => setPermissions([]))
   }, [isAuthorized])
 

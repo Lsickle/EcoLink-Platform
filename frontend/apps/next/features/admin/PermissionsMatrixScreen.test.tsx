@@ -219,6 +219,29 @@ describe('PermissionsMatrixScreen', () => {
   // Ajuste #3 (2026-07-14): feedback visual en la celda mientras el toggle
   // está en vuelo -- el checkbox se reemplaza por un spinner (Loader2) y
   // vuelve a aparecer cuando la petición resuelve.
+  // Bug (2026-11-03): solo se pedía la primera página del catálogo (100 de
+  // 133 permisos); los módulos de las demás páginas (users, vehicles,
+  // wastes...) no aparecían y no se podían asignar.
+  test('"Por Rol": shows the permissions of every catalog page, not only the first one', async () => {
+    fetchPermissionsMock.mockImplementation(({ page }: { page?: number }) =>
+      Promise.resolve({
+        ...paginated(
+          page === 2
+            ? [permission({ id: 2, name: 'Eliminar usuarios', code: 'users.delete', action: 'delete' })]
+            : [permission({ id: 1, name: 'Crear usuarios', action: 'create' })]
+        ),
+        current_page: page ?? 1,
+        last_page: 2,
+      })
+    )
+    render(<PermissionsMatrixScreen />)
+    await screen.findByRole('tab', { name: 'Por Rol' })
+    await selectOption(/^rol$/i, 'Coordinador')
+
+    expect(await screen.findByRole('checkbox', { name: 'Eliminar usuarios' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Crear usuarios' })).toBeInTheDocument()
+  })
+
   // Permisos críticos en rojo (pedido del usuario, 2026-11-03): la casilla de
   // un permiso `is_critical` se rellena en rojo en vez de verde, en las 3
   // vistas. "Eliminar usuarios" pasa a ser crítico en todos los mocks.

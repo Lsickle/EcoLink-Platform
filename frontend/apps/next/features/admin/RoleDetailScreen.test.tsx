@@ -480,6 +480,22 @@ describe('RoleDetailScreen', () => {
 
   // Accordion de permisos con checkbox tri-state por módulo (completo/
   // parcial/vacío).
+  // Bug (2026-11-03): solo se pedía la primera página del catálogo (50 de
+  // 133 permisos); los módulos de las demás páginas no aparecían.
+  test('shows the permissions of every catalog page, not only the first one', async () => {
+    fetchPermissionsMock.mockImplementation(({ page }: { page?: number }) =>
+      Promise.resolve({
+        ...paginated(page === 2 ? [permission({ id: 9, name: 'Crear roles', module: 'roles' })] : [permission({ id: 1, name: 'Crear usuarios', module: 'users' })]),
+        current_page: page ?? 1,
+        last_page: 2,
+      })
+    )
+    render(<RoleDetailScreen roleId={3} />)
+    await screen.findByText('Coordinador')
+
+    expect(screen.getByRole('checkbox', { name: /seleccionar todos los permisos de roles/i })).toBeInTheDocument()
+  })
+
   test('the per-module checkbox is aria-checked="mixed" when only some permissions of the module are assigned', async () => {
     fetchPermissionsMock.mockResolvedValueOnce(
       paginated([

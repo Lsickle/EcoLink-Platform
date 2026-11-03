@@ -206,6 +206,26 @@ describe('RoleWizard', () => {
     expect(screen.getByRole('checkbox', { name: 'Ver usuarios' })).not.toBeChecked()
   })
 
+  // Bug (2026-11-03): solo se pedía la primera página del catálogo (50 de
+  // 133 permisos) y el resto no se podía asignar al crear el rol.
+  test('step 3 lists the permissions of every catalog page, not only the first one', async () => {
+    fetchPermissionsMock.mockImplementation(({ page }: { page?: number }) =>
+      Promise.resolve({
+        data: page === 2 ? [permission({ id: 99, code: 'vehicles.read', name: 'Consultar vehículos', module: 'vehicles', action: 'read' })] : PERMISSIONS,
+        current_page: page ?? 1,
+        last_page: 2,
+        total: PERMISSIONS.length + 1,
+        per_page: 100,
+      })
+    )
+    render(<RoleWizard />)
+    await screen.findByLabelText(/código/i)
+    await goToStep3()
+
+    expect(await screen.findByRole('checkbox', { name: 'Consultar vehículos' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Crear usuarios' })).toBeInTheDocument()
+  })
+
   test('step 3 groups permissions into exactly the 3 real modules', async () => {
     render(<RoleWizard />)
     await screen.findByLabelText(/código/i)
