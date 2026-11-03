@@ -58,6 +58,13 @@ describe('CreateOrganizationalAreaForm', () => {
     useRequireAuthMock.mockReset()
   })
 
+  // Ayuda de los niveles (pedido del usuario, 2026-11-03).
+  test('explains the levels next to the Nivel field', () => {
+    render(<CreateOrganizationalAreaForm />)
+
+    expect(screen.getByRole('button', { name: 'Ver qué significa cada nivel' })).toBeInTheDocument()
+  })
+
   test('requires the organizational_areas.manage permission via useRequireAuth', () => {
     render(<CreateOrganizationalAreaForm />)
 

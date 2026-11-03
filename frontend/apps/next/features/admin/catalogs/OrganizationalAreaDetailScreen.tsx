@@ -6,6 +6,7 @@ import { Building2 } from 'lucide-react'
 import { CatalogSidebarSection } from '@/components/catalog/CatalogSidebarSection'
 import { CatalogSidebarStat } from '@/components/catalog/CatalogSidebarStat'
 import { Badge } from '@/components/ui/badge'
+import { OrganizationalAreaLevelInfo } from './OrganizationalAreaLevelInfo'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -244,7 +245,10 @@ export function OrganizationalAreaDetailScreen({ organizationalAreaId }: { organ
                 <Input id="editCode" aria-required="true" value={editCode} onChange={(event) => setEditCode(event.target.value)} />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editLevel" required>Nivel</Label>
+                <div className="flex items-center gap-1.5">
+                  <Label htmlFor="editLevel" required>Nivel</Label>
+                  <OrganizationalAreaLevelInfo />
+                </div>
                 <Select
                   items={levelOptions}
                   value={editLevel}

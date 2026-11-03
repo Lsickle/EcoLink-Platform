@@ -8,6 +8,7 @@ import { CatalogSidebarSection } from '@/components/catalog/CatalogSidebarSectio
 import { CatalogSidebarStat } from '@/components/catalog/CatalogSidebarStat'
 import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { Badge } from '@/components/ui/badge'
+import { OrganizationalAreaLevelInfo } from './OrganizationalAreaLevelInfo'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -290,7 +291,12 @@ export function OrganizationalAreasListScreen() {
                         <TableHead>Código</TableHead>
                         <TableHead>Nombre</TableHead>
                         {isPlatformStaff && <TableHead>Organización</TableHead>}
-                        <TableHead>Nivel</TableHead>
+                        <TableHead>
+                          <span className="flex items-center gap-1.5">
+                            Nivel
+                            <OrganizationalAreaLevelInfo />
+                          </span>
+                        </TableHead>
                         <TableHead>Estado</TableHead>
                         <TableHead className="text-right">Acciones</TableHead>
                       </TableRow>

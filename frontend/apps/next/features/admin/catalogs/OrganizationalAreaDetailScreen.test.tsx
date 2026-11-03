@@ -91,6 +91,14 @@ describe('OrganizationalAreaDetailScreen', () => {
     expect(useRequireAuthMock).toHaveBeenCalledWith('organizational_areas.read')
   })
 
+  // Ayuda de los niveles (pedido del usuario, 2026-11-03).
+  test('explains the levels next to the Nivel field', async () => {
+    render(<OrganizationalAreaDetailScreen organizationalAreaId={4} />)
+    await screen.findByText('Gerencia Comercial')
+
+    expect(screen.getByRole('button', { name: 'Ver qué significa cada nivel' })).toBeInTheDocument()
+  })
+
   test('shows the parent area and the children in the sidebar', async () => {
     render(<OrganizationalAreaDetailScreen organizationalAreaId={4} />)
     await screen.findByText('Gerencia Comercial')

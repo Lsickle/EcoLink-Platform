@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
+import { OrganizationalAreaLevelInfo } from './OrganizationalAreaLevelInfo'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -208,7 +209,10 @@ export function CreateOrganizationalAreaForm() {
               )}
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="level" required>Nivel</Label>
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor="level" required>Nivel</Label>
+                <OrganizationalAreaLevelInfo />
+              </div>
               <Select
                 items={levelOptions}
                 value={level}

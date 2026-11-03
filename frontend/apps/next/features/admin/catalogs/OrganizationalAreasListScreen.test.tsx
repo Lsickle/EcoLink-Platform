@@ -127,6 +127,15 @@ describe('OrganizationalAreasListScreen', () => {
     })
   })
 
+  // Ayuda de los niveles (pedido del usuario, 2026-11-03).
+  test('explains the levels from the Nivel column header', async () => {
+    render(<OrganizationalAreasListScreen />)
+    await screen.findByText('Dirección General')
+
+    const header = screen.getByRole('columnheader', { name: /Nivel/ })
+    expect(within(header).getByRole('button', { name: 'Ver qué significa cada nivel' })).toBeInTheDocument()
+  })
+
   test('renders the level for each row', async () => {
     render(<OrganizationalAreasListScreen />)
     await screen.findByText('Dirección General')
