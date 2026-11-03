@@ -74,7 +74,7 @@
 - [x] T020 Pint sobre los archivos PHP modificados; `yarn tsc --noEmit -p .`; lint de los archivos frontend modificados comparado con la línea base
 - [x] T021 Suites completas: backend (`composer test`) y frontend (`yarn vitest run`)
 - [x] T022 Revisión de seguridad con `especialista-seguridad` (principio V): deduplicación, carga masiva y migración
-- [ ] T023 Verificación en el navegador según quickstart.md (si el servidor de desarrollo está disponible; si no, reportarlo). 2026-11-03: listado, búsqueda y alta verificados; el detalle de organización quedó pendiente porque el servidor de desarrollo dejó de servir las rutas con `[id]` (caída de su proceso auxiliar, ajena al cambio)
+- [x] T023 Verificación en el navegador según quickstart.md (si el servidor de desarrollo está disponible; si no, reportarlo). 2026-11-03: listado, búsqueda y alta verificados; el detalle de organización quedó pendiente porque el servidor de desarrollo dejó de servir las rutas con `[id]` (caída de su proceso auxiliar, ajena al cambio). 2026-11-03 (retomado): detalle de organización (`900.123.456-8 (NIT)`), detalle de generador vinculado (`NIT 900.123.456-8`) y `ECOLINK-PLATFORM` intacto, verificados.
 - [x] T024 Commit `fix(organizaciones): normalizar la identificación según su tipo (RN-002)` cuando el usuario lo apruebe
 
 ## Dependencies & Execution Order
