@@ -229,7 +229,13 @@ class OrganizationController extends Controller
     {
         abort_unless($request->user()->isPlatformStaff(), 403, 'Solo el staff de la plataforma puede gestionar organizaciones.');
 
-        $data = $request->validate($this->validationRules($request));
+        $rules = $this->validationRules($request);
+        // RN-003: "toda organización debe pertenecer a una categoría
+        // previamente definida" -- obligatorio AL CREAR (decisión del usuario,
+        // 2026-11-02). En `update()` sigue opcional: los tipos se gestionan
+        // aparte en el detalle (assign/revoke).
+        $rules['business_role_ids'] = ['required', 'array', 'min:1'];
+        $data = $request->validate($rules);
 
         // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): no tiene
         // regla de negocio asociada, así que sin valor queda NULL -- ya no
@@ -237,7 +243,11 @@ class OrganizationController extends Controller
         // depender del DEFAULT de la columna; normalizado a minúscula, mismo
         // criterio que `update()` (ver GAP en el docblock de clase).
         $data['risk_level'] = isset($data['risk_level']) ? strtolower($data['risk_level']) : null;
-        $data['is_active'] = $data['is_active'] ?? true;
+        // Una organización SIEMPRE nace activa (decisión del usuario,
+        // 2026-11-02): el formulario dejó de mostrar el checkbox, redundante
+        // con el select de Estado -- mismo criterio que `BranchController::store()`.
+        // Se sigue editando desde el detalle (activate/deactivate).
+        $data['is_active'] = true;
         // Mismo DEFAULT que la columna real (migración) y que el mock de
         // Figma (toggle "Campos Personalizados" encendido por defecto).
         $data['custom_fields_enabled'] = $data['custom_fields_enabled'] ?? true;

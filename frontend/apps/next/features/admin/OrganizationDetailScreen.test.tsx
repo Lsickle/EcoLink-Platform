@@ -333,12 +333,51 @@ describe('OrganizationDetailScreen', () => {
   // valida contra 'bajo'/'medio'/... -- el formulario debe normalizar al cargar.
   // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): sin valor se
   // muestra "Sin especificar" (antes caía en "bajo") y se guarda NULL.
+  // Misma estructura que el formulario de creación (decisión del usuario,
+  // 2026-11-02): "Datos básicos" + secciones en acordeón compartidas
+  // (OrganizationAdditionalSections.tsx), cada una con su resumen.
+  describe('secciones de información adicional', () => {
+    test('arrancan cerradas y resumen los datos de la organización', async () => {
+      fetchOrganizationMock.mockResolvedValue({
+        organization: organizationDetail({ phone: '6015550000', customer_since: '2026-01-15', contract_expiration_date: '2027-01-15' }),
+      })
+      render(<OrganizationDetailScreen organizationId={7} />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      expect(screen.getByText('Datos básicos')).toBeInTheDocument()
+      expect(screen.queryByLabelText(/Teléfono/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Contacto/ })).toHaveTextContent('6015550000')
+      const commercial = screen.getByRole('button', { name: /^Comercial/ })
+      expect(commercial).toHaveTextContent('ACTIVA')
+      expect(commercial).toHaveTextContent('15/01/2026')
+      expect(commercial).toHaveTextContent('15/01/2027')
+      expect(screen.getByRole('button', { name: /^Otros/ })).toHaveTextContent('Organización activa')
+    })
+
+    // El detalle no tenía "Cliente Desde" aunque la creación sí lo pedía.
+    test('muestra y guarda "Cliente Desde"', async () => {
+      fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ customer_since: '2026-01-15' }) })
+      updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail({ customer_since: '2026-02-01' }) })
+      render(<OrganizationDetailScreen organizationId={7} />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      fireEvent.click(screen.getByRole('button', { name: /^Comercial/ }))
+      expect(screen.getByLabelText(/Cliente Desde/)).toHaveValue('2026-01-15')
+      fireEvent.change(screen.getByLabelText(/Cliente Desde/), { target: { value: '2026-02-01' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      await screen.findByText('Cambios guardados.')
+      expect(updateOrganizationMock).toHaveBeenCalledWith(7, expect.objectContaining({ customer_since: '2026-02-01' }))
+    })
+  })
+
   test('sin nivel de riesgo muestra "Sin especificar" y guarda null', async () => {
     fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ risk_level: null }) })
     updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail({ risk_level: null }) })
     render(<OrganizationDetailScreen organizationId={7} />)
     await screen.findByText('EcoRecicla S.A.S.')
 
+    fireEvent.click(screen.getByRole('button', { name: /^Comercial/ }))
     expect(screen.getByRole('combobox', { name: /Nivel de Riesgo/ })).toHaveTextContent('Sin especificar')
     const riskCard = screen.getByText('Riesgo actual').closest('[data-slot="card"]') as HTMLElement
     expect(within(riskCard).getByText('Sin especificar')).toBeInTheDocument()

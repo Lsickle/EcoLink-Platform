@@ -39,6 +39,53 @@ vi.mock('app/provider/auth', () => ({
     useRequireAuthMock(permission, options),
 }))
 
+// Formulario simplificado (decisión del usuario, 2026-11-02): visibles solo
+// "Tipo de Organización" y "Datos básicos"; el resto va en "Información
+// adicional (opcional)", un acordeón de secciones cerradas al entrar, cada una
+// con el resumen de su contenido (OrganizationAdditionalSections.tsx).
+
+function isoDate(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+function displayDate(iso: string): string {
+  const [year, month, day] = iso.split('-')
+  return `${day}/${month}/${year}`
+}
+
+const today = isoDate(new Date())
+const inOneYear = (() => {
+  const date = new Date()
+  date.setFullYear(date.getFullYear() + 1)
+  return isoDate(date)
+})()
+
+async function renderLoaded() {
+  render(<CreateOrganizationForm />)
+  await screen.findByLabelText('Razón Social')
+  // Espera a que carguen los catálogos "Tipo de Organización"/"Estado"
+  // (fetchBusinessRoles/fetchOrganizationStatuses, async) -- el botón de
+  // envío queda deshabilitado hasta entonces (ver catalogsLoading).
+  await screen.findByRole('checkbox', { name: 'Generador' })
+}
+
+function fillRequired({ withType = true }: { withType?: boolean } = {}) {
+  fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
+  fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
+  fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
+  if (withType) fireEvent.click(screen.getByRole('checkbox', { name: 'Generador' }))
+}
+
+function sectionTrigger(title: string) {
+  return screen.getByRole('button', { name: new RegExp(`^${title}`) })
+}
+
+function openSection(title: string) {
+  fireEvent.click(sectionTrigger(title))
+}
+
 describe('CreateOrganizationForm', () => {
   beforeEach(() => {
     fetchCountriesMock.mockResolvedValue({
@@ -119,44 +166,96 @@ describe('CreateOrganizationForm', () => {
 
   test('submits the form with the required fields and navigates to the new detail screen', async () => {
     createOrganizationMock.mockResolvedValueOnce({ organization: { id: 42, legal_name: 'EcoRecicla S.A.S.' } })
-    render(<CreateOrganizationForm />)
-    await screen.findByLabelText('Razón Social')
-    await screen.findByRole('checkbox', { name: 'Generador' })
+    await renderLoaded()
 
-    fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
-    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
-    fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
-
+    fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
 
-    await Promise.resolve()
+    await vi.waitFor(() => expect(createOrganizationMock).toHaveBeenCalled())
     expect(createOrganizationMock).toHaveBeenCalledWith(
       expect.objectContaining({
         legal_name: 'EcoRecicla S.A.S.',
         tax_id: '900123456-1',
         tax_id_type: 'NIT',
         email: 'contacto@ecorecicla.com',
+        business_role_ids: [1],
+        // Valores por defecto (decisión del usuario, 2026-11-02).
+        organization_status_id: 2,
+        customer_since: today,
+        contract_expiration_date: inOneYear,
         timezone: 'America/Bogota',
+        country_code: 'CO',
         currency_code: 'COP',
       })
     )
+    // Siempre nace activa: el backend lo fuerza, el formulario ya no lo pregunta.
+    expect(createOrganizationMock.mock.calls[0][0]).not.toHaveProperty('is_active')
     expect(pushMock).toHaveBeenCalledWith('/admin/organizations/42')
+  })
+
+  test('exige al menos un tipo de organización (RN-003)', async () => {
+    await renderLoaded()
+
+    fillRequired({ withType: false })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
+
+    expect(await screen.findByText('Selecciona al menos un tipo de organización.')).toBeInTheDocument()
+    expect(createOrganizationMock).not.toHaveBeenCalled()
+  })
+
+  test('las secciones opcionales arrancan cerradas y cada una resume su contenido', async () => {
+    await renderLoaded()
+
+    expect(screen.queryByLabelText(/Nombre Comercial/)).not.toBeInTheDocument()
+    expect(sectionTrigger('Identificación comercial')).toHaveTextContent('Sin datos')
+    const commercial = sectionTrigger('Comercial')
+    expect(commercial).toHaveTextContent('ACTIVA')
+    expect(commercial).toHaveTextContent(displayDate(today))
+    expect(commercial).toHaveTextContent(displayDate(inOneYear))
+    const regional = sectionTrigger('Configuración regional')
+    expect(regional).toHaveTextContent('Colombia')
+    expect(regional).toHaveTextContent('COP')
+
+    openSection('Identificación comercial')
+    expect(screen.getByLabelText(/Nombre Comercial/)).toBeInTheDocument()
+    openSection('Comercial')
+    expect(screen.getByRole('combobox', { name: 'Estado' })).toHaveTextContent('ACTIVA')
+    expect(screen.getByLabelText(/Cliente Desde/)).toHaveValue(today)
+    expect(screen.getByLabelText(/Vencimiento de Contrato/)).toHaveValue(inOneYear)
+  })
+
+  test('ya no pregunta "Organización activa" al crear', async () => {
+    await renderLoaded()
+    openSection('Otros')
+
+    expect(screen.queryByRole('checkbox', { name: 'Organización activa' })).not.toBeInTheDocument()
+  })
+
+  test('si hay un error en un campo opcional, abre su sección para mostrarlo', async () => {
+    await renderLoaded()
+    fillRequired()
+    openSection('Contacto')
+    fireEvent.change(screen.getByLabelText(/Correo de Facturación/), { target: { value: 'no-es-un-correo' } })
+    openSection('Contacto')
+    expect(screen.queryByLabelText(/Correo de Facturación/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
+
+    expect(await screen.findByText('Ingresa un correo válido.')).toBeInTheDocument()
+    expect(createOrganizationMock).not.toHaveBeenCalled()
   })
 
   // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): arranca en
   // "Sin especificar" y, si no se elige, no se envía un valor inventado.
   test('el nivel de riesgo es opcional y no se envía si no se elige', async () => {
     createOrganizationMock.mockResolvedValueOnce({ organization: { id: 42, legal_name: 'EcoRecicla S.A.S.' } })
-    render(<CreateOrganizationForm />)
-    await screen.findByLabelText('Razón Social')
-    await screen.findByRole('checkbox', { name: 'Generador' })
+    await renderLoaded()
+    openSection('Comercial')
 
     expect(screen.getByText('Nivel de Riesgo').parentElement).toHaveTextContent('(opcional)')
     expect(screen.getByRole('combobox', { name: /Nivel de Riesgo/ })).toHaveTextContent('Sin especificar')
 
-    fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
-    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
-    fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
+    fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
 
     await vi.waitFor(() => expect(createOrganizationMock).toHaveBeenCalled())
@@ -167,13 +266,9 @@ describe('CreateOrganizationForm', () => {
     createOrganizationMock.mockRejectedValueOnce(
       new ApiValidationError('Error de validación.', { tax_id: ['Ya existe una organización con este NIT.'] })
     )
-    render(<CreateOrganizationForm />)
-    await screen.findByLabelText('Razón Social')
-    await screen.findByRole('checkbox', { name: 'Generador' })
+    await renderLoaded()
 
-    fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
-    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
-    fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
+    fillRequired()
     fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
 
     expect(await screen.findByText('Ya existe una organización con este NIT.')).toBeInTheDocument()
@@ -202,9 +297,8 @@ describe('CreateOrganizationForm', () => {
       total: 1,
       per_page: 50,
     })
-    render(<CreateOrganizationForm />)
-    await screen.findByLabelText('Razón Social')
-    await screen.findByRole('checkbox', { name: 'Generador' })
+    await renderLoaded()
+    openSection('Comercial')
 
     const input = screen.getByLabelText('Organización Matriz (opcional)')
     fireEvent.focus(input)
@@ -228,9 +322,8 @@ describe('CreateOrganizationForm', () => {
       total: 2,
       per_page: 300,
     })
-    render(<CreateOrganizationForm />)
-    await screen.findByLabelText('Razón Social')
-    await screen.findByRole('checkbox', { name: 'Generador' })
+    await renderLoaded()
+    openSection('Configuración regional')
 
     expect(await screen.findByRole('combobox', { name: 'País' })).toHaveTextContent('Colombia')
   })

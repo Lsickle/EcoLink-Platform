@@ -3,9 +3,10 @@ import { createOrganizationSchema, createUserSchema, roleGeneralInfoSchema } fro
 
 // Payload base válido de createOrganizationSchema -- todos los campos
 // `required` del backend (organizationStatusId/timezone/countryCode/
-// currencyCode + legalName/taxId/taxIdType) más isActive/customFieldsEnabled
-// (booleans sin default en el schema). Usado como base para los tests de
-// validación cruzada taxId/taxIdType (punto 1 del lote de correcciones).
+// currencyCode + legalName/taxId/taxIdType + al menos un tipo de organización,
+// RN-003) más customFieldsEnabled (boolean sin default en el schema). Usado
+// como base para los tests de validación cruzada taxId/taxIdType (punto 1 del
+// lote de correcciones).
 const validOrganizationPayload = {
   legalName: 'EcoRecicla S.A.S.',
   taxId: '900123456-1',
@@ -15,8 +16,8 @@ const validOrganizationPayload = {
   timezone: 'America/Bogota' as const,
   countryCode: 'CO',
   currencyCode: 'COP' as const,
-  isActive: true,
   customFieldsEnabled: true,
+  businessRoleIds: [1],
 }
 
 // Mecanismo de invitación (CU-006.1 modificado): createUserSchema ya no
@@ -74,6 +75,13 @@ describe('admin schemas', () => {
   // Punto 1 del lote de correcciones -- validación básica de formato de NIT
   // (dígitos, guión y dígito de verificación opcional), SOLO cuando
   // taxIdType='NIT'. Sin algoritmo módulo 11 DIAN (decisión explícita).
+  test('createOrganizationSchema exige al menos un tipo de organización (RN-003)', () => {
+    const result = createOrganizationSchema.safeParse({ ...validOrganizationPayload, businessRoleIds: [] })
+
+    expect(result.success).toBe(false)
+    expect(result.error?.issues[0].path).toEqual(['businessRoleIds'])
+  })
+
   test('createOrganizationSchema rejects a NIT with letters when taxIdType is NIT', () => {
     const result = createOrganizationSchema.safeParse({
       ...validOrganizationPayload,

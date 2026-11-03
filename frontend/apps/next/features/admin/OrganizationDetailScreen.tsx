@@ -9,7 +9,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
@@ -42,7 +41,6 @@ import {
   type RoleActivityEvent,
 } from 'app/features/admin/api'
 import { GESTOR_OPERATING_MODE_LABEL, gestorOperatingModeHint } from 'app/features/admin/gestorOperatingMode'
-import { COMPANY_SIZES, CURRENCIES, RISK_LEVELS, TIMEZONES } from 'app/features/admin/organizationCatalogs'
 import {
   RISK_LEVEL_BAR_CLASSES,
   RISK_LEVEL_CLASSES,
@@ -52,6 +50,11 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
+import {
+  OrganizationAdditionalSections,
+  type OrganizationAdditionalValues,
+  type OrganizationSection,
+} from './OrganizationAdditionalSections'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
@@ -202,36 +205,43 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
 
   // Formulario de edición (sección "Información General")
   const [legalName, setLegalName] = useState('')
-  const [tradeName, setTradeName] = useState('')
   const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
-  const [website, setWebsite] = useState('')
-  const [billingEmail, setBillingEmail] = useState('')
-  const [supportEmail, setSupportEmail] = useState('')
-  const [companySize, setCompanySize] = useState('')
-  const [employeeCount, setEmployeeCount] = useState('')
-  const [economicActivityCode, setEconomicActivityCode] = useState('')
-  const [economicActivityName, setEconomicActivityName] = useState('')
-  const [environmentalAuthority, setEnvironmentalAuthority] = useState('')
-  const [environmentalRegistration, setEnvironmentalRegistration] = useState('')
-  const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null)
-  const [contractExpirationDate, setContractExpirationDate] = useState('')
+  // Secciones de "Información adicional", compartidas con el formulario de
+  // creación (OrganizationAdditionalSections.tsx, decisión del usuario,
+  // 2026-11-02). Se hidratan desde la organización al cargar.
+  const [additional, setAdditional] = useState<OrganizationAdditionalValues>({
+    tradeName: '',
+    companySize: '',
+    employeeCount: '',
+    phone: '',
+    billingEmail: '',
+    supportEmail: '',
+    website: '',
+    customerSince: '',
+    contractExpirationDate: '',
+    riskLevel: null,
+    organizationStatusId: null,
+    economicActivityCode: '',
+    economicActivityName: '',
+    environmentalAuthority: '',
+    environmentalRegistration: '',
+    countryCode: '',
+    timezone: 'America/Bogota',
+    currencyCode: 'COP',
+    storageQuotaGb: '',
+    customFieldsEnabled: true,
+    observations: '',
+  })
+  const [openSections, setOpenSections] = useState<OrganizationSection[]>([])
   // Sobreescrito SIEMPRE por `org.organization_status_id` en cuanto
   // fetchOrganization() resuelve (ver efecto de carga abajo) -- el `0`
   // inicial nunca se renderiza (la pantalla muestra "Cargando…" hasta
   // entonces), a diferencia de CreateOrganizationForm.tsx (sin una
   // organización ya cargada de la cual tomar el default).
-  const [organizationStatusId, setOrganizationStatusId] = useState<number>(0)
   const [organizationStatuses, setOrganizationStatuses] = useState<AdminOrganizationStatusOption[]>([])
   const [businessRoles, setBusinessRoles] = useState<AdminBusinessRole[]>([])
   const [businessRolesError, setBusinessRolesError] = useState<string | null>(null)
-  const [timezone, setTimezone] = useState<string>(TIMEZONES[0])
-  const [countryCode, setCountryCode] = useState('')
-  const [currencyCode, setCurrencyCode] = useState<string>(CURRENCIES[0])
-  const [storageQuotaGb, setStorageQuotaGb] = useState('')
   const [isActiveField, setIsActiveField] = useState(true)
-  const [customFieldsEnabled, setCustomFieldsEnabled] = useState(true)
-  const [observations, setObservations] = useState('')
   const [parentOrganizationId, setParentOrganizationId] = useState<number | null>(null)
   const [parentOrganizationLabel, setParentOrganizationLabel] = useState<string | null>(null)
 
@@ -301,28 +311,33 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
         setCountries(countriesResult.data)
         setOrganizationStatuses(statusesResult.data)
         setLegalName(org.legal_name)
-        setTradeName(org.trade_name ?? '')
         setEmail(org.email ?? '')
-        setPhone(org.phone ?? '')
-        setWebsite(org.website ?? '')
-        setBillingEmail(org.billing_email ?? '')
-        setSupportEmail(org.support_email ?? '')
-        setCompanySize(org.company_size ?? '')
-        setEmployeeCount(org.employee_count != null ? String(org.employee_count) : '')
-        setEconomicActivityCode(org.economic_activity_code ?? '')
-        setEconomicActivityName(org.economic_activity_name ?? '')
-        setEnvironmentalAuthority(org.environmental_authority ?? '')
-        setEnvironmentalRegistration(org.environmental_registration ?? '')
-        setRiskLevel(normalizeOptionalRiskLevel(org.risk_level))
-        setContractExpirationDate(org.contract_expiration_date ?? '')
-        setOrganizationStatusId(org.organization_status_id)
-        setTimezone(org.timezone)
-        setCountryCode(org.country_code)
-        setCurrencyCode(org.currency_code)
-        setStorageQuotaGb(org.storage_quota_gb != null ? String(org.storage_quota_gb) : '')
+        setAdditional({
+          tradeName: org.trade_name ?? '',
+          companySize: org.company_size ?? '',
+          employeeCount: org.employee_count != null ? String(org.employee_count) : '',
+          phone: org.phone ?? '',
+          billingEmail: org.billing_email ?? '',
+          supportEmail: org.support_email ?? '',
+          website: org.website ?? '',
+          // `type="date"` exige AAAA-MM-DD; el backend puede devolver la fecha
+          // con hora.
+          customerSince: org.customer_since?.slice(0, 10) ?? '',
+          contractExpirationDate: org.contract_expiration_date?.slice(0, 10) ?? '',
+          riskLevel: normalizeOptionalRiskLevel(org.risk_level),
+          organizationStatusId: org.organization_status_id,
+          economicActivityCode: org.economic_activity_code ?? '',
+          economicActivityName: org.economic_activity_name ?? '',
+          environmentalAuthority: org.environmental_authority ?? '',
+          environmentalRegistration: org.environmental_registration ?? '',
+          countryCode: org.country_code,
+          timezone: org.timezone,
+          currencyCode: org.currency_code,
+          storageQuotaGb: org.storage_quota_gb != null ? String(org.storage_quota_gb) : '',
+          customFieldsEnabled: org.custom_fields_enabled,
+          observations: org.observations ?? '',
+        })
         setIsActiveField(org.is_active)
-        setCustomFieldsEnabled(org.custom_fields_enabled)
-        setObservations(org.observations ?? '')
         setParentOrganizationId(org.parent_organization_id)
         setParentOrganizationLabel(org.parent_organization_id ? `Organización #${org.parent_organization_id}` : null)
       })
@@ -481,28 +496,29 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
     try {
       const { organization: updated } = await updateOrganization(organization.id, {
         legal_name: legalName,
-        trade_name: tradeName || undefined,
+        trade_name: additional.tradeName || undefined,
         email: email || undefined,
-        phone: phone || undefined,
-        website: website || undefined,
-        billing_email: billingEmail || undefined,
-        support_email: supportEmail || undefined,
-        company_size: companySize || undefined,
-        employee_count: employeeCount ? Number(employeeCount) : undefined,
-        economic_activity_code: economicActivityCode || undefined,
-        economic_activity_name: economicActivityName || undefined,
-        environmental_authority: environmentalAuthority || undefined,
-        environmental_registration: environmentalRegistration || undefined,
-        risk_level: riskLevel,
-        contract_expiration_date: contractExpirationDate || undefined,
-        organization_status_id: organizationStatusId,
-        timezone,
-        country_code: countryCode,
-        currency_code: currencyCode,
-        storage_quota_gb: storageQuotaGb ? Number(storageQuotaGb) : undefined,
+        phone: additional.phone || undefined,
+        website: additional.website || undefined,
+        billing_email: additional.billingEmail || undefined,
+        support_email: additional.supportEmail || undefined,
+        company_size: additional.companySize || undefined,
+        employee_count: additional.employeeCount ? Number(additional.employeeCount) : undefined,
+        economic_activity_code: additional.economicActivityCode || undefined,
+        economic_activity_name: additional.economicActivityName || undefined,
+        environmental_authority: additional.environmentalAuthority || undefined,
+        environmental_registration: additional.environmentalRegistration || undefined,
+        risk_level: additional.riskLevel,
+        customer_since: additional.customerSince || undefined,
+        contract_expiration_date: additional.contractExpirationDate || undefined,
+        organization_status_id: additional.organizationStatusId ?? organization.organization_status_id,
+        timezone: additional.timezone,
+        country_code: additional.countryCode,
+        currency_code: additional.currencyCode,
+        storage_quota_gb: additional.storageQuotaGb ? Number(additional.storageQuotaGb) : undefined,
         is_active: isActiveField,
-        custom_fields_enabled: customFieldsEnabled,
-        observations: observations || undefined,
+        custom_fields_enabled: additional.customFieldsEnabled,
+        observations: additional.observations || undefined,
         parent_organization_id: parentOrganizationId ?? undefined,
       })
       // `updateOrganization()` devuelve el shape base de AdminOrganization
@@ -711,312 +727,6 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
         <div className="flex flex-col gap-4">
-          <Card ref={infoCardRef}>
-            <CardHeader>
-              <CardTitle className="text-base">Información General</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="legalName">Razón Social</Label>
-                  <Input id="legalName" value={legalName} onChange={(event) => setLegalName(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="tradeName">Nombre Comercial</Label>
-                  <Input id="tradeName" value={tradeName} onChange={(event) => setTradeName(event.target.value)} />
-                </div>
-
-                <InfoField label="NIT / Identificación">
-                  {organization.tax_id} ({organization.tax_id_type})
-                </InfoField>
-                <InfoField label="País (sucursal principal)">
-                  {primaryBranch?.department?.name ? countries.find((c) => c.iso_code === countryCode)?.name ?? countryCode : '—'}
-                </InfoField>
-                <InfoField label="Ciudad Principal (sucursal principal)">{cityLabel}</InfoField>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="email">Correo Electrónico</Label>
-                  <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="phone">Teléfono</Label>
-                  <Input id="phone" value={phone} onChange={(event) => setPhone(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="website">Sitio Web</Label>
-                  <Input id="website" value={website} onChange={(event) => setWebsite(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="billingEmail">Correo de Facturación</Label>
-                  <Input
-                    id="billingEmail"
-                    type="email"
-                    value={billingEmail}
-                    onChange={(event) => setBillingEmail(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="supportEmail">Correo de Soporte</Label>
-                  <Input
-                    id="supportEmail"
-                    type="email"
-                    value={supportEmail}
-                    onChange={(event) => setSupportEmail(event.target.value)}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="companySize">Tamaño de la Empresa</Label>
-                  <Select
-                    items={COMPANY_SIZES.map((v) => ({ value: v, label: v }))}
-                    value={companySize || null}
-                    onValueChange={(v) => setCompanySize((v as string) ?? '')}
-                  >
-                    <SelectTrigger id="companySize">
-                      <SelectValue placeholder="Selecciona un tamaño" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {COMPANY_SIZES.map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {option}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="employeeCount">Número de Empleados</Label>
-                  <Input
-                    id="employeeCount"
-                    type="number"
-                    min={0}
-                    value={employeeCount}
-                    onChange={(event) => setEmployeeCount(event.target.value)}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="economicActivityCode">Código de Actividad Económica</Label>
-                  <Input
-                    id="economicActivityCode"
-                    value={economicActivityCode}
-                    onChange={(event) => setEconomicActivityCode(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="economicActivityName">Actividad Económica</Label>
-                  <Input
-                    id="economicActivityName"
-                    value={economicActivityName}
-                    onChange={(event) => setEconomicActivityName(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="environmentalAuthority">Autoridad Ambiental</Label>
-                  <Input
-                    id="environmentalAuthority"
-                    value={environmentalAuthority}
-                    onChange={(event) => setEnvironmentalAuthority(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="environmentalRegistration">Registro Ambiental</Label>
-                  <Input
-                    id="environmentalRegistration"
-                    value={environmentalRegistration}
-                    onChange={(event) => setEnvironmentalRegistration(event.target.value)}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="riskLevel">
-                    Nivel de Riesgo <span className="text-muted-foreground">(opcional)</span>
-                  </Label>
-                  <Select
-                    items={[
-                      { value: 'none', label: 'Sin especificar' },
-                      ...RISK_LEVELS.map((v) => ({ value: v, label: RISK_LEVEL_LABELS[v] })),
-                    ]}
-                    value={riskLevel ?? 'none'}
-                    onValueChange={(v) => setRiskLevel(v === 'none' ? null : (v as RiskLevel))}
-                  >
-                    <SelectTrigger id="riskLevel">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Sin especificar</SelectItem>
-                      {RISK_LEVELS.map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {RISK_LEVEL_LABELS[option]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="organizationStatusId">Estado</Label>
-                  <Select
-                    items={organizationStatuses.map((s) => ({ value: String(s.id), label: s.name }))}
-                    value={String(organizationStatusId)}
-                    disabled={organizationStatuses.length === 0}
-                    onValueChange={(v) => setOrganizationStatusId(Number(v))}
-                  >
-                    <SelectTrigger id="organizationStatusId">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {organizationStatuses.map((option) => (
-                        <SelectItem key={option.id} value={String(option.id)}>
-                          {option.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="contractExpirationDate">Vencimiento de Contrato</Label>
-                  <Input
-                    id="contractExpirationDate"
-                    type="date"
-                    value={contractExpirationDate}
-                    onChange={(event) => setContractExpirationDate(event.target.value)}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="countryCode">País</Label>
-                  <Select
-                    items={countries.map((c) => ({ value: c.iso_code, label: c.name }))}
-                    value={countryCode || null}
-                    onValueChange={(v) => setCountryCode((v as string) ?? '')}
-                  >
-                    <SelectTrigger id="countryCode">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {countries.map((country) => (
-                        <SelectItem key={country.id} value={country.iso_code}>
-                          {country.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="timezone">Zona Horaria</Label>
-                  <Select items={TIMEZONES.map((v) => ({ value: v, label: v }))} value={timezone} onValueChange={(v) => setTimezone(v as string)}>
-                    <SelectTrigger id="timezone">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {TIMEZONES.map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {option}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="currencyCode">Moneda</Label>
-                  <Select items={CURRENCIES.map((v) => ({ value: v, label: v }))} value={currencyCode} onValueChange={(v) => setCurrencyCode(v as string)}>
-                    <SelectTrigger id="currencyCode">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {CURRENCIES.map((option) => (
-                        <SelectItem key={option} value={option}>
-                          {option}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="storageQuotaGb">Cuota de Almacenamiento (GB)</Label>
-                  <Input
-                    id="storageQuotaGb"
-                    type="number"
-                    min={0}
-                    value={storageQuotaGb}
-                    onChange={(event) => setStorageQuotaGb(event.target.value)}
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <OrganizationSearchSelect
-                    label="Organización Matriz"
-                    htmlId="parentOrganization"
-                    excludeId={organization.id}
-                    selectedId={parentOrganizationId}
-                    selectedLabel={parentOrganizationLabel}
-                    onSelect={(result) => {
-                      setParentOrganizationId(result.id)
-                      setParentOrganizationLabel(`${result.legal_name} (${result.tax_id})`)
-                    }}
-                    onClear={() => {
-                      setParentOrganizationId(null)
-                      setParentOrganizationLabel(null)
-                    }}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2 sm:col-span-2">
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      id="isActiveField"
-                      checked={isActiveField}
-                      onCheckedChange={(checked) => setIsActiveField(checked === true)}
-                    />
-                    <Label htmlFor="isActiveField" className="font-normal">
-                      Organización activa
-                    </Label>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      id="customFieldsEnabled"
-                      checked={customFieldsEnabled}
-                      onCheckedChange={(checked) => setCustomFieldsEnabled(checked === true)}
-                    />
-                    <Label htmlFor="customFieldsEnabled" className="font-normal">
-                      Campos personalizados habilitados
-                    </Label>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <Label htmlFor="observations">Observaciones</Label>
-                  <textarea
-                    id="observations"
-                    className="min-h-20 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                    value={observations}
-                    onChange={(event) => setObservations(event.target.value)}
-                  />
-                </div>
-
-                <InfoField label="Fecha de Creación">{formatDate(organization.created_at)}</InfoField>
-                <InfoField label="Creado Por">{organization.created_by?.username ?? '—'}</InfoField>
-
-                {saveError && (
-                  <p className="text-sm text-destructive sm:col-span-2" role="alert">
-                    {saveError}
-                  </p>
-                )}
-                {saveMessage && (
-                  <p className="text-sm text-muted-foreground sm:col-span-2" role="status">
-                    {saveMessage}
-                  </p>
-                )}
-
-                <div className="flex justify-end sm:col-span-2">
-                  <Button type="submit" disabled={isSaving}>
-                    {isSaving ? 'Guardando…' : 'Guardar cambios'}
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
-
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Tipos de Organización</CardTitle>
@@ -1102,6 +812,100 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
               )}
             </CardContent>
           </Card>
+
+          <form onSubmit={handleSave} className="flex flex-col gap-4" noValidate>
+            <Card ref={infoCardRef}>
+              <CardHeader>
+                <CardTitle className="text-base">Datos básicos</CardTitle>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="legalName">Razón Social</Label>
+                  <Input id="legalName" value={legalName} onChange={(event) => setLegalName(event.target.value)} />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="email">Correo Electrónico</Label>
+                  <Input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+                </div>
+
+                <InfoField label="NIT / Identificación">
+                  {organization.tax_id} ({organization.tax_id_type})
+                </InfoField>
+                <InfoField label="Ciudad Principal (sucursal principal)">{cityLabel}</InfoField>
+                <InfoField label="País (sucursal principal)">
+                  {primaryBranch?.department?.name
+                    ? (countries.find((c) => c.iso_code === additional.countryCode)?.name ?? additional.countryCode)
+                    : '—'}
+                </InfoField>
+                <InfoField label="Fecha de Creación">
+                  {formatDate(organization.created_at)} · {organization.created_by?.username ?? '—'}
+                </InfoField>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Información adicional</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <OrganizationAdditionalSections
+                  values={additional}
+                  onChange={(patch) => setAdditional((current) => ({ ...current, ...patch }))}
+                  countries={countries}
+                  organizationStatuses={organizationStatuses}
+                  openSections={openSections}
+                  onOpenSectionsChange={setOpenSections}
+                  parentOrganizationField={
+                    <OrganizationSearchSelect
+                      label="Organización Matriz"
+                      htmlId="parentOrganization"
+                      excludeId={organization.id}
+                      selectedId={parentOrganizationId}
+                      selectedLabel={parentOrganizationLabel}
+                      onSelect={(result) => {
+                        setParentOrganizationId(result.id)
+                        setParentOrganizationLabel(`${result.legal_name} (${result.tax_id})`)
+                      }}
+                      onClear={() => {
+                        setParentOrganizationId(null)
+                        setParentOrganizationLabel(null)
+                      }}
+                    />
+                  }
+                  // Solo al editar: al crear, una organización siempre nace activa.
+                  otherFields={
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="isActiveField"
+                        checked={isActiveField}
+                        onCheckedChange={(checked) => setIsActiveField(checked === true)}
+                      />
+                      <Label htmlFor="isActiveField" className="font-normal">
+                        Organización activa
+                      </Label>
+                    </div>
+                  }
+                  otherSummary={isActiveField ? 'Organización activa' : 'Organización inactiva'}
+                />
+              </CardContent>
+            </Card>
+
+            {saveError && (
+              <p className="text-sm text-destructive" role="alert">
+                {saveError}
+              </p>
+            )}
+            {saveMessage && (
+              <p className="text-sm text-muted-foreground" role="status">
+                {saveMessage}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <Button type="submit" disabled={isSaving}>
+                {isSaving ? 'Guardando…' : 'Guardar cambios'}
+              </Button>
+            </div>
+          </form>
 
           <ReferenceGestorSetupChecklist organization={organization} onNavigate={(href) => router.push(href)} />
 

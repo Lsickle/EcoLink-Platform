@@ -271,10 +271,13 @@ export const createOrganizationSchema = z
     countryCode: z.string().trim().min(1, 'Selecciona un país.'),
     currencyCode: z.enum(CURRENCIES, { message: 'Selecciona una moneda.' }),
     storageQuotaGb: z.number().min(0).optional(),
-    isActive: z.boolean(),
+    // Sin `isActive` (2026-11-02): una organización siempre nace activa, el
+    // backend lo fuerza -- era redundante con el select de Estado.
     customFieldsEnabled: z.boolean(),
     observations: z.string().trim().optional().or(z.literal('')),
-    businessRoleIds: z.array(z.number()).default([]),
+    // RN-003: "toda organización debe pertenecer a una categoría previamente
+    // definida" -- obligatorio al crear (decisión del usuario, 2026-11-02).
+    businessRoleIds: z.array(z.number()).min(1, 'Selecciona al menos un tipo de organización.'),
     // Marca operativo/referencia del Gestor, decidida YA EN EL ALTA
     // (2026-08-18). Default `true` = la vía normal; "de referencia" es la
     // excepción. El backend solo la aplica a los roles con `can_treat_waste`,

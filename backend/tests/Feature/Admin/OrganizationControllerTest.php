@@ -84,6 +84,16 @@ function validOrganizationPayload(array $overrides = []): array
     ], $overrides);
 }
 
+/**
+ * Payload de CREACIÓN: el tipo de organización es obligatorio al crear
+ * (RN-003, decisión del usuario 2026-11-02). Para editar se sigue usando
+ * `validOrganizationPayload()`: los tipos se gestionan aparte en el detalle.
+ */
+function validNewOrganizationPayload(array $overrides = []): array
+{
+    return validOrganizationPayload($overrides + ['business_role_ids' => [BusinessRole::factory()->create()->id]]);
+}
+
 // ---- Gate: exclusivo de platform staff ----
 
 test('todos los endpoints devuelven 403 para un actor que NO es platform staff', function () {
@@ -93,7 +103,7 @@ test('todos los endpoints devuelven 403 para un actor que NO es platform staff',
 
     $this->actingAs($actor)->getJson('/api/admin/organizations')->assertForbidden();
     $this->actingAs($actor)->getJson('/api/admin/organizations/search')->assertForbidden();
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload())->assertForbidden();
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload())->assertForbidden();
     $this->actingAs($actor)->getJson("/api/admin/organizations/{$organization->id}")->assertForbidden();
     $this->actingAs($actor)->putJson("/api/admin/organizations/{$organization->id}", validOrganizationPayload())->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/organizations/{$organization->id}/activate")->assertForbidden();
@@ -460,7 +470,7 @@ test('store crea la organización, valida catálogos fijos y business_role_ids',
     $actor = organizationTestActor();
     $businessRole = BusinessRole::factory()->create();
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $response = $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'business_role_ids' => [$businessRole->id],
     ]))->assertCreated();
 
@@ -500,7 +510,7 @@ test('store crea la organización, valida catálogos fijos y business_role_ids',
 test('store rechaza tax_id_type fuera de la lista fija (422)', function () {
     $actor = organizationTestActor();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['tax_id_type' => 'RUT']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id_type' => 'RUT']))
         ->assertUnprocessable()
         ->assertJsonValidationErrors('tax_id_type');
 });
@@ -511,10 +521,10 @@ test('store rechaza tax_id_type fuera de la lista fija (422)', function () {
 test('store guarda el nivel de riesgo elegido, normalizado, o NULL si no viene', function () {
     $actor = organizationTestActor();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['risk_level' => 'medio']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['risk_level' => 'medio']))
         ->assertCreated()->assertJsonPath('organization.risk_level', 'medio');
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'legal_name' => 'Sin Riesgo S.A.S.', 'tax_id' => '900999888-1', 'risk_level' => null,
     ]))->assertCreated()->assertJsonPath('organization.risk_level', null);
 });
@@ -537,31 +547,31 @@ test('una organización creada fuera del formulario ya no recibe un nivel de rie
 test('store rechaza timezone/currency_code/company_size/risk_level fuera de las listas fijas (422)', function () {
     $actor = organizationTestActor();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['timezone' => 'Europe/Madrid']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['timezone' => 'Europe/Madrid']))
         ->assertUnprocessable()->assertJsonValidationErrors('timezone');
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['currency_code' => 'MXN']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['currency_code' => 'MXN']))
         ->assertUnprocessable()->assertJsonValidationErrors('currency_code');
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['company_size' => 'Gigante']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['company_size' => 'Gigante']))
         ->assertUnprocessable()->assertJsonValidationErrors('company_size');
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['risk_level' => 'extremo']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['risk_level' => 'extremo']))
         ->assertUnprocessable()->assertJsonValidationErrors('risk_level');
 });
 
 test('store rechaza tax_id duplicado para el mismo tax_id_type (422) -- validación de aplicación (esquema-bd, hueco: sin unique compuesto real en BD)', function () {
     $actor = organizationTestActor();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['tax_id' => '900555666', 'tax_id_type' => 'NIT']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '900555666', 'tax_id_type' => 'NIT']))
         ->assertCreated();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['legal_name' => 'Otra Empresa S.A.S.', 'tax_id' => '900555666', 'tax_id_type' => 'NIT']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['legal_name' => 'Otra Empresa S.A.S.', 'tax_id' => '900555666', 'tax_id_type' => 'NIT']))
         ->assertUnprocessable()
         ->assertJsonValidationErrors('tax_id');
 
     // mismo tax_id, tax_id_type DISTINTO -- no colisiona (unicidad compuesta).
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['legal_name' => 'Tercera Empresa S.A.S.', 'tax_id' => '900555666', 'tax_id_type' => 'CC']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['legal_name' => 'Tercera Empresa S.A.S.', 'tax_id' => '900555666', 'tax_id_type' => 'CC']))
         ->assertCreated();
 });
 
@@ -571,14 +581,14 @@ test('store permite reutilizar el tax_id de una organización soft-eliminada (es
     $deleted = Organization::factory()->create(['tax_id' => '900777888', 'tax_id_type' => 'NIT']);
     $deleted->delete();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['tax_id' => '900777888', 'tax_id_type' => 'NIT']))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '900777888', 'tax_id_type' => 'NIT']))
         ->assertCreated();
 });
 
 test('store rechaza parent_organization_id inexistente (422)', function () {
     $actor = organizationTestActor();
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['parent_organization_id' => 999999]))
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['parent_organization_id' => 999999]))
         ->assertUnprocessable()
         ->assertJsonValidationErrors('parent_organization_id');
 });
@@ -817,7 +827,7 @@ test('store con business_role_ids deja exactamente uno primario -- el de menor s
     $roleA = BusinessRole::factory()->create(['sort_order' => 5]);
     $roleB = BusinessRole::factory()->create(['sort_order' => 2]);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $response = $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'business_role_ids' => [$roleA->id, $roleB->id],
     ]))->assertCreated();
 
@@ -1132,7 +1142,7 @@ test('store marca al Gestor como DE REFERENCIA en el mismo alta', function () {
     $actor = organizationTestActor();
     $businessRole = BusinessRole::factory()->create(['can_treat_waste' => true]);
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'business_role_ids' => [$businessRole->id],
         'gestor_operates_in_platform' => false,
     ]))->assertCreated()->assertJsonPath('organization.gestor_operates_in_platform', false);
@@ -1152,7 +1162,7 @@ test('store sin la marca deja al Gestor OPERATIVO, por el DEFAULT de la columna'
     $actor = organizationTestActor();
     $businessRole = BusinessRole::factory()->create(['can_treat_waste' => true]);
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'business_role_ids' => [$businessRole->id],
     ]))->assertCreated()->assertJsonPath('organization.gestor_operates_in_platform', true);
 
@@ -1171,7 +1181,7 @@ test('store ignora la marca en los roles que no tratan residuos', function () {
     $treatingRole = BusinessRole::factory()->create(['can_treat_waste' => true]);
     $otherRole = BusinessRole::factory()->create(['can_treat_waste' => false]);
 
-    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload([
         'business_role_ids' => [$treatingRole->id, $otherRole->id],
         'gestor_operates_in_platform' => false,
     ]))->assertCreated();
@@ -1279,4 +1289,30 @@ test('show no cuenta tratamientos ni vínculos inactivos', function () {
         ->assertOk()
         ->assertJsonPath('organization.branch_treatments_count', 0)
         ->assertJsonPath('organization.linked_subgestores_count', 0);
+});
+
+// Formulario de creación simplificado (decisión del usuario, 2026-11-02).
+
+test('store exige al menos un tipo de organización (RN-003)', function (array $businessRoleIds) {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['business_role_ids' => $businessRoleIds]))
+        ->assertUnprocessable()->assertJsonValidationErrors('business_role_ids');
+})->with([
+    'vacío' => [[]],
+]);
+
+test('store exige el campo business_role_ids aunque no venga', function () {
+    $actor = organizationTestActor();
+    $payload = validOrganizationPayload();
+
+    $this->actingAs($actor)->postJson('/api/admin/organizations', $payload)
+        ->assertUnprocessable()->assertJsonValidationErrors('business_role_ids');
+});
+
+test('una organización nueva siempre nace activa, aunque el cliente mande is_active=false', function () {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validNewOrganizationPayload(['is_active' => false]))
+        ->assertCreated()->assertJsonPath('organization.is_active', true);
 });
