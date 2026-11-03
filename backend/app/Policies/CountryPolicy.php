@@ -12,6 +12,14 @@ use App\Models\User;
  * `update` (usado exclusivamente por `activate()`/`deactivate()`, mismo
  * criterio de nombre de ability que `UnCodePolicy`/`WasteStreamPolicy` aunque
  * aquí no exista un verbo PUT real).
+ *
+ * Catálogos globales gestionados solo por EcoLink (decisión del usuario,
+ * 2026-11-03): toda ESCRITURA (create/update/delete -- `update` también
+ * gatea activate/deactivate) exige ADEMÁS `isPlatformStaff()`, mismo
+ * patrón que `TreatmentPolicy`. El rol ADMINISTRADOR (con `.manage`)
+ * también lo tienen los admins de organizaciones cliente, así que el
+ * permiso solo no basta. La LECTURA (`.read`) queda sin cambios: los
+ * formularios de todas las organizaciones usan estos catálogos.
  */
 class CountryPolicy
 {
@@ -27,6 +35,6 @@ class CountryPolicy
 
     public function update(User $actor, Country $country): bool
     {
-        return $actor->hasPermission('geography.manage');
+        return $actor->hasPermission('geography.manage') && $actor->isPlatformStaff();
     }
 }

@@ -2,6 +2,7 @@
 
 use App\Models\Department;
 use App\Models\Municipality;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\UserRole;
 // MunicipalityPolicy -> User::hasPermission() ('geography.read'/'geography.manage').
 // Solo lectura desde la UI/API. `index` filtra en cascada por `department_id`.
 
-function actorWithMunicipalityPermission(array $codes): User
+function actorWithMunicipalityPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -66,7 +74,7 @@ test('show devuelve el municipio', function () {
 
 test('activate/deactivate respetan geography.manage y cambian is_active', function () {
     $municipality = Municipality::factory()->create(['is_active' => true]);
-    $actor = actorWithMunicipalityPermission(['geography.manage']);
+    $actor = actorWithMunicipalityPermission(['geography.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/municipalities/{$municipality->id}/deactivate")
         ->assertOk()
@@ -83,4 +91,24 @@ test('activate/deactivate sin geography.manage devuelven 403', function () {
 
     $this->actingAs($actor)->postJson("/api/admin/municipalities/{$municipality->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/municipalities/{$municipality->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con geography.manage NO puede activar/desactivar (solo platform staff)', function () {
+    $item = Municipality::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithMunicipalityPermission(['geography.read', 'geography.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson("/api/admin/municipalities/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/municipalities/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con geography.read sigue pudiendo leer el catálogo', function () {
+    $item = Municipality::factory()->create();
+    $clientAdmin = actorWithMunicipalityPermission(['geography.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/municipalities')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/municipalities/{$item->id}")->assertOk();
 });

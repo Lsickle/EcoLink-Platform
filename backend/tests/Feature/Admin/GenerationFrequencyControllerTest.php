@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\GenerationFrequency;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -13,9 +14,16 @@ use App\Models\UserRole;
 // completo, catálogo 100% global -- mismo patrón exacto que
 // PhysicalStateController.
 
-function actorWithGenerationFrequencyPermission(array $codes): User
+function actorWithGenerationFrequencyPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -42,7 +50,7 @@ test('index respeta generation_frequencies.read', function () {
 });
 
 test('store crea una frecuencia de generación nueva (generation_frequencies.manage)', function () {
-    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage']);
+    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/generation-frequencies', [
         'code' => 'NEW',
@@ -62,7 +70,7 @@ test('store sin generation_frequencies.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     GenerationFrequency::factory()->create(['code' => 'DUP']);
-    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage']);
+    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/generation-frequencies', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -71,7 +79,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita una frecuencia de generación (generation_frequencies.manage)', function () {
     $generationFrequency = GenerationFrequency::factory()->create();
-    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage']);
+    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/generation-frequencies/{$generationFrequency->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -80,7 +88,7 @@ test('update edita una frecuencia de generación (generation_frequencies.manage)
 
 test('activate/deactivate respetan generation_frequencies.manage y cambian is_active', function () {
     $generationFrequency = GenerationFrequency::factory()->create(['is_active' => true]);
-    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage']);
+    $actor = actorWithGenerationFrequencyPermission(['generation_frequencies.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/generation-frequencies/{$generationFrequency->id}/deactivate")
         ->assertOk()
@@ -96,4 +104,26 @@ test('seed real de 4 valores confirmados', function () {
 
     $codes = GenerationFrequency::query()->pluck('code')->sort()->values()->all();
     expect($codes)->toBe(['DAILY', 'MONTHLY', 'OCCASIONAL', 'WEEKLY']);
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con generation_frequencies.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = GenerationFrequency::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithGenerationFrequencyPermission(['generation_frequencies.read', 'generation_frequencies.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/generation-frequencies', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/generation-frequencies/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/generation-frequencies/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/generation-frequencies/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con generation_frequencies.read sigue pudiendo leer el catálogo', function () {
+    $item = GenerationFrequency::factory()->create();
+    $clientAdmin = actorWithGenerationFrequencyPermission(['generation_frequencies.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/generation-frequencies')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/generation-frequencies/{$item->id}")->assertOk();
 });

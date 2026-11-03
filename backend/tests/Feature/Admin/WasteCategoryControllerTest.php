@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\WasteCategory;
 // ('waste_categories.read'/'waste_categories.manage'). CRUD completo,
 // catálogo 100% global (sin tenant_organization_id/organization_id, D-R05).
 
-function actorWithWasteCategoryPermission(array $codes): User
+function actorWithWasteCategoryPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -61,7 +69,7 @@ test('index filtra por status active/inactive', function () {
 });
 
 test('store crea una categoría de residuo nueva (waste_categories.manage)', function () {
-    $actor = actorWithWasteCategoryPermission(['waste_categories.manage']);
+    $actor = actorWithWasteCategoryPermission(['waste_categories.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/waste-categories', [
         'code' => 'NEW',
@@ -86,7 +94,7 @@ test('store sin waste_categories.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     WasteCategory::factory()->create(['code' => 'DUP']);
-    $actor = actorWithWasteCategoryPermission(['waste_categories.manage']);
+    $actor = actorWithWasteCategoryPermission(['waste_categories.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/waste-categories', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -95,7 +103,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita una categoría de residuo (waste_categories.manage)', function () {
     $wasteCategory = WasteCategory::factory()->create();
-    $actor = actorWithWasteCategoryPermission(['waste_categories.manage']);
+    $actor = actorWithWasteCategoryPermission(['waste_categories.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/waste-categories/{$wasteCategory->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -111,7 +119,7 @@ test('update sin waste_categories.manage devuelve 403', function () {
 
 test('activate/deactivate respetan waste_categories.manage y cambian is_active', function () {
     $wasteCategory = WasteCategory::factory()->create(['is_active' => true]);
-    $actor = actorWithWasteCategoryPermission(['waste_categories.manage']);
+    $actor = actorWithWasteCategoryPermission(['waste_categories.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/waste-categories/{$wasteCategory->id}/deactivate")
         ->assertOk()
@@ -130,4 +138,26 @@ test('activate/deactivate sin waste_categories.manage devuelven 403', function (
 
     $this->actingAs($actor)->postJson("/api/admin/waste-categories/{$wasteCategory->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/waste-categories/{$wasteCategory->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con waste_categories.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = WasteCategory::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithWasteCategoryPermission(['waste_categories.read', 'waste_categories.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/waste-categories', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/waste-categories/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/waste-categories/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/waste-categories/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con waste_categories.read sigue pudiendo leer el catálogo', function () {
+    $item = WasteCategory::factory()->create();
+    $clientAdmin = actorWithWasteCategoryPermission(['waste_categories.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/waste-categories')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/waste-categories/{$item->id}")->assertOk();
 });

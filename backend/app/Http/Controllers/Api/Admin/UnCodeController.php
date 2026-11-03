@@ -67,8 +67,12 @@ class UnCodeController extends Controller
     }
 
     /**
-     * SIEMPRE fija `tenant_organization_id` del actor autenticado (nunca
-     * del input del cliente) e `is_system=false`.
+     * Catálogos globales gestionados solo por EcoLink (decisión del usuario,
+     * 2026-11-03): la fila nueva SIEMPRE queda GLOBAL
+     * (`tenant_organization_id` NULL), nunca con el tenant del actor (el
+     * staff pertenece al tenant plataforma y la fila quedaría invisible
+     * para las organizaciones cliente) ni con lo que mande el input. Y
+     * `is_system=false`.
      */
     public function store(Request $request)
     {
@@ -83,7 +87,7 @@ class UnCodeController extends Controller
 
         $unCode = UnCode::query()->create([
             ...$data,
-            'tenant_organization_id' => $request->user()->tenant_organization_id,
+            'tenant_organization_id' => null,
             'is_system' => false,
             'is_active' => true,
             'created_by' => $request->user()->id,
@@ -209,7 +213,8 @@ class UnCodeController extends Controller
                     if (! $existing) {
                         // Solo se fijan al CREAR -- nunca se reasignan en un
                         // registro preexistente (ver hallazgo Crítico arriba).
-                        $attributes['tenant_organization_id'] = $request->user()->tenant_organization_id;
+                        // Filas nuevas siempre GLOBALES (decisión del usuario, 2026-11-03).
+                        $attributes['tenant_organization_id'] = null;
                         $attributes['is_system'] = false;
                         $attributes['is_active'] = true;
                         $attributes['created_by'] = $request->user()->id;

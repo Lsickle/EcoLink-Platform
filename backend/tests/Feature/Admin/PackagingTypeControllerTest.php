@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\PackagingType;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\UserRole;
 // ('packaging_types.read'/'packaging_types.manage'). CRUD completo,
 // catálogo 100% global (sin tenant_organization_id).
 
-function actorWithPackagingTypePermission(array $codes): User
+function actorWithPackagingTypePermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -61,7 +69,7 @@ test('index filtra por status active/inactive', function () {
 });
 
 test('store crea un tipo de embalaje nuevo (packaging_types.manage)', function () {
-    $actor = actorWithPackagingTypePermission(['packaging_types.manage']);
+    $actor = actorWithPackagingTypePermission(['packaging_types.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/packaging-types', [
         'code' => 'NEW',
@@ -85,7 +93,7 @@ test('store sin packaging_types.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     PackagingType::factory()->create(['code' => 'DUP']);
-    $actor = actorWithPackagingTypePermission(['packaging_types.manage']);
+    $actor = actorWithPackagingTypePermission(['packaging_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/packaging-types', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -94,7 +102,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita un tipo de embalaje (packaging_types.manage)', function () {
     $packagingType = PackagingType::factory()->create();
-    $actor = actorWithPackagingTypePermission(['packaging_types.manage']);
+    $actor = actorWithPackagingTypePermission(['packaging_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/packaging-types/{$packagingType->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -110,7 +118,7 @@ test('update sin packaging_types.manage devuelve 403', function () {
 
 test('activate/deactivate respetan packaging_types.manage y cambian is_active', function () {
     $packagingType = PackagingType::factory()->create(['is_active' => true]);
-    $actor = actorWithPackagingTypePermission(['packaging_types.manage']);
+    $actor = actorWithPackagingTypePermission(['packaging_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/packaging-types/{$packagingType->id}/deactivate")
         ->assertOk()
@@ -129,4 +137,26 @@ test('activate/deactivate sin packaging_types.manage devuelven 403', function ()
 
     $this->actingAs($actor)->postJson("/api/admin/packaging-types/{$packagingType->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/packaging-types/{$packagingType->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con packaging_types.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = PackagingType::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithPackagingTypePermission(['packaging_types.read', 'packaging_types.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/packaging-types', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/packaging-types/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/packaging-types/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/packaging-types/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con packaging_types.read sigue pudiendo leer el catálogo', function () {
+    $item = PackagingType::factory()->create();
+    $clientAdmin = actorWithPackagingTypePermission(['packaging_types.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/packaging-types')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/packaging-types/{$item->id}")->assertOk();
 });

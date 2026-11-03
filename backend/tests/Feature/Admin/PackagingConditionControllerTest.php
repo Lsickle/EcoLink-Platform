@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\PackagingCondition;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -13,9 +14,16 @@ use App\Models\UserRole;
 // ('packaging_conditions.read'/'packaging_conditions.manage'). CRUD
 // completo, catálogo 100% global (sin tenant_organization_id).
 
-function actorWithPackagingConditionPermission(array $codes): User
+function actorWithPackagingConditionPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -80,7 +88,7 @@ test('index expone risk_level y permite ordenar descendente (mayor riesgo primer
 });
 
 test('store crea un estado de embalaje nuevo (packaging_conditions.manage)', function () {
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/packaging-conditions', [
         'code' => 'NEW',
@@ -106,7 +114,7 @@ test('store sin packaging_conditions.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     PackagingCondition::factory()->create(['code' => 'DUP']);
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/packaging-conditions', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -114,7 +122,7 @@ test('store rechaza code duplicado', function () {
 });
 
 test('store rechaza risk_level fuera de rango', function () {
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/packaging-conditions', [
         'code' => 'BAD', 'name' => 'Bad', 'risk_level' => 10,
@@ -122,7 +130,7 @@ test('store rechaza risk_level fuera de rango', function () {
 });
 
 test('store acepta risk_level nulo', function () {
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/packaging-conditions', [
         'code' => 'NORISK', 'name' => 'Sin riesgo asignado',
@@ -134,7 +142,7 @@ test('store acepta risk_level nulo', function () {
 
 test('update edita un estado de embalaje (packaging_conditions.manage)', function () {
     $packagingCondition = PackagingCondition::factory()->create();
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/packaging-conditions/{$packagingCondition->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -150,7 +158,7 @@ test('update sin packaging_conditions.manage devuelve 403', function () {
 
 test('activate/deactivate respetan packaging_conditions.manage y cambian is_active', function () {
     $packagingCondition = PackagingCondition::factory()->create(['is_active' => true]);
-    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage']);
+    $actor = actorWithPackagingConditionPermission(['packaging_conditions.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/packaging-conditions/{$packagingCondition->id}/deactivate")
         ->assertOk()
@@ -169,4 +177,26 @@ test('activate/deactivate sin packaging_conditions.manage devuelven 403', functi
 
     $this->actingAs($actor)->postJson("/api/admin/packaging-conditions/{$packagingCondition->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/packaging-conditions/{$packagingCondition->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con packaging_conditions.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = PackagingCondition::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithPackagingConditionPermission(['packaging_conditions.read', 'packaging_conditions.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/packaging-conditions', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/packaging-conditions/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/packaging-conditions/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/packaging-conditions/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con packaging_conditions.read sigue pudiendo leer el catálogo', function () {
+    $item = PackagingCondition::factory()->create();
+    $clientAdmin = actorWithPackagingConditionPermission(['packaging_conditions.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/packaging-conditions')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/packaging-conditions/{$item->id}")->assertOk();
 });

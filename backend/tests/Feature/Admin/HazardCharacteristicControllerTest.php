@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\HazardCharacteristic;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\UserRole;
 // ('hazard_characteristics.read'/'hazard_characteristics.manage'). CRUD
 // completo, catálogo 100% global (sin tenant_organization_id).
 
-function actorWithHazardCharacteristicPermission(array $codes): User
+function actorWithHazardCharacteristicPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -79,7 +87,7 @@ test('index expone risk_level y permite ordenar descendente (mayor riesgo primer
 });
 
 test('store crea una característica de peligrosidad nueva (hazard_characteristics.manage)', function () {
-    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage']);
+    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/hazard-characteristics', [
         'code' => 'NEW',
@@ -105,7 +113,7 @@ test('store sin hazard_characteristics.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     HazardCharacteristic::factory()->create(['code' => 'DUP']);
-    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage']);
+    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/hazard-characteristics', [
         'code' => 'DUP', 'name' => 'Otro nombre', 'risk_level' => 1,
@@ -113,7 +121,7 @@ test('store rechaza code duplicado', function () {
 });
 
 test('store rechaza risk_level fuera de rango', function () {
-    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage']);
+    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/hazard-characteristics', [
         'code' => 'BAD', 'name' => 'Bad', 'risk_level' => 10,
@@ -122,7 +130,7 @@ test('store rechaza risk_level fuera de rango', function () {
 
 test('update edita una característica de peligrosidad (hazard_characteristics.manage)', function () {
     $hazardCharacteristic = HazardCharacteristic::factory()->create();
-    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage']);
+    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/hazard-characteristics/{$hazardCharacteristic->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -138,7 +146,7 @@ test('update sin hazard_characteristics.manage devuelve 403', function () {
 
 test('activate/deactivate respetan hazard_characteristics.manage y cambian is_active', function () {
     $hazardCharacteristic = HazardCharacteristic::factory()->create(['is_active' => true]);
-    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage']);
+    $actor = actorWithHazardCharacteristicPermission(['hazard_characteristics.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/hazard-characteristics/{$hazardCharacteristic->id}/deactivate")
         ->assertOk()
@@ -157,4 +165,26 @@ test('activate/deactivate sin hazard_characteristics.manage devuelven 403', func
 
     $this->actingAs($actor)->postJson("/api/admin/hazard-characteristics/{$hazardCharacteristic->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/hazard-characteristics/{$hazardCharacteristic->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con hazard_characteristics.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = HazardCharacteristic::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithHazardCharacteristicPermission(['hazard_characteristics.read', 'hazard_characteristics.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/hazard-characteristics', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/hazard-characteristics/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/hazard-characteristics/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/hazard-characteristics/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con hazard_characteristics.read sigue pudiendo leer el catálogo', function () {
+    $item = HazardCharacteristic::factory()->create();
+    $clientAdmin = actorWithHazardCharacteristicPermission(['hazard_characteristics.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/hazard-characteristics')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/hazard-characteristics/{$item->id}")->assertOk();
 });

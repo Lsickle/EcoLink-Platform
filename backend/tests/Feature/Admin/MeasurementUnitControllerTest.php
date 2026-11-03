@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\MeasurementUnit;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\UserRole;
 // ('measurement_units.read'/'measurement_units.manage'). CRUD completo,
 // catálogo 100% global -- mismo patrón exacto que PhysicalStateController.
 
-function actorWithMeasurementUnitPermission(array $codes): User
+function actorWithMeasurementUnitPermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -41,7 +49,7 @@ test('index respeta measurement_units.read', function () {
 });
 
 test('store crea una unidad de medida nueva (measurement_units.manage)', function () {
-    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage']);
+    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/measurement-units', [
         'code' => 'NEW',
@@ -61,7 +69,7 @@ test('store sin measurement_units.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     MeasurementUnit::factory()->create(['code' => 'DUP']);
-    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage']);
+    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/measurement-units', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -70,7 +78,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita una unidad de medida (measurement_units.manage)', function () {
     $measurementUnit = MeasurementUnit::factory()->create();
-    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage']);
+    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/measurement-units/{$measurementUnit->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -79,7 +87,7 @@ test('update edita una unidad de medida (measurement_units.manage)', function ()
 
 test('activate/deactivate respetan measurement_units.manage y cambian is_active', function () {
     $measurementUnit = MeasurementUnit::factory()->create(['is_active' => true]);
-    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage']);
+    $actor = actorWithMeasurementUnitPermission(['measurement_units.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/measurement-units/{$measurementUnit->id}/deactivate")
         ->assertOk()
@@ -95,4 +103,26 @@ test('seed real de 5 valores confirmados', function () {
 
     $codes = MeasurementUnit::query()->pluck('code')->sort()->values()->all();
     expect($codes)->toBe(['KG', 'LB', 'LT', 'M3', 'TON']);
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con measurement_units.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = MeasurementUnit::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithMeasurementUnitPermission(['measurement_units.read', 'measurement_units.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/measurement-units', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/measurement-units/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/measurement-units/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/measurement-units/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con measurement_units.read sigue pudiendo leer el catálogo', function () {
+    $item = MeasurementUnit::factory()->create();
+    $clientAdmin = actorWithMeasurementUnitPermission(['measurement_units.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/measurement-units')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/measurement-units/{$item->id}")->assertOk();
 });

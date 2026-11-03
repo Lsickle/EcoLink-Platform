@@ -13,8 +13,15 @@ use Illuminate\Http\UploadedFile;
 // (Y/A) -- gateado por WasteStreamPolicy -> User::hasPermission()
 // ('waste_streams.read'/'waste_streams.manage').
 
-function actorWithWasteStreamPermission(array $codes, ?int $tenantId = null): User
+function actorWithWasteStreamPermission(array $codes, ?int $tenantId = null, bool $platformStaff = false): User
 {
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
     $actor = User::factory()->create(['tenant_organization_id' => $tenantId]);
     $grantRole = Role::factory()->create();
 
@@ -115,7 +122,7 @@ test('index aisla cross-tenant: una corriente de OTRO tenant no aparece para un 
 // ---- store() ----
 
 test('store crea una corriente nueva (waste_streams.manage)', function () {
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/waste-streams', [
         'code' => 'Y_NEW_1',
@@ -137,7 +144,7 @@ test('store sin waste_streams.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     WasteStream::factory()->create(['code' => 'Y_DUP']);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/waste-streams', [
         'code' => 'Y_DUP',
@@ -146,12 +153,13 @@ test('store rechaza code duplicado', function () {
     ])->assertUnprocessable()->assertJsonValidationErrors('code');
 });
 
-test('store fija tenant_organization_id del actor, nunca del input del cliente', function () {
-    $orgA = Organization::factory()->create();
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+// las filas nuevas quedan GLOBALES (tenant NULL), nunca del tenant del actor ni del input.
+test('store crea la fila global (tenant NULL) aunque el input mande otro tenant', function () {
     $orgB = Organization::factory()->create();
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], $orgA->id);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/waste-streams', [
+    $this->actingAs($actor)->postJson('/api/admin/waste-streams', [
         'code' => 'Y_TENANT_TEST',
         'name' => 'Tenant test',
         'tipo' => 'Y',
@@ -159,14 +167,40 @@ test('store fija tenant_organization_id del actor, nunca del input del cliente',
     ])->assertCreated();
 
     $wasteStream = WasteStream::query()->where('code', 'Y_TENANT_TEST')->firstOrFail();
-    expect($wasteStream->tenant_organization_id)->toBe($orgA->id);
+    expect($wasteStream->tenant_organization_id)->toBeNull();
+});
+
+test('una fila creada por staff la ve (index/show) un admin de una organización cliente', function () {
+    $staff = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
+    $id = $this->actingAs($staff)->postJson('/api/admin/waste-streams', ['code' => 'Y_STAFF_VISIBLE', 'name' => 'Visible', 'tipo' => 'Y'])
+        ->assertCreated()
+        ->json('waste_stream.id');
+
+    $clientAdmin = actorWithWasteStreamPermission(['waste_streams.read'], Organization::factory()->create()->id);
+
+    $codes = collect($this->actingAs($clientAdmin)->getJson('/api/admin/waste-streams?search=Y_STAFF_VISIBLE')->assertOk()->json('data'))->pluck('code');
+    expect($codes)->toContain('Y_STAFF_VISIBLE');
+    $this->actingAs($clientAdmin)->getJson("/api/admin/waste-streams/{$id}")->assertOk();
+});
+
+test('import crea las filas nuevas globales (tenant NULL)', function () {
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
+    $file = UploadedFile::fake()->createWithContent('catalogo.csv', "code,name,tipo
+Y_GLOBAL_IMPORT,Corriente importada,Y
+");
+
+    $this->actingAs($actor)->postJson('/api/admin/waste-streams/import', ['file' => $file])
+        ->assertOk()
+        ->assertJsonPath('created', 1);
+
+    expect(WasteStream::query()->where('code', 'Y_GLOBAL_IMPORT')->firstOrFail()->tenant_organization_id)->toBeNull();
 });
 
 // ---- update() ----
 
 test('update edita una corriente (waste_streams.manage)', function () {
     $wasteStream = WasteStream::factory()->create(['is_system' => false]);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/waste-streams/{$wasteStream->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -175,7 +209,7 @@ test('update edita una corriente (waste_streams.manage)', function () {
 
 test('update rechaza cambiar tipo de cualquier corriente (de sistema o no)', function () {
     $wasteStream = WasteStream::factory()->create(['tipo' => 'Y', 'is_system' => false]);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/waste-streams/{$wasteStream->id}", ['tipo' => 'A'])
         ->assertUnprocessable()
@@ -186,7 +220,7 @@ test('update rechaza cambiar tipo de cualquier corriente (de sistema o no)', fun
 
 test('update rechaza cambiar code de una corriente de sistema (is_system=true)', function () {
     $systemStream = WasteStream::factory()->create(['code' => 'Y_SYS', 'is_system' => true]);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/waste-streams/{$systemStream->id}", ['code' => 'Y_HACKED'])
         ->assertUnprocessable()
@@ -197,7 +231,7 @@ test('update rechaza cambiar code de una corriente de sistema (is_system=true)',
 
 test('update SÍ permite cambiar code de una corriente NO de sistema', function () {
     $customStream = WasteStream::factory()->create(['code' => 'Y_CUSTOM', 'is_system' => false]);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/waste-streams/{$customStream->id}", ['code' => 'Y_CUSTOM_RENAMED'])
         ->assertOk()
@@ -215,7 +249,7 @@ test('update sin waste_streams.manage devuelve 403', function () {
 
 test('activate/deactivate respetan waste_streams.manage y cambian is_active', function () {
     $wasteStream = WasteStream::factory()->create(['is_active' => true]);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/waste-streams/{$wasteStream->id}/deactivate")
         ->assertOk()
@@ -247,7 +281,7 @@ test('import procesa CSV: fila nueva -> created, fila existente -> updated, fila
         .",Fila sin code,Y\n";
 
     $file = UploadedFile::fake()->createWithContent('corrientes.csv', $csv);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/waste-streams/import', ['file' => $file])->assertOk();
 
@@ -271,7 +305,6 @@ test('import sin waste_streams.manage devuelve 403', function () {
 // inmutabilidad de `tipo` -- fijado en el mismo lote que se encontró. ----
 
 test('import NO sobrescribe (reporta error) una corriente cuyo code pertenece EXPLÍCITAMENTE a OTRO tenant', function () {
-    $orgA = Organization::factory()->create();
     $orgB = Organization::factory()->create();
 
     $otherTenantStream = WasteStream::factory()->create([
@@ -283,7 +316,8 @@ test('import NO sobrescribe (reporta error) una corriente cuyo code pertenece EX
 
     $csv = "code,name,tipo\nY_SECUESTRO,Nombre robado por OrgA,Y\n";
     $file = UploadedFile::fake()->createWithContent('corrientes.csv', $csv);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], $orgA->id);
+    // Solo platform staff llega a importar (decisión del usuario, 2026-11-03); aun así no secuestra filas de otro tenant.
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/waste-streams/import', ['file' => $file])->assertOk();
 
@@ -301,7 +335,7 @@ test('import NO permite cambiar el tipo (Y/A) de una corriente existente vía CS
 
     $csv = "code,name,tipo\nY_TIPO_FIJO,Nombre nuevo,A\n";
     $file = UploadedFile::fake()->createWithContent('corrientes.csv', $csv);
-    $actor = actorWithWasteStreamPermission(['waste_streams.manage']);
+    $actor = actorWithWasteStreamPermission(['waste_streams.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/waste-streams/import', ['file' => $file])->assertOk();
 
@@ -323,4 +357,31 @@ test('view/update DENIEGAN (403) sobre una corriente de OTRO tenant', function (
 
     $editor = actorWithWasteStreamPermission(['waste_streams.manage'], $orgA->id);
     $this->actingAs($editor)->putJson("/api/admin/waste-streams/{$otherTenantStream->id}", ['name' => 'Hackeado'])->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con waste_streams.manage NO puede crear/editar/activar/desactivar/importar (solo platform staff)', function () {
+    $item = WasteStream::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithWasteStreamPermission(['waste_streams.read', 'waste_streams.manage'], Organization::factory()->create()->id);
+    $file = UploadedFile::fake()->createWithContent('catalogo.csv', "code,name,tipo
+Y_CLIENTE,Nombre,Y
+");
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/waste-streams', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/waste-streams/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/waste-streams/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/waste-streams/{$item->id}/deactivate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson('/api/admin/waste-streams/import', ['file' => $file])->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue()
+        ->and(WasteStream::query()->count())->toBe(1);
+});
+
+test('un admin de organización cliente con waste_streams.read sigue pudiendo leer el catálogo', function () {
+    $item = WasteStream::factory()->create();
+    $clientAdmin = actorWithWasteStreamPermission(['waste_streams.read'], Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/waste-streams')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/waste-streams/{$item->id}")->assertOk();
 });

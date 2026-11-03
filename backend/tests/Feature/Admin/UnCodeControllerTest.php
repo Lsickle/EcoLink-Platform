@@ -14,8 +14,15 @@ use Illuminate\Http\UploadedFile;
 // ('un_codes.read'/'un_codes.manage'). Independiente de waste_streams
 // (sin FK/relación 1:1 en este lote).
 
-function actorWithUnCodePermission(array $codes, ?int $tenantId = null): User
+function actorWithUnCodePermission(array $codes, ?int $tenantId = null, bool $platformStaff = false): User
 {
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
     $actor = User::factory()->create(['tenant_organization_id' => $tenantId]);
     $grantRole = Role::factory()->create();
 
@@ -101,7 +108,7 @@ test('index aisla cross-tenant: un código de OTRO tenant no aparece para un act
 // ---- store() ----
 
 test('store crea un código UN nuevo (un_codes.manage)', function () {
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/un-codes', [
         'code' => 'UN_NEW_1',
@@ -122,7 +129,7 @@ test('store sin un_codes.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     UnCode::factory()->create(['code' => 'UN_DUP']);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/un-codes', [
         'code' => 'UN_DUP',
@@ -130,26 +137,53 @@ test('store rechaza code duplicado', function () {
     ])->assertUnprocessable()->assertJsonValidationErrors('code');
 });
 
-test('store fija tenant_organization_id del actor, nunca del input del cliente', function () {
-    $orgA = Organization::factory()->create();
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+// las filas nuevas quedan GLOBALES (tenant NULL), nunca del tenant del actor ni del input.
+test('store crea la fila global (tenant NULL) aunque el input mande otro tenant', function () {
     $orgB = Organization::factory()->create();
-    $actor = actorWithUnCodePermission(['un_codes.manage'], $orgA->id);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/un-codes', [
+    $this->actingAs($actor)->postJson('/api/admin/un-codes', [
         'code' => 'UN_TENANT_TEST',
         'name' => 'Tenant test',
         'tenant_organization_id' => $orgB->id,
     ])->assertCreated();
 
     $unCode = UnCode::query()->where('code', 'UN_TENANT_TEST')->firstOrFail();
-    expect($unCode->tenant_organization_id)->toBe($orgA->id);
+    expect($unCode->tenant_organization_id)->toBeNull();
+});
+
+test('una fila creada por staff la ve (index/show) un admin de una organización cliente', function () {
+    $staff = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
+    $id = $this->actingAs($staff)->postJson('/api/admin/un-codes', ['code' => 'UN_STAFF_VISIBLE', 'name' => 'Visible'])
+        ->assertCreated()
+        ->json('un_code.id');
+
+    $clientAdmin = actorWithUnCodePermission(['un_codes.read'], Organization::factory()->create()->id);
+
+    $codes = collect($this->actingAs($clientAdmin)->getJson('/api/admin/un-codes?search=UN_STAFF_VISIBLE')->assertOk()->json('data'))->pluck('code');
+    expect($codes)->toContain('UN_STAFF_VISIBLE');
+    $this->actingAs($clientAdmin)->getJson("/api/admin/un-codes/{$id}")->assertOk();
+});
+
+test('import crea las filas nuevas globales (tenant NULL)', function () {
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
+    $file = UploadedFile::fake()->createWithContent('catalogo.csv', "code,name
+UN_GLOBAL_IMPORT,Codigo importado
+");
+
+    $this->actingAs($actor)->postJson('/api/admin/un-codes/import', ['file' => $file])
+        ->assertOk()
+        ->assertJsonPath('created', 1);
+
+    expect(UnCode::query()->where('code', 'UN_GLOBAL_IMPORT')->firstOrFail()->tenant_organization_id)->toBeNull();
 });
 
 // ---- update() ----
 
 test('update edita un código UN (un_codes.manage)', function () {
     $unCode = UnCode::factory()->create(['is_system' => false]);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/un-codes/{$unCode->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -158,7 +192,7 @@ test('update edita un código UN (un_codes.manage)', function () {
 
 test('update rechaza cambiar code de un código de sistema (is_system=true)', function () {
     $systemCode = UnCode::factory()->create(['code' => 'UN_SYS', 'is_system' => true]);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/un-codes/{$systemCode->id}", ['code' => 'UN_HACKED'])
         ->assertUnprocessable()
@@ -169,7 +203,7 @@ test('update rechaza cambiar code de un código de sistema (is_system=true)', fu
 
 test('update SÍ permite cambiar code de un código NO de sistema', function () {
     $customCode = UnCode::factory()->create(['code' => 'UN_CUSTOM', 'is_system' => false]);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/un-codes/{$customCode->id}", ['code' => 'UN_CUSTOM_RENAMED'])
         ->assertOk()
@@ -187,7 +221,7 @@ test('update sin un_codes.manage devuelve 403', function () {
 
 test('activate/deactivate respetan un_codes.manage y cambian is_active', function () {
     $unCode = UnCode::factory()->create(['is_active' => true]);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/un-codes/{$unCode->id}/deactivate")
         ->assertOk()
@@ -219,7 +253,7 @@ test('import procesa CSV: fila nueva -> created, fila existente -> updated, fila
         .",Fila sin code\n";
 
     $file = UploadedFile::fake()->createWithContent('un_codes.csv', $csv);
-    $actor = actorWithUnCodePermission(['un_codes.manage']);
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/un-codes/import', ['file' => $file])->assertOk();
 
@@ -243,7 +277,6 @@ test('import sin un_codes.manage devuelve 403', function () {
 // lote en que se encontró. ----
 
 test('import NO sobrescribe (reporta error) un código UN cuyo code pertenece EXPLÍCITAMENTE a OTRO tenant', function () {
-    $orgA = Organization::factory()->create();
     $orgB = Organization::factory()->create();
 
     $otherTenantCode = UnCode::factory()->create([
@@ -254,7 +287,8 @@ test('import NO sobrescribe (reporta error) un código UN cuyo code pertenece EX
 
     $csv = "code,name\nUN_SECUESTRO,Nombre robado por OrgA\n";
     $file = UploadedFile::fake()->createWithContent('un_codes.csv', $csv);
-    $actor = actorWithUnCodePermission(['un_codes.manage'], $orgA->id);
+    // Solo platform staff llega a importar (decisión del usuario, 2026-11-03); aun así no secuestra filas de otro tenant.
+    $actor = actorWithUnCodePermission(['un_codes.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/un-codes/import', ['file' => $file])->assertOk();
 
@@ -279,4 +313,31 @@ test('view/update DENIEGAN (403) sobre un código UN de OTRO tenant', function (
 
     $editor = actorWithUnCodePermission(['un_codes.manage'], $orgA->id);
     $this->actingAs($editor)->putJson("/api/admin/un-codes/{$otherTenantCode->id}", ['name' => 'Hackeado'])->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con un_codes.manage NO puede crear/editar/activar/desactivar/importar (solo platform staff)', function () {
+    $item = UnCode::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithUnCodePermission(['un_codes.read', 'un_codes.manage'], Organization::factory()->create()->id);
+    $file = UploadedFile::fake()->createWithContent('catalogo.csv', "code,name
+UN_CLIENTE,Nombre
+");
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/un-codes', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/un-codes/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/un-codes/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/un-codes/{$item->id}/deactivate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson('/api/admin/un-codes/import', ['file' => $file])->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue()
+        ->and(UnCode::query()->count())->toBe(1);
+});
+
+test('un admin de organización cliente con un_codes.read sigue pudiendo leer el catálogo', function () {
+    $item = UnCode::factory()->create();
+    $clientAdmin = actorWithUnCodePermission(['un_codes.read'], Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/un-codes')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/un-codes/{$item->id}")->assertOk();
 });

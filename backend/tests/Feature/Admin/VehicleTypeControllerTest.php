@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -13,9 +14,16 @@ use App\Models\VehicleType;
 // completo, catálogo 100% global (sin tenant_organization_id). Tabla de
 // referencia aislada -- no toca `vehicles.vehicle_type`.
 
-function actorWithVehicleTypePermission(array $codes): User
+function actorWithVehicleTypePermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -62,7 +70,7 @@ test('index filtra por status active/inactive', function () {
 });
 
 test('store crea un tipo de vehículo nuevo (vehicle_types.manage)', function () {
-    $actor = actorWithVehicleTypePermission(['vehicle_types.manage']);
+    $actor = actorWithVehicleTypePermission(['vehicle_types.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/vehicle-types', [
         'code' => 'NEW',
@@ -88,7 +96,7 @@ test('store sin vehicle_types.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     VehicleType::factory()->create(['code' => 'DUP']);
-    $actor = actorWithVehicleTypePermission(['vehicle_types.manage']);
+    $actor = actorWithVehicleTypePermission(['vehicle_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/vehicle-types', [
         'code' => 'DUP', 'name' => 'Otro nombre',
@@ -97,7 +105,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita un tipo de vehículo (vehicle_types.manage)', function () {
     $vehicleType = VehicleType::factory()->create();
-    $actor = actorWithVehicleTypePermission(['vehicle_types.manage']);
+    $actor = actorWithVehicleTypePermission(['vehicle_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/vehicle-types/{$vehicleType->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -113,7 +121,7 @@ test('update sin vehicle_types.manage devuelve 403', function () {
 
 test('activate/deactivate respetan vehicle_types.manage y cambian is_active', function () {
     $vehicleType = VehicleType::factory()->create(['is_active' => true]);
-    $actor = actorWithVehicleTypePermission(['vehicle_types.manage']);
+    $actor = actorWithVehicleTypePermission(['vehicle_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/vehicle-types/{$vehicleType->id}/deactivate")
         ->assertOk()
@@ -132,4 +140,26 @@ test('activate/deactivate sin vehicle_types.manage devuelven 403', function () {
 
     $this->actingAs($actor)->postJson("/api/admin/vehicle-types/{$vehicleType->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/vehicle-types/{$vehicleType->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con vehicle_types.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = VehicleType::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithVehicleTypePermission(['vehicle_types.read', 'vehicle_types.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/vehicle-types', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/vehicle-types/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/vehicle-types/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/vehicle-types/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con vehicle_types.read sigue pudiendo leer el catálogo', function () {
+    $item = VehicleType::factory()->create();
+    $clientAdmin = actorWithVehicleTypePermission(['vehicle_types.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/vehicle-types')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/vehicle-types/{$item->id}")->assertOk();
 });

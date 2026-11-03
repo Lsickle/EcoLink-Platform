@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\BranchType;
+use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -12,9 +13,16 @@ use App\Models\UserRole;
 // 'branch_types.manage'). CRUD completo, catálogo 100% global (sin
 // tenant_organization_id en branch_types).
 
-function actorWithBranchTypePermission(array $codes): User
+function actorWithBranchTypePermission(array $codes, bool $platformStaff = false, ?int $tenantOrganizationId = null): User
 {
-    $actor = User::factory()->create();
+    // Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03):
+    // la escritura exige ADEMÁS isPlatformStaff() -- `$platformStaff` ubica al actor en el tenant plataforma.
+    if ($platformStaff) {
+        $tenantOrganizationId = (Organization::query()->where('is_platform_tenant', true)->first()
+            ?? Organization::factory()->create(['is_platform_tenant' => true]))->id;
+    }
+
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
     $grantRole = Role::factory()->create();
 
     foreach ($codes as $code) {
@@ -61,7 +69,7 @@ test('index filtra por status active/inactive', function () {
 });
 
 test('store crea un tipo de sede nuevo (branch_types.manage)', function () {
-    $actor = actorWithBranchTypePermission(['branch_types.manage']);
+    $actor = actorWithBranchTypePermission(['branch_types.manage'], platformStaff: true);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/branch-types', [
         'code' => 'NEW',
@@ -87,7 +95,7 @@ test('store sin branch_types.manage devuelve 403', function () {
 
 test('store rechaza code duplicado', function () {
     BranchType::factory()->create(['code' => 'DUP']);
-    $actor = actorWithBranchTypePermission(['branch_types.manage']);
+    $actor = actorWithBranchTypePermission(['branch_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson('/api/admin/branch-types', [
         'code' => 'DUP', 'name' => 'Otro nombre', 'category' => 'Operativa',
@@ -96,7 +104,7 @@ test('store rechaza code duplicado', function () {
 
 test('update edita un tipo de sede (branch_types.manage)', function () {
     $branchType = BranchType::factory()->create();
-    $actor = actorWithBranchTypePermission(['branch_types.manage']);
+    $actor = actorWithBranchTypePermission(['branch_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->putJson("/api/admin/branch-types/{$branchType->id}", ['name' => 'Nombre editado'])
         ->assertOk()
@@ -112,7 +120,7 @@ test('update sin branch_types.manage devuelve 403', function () {
 
 test('activate/deactivate respetan branch_types.manage y cambian is_active', function () {
     $branchType = BranchType::factory()->create(['is_active' => true]);
-    $actor = actorWithBranchTypePermission(['branch_types.manage']);
+    $actor = actorWithBranchTypePermission(['branch_types.manage'], platformStaff: true);
 
     $this->actingAs($actor)->postJson("/api/admin/branch-types/{$branchType->id}/deactivate")
         ->assertOk()
@@ -131,4 +139,26 @@ test('activate/deactivate sin branch_types.manage devuelven 403', function () {
 
     $this->actingAs($actor)->postJson("/api/admin/branch-types/{$branchType->id}/activate")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/branch-types/{$branchType->id}/deactivate")->assertForbidden();
+});
+
+// Catálogos globales gestionados solo por EcoLink (decisión del usuario, 2026-11-03).
+
+test('un admin de organización cliente con branch_types.manage NO puede crear/editar/activar/desactivar (solo platform staff)', function () {
+    $item = BranchType::factory()->create(['is_active' => true]);
+    $clientAdmin = actorWithBranchTypePermission(['branch_types.read', 'branch_types.manage'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->postJson('/api/admin/branch-types', ['code' => 'X', 'name' => 'X'])->assertForbidden();
+    $this->actingAs($clientAdmin)->putJson("/api/admin/branch-types/{$item->id}", ['name' => 'Y'])->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/branch-types/{$item->id}/activate")->assertForbidden();
+    $this->actingAs($clientAdmin)->postJson("/api/admin/branch-types/{$item->id}/deactivate")->assertForbidden();
+
+    expect($item->fresh()->is_active)->toBeTrue();
+});
+
+test('un admin de organización cliente con branch_types.read sigue pudiendo leer el catálogo', function () {
+    $item = BranchType::factory()->create();
+    $clientAdmin = actorWithBranchTypePermission(['branch_types.read'], tenantOrganizationId: Organization::factory()->create()->id);
+
+    $this->actingAs($clientAdmin)->getJson('/api/admin/branch-types')->assertOk();
+    $this->actingAs($clientAdmin)->getJson("/api/admin/branch-types/{$item->id}")->assertOk();
 });
