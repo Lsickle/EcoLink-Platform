@@ -111,22 +111,25 @@ describe('GeneratorBulkImportScreen', () => {
     expect(screen.getByText(/Copia las credenciales de abajo ahora mismo/)).toBeInTheDocument()
   })
 
+  // Para un Generador que ya existía el backend no devuelve su id
+  // (especialista-seguridad, hallazgo #1, 2026-11-03): varias filas así no
+  // deben pisarse entre sí.
   test('muestra "Vinculado (ya existía)" y sin credenciales cuando el Generador ya existía y ya tenía usuario', async () => {
+    const existing = {
+      organization_id: null,
+      was_existing: true,
+      branches_created: 0,
+      user_created: false,
+      username: null,
+      temporary_password: null,
+    }
     importGeneratorsBulkMock.mockResolvedValue(
       bulkImportResult({
         created: 0,
-        linked_existing: 1,
+        linked_existing: 2,
         generators: [
-          {
-            organization_id: 9,
-            legal_name: 'Generador Existente',
-            tax_id: '900999888',
-            was_existing: true,
-            branches_created: 0,
-            user_created: false,
-            username: null,
-            temporary_password: null,
-          },
+          { ...existing, legal_name: 'Generador Existente', tax_id: '900999888' },
+          { ...existing, legal_name: 'Otro Generador Existente', tax_id: '900999777' },
         ],
       })
     )
@@ -135,7 +138,8 @@ describe('GeneratorBulkImportScreen', () => {
     fireEvent.change(screen.getByLabelText('Archivo Excel'), { target: { files: [xlsxFile()] } })
     fireEvent.click(screen.getByRole('button', { name: 'Cargar Generadores' }))
 
-    expect(await screen.findByText('Vinculado (ya existía)')).toBeInTheDocument()
+    expect(await screen.findAllByText('Vinculado (ya existía)')).toHaveLength(2)
+    expect(screen.getByText('Otro Generador Existente')).toBeInTheDocument()
     expect(screen.queryByText(/Copia las credenciales de abajo ahora mismo/)).not.toBeInTheDocument()
   })
 

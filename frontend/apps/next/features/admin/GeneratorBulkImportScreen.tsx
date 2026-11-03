@@ -298,8 +298,8 @@ export function GeneratorBulkImportScreen() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {result.generators.map((generator) => (
-                    <TableRow key={generator.organization_id}>
+                  {result.generators.map((generator, index) => (
+                    <TableRow key={`${generator.tax_id}-${index}`}>
                       <TableCell>{generator.legal_name}</TableCell>
                       <TableCell>{generator.tax_id}</TableCell>
                       <TableCell>{generator.was_existing ? 'Vinculado (ya existía)' : 'Nuevo'}</TableCell>

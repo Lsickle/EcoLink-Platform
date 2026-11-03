@@ -79,7 +79,7 @@ class GeneratorBulkImportController extends Controller
             'link_as no es válido para esta organización.'
         );
 
-        $result = (new GeneratorBulkImportService)->import($request->file('file'), $actingOrganization, $actor, $linkAs);
+        $file = $request->file('file');
 
         // Trazabilidad POR REGISTRO (pedido del usuario, 2026-08-14): el evento
         // agregado de abajo solo dice cuántos se crearon. Cada organización,
@@ -89,7 +89,10 @@ class GeneratorBulkImportController extends Controller
         // (`ORGANIZATION_CREATED`/`BRANCH_CREATED`/`USER_CREATED_BY_ADMIN`) y
         // con la MISMA clave de metadata por la que filtra cada `activity()`,
         // o no aparecerían aunque el evento existiera.
-        foreach ($result['generators'] as $generator) {
+        //
+        // Desde 2026-11-03 (hallazgo #4, especialista-seguridad) se emiten
+        // dentro de la transacción de cada Generador, no al terminar el lote.
+        $result = (new GeneratorBulkImportService)->import($file, $actingOrganization, $actor, $linkAs, function (array $generator) use ($request, $actor) {
             if (! $generator['was_existing']) {
                 $this->logSecurityEvent(
                     $request, 'ORGANIZATION_CREATED', 'SUCCESS',
@@ -113,7 +116,27 @@ class GeneratorBulkImportController extends Controller
                     ['user_id' => $generator['user_id'], 'organization_id' => $generator['organization_id'], 'source' => 'BULK_IMPORT'],
                 );
             }
-        }
+
+            // Hallazgo #5 (2026-11-03): el vínculo da acceso a los residuos
+            // del Generador, así que deja el MISMO evento que el alta
+            // individual (`GeneratorGestorRelationshipController::store()` y
+            // su gemelo Subgestor). Si ya estaba activo, no se registra nada.
+            $relationship = $generator['relationship'];
+            if ($relationship['created']) {
+                $role = $relationship['link_as'] === 'gestor' ? 'Gestor' : 'Subgestor';
+                $prefix = $relationship['link_as'] === 'gestor' ? 'gestor' : 'subgestor';
+                $this->logSecurityEvent(
+                    $request, 'GENERATOR_'.strtoupper($prefix).'_RELATIONSHIP_CREATED', 'SUCCESS',
+                    "Generador (organización #{$relationship['generator_organization_id']}) registrado como cliente del {$role} #{$relationship['acting_organization_id']} por carga masiva.", $actor,
+                    [
+                        "generator_{$prefix}_relationship_id" => $relationship['id'],
+                        'generator_organization_id' => $relationship['generator_organization_id'],
+                        "{$prefix}_organization_id" => $relationship['acting_organization_id'],
+                        'source' => 'BULK_IMPORT',
+                    ],
+                );
+            }
+        });
 
         $this->logSecurityEvent(
             $request, 'GENERATOR_BULK_IMPORT_EXECUTED', 'SUCCESS',
@@ -124,6 +147,10 @@ class GeneratorBulkImportController extends Controller
                 'created' => $result['created'],
                 'linked_existing' => $result['linked_existing'],
                 'errors_count' => count($result['errors']),
+                // Para ligar cada vínculo/creación a su archivo de origen
+                // (hallazgo #5, 2026-11-03).
+                'file_sha256' => hash_file('sha256', $file->getRealPath()),
+                'file_name' => $file->getClientOriginalName(),
             ],
         );
 

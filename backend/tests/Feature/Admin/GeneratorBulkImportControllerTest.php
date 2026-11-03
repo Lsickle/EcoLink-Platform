@@ -709,3 +709,183 @@ test('ignora licencia ambiental y su vencimiento aunque el archivo traiga esas c
     expect($branch->environmental_license)->toBeNull()
         ->and($branch->license_expiration_date)->toBeNull();
 });
+
+// ---- Revisión de seguridad (especialista-seguridad, 2026-11-03) ----
+
+test('hallazgo #3: solo se leen las columnas de la plantilla, aunque el archivo tenga una celda en la última columna de Excel', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(), GeneratorBulkImportTemplate::CAPTURE_SHEET, [
+        3 => [16384 => 'XFD'],
+    ]);
+
+    $readCaptureSheet = new ReflectionMethod(GeneratorBulkImportService::class, 'readCaptureSheet');
+    $rows = $readCaptureSheet->invoke(new GeneratorBulkImportService, $file->getRealPath());
+
+    foreach ($rows as $row) {
+        expect(count($row))->toBeLessThanOrEqual(count(GBI_CSV_COLUMNS));
+    }
+});
+
+test('una fórmula se lee como su texto, nunca se calcula', function () {
+    $file = gbiCsvFile(
+        implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => null]),
+        GeneratorBulkImportTemplate::CAPTURE_SHEET,
+        [2 => [gbiColumn('identificacion') => '=900555000+666']],
+    );
+
+    gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect(Organization::query()->where('tax_id', '900555666')->exists())->toBeFalse();
+});
+
+test('hallazgo #4: el archivo admite como máximo 1000 filas de datos', function () {
+    // Filas incompletas: cuentan para el tope sin crear nada (más rápido).
+    $rows = array_fill(0, 1001, gbiCsvRow(['identificacion' => '900000001']));
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".implode("\n", $rows));
+
+    $errors = gbiImportAsSubgestor($this, $file)->assertOk()->json('errors');
+
+    expect(collect($errors)->pluck('message'))->toContain('Se alcanzó el máximo de 1000 filas por archivo; el resto no se procesó.');
+});
+
+test('rechaza un archivo comprimido que se infla por encima del tope (zip bomb)', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow());
+    $zip = new ZipArchive;
+    $zip->open($file->getRealPath());
+    $zip->addFromString('xl/media/relleno.bin', str_repeat("\0", 51 * 1024 * 1024));
+    $zip->close();
+
+    gbiImportAsSubgestor($this, $file)->assertUnprocessable()->assertJsonValidationErrors('file');
+    expect(Organization::query()->where('tax_id', '900555666')->exists())->toBeFalse();
+});
+
+test('hallazgo #4: si no se puede registrar la auditoría de un Generador, ese Generador no se crea', function () {
+    SecurityLog::creating(function (SecurityLog $log) {
+        if ($log->event_type === 'ORGANIZATION_CREATED') {
+            throw new RuntimeException('auditoría caída');
+        }
+    });
+
+    $response = gbiImportAsSubgestor($this, gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow()))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toHaveCount(1)
+        ->and(Organization::query()->where('tax_id', '900555666')->exists())->toBeFalse();
+});
+
+test('hallazgo #5: cada vínculo creado por la carga deja su propio evento, y el lote registra el archivo de origen', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    $existing = gbiGeneratorOrganization('900111222');
+    $file = gbiCsvFile(gbiOneNewGeneratorCsv('900111222'));
+    $sha256 = hash_file('sha256', $file->getRealPath());
+
+    $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', ['file' => $file])->assertOk();
+
+    $linkLog = SecurityLog::query()
+        ->where('event_type', 'GENERATOR_SUBGESTOR_RELATIONSHIP_CREATED')
+        ->where('metadata->generator_organization_id', $existing->id)
+        ->first();
+    expect($linkLog)->not->toBeNull()
+        ->and($linkLog->metadata['subgestor_organization_id'])->toBe($subgestor->id)
+        ->and($linkLog->metadata['source'])->toBe('BULK_IMPORT');
+
+    $batchLog = SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_EXECUTED')->firstOrFail();
+    expect($batchLog->metadata['file_sha256'])->toBe($sha256)
+        ->and($batchLog->metadata['file_name'])->toBe('generadores.xlsx');
+
+    // Recargar el archivo no crea un vínculo nuevo: no hay un segundo evento.
+    $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', ['file' => gbiCsvFile(gbiOneNewGeneratorCsv('900111222'))])->assertOk();
+    expect(SecurityLog::query()->where('event_type', 'GENERATOR_SUBGESTOR_RELATIONSHIP_CREATED')->count())->toBe(1);
+});
+
+test('hallazgo #1: para un Generador que ya existía, la respuesta solo repite lo que vino en el archivo', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    gbiGeneratorOrganization('900111222')->update(['legal_name' => 'Razón Social Registrada S.A.']);
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(gbiOneNewGeneratorCsv('900111222')),
+    ])->assertOk();
+
+    expect($response->json('generators.0.was_existing'))->toBeTrue()
+        ->and($response->json('generators.0.organization_id'))->toBeNull()
+        ->and($response->json('generators.0.legal_name'))->toBe('Generador Nuevo S.A.S.')
+        ->and($response->json('generators.0.tax_id'))->toBe('900111222');
+    expect($response->getContent())->not->toContain('Registrada');
+});
+
+test('hallazgo #2: un NIT de una organización que no es Generador da el mismo error que un NIT nuevo con la misma fila inválida', function (array $invalidValues) {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    Organization::factory()->create(['tax_id' => '900111222', 'tax_id_type' => 'NIT']);
+
+    $import = fn (string $taxId) => $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => $taxId] + $invalidValues)),
+    ])->assertOk()->json('errors');
+
+    expect($import('900111222'))->toBe($import('900333444'));
+})->with([
+    'sin correo' => [['correo_organizacion' => null]],
+    'municipio inexistente' => [['municipio' => 'GOTHAM']],
+]);
+
+test('hallazgo #2: el nombre de usuario ocupado da el mismo error para un NIT de otra organización que para uno nuevo', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    Organization::factory()->create(['tax_id' => '900111222', 'tax_id_type' => 'NIT']);
+    User::factory()->create(['username' => 'usuario.tomado']);
+
+    $import = fn (string $taxId) => $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => $taxId, 'nombre_usuario' => 'usuario.tomado'])),
+    ])->assertOk()->json('errors');
+
+    expect($import('900111222'))->toBe($import('900333444'));
+});
+
+test('hallazgo #8: la organización que ejecuta la carga no puede vincularse a sí misma como Generador', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $subgestor->update(['tax_id' => '900111222', 'tax_id_type' => 'NIT']);
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $subgestor->id,
+        'business_role_id' => BusinessRole::factory()->create(['can_generate_waste' => true])->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', [
+        'file' => gbiCsvFile(gbiOneNewGeneratorCsv('900111222')),
+    ])->assertOk();
+
+    expect($response->json('linked_existing'))->toBe(0)
+        ->and($response->json('errors'))->toHaveCount(1)
+        ->and(GeneratorSubgestorRelationship::query()->where('generator_organization_id', $subgestor->id)->exists())->toBeFalse();
+});
+
+test('hallazgo #9: el límite de cargas también cuenta por organización, no solo por usuario', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $firstActor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    $secondActor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    $thirdActor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+    // Archivo sin filas: cuenta como carga sin crear nada.
+    $emptyFile = fn () => gbiCsvFile(implode(',', GBI_CSV_COLUMNS));
+
+    foreach ([$firstActor, $secondActor] as $actor) {
+        foreach (range(1, 5) as $attempt) {
+            $this->actingAs($actor)->postJson('/api/admin/generators/bulk-import', ['file' => $emptyFile()])->assertOk();
+        }
+    }
+
+    $this->actingAs($thirdActor)->postJson('/api/admin/generators/bulk-import', ['file' => $emptyFile()])->assertStatus(429);
+});
+
+test('hallazgo #9: la descarga de la plantilla tiene límite de frecuencia', function () {
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+
+    foreach (range(1, 10) as $attempt) {
+        $this->actingAs($actor)->get('/api/admin/generators/bulk-import/template')->assertOk();
+    }
+
+    $this->actingAs($actor)->get('/api/admin/generators/bulk-import/template')->assertStatus(429);
+});

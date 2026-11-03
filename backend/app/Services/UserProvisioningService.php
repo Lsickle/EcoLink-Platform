@@ -230,6 +230,18 @@ class UserProvisioningService
      * tomado, es un error de fila (se reporta en `GeneratorBulkImportService`),
      * no una sustitución silenciosa.
      */
+    /**
+     * La misma validación, sin crear nada, para un `username` opcional
+     * (hallazgo #2 de la Carga Masiva, 2026-11-03: ver
+     * `GeneratorBulkImportService::processGenerator()`).
+     */
+    public static function assertRequestedUsernameAvailable(?string $username): void
+    {
+        if ($username !== null && $username !== '') {
+            self::assertUsernameAvailable($username);
+        }
+    }
+
     private static function assertUsernameAvailable(string $username): string
     {
         if (User::query()->where('username', $username)->exists()) {

@@ -4009,7 +4009,9 @@ export type CreateDelegatedTreatmentApprovalPayload = {
 export type GeneratorBulkImportRowError = { row: number; message: string }
 
 export type GeneratorBulkImportResultItem = {
-  organization_id: number
+  // null cuando el Generador ya existía: el backend no expone su id
+  // (especialista-seguridad, hallazgo #1, 2026-11-03).
+  organization_id: number | null
   legal_name: string
   tax_id: string
   was_existing: boolean

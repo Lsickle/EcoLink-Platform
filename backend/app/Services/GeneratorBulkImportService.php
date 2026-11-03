@@ -19,6 +19,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use Throwable;
@@ -45,7 +46,12 @@ use ZipArchive;
  */
 class GeneratorBulkImportService
 {
-    private const MAX_ROWS = 10000;
+    /**
+     * Hallazgo #4 (especialista-seguridad, 2026-11-03): la carga es síncrona;
+     * con 10.000 filas podía cortarse por tiempo y dejar Generadores creados
+     * sin terminar el lote. 1000 lo fijó el usuario (2026-11-03).
+     */
+    private const MAX_ROWS = 1000;
 
     /**
      * Tope del contenido DESCOMPRIMIDO del .xlsx (es un zip): defensa contra
@@ -68,9 +74,16 @@ class GeneratorBulkImportService
     private ?array $geography = null;
 
     /**
+     * `$onGeneratorProcessed` corre DENTRO de la transacción de cada Generador
+     * (hallazgo #4, especialista-seguridad, 2026-11-03): el controller registra
+     * ahí la auditoría, así que si la petición se corta a mitad del lote, lo ya
+     * confirmado tiene su evento, y si la auditoría falla, el Generador no se
+     * crea.
+     *
+     * @param  (callable(array<string, mixed>): void)|null  $onGeneratorProcessed
      * @return array{created: int, linked_existing: int, errors: list<array{row: int, message: string}>, generators: list<array<string, mixed>>}
      */
-    public function import(UploadedFile $file, Organization $actingOrganization, User $actor, ?string $linkAs = null): array
+    public function import(UploadedFile $file, Organization $actingOrganization, User $actor, ?string $linkAs = null, ?callable $onGeneratorProcessed = null): array
     {
         [$groups, $errors] = $this->parseAndGroup($file);
 
@@ -80,7 +93,18 @@ class GeneratorBulkImportService
 
         foreach ($groups as $group) {
             try {
-                $result = DB::transaction(fn () => $this->processGenerator($group, $actingOrganization, $actor, $linkAs));
+                $result = DB::transaction(function () use ($group, $actingOrganization, $actor, $linkAs, $onGeneratorProcessed) {
+                    $result = $this->processGenerator($group, $actingOrganization, $actor, $linkAs);
+
+                    if ($onGeneratorProcessed !== null) {
+                        $onGeneratorProcessed($result);
+                    }
+
+                    return $result;
+                });
+                // Los ids internos del vínculo solo sirven para la auditoría,
+                // no viajan en la respuesta.
+                unset($result['relationship']);
                 $generators[] = $result;
                 $result['was_existing'] ? $linkedExisting++ : $created++;
             } catch (ValidationException $e) {
@@ -190,20 +214,26 @@ class GeneratorBulkImportService
         $reader->setReadEmptyCells(false);
         $reader->setLoadSheetsOnly([GeneratorBulkImportTemplate::CAPTURE_SHEET]);
         // +2: encabezado y una fila de más para detectar que se pasó del tope.
-        $reader->setReadFilter(new class(self::MAX_ROWS + 2) implements IReadFilter
+        // Hallazgo #3 (especialista-seguridad, 2026-11-03): también se limitan
+        // las COLUMNAS a las de la plantilla. Una sola celda en XFD hacía que
+        // `toArray()` armara 16.384 columnas por fila y agotara la memoria.
+        $lastRow = self::MAX_ROWS + 2;
+        $lastColumn = count(GeneratorBulkImportTemplate::COLUMNS);
+        $reader->setReadFilter(new class($lastRow, $lastColumn) implements IReadFilter
         {
-            public function __construct(private int $lastRow) {}
+            public function __construct(private int $lastRow, private int $lastColumn) {}
 
             public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
             {
-                return $row <= $this->lastRow;
+                return $row <= $this->lastRow && Coordinate::columnIndexFromString($columnAddress) <= $this->lastColumn;
             }
         });
 
         $sheet = $reader->load($path)->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
+        $range = 'A1:'.Coordinate::stringFromColumnIndex($lastColumn).min(max($sheet->getHighestDataRow(), 1), $lastRow);
 
         $rows = [];
-        foreach ($sheet->toArray(null, false, false, false) as $index => $row) {
+        foreach ($sheet->rangeToArray($range, null, false, false, false) as $index => $row) {
             $rows[$index + 1] = $row;
         }
 
@@ -275,8 +305,28 @@ class GeneratorBulkImportService
                 // cualquier actor enumerar NITs y aprender qué empresas ya
                 // están en EcoLink y bajo qué perfil, sin relación alguna
                 // con ellas.
+                //
+                // Hallazgo #2 (2026-11-03): el mensaje genérico solo no
+                // bastaba. Una fila inválida (sin correo, mal ubicada) daba
+                // ESE mensaje aquí y otro distinto para un NIT nuevo, así que
+                // con filas inválidas se enumeraba sin crear nada. Se validan
+                // primero las mismas cosas, y en el mismo orden, que para un
+                // Generador nuevo. Queda una diferencia que no se puede
+                // cerrar: con una fila válida, un NIT nuevo SÍ crea el
+                // Generador, y eso queda auditado.
+                $this->assertRowsValidForNewGenerator($group);
+                UserProvisioningService::assertRequestedUsernameAvailable($this->nullableTrim($firstRowData['nombre_usuario'] ?? null));
+
                 throw ValidationException::withMessages([
                     'identificacion' => ['No fue posible vincular esta fila.'],
+                ]);
+            }
+
+            // Hallazgo #8 (2026-11-03): mismo bloqueo que el alta individual
+            // (`GeneratorGestorRelationshipController::store()`).
+            if ($existing->id === $actingOrganization->id) {
+                throw ValidationException::withMessages([
+                    'identificacion' => ['Una organización no puede registrarse a sí misma como su propio Generador cliente.'],
                 ]);
             }
 
@@ -304,12 +354,17 @@ class GeneratorBulkImportService
         // futuro flujo de invitación verificado).
         $userResult = $wasExisting ? null : $this->provisionAdminIfMissing($organization, $legalName, $firstRowData, $actor);
 
-        $this->linkToActingOrganization($organization, $actingOrganization, $actor, $linkAs);
+        $relationship = $this->linkToActingOrganization($organization, $actingOrganization, $actor, $linkAs);
 
         return [
-            'organization_id' => $organization->id,
-            'legal_name' => $organization->legal_name,
-            'tax_id' => $organization->tax_id,
+            // Hallazgo #1 (especialista-seguridad, 2026-11-03): para un
+            // Generador que YA existía no se devuelve nada de la base (ni su
+            // id ni su razón social registrada), solo lo que vino en el
+            // archivo. Si no, el NIT de una empresa bastaba para conocer su
+            // nombre oficial en EcoLink.
+            'organization_id' => $wasExisting ? null : $organization->id,
+            'legal_name' => $legalName,
+            'tax_id' => $group['tax_id'],
             'was_existing' => $wasExisting,
             'branches_created' => count($branchIds),
             // IDs para que el controller registre la trazabilidad de creación
@@ -319,7 +374,26 @@ class GeneratorBulkImportService
             'user_created' => $userResult !== null,
             'username' => $userResult['user']->username ?? null,
             'temporary_password' => $userResult['temporary_password'] ?? null,
+            // Solo para la auditoría del controller; `import()` lo quita antes
+            // de responder.
+            'relationship' => $relationship + ['generator_organization_id' => $organization->id, 'acting_organization_id' => $actingOrganization->id],
         ];
+    }
+
+    /**
+     * Las validaciones de un Generador nuevo, sin crear nada (hallazgo #2,
+     * ver `processGenerator()`).
+     *
+     * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
+     */
+    private function assertRowsValidForNewGenerator(array $group): void
+    {
+        $this->assertValidTaxIdType($group['tax_id_type']);
+        $this->assertOrganizationEmailProvided($group['rows'][0]['data']);
+
+        foreach ($group['rows'] as $rowEntry) {
+            $this->resolveLocation($rowEntry['row'], $rowEntry['data']);
+        }
     }
 
     /**
@@ -560,16 +634,25 @@ class GeneratorBulkImportService
      * `generator_subgestor_relationships` si actúa como Subgestor. Ambas
      * rutas son idempotentes (recargar el mismo CSV no falla ni duplica el
      * vínculo).
+     *
+     * `created` dice si esta carga creó o reactivó el vínculo (no si ya
+     * estaba activo): solo entonces se registra su evento (hallazgo #5).
+     *
+     * @return array{link_as: string, id: int, created: bool}
      */
-    private function linkToActingOrganization(Organization $generatorOrganization, Organization $actingOrganization, User $actor, ?string $linkAs): void
+    private function linkToActingOrganization(Organization $generatorOrganization, Organization $actingOrganization, User $actor, ?string $linkAs): array
     {
         $effectiveLinkAs = $linkAs ?? ($actingOrganization->hasCapability('can_treat_waste') ? 'gestor' : 'subgestor');
 
-        if ($effectiveLinkAs === 'gestor') {
-            GeneratorGestorRelationshipController::createOrReactivate($generatorOrganization->id, $actingOrganization->id, $actor);
-        } else {
-            GeneratorSubgestorRelationshipController::createOrReactivate($generatorOrganization->id, $actingOrganization->id, $actor);
-        }
+        $relationship = $effectiveLinkAs === 'gestor'
+            ? GeneratorGestorRelationshipController::createOrReactivate($generatorOrganization->id, $actingOrganization->id, $actor)
+            : GeneratorSubgestorRelationshipController::createOrReactivate($generatorOrganization->id, $actingOrganization->id, $actor);
+
+        return [
+            'link_as' => $effectiveLinkAs,
+            'id' => $relationship->id,
+            'created' => $relationship->wasRecentlyCreated || $relationship->wasChanged('is_active'),
+        ];
     }
 
     private function nullableTrim(mixed $value): ?string

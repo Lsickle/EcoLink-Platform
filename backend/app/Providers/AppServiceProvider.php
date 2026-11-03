@@ -172,13 +172,29 @@ class AppServiceProvider extends ServiceProvider
         // Hallazgo Alto (especialista-seguridad, 2026-08-11, Carga Masiva
         // de Generadores): a diferencia de todos los endpoints sensibles de
         // arriba, `POST /admin/generators/bulk-import` no tenía ningún
-        // limiter dedicado -- puede crear hasta 10 000 organizaciones+
+        // limiter dedicado -- puede crear hasta 1000 organizaciones+
         // usuarios ACTIVOS por request (ver `GeneratorBulkImportService::MAX_ROWS`).
         // 5/hora por actor es una operación de "carga masiva" ocasional, no
         // interactiva -- criterio propio de este lote, no confirmado con
         // negocio.
+        //
+        // Hallazgo #9 (2026-11-03): además, 10/hora por ORGANIZACIÓN, o un
+        // tenant con N administradores tendría 5×N cargas por hora. También
+        // criterio propio, no confirmado con negocio.
         RateLimiter::for('generator-bulk-import', function (Request $request) {
-            return Limit::perHour(5)->by($request->user()?->id ?? $request->ip());
+            $user = $request->user();
+
+            return [
+                Limit::perHour(5)->by('user:'.($user?->id ?? $request->ip())),
+                Limit::perHour(10)->by('organization:'.($user?->tenant_organization_id ?? $request->ip())),
+            ];
+        });
+
+        // Hallazgo #9 (2026-11-03): la plantilla se arma en cada descarga con
+        // los catálogos vigentes (decenas de consultas); sin límite era una
+        // forma barata de cargar el servidor.
+        RateLimiter::for('generator-bulk-import-template', function (Request $request) {
+            return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
         });
 
         // Mismo criterio que `generator-bulk-import` de arriba -- `POST
