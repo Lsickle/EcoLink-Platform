@@ -2,21 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { GeneratorBulkImportScreen } from './GeneratorBulkImportScreen'
 
-function splitCsvLine(line: string): string[] {
-  const fields = line.split(',')
-  const merged: string[] = []
-  for (const field of fields) {
-    const isContinuation = merged.length > 0 && (merged[merged.length - 1].match(/"/g)?.length ?? 0) % 2 === 1
-    if (isContinuation) {
-      merged[merged.length - 1] += `,${field}`
-    } else {
-      merged.push(field)
-    }
-  }
-  return merged
-}
-
 const importGeneratorsBulkMock = vi.fn()
+const downloadGeneratorBulkImportTemplateMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -24,6 +11,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   return {
     ...actual,
     importGeneratorsBulk: (...args: unknown[]) => importGeneratorsBulkMock(...args),
+    downloadGeneratorBulkImportTemplate: (...args: unknown[]) => downloadGeneratorBulkImportTemplateMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
   }
 })
@@ -39,14 +27,12 @@ vi.mock('app/provider/auth', () => ({
   useRequireAuth: () => ({ isAuthorized: true, user: currentUser, isLoading: false }),
 }))
 
-function csvFile() {
-  return new File(
-    ['identificacion,tipo_identificacion,razon_social,nombre_sede\n900111222,NIT,Generador X,Sede Principal'],
-    'generadores.csv',
-    {
-      type: 'text/csv',
-    }
-  )
+// La carga solo acepta la plantilla Excel desde 2026-11-02; el contenido no
+// importa aquí (la API está mockeada).
+function xlsxFile() {
+  return new File(['xlsx'], 'generadores.xlsx', {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  })
 }
 
 function bulkImportResult(overrides: Partial<Record<string, unknown>> = {}) {
@@ -87,14 +73,14 @@ describe('GeneratorBulkImportScreen', () => {
     render(<GeneratorBulkImportScreen />)
 
     expect(screen.getByText(/No tiene permiso para realizar carga masiva/)).toBeInTheDocument()
-    expect(screen.queryByLabelText('Archivo CSV')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Archivo Excel')).not.toBeInTheDocument()
   })
 
   test('no muestra el selector "En nombre de" para un tenant admin (Subgestor)', () => {
     render(<GeneratorBulkImportScreen />)
 
     expect(screen.queryByLabelText('En nombre de')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Archivo CSV')).toBeInTheDocument()
+    expect(screen.getByLabelText('Archivo Excel')).toBeInTheDocument()
   })
 
   test('muestra el selector "En nombre de" para platform staff', () => {
@@ -113,7 +99,7 @@ describe('GeneratorBulkImportScreen', () => {
   test('sube el archivo y muestra el resultado con las credenciales del Generador nuevo', async () => {
     render(<GeneratorBulkImportScreen />)
 
-    fireEvent.change(screen.getByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
+    fireEvent.change(screen.getByLabelText('Archivo Excel'), { target: { files: [xlsxFile()] } })
     fireEvent.click(screen.getByRole('button', { name: 'Cargar Generadores' }))
 
     await waitFor(() => expect(importGeneratorsBulkMock).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({})))
@@ -146,7 +132,7 @@ describe('GeneratorBulkImportScreen', () => {
     )
 
     render(<GeneratorBulkImportScreen />)
-    fireEvent.change(screen.getByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
+    fireEvent.change(screen.getByLabelText('Archivo Excel'), { target: { files: [xlsxFile()] } })
     fireEvent.click(screen.getByRole('button', { name: 'Cargar Generadores' }))
 
     expect(await screen.findByText('Vinculado (ya existía)')).toBeInTheDocument()
@@ -159,29 +145,34 @@ describe('GeneratorBulkImportScreen', () => {
     )
 
     render(<GeneratorBulkImportScreen />)
-    fireEvent.change(screen.getByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
+    fireEvent.change(screen.getByLabelText('Archivo Excel'), { target: { files: [xlsxFile()] } })
     fireEvent.click(screen.getByRole('button', { name: 'Cargar Generadores' }))
 
     expect(await screen.findByText('Fila 2: NIT inválido.')).toBeInTheDocument()
   })
 
-  // Plantilla CSV descargable + tabla de referencia de campos (pedido por
-  // el usuario, 2026-08-11) -- fuente única BULK_IMPORT_FIELDS en el
-  // componente, ver su docblock.
+  // Plantilla descargable + tabla de referencia de campos (pedido por el
+  // usuario, 2026-08-11). Desde 2026-11-02 la plantilla es un Excel que arma
+  // el backend, con listas desplegables de ubicación.
   describe('plantilla descargable y tabla de referencia de campos', () => {
-    test('muestra la tabla de referencia con las 12 columnas y su Obligatorio/valores válidos correctos', () => {
+    test('muestra la tabla de referencia con las 13 columnas y su Obligatorio/valores válidos correctos', () => {
       render(<GeneratorBulkImportScreen />)
 
       expect(screen.getByRole('columnheader', { name: 'Columna' })).toBeInTheDocument()
-      expect(screen.getByText('identificacion')).toBeInTheDocument()
+      for (const column of ['identificacion', 'nombre_sede', 'departamento', 'municipio', 'localidad', 'direccion_sede']) {
+        expect(screen.getByText(column)).toBeInTheDocument()
+      }
+      // Licencia ambiental fuera (decisión del usuario, 2026-11-02): no la
+      // diligencia un Generador.
+      expect(screen.queryByText('licencia_ambiental')).not.toBeInTheDocument()
+      expect(screen.queryByText('fecha_vencimiento_licencia')).not.toBeInTheDocument()
       expect(screen.getByText('NIT, CC, CE, Pasaporte o Tax ID')).toBeInTheDocument()
-      expect(screen.getByText('nombre_sede')).toBeInTheDocument()
-      expect(screen.getByText('fecha_vencimiento_licencia')).toBeInTheDocument()
-      // identificacion, tipo_identificacion, razon_social, nombre_sede,
-      // correo_organizacion son las 5 obligatorias -- correo_organizacion
-      // pasó a requerida (decisión del usuario, 2026-08-13, solo cuando el
-      // NIT es nuevo).
-      expect(screen.getAllByText('Sí')).toHaveLength(5)
+      // identificacion, tipo_identificacion, razon_social, correo_organizacion,
+      // nombre_sede + la ubicación obligatoria (decisión del usuario,
+      // 2026-11-02): departamento, municipio y direccion_sede. La localidad
+      // solo se exige en Bogotá.
+      expect(screen.getAllByText('Sí')).toHaveLength(8)
+      expect(screen.getByText('localidad').closest('tr')).toHaveTextContent('Solo en Bogotá')
     })
 
     // correo_organizacion requerida SOLO cuando el NIT es de un Generador
@@ -195,44 +186,29 @@ describe('GeneratorBulkImportScreen', () => {
       expect(row).toHaveTextContent('Obligatorio SOLO cuando el NIT es de un Generador nuevo')
     })
 
-    test('el botón "Descargar plantilla CSV" dispara la descarga de un archivo con encabezado + fila de ejemplo', () => {
-      const createObjectURLMock = vi.fn().mockReturnValue('blob:mock-url')
-      const revokeObjectURLMock = vi.fn()
-      // jsdom no implementa createObjectURL/revokeObjectURL.
-      URL.createObjectURL = createObjectURLMock
-      URL.revokeObjectURL = revokeObjectURLMock
-      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
+    test('el botón "Descargar plantilla Excel" pide la plantilla al backend', async () => {
+      downloadGeneratorBulkImportTemplateMock.mockResolvedValueOnce(undefined)
       render(<GeneratorBulkImportScreen />)
-      fireEvent.click(screen.getByRole('button', { name: 'Descargar plantilla CSV' }))
 
-      expect(createObjectURLMock).toHaveBeenCalledTimes(1)
-      const blob = createObjectURLMock.mock.calls[0][0] as Blob
-      expect(blob.type).toBe('text/csv;charset=utf-8;')
-      expect(clickSpy).toHaveBeenCalledTimes(1)
-      expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:mock-url')
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar plantilla Excel' }))
 
-      clickSpy.mockRestore()
+      await waitFor(() => expect(downloadGeneratorBulkImportTemplateMock).toHaveBeenCalledTimes(1))
     })
 
-    test('escapa correctamente los campos con comas (RFC 4180) para no desalinear el CSV', async () => {
-      const createObjectURLMock = vi.fn().mockReturnValue('blob:mock-url')
-      URL.createObjectURL = createObjectURLMock
-      URL.revokeObjectURL = vi.fn()
-      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
+    test('si la descarga falla, muestra el error', async () => {
+      downloadGeneratorBulkImportTemplateMock.mockRejectedValueOnce(new Error('Tu sesión expiró. Vuelve a iniciar sesión.'))
       render(<GeneratorBulkImportScreen />)
-      fireEvent.click(screen.getByRole('button', { name: 'Descargar plantilla CSV' }))
 
-      const blob = createObjectURLMock.mock.calls[0][0] as Blob
-      const text = await blob.text()
-      const [, exampleLine] = text.trim().split('\n')
-      const fields = splitCsvLine(exampleLine)
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar plantilla Excel' }))
 
-      expect(fields).toHaveLength(12)
-      expect(exampleLine).toContain('"Cra 1 #2-3, Bogotá"')
+      expect(await screen.findByText('Tu sesión expiró. Vuelve a iniciar sesión.')).toBeInTheDocument()
+    })
 
-      clickSpy.mockRestore()
+    test('el selector de archivo solo ofrece .xlsx', () => {
+      render(<GeneratorBulkImportScreen />)
+
+      expect(screen.getByLabelText('Archivo Excel')).toHaveAttribute('accept', expect.stringContaining('.xlsx'))
+      expect(screen.getByLabelText('Archivo Excel').getAttribute('accept')).not.toContain('csv')
     })
   })
 })

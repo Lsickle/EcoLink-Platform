@@ -1,6 +1,12 @@
 <?php
 
+use App\Models\BranchType;
 use App\Models\BusinessRole;
+use App\Models\Branch;
+use App\Models\Country;
+use App\Models\Department;
+use App\Models\Locality;
+use App\Models\Municipality;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\Organization;
@@ -14,6 +20,7 @@ use App\Models\UserRole;
 use App\Models\UserStatus;
 use App\Notifications\GeneratorRelationshipCreatedNotification;
 use App\Services\GeneratorBulkImportService;
+use App\Services\GeneratorBulkImportTemplate;
 use Database\Seeders\BranchTypeSeeder;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
@@ -23,6 +30,8 @@ use Database\Seeders\RoleSeeder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 // Carga Masiva de Generadores (CSV) por Subgestor/Gestor -- autoservicio
 // confirmado por el usuario, 2026-08-11. Ver docblock de
@@ -40,6 +49,16 @@ beforeEach(function () {
     $this->seed(BranchTypeSeeder::class);
     UserStatus::query()->firstOrCreate(['code' => 'ACTIVE'], ['name' => 'Activo', 'is_system' => true, 'is_active' => true]);
     Role::query()->firstOrCreate(['code' => 'ADMINISTRADOR'], ['name' => 'Administrador', 'is_system' => true, 'is_active' => true]);
+
+    // Ubicación obligatoria por sede desde 2026-11-02: un catálogo mínimo con
+    // un municipio sin localidades (Medellín) y Bogotá con una localidad.
+    $colombia = Country::query()->firstOrCreate(['iso_code' => 'CO'], ['name' => 'Colombia', 'is_active' => true]);
+    $antioquia = Department::factory()->create(['country_id' => $colombia->id, 'name' => 'ANTIOQUIA']);
+    Municipality::factory()->create(['department_id' => $antioquia->id, 'name' => 'MEDELLÍN']);
+    Municipality::factory()->create(['department_id' => $antioquia->id, 'name' => 'ENVIGADO']);
+    $bogotaDepartment = Department::factory()->create(['country_id' => $colombia->id, 'name' => 'BOGOTÁ D.C.']);
+    $bogota = Municipality::factory()->create(['department_id' => $bogotaDepartment->id, 'name' => 'BOGOTA D.C.']);
+    Locality::factory()->create(['municipality_id' => $bogota->id, 'name' => 'CHAPINERO']);
 });
 
 function gbiActor(array $codes = [], ?int $tenantOrganizationId = null): User
@@ -98,26 +117,57 @@ function gbiGeneratorOrganization(string $taxId): Organization
     return $organization->fresh();
 }
 
-function gbiCsvFile(string $csvContent): UploadedFile
+/**
+ * La carga lee .xlsx desde 2026-11-02 (decisión del usuario: plantilla Excel
+ * con listas desplegables, sin CSV). Los tests siguen describiendo las filas
+ * como líneas separadas por comas -- más legible -- y aquí se vuelcan a la
+ * hoja de captura de un .xlsx real.
+ *
+ * @param  array<int, array<int, mixed>>  $extraCells  [fila => [columna => valor]] celdas con tipo propio (números, fechas)
+ */
+function gbiCsvFile(string $csvContent, string $sheetTitle = GeneratorBulkImportTemplate::CAPTURE_SHEET, array $extraCells = []): UploadedFile
 {
-    return UploadedFile::fake()->createWithContent('generadores.csv', $csvContent);
+    $spreadsheet = new Spreadsheet;
+    $sheet = $spreadsheet->getActiveSheet()->setTitle($sheetTitle);
+
+    foreach (array_values(array_filter(explode("\n", $csvContent), fn ($line) => $line !== '')) as $index => $line) {
+        foreach (str_getcsv($line, ',', '"', '') as $column => $value) {
+            if ($value !== '') {
+                $sheet->setCellValueExplicit([$column + 1, $index + 1], $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            }
+        }
+    }
+
+    foreach ($extraCells as $row => $cells) {
+        foreach ($cells as $column => $value) {
+            $sheet->setCellValue([$column, $row], $value);
+        }
+    }
+
+    $path = tempnam(sys_get_temp_dir(), 'gbi').'.xlsx';
+    (new Xlsx($spreadsheet))->save($path);
+
+    return new UploadedFile($path, 'generadores.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', null, true);
 }
 
-// Encabezados del CSV en español (decisión del usuario, 2026-08-13, corte
-// limpio) -- mismo orden/mapeo que `GeneratorBulkImportService::REQUIRED_COLUMNS`.
-const GBI_CSV_COLUMNS = [
-    'identificacion', 'tipo_identificacion', 'razon_social', 'nombre_comercial', 'correo_organizacion', 'telefono_organizacion',
-    'nombre_usuario', 'nombre_sede', 'codigo_sede', 'direccion_sede', 'licencia_ambiental', 'fecha_vencimiento_licencia',
-];
+// Mismos encabezados que la plantilla oficial.
+const GBI_CSV_COLUMNS = GeneratorBulkImportTemplate::COLUMNS;
 
 /**
- * Arma una fila CSV a partir de un mapa columna=>valor (columnas omitidas
- * quedan vacías) -- evita el error de contar comas a mano al escribir CSV
- * literal en los tests.
+ * Arma una fila a partir de un mapa columna=>valor (columnas omitidas quedan
+ * vacías). La ubicación es obligatoria desde 2026-11-02: si el test no la da,
+ * va Medellín (Antioquia) con dirección -- pasar `null` la deja vacía.
  */
 function gbiCsvRow(array $values): string
 {
+    $values += ['departamento' => 'ANTIOQUIA', 'municipio' => 'MEDELLÍN', 'direccion_sede' => 'Calle 1 #2-3'];
+
     return implode(',', array_map(fn ($column) => (string) ($values[$column] ?? ''), GBI_CSV_COLUMNS));
+}
+
+function gbiColumn(string $header): int
+{
+    return array_search($header, GBI_CSV_COLUMNS, true) + 1;
 }
 
 // `correo_organizacion` (2026-08-13): obligatorio SOLO para la primera fila
@@ -229,10 +279,7 @@ test('el usuario creado puede loguearse de verdad con el username y la contrase�
     $subgestor = gbiSubgestorOrganization();
     $actor = gbiActor([], $subgestor->id);
 
-    $handle = tmpfile();
-    fwrite($handle, gbiOneNewGeneratorCsv('900111222'));
-    $path = stream_get_meta_data($handle)['uri'];
-    $file = new UploadedFile($path, 'generadores.csv', 'text/csv', null, true);
+    $file = gbiCsvFile(gbiOneNewGeneratorCsv('900111222'));
 
     $result = (new GeneratorBulkImportService)->import($file, $subgestor, $actor, null);
     $payload = $result['generators'][0];
@@ -533,4 +580,132 @@ test('un Generador YA EXISTENTE no genera un evento de creación de organizació
         ->where('event_type', 'ORGANIZATION_CREATED')
         ->where('metadata->organization_id', $existing->id)
         ->exists())->toBeFalse();
+});
+
+// ---- Formato .xlsx y ubicación obligatoria (decisión del usuario, 2026-11-02) ----
+
+function gbiImportAsSubgestor($test, UploadedFile $file)
+{
+    $subgestor = gbiSubgestorOrganization();
+    $actor = gbiActor(['generator_subgestor_relationships.create'], $subgestor->id);
+
+    return $test->actingAs($actor)->post('/api/admin/generators/bulk-import', ['file' => $file], ['Accept' => 'application/json']);
+}
+
+function gbiNewGeneratorRow(array $values = []): string
+{
+    return gbiCsvRow($values + [
+        'identificacion' => '900555666', 'tipo_identificacion' => 'NIT', 'razon_social' => 'Generador Ubicado S.A.S.',
+        'correo_organizacion' => 'contacto@ubicado.example.com', 'nombre_sede' => 'Sede Principal',
+    ]);
+}
+
+test('rechaza un archivo CSV: solo se acepta la plantilla Excel', function () {
+    $csv = UploadedFile::fake()->createWithContent('generadores.csv', implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow());
+
+    gbiImportAsSubgestor($this, $csv)->assertUnprocessable()->assertJsonValidationErrors('file');
+});
+
+test('rechaza un Excel sin la hoja Generadores', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(), 'Hoja1');
+
+    gbiImportAsSubgestor($this, $file)->assertUnprocessable()->assertJsonValidationErrors('file');
+});
+
+test('crea la sede con país, departamento, municipio y dirección resueltos desde el Excel', function () {
+    $response = gbiImportAsSubgestor($this, gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow()))->assertOk();
+
+    expect($response->json('created'))->toBe(1);
+    $branch = Branch::query()->where('name', 'Sede Principal')->latest('id')->firstOrFail();
+    $medellin = Municipality::query()->where('name', 'MEDELLÍN')->firstOrFail();
+    expect($branch->municipality_id)->toBe($medellin->id)
+        ->and($branch->department_id)->toBe($medellin->department_id)
+        ->and($branch->country_id)->toBe(Country::query()->where('iso_code', 'CO')->value('id'))
+        ->and($branch->locality_id)->toBeNull()
+        ->and($branch->address)->toBe('Calle 1 #2-3');
+});
+
+test('compara departamento y municipio sin importar mayúsculas ni tildes', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['departamento' => 'antioquia', 'municipio' => 'Medellin']));
+
+    expect(gbiImportAsSubgestor($this, $file)->assertOk()->json('created'))->toBe(1);
+});
+
+test('exige departamento, municipio y dirección en cada sede de un Generador nuevo', function (string $column) {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow([$column => null]));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors.0.row'))->toBe(2)
+        ->and($response->json('errors.0.message'))->toContain($column);
+    expect(Organization::query()->where('tax_id', '900555666')->exists())->toBeFalse();
+})->with(['departamento', 'municipio', 'direccion_sede']);
+
+test('rechaza un municipio que no pertenece al departamento', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['departamento' => 'BOGOTÁ D.C.', 'municipio' => 'MEDELLÍN']));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors.0.message'))->toContain('MEDELLÍN', 'BOGOTÁ D.C.');
+});
+
+test('en Bogotá la localidad es obligatoria y se guarda', function () {
+    $withoutLocality = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['departamento' => 'BOGOTÁ D.C.', 'municipio' => 'BOGOTA D.C.']));
+    $response = gbiImportAsSubgestor($this, $withoutLocality)->assertOk();
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors.0.message'))->toContain('localidad');
+
+    $withLocality = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow([
+        'departamento' => 'BOGOTÁ D.C.', 'municipio' => 'BOGOTA D.C.', 'localidad' => 'Chapinero',
+    ]));
+    expect(gbiImportAsSubgestor($this, $withLocality)->assertOk()->json('created'))->toBe(1);
+    expect(Branch::query()->latest('id')->first()->locality_id)->toBe(Locality::query()->where('name', 'CHAPINERO')->value('id'));
+});
+
+test('una sede inválida hace fallar a su Generador completo, sin dejar sedes a medias', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".implode("\n", [
+        gbiNewGeneratorRow(),
+        gbiNewGeneratorRow(['nombre_sede' => 'Sede Sin Municipio', 'municipio' => null]),
+    ]));
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('errors.0.message'))->toContain('Fila 3')
+        ->and(Organization::query()->where('tax_id', '900555666')->exists())->toBeFalse();
+});
+
+test('lee como texto una identificación que Excel guardó como número', function () {
+    $file = gbiCsvFile(
+        implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(['identificacion' => null]),
+        GeneratorBulkImportTemplate::CAPTURE_SHEET,
+        [2 => [gbiColumn('identificacion') => 900777888]],
+    );
+
+    expect(gbiImportAsSubgestor($this, $file)->assertOk()->json('created'))->toBe(1);
+    expect(Organization::query()->where('tax_id', '900777888')->exists())->toBeTrue();
+});
+
+test('ignora las filas vacías que Excel deja al borrar contenido', function () {
+    $file = gbiCsvFile(implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow(), GeneratorBulkImportTemplate::CAPTURE_SHEET, [
+        5 => [gbiColumn('razon_social') => ''],
+    ]);
+
+    $response = gbiImportAsSubgestor($this, $file)->assertOk();
+
+    expect($response->json('created'))->toBe(1)->and($response->json('errors'))->toBe([]);
+});
+
+// Licencia ambiental fuera de la carga (decisión del usuario, 2026-11-02): no
+// es un dato que diligencie un Generador, y el formulario de organizaciones
+// tampoco la pide. Un archivo armado con la plantilla vieja no la cuela.
+test('ignora licencia ambiental y su vencimiento aunque el archivo traiga esas columnas', function () {
+    $columns = [...GBI_CSV_COLUMNS, 'licencia_ambiental', 'fecha_vencimiento_licencia'];
+    $file = gbiCsvFile(implode(',', $columns)."\n".gbiNewGeneratorRow().',LIC-123,2027-12-31');
+
+    expect(gbiImportAsSubgestor($this, $file)->assertOk()->json('created'))->toBe(1);
+    $branch = Branch::query()->where('name', 'Sede Principal')->latest('id')->firstOrFail();
+    expect($branch->environmental_license)->toBeNull()
+        ->and($branch->license_expiration_date)->toBeNull();
 });

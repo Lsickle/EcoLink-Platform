@@ -6,10 +6,12 @@ use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Organization;
 use App\Services\GeneratorBulkImportService;
+use App\Services\GeneratorBulkImportTemplate;
 use Illuminate\Http\Request;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 /**
- * Carga Masiva de Generadores (CSV) por Subgestor/Gestor -- autoservicio
+ * Carga Masiva de Generadores (Excel .xlsx desde 2026-11-02, antes CSV) por Subgestor/Gestor -- autoservicio
  * confirmado por el usuario, 2026-08-11. NO reutiliza
  * `OrganizationController::store()` (exclusivo de `isPlatformStaff()`) --
  * este endpoint es una excepción de autorización nueva y deliberadamente
@@ -55,7 +57,10 @@ class GeneratorBulkImportController extends Controller
 
         abort_unless($canActAsSubgestor || $canActAsGestor, 403, 'No tiene permiso para registrar Generadores clientes por esta vía.');
 
-        $rules = ['file' => ['required', 'file', 'mimes:csv,txt', 'max:5120']];
+        // Solo la plantilla Excel (decisión del usuario, 2026-11-02): el CSV
+        // no admite las listas desplegables de ubicación. El contenido real lo
+        // valida el lector XLSX del servicio (no confía en la extensión).
+        $rules = ['file' => ['required', 'file', 'extensions:xlsx', 'max:5120']];
 
         // Solo se exige elegir explícitamente cuando la organización actora
         // tiene AMBAS capacidades (caso raro) -- en el caso común (una sola
@@ -123,5 +128,35 @@ class GeneratorBulkImportController extends Controller
         );
 
         return response()->json($result);
+    }
+
+    /**
+     * Plantilla .xlsx con listas desplegables de ubicación (decisión del
+     * usuario, 2026-11-02) -- ver `GeneratorBulkImportTemplate`. Misma
+     * autorización que `store()`: solo trae catálogos públicos, pero solo
+     * tiene sentido para quien puede ejecutar la carga. Platform staff la
+     * descarga sin elegir organización (la plantilla no depende de ella).
+     */
+    public function template(Request $request)
+    {
+        $actor = $request->user();
+
+        if (! $actor->isPlatformStaff()) {
+            $organization = Organization::query()->find($actor->tenant_organization_id);
+            $canImport = $organization !== null && (
+                ($organization->hasCapability('can_transport_waste') && $actor->hasPermission('generator_subgestor_relationships.create'))
+                || ($organization->hasCapability('can_treat_waste') && $actor->hasPermission('generator_gestor_relationships.create'))
+            );
+
+            abort_unless($canImport, 403, 'No tiene permiso para registrar Generadores clientes por esta vía.');
+        }
+
+        $spreadsheet = GeneratorBulkImportTemplate::build();
+
+        return response()->streamDownload(
+            fn () => (new Xlsx($spreadsheet))->save('php://output'),
+            'plantilla-carga-masiva-generadores.xlsx',
+            ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+        );
     }
 }

@@ -7,17 +7,25 @@ use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Models\Branch;
 use App\Models\BranchType;
 use App\Models\BusinessRole;
+use App\Models\Country;
+use App\Models\Department;
+use App\Models\Locality;
+use App\Models\Municipality;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationStatus;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use Throwable;
+use ZipArchive;
 
 /**
- * Carga Masiva de Generadores (CSV) por Subgestor/Gestor -- autoservicio
+ * Carga Masiva de Generadores (Excel .xlsx desde 2026-11-02, antes CSV) por Subgestor/Gestor -- autoservicio
  * confirmado por el usuario, 2026-08-11. Un archivo, una fila = una sede;
  * varias filas con el mismo `(tax_id, tax_id_type)` = varias sedes del mismo
  * Generador. Mismo patrón de parseo `fgetcsv` que
@@ -39,9 +47,25 @@ class GeneratorBulkImportService
 {
     private const MAX_ROWS = 10000;
 
-    // Encabezados del CSV en español (decisión del usuario, 2026-08-13, corte
-    // limpio -- los nombres en inglés usados antes ya NO se reconocen).
+    /**
+     * Tope del contenido DESCOMPRIMIDO del .xlsx (es un zip): defensa contra
+     * zip bombs antes de abrirlo -- recomendación de stack-advisor
+     * (2026-11-02). Con el límite de 5 MB de subida y 10.000 filas, un archivo
+     * legítimo queda muy por debajo.
+     */
+    private const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+
+    // Encabezados en español (decisión del usuario, 2026-08-13, corte
+    // limpio -- los nombres en inglés usados antes ya NO se reconocen). Desde
+    // 2026-11-02 viven en `GeneratorBulkImportTemplate::COLUMNS`.
     private const REQUIRED_COLUMNS = ['identificacion', 'tipo_identificacion', 'razon_social', 'nombre_sede'];
+
+    /**
+     * Catálogo geográfico resuelto UNA vez por carga (ver `geography()`).
+     *
+     * @var array{country_id: int|null, departments: array<string, Department>, municipalities: array<int, array<string, Municipality>>, localities: array<int, array<string, int>>}|null
+     */
+    private ?array $geography = null;
 
     /**
      * @return array{created: int, linked_existing: int, errors: list<array{row: int, message: string}>, generators: list<array<string, mixed>>}
@@ -71,33 +95,45 @@ class GeneratorBulkImportService
     }
 
     /**
-     * Parsea el CSV y agrupa las filas por `(tax_id, tax_id_type)`. Filas
-     * inválidas (columnas requeridas faltantes) se reportan como error
-     * individual sin formar parte de ningún grupo -- una fila mal formada
-     * dentro de un Generador válido no bloquea las demás sedes de ese mismo
-     * Generador.
+     * Lee la hoja de captura del .xlsx y agrupa las filas por
+     * `(tax_id, tax_id_type)`. Filas inválidas (columnas requeridas faltantes)
+     * se reportan como error individual sin formar parte de ningún grupo --
+     * una fila mal formada dentro de un Generador válido no bloquea las demás
+     * sedes de ese mismo Generador.
      *
      * @return array{0: array<string, array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}>, 1: list<array{row: int, message: string}>}
      */
     private function parseAndGroup(UploadedFile $file): array
     {
-        $handle = fopen($file->getRealPath(), 'r');
-        $header = array_map(fn ($column) => trim((string) $column), fgetcsv($handle) ?: []);
+        $rows = $this->readCaptureSheet($file->getRealPath());
+        // No `array_shift()`: renumeraría las claves y se perdería el número
+        // de fila de Excel que se reporta en los errores.
+        $header = array_map(fn ($column) => trim((string) $column), $rows[1] ?? []);
+        unset($rows[1]);
 
         $groups = [];
         $errors = [];
-        $rowNumber = 1;
+        $dataRows = 0;
 
-        while (($row = fgetcsv($handle)) !== false) {
-            $rowNumber++;
+        foreach ($rows as $rowNumber => $row) {
+            // Excel deja filas "vacías" (formato, contenido borrado): no son
+            // datos ni cuentan para el tope.
+            if (collect($row)->every(fn ($value) => $value === null || trim((string) $value) === '')) {
+                continue;
+            }
 
-            if ($rowNumber - 1 > self::MAX_ROWS) {
+            if (++$dataRows > self::MAX_ROWS) {
                 $errors[] = ['row' => $rowNumber, 'message' => 'Se alcanzó el máximo de '.self::MAX_ROWS.' filas por archivo; el resto no se procesó.'];
 
                 break;
             }
 
-            $data = array_combine($header, array_pad($row, count($header), null));
+            $data = [];
+            foreach ($header as $index => $column) {
+                if ($column !== '') {
+                    $data[$column] = $this->cellToString($row[$index] ?? null);
+                }
+            }
 
             $missing = array_filter(self::REQUIRED_COLUMNS, fn ($column) => trim((string) ($data[$column] ?? '')) === '');
 
@@ -117,9 +153,101 @@ class GeneratorBulkImportService
             $groups[$key]['rows'][] = ['row' => $rowNumber, 'data' => $data];
         }
 
-        fclose($handle);
-
         return [$groups, $errors];
+    }
+
+    /**
+     * Lectura del archivo SUBIDO POR EL USUARIO, con las salvaguardas de
+     * stack-advisor (2026-11-02) para PhpSpreadsheet:
+     * - lector XLSX explícito, nunca autodetección: no se activan los lectores
+     *   XML/ODS/XLS/HTML, donde se concentran los avisos de seguridad;
+     * - tope de contenido descomprimido antes de abrirlo (zip bomb);
+     * - solo la hoja de captura, solo valores, sin celdas vacías y sin pasar
+     *   del tope de filas (`IReadFilter`);
+     * - NUNCA se calculan fórmulas (`toArray(..., calculateFormulas: false)`):
+     *   una fórmula llega como su texto y no pasa la validación.
+     * PhpSpreadsheet solo recibe la ruta temporal local de la subida.
+     *
+     * @return array<int, array<int, mixed>> filas indexadas por número de fila de Excel
+     */
+    private function readCaptureSheet(string $path): array
+    {
+        $this->assertSafeArchive($path);
+
+        $reader = new Xlsx;
+
+        try {
+            $sheetNames = array_column($reader->listWorksheetInfo($path), 'worksheetName');
+        } catch (Throwable) {
+            throw ValidationException::withMessages(['file' => ['El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.']]);
+        }
+
+        if (! in_array(GeneratorBulkImportTemplate::CAPTURE_SHEET, $sheetNames, true)) {
+            throw ValidationException::withMessages(['file' => ['El archivo no tiene la hoja "'.GeneratorBulkImportTemplate::CAPTURE_SHEET.'". Descarga la plantilla y llénala ahí.']]);
+        }
+
+        $reader->setReadDataOnly(true);
+        $reader->setReadEmptyCells(false);
+        $reader->setLoadSheetsOnly([GeneratorBulkImportTemplate::CAPTURE_SHEET]);
+        // +2: encabezado y una fila de más para detectar que se pasó del tope.
+        $reader->setReadFilter(new class(self::MAX_ROWS + 2) implements IReadFilter
+        {
+            public function __construct(private int $lastRow) {}
+
+            public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
+            {
+                return $row <= $this->lastRow;
+            }
+        });
+
+        $sheet = $reader->load($path)->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
+
+        $rows = [];
+        foreach ($sheet->toArray(null, false, false, false) as $index => $row) {
+            $rows[$index + 1] = $row;
+        }
+
+        return $rows;
+    }
+
+    private function assertSafeArchive(string $path): void
+    {
+        $zip = new ZipArchive;
+
+        if ($zip->open($path) !== true) {
+            throw ValidationException::withMessages(['file' => ['El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.']]);
+        }
+
+        $uncompressed = 0;
+        for ($index = 0; $index < $zip->numFiles; $index++) {
+            $uncompressed += $zip->statIndex($index)['size'] ?? 0;
+        }
+        $zip->close();
+
+        if ($uncompressed > self::MAX_UNCOMPRESSED_BYTES) {
+            throw ValidationException::withMessages(['file' => ['El archivo es demasiado grande para procesarse.']]);
+        }
+    }
+
+    /**
+     * Excel guarda como NÚMERO lo que el usuario tecleó sin formato de texto
+     * (un NIT, un teléfono): se devuelve como el texto que el usuario ve.
+     */
+    private function cellToString(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'TRUE' : 'FALSE';
+        }
+
+        if (is_int($value) || is_float($value)) {
+            return is_float($value) && floor($value) === $value ? (string) (int) $value : (string) $value;
+        }
+
+        return (string) $value;
     }
 
     /**
@@ -250,15 +378,14 @@ class GeneratorBulkImportService
 
         foreach ($rows as $rowEntry) {
             $rowData = $rowEntry['data'];
+            $location = $this->resolveLocation($rowEntry['row'], $rowData);
 
             $branch = Branch::query()->create([
                 'organization_id' => $organization->id,
                 'branch_type_id' => $branchType->id,
                 'name' => trim((string) $rowData['nombre_sede']),
                 'code' => $this->nullableTrim($rowData['codigo_sede'] ?? null),
-                'address' => $this->nullableTrim($rowData['direccion_sede'] ?? null),
-                'environmental_license' => $this->nullableTrim($rowData['licencia_ambiental'] ?? null),
-                'license_expiration_date' => $this->nullableTrim($rowData['fecha_vencimiento_licencia'] ?? null),
+                ...$location,
                 'status' => 'ACTIVE',
                 'is_active' => true,
                 'created_by' => $actor->id,
@@ -271,6 +398,95 @@ class GeneratorBulkImportService
         }
 
         return $createdIds;
+    }
+
+    /**
+     * Ubicación OBLIGATORIA por sede (decisión del usuario, 2026-11-02, misma
+     * regla que `BranchController`): departamento, municipio, dirección y
+     * localidad si el municipio tiene. La plantilla las ofrece en listas
+     * desplegables, pero pegar valores se salta esa validación de Excel, así
+     * que se vuelven a resolver contra el catálogo ACTIVO de Colombia,
+     * comparando sin mayúsculas ni tildes. Un error lanza ValidationException:
+     * falla el Generador completo (transacción por grupo), sin sedes a medias.
+     *
+     * @param  array<string, mixed>  $rowData
+     * @return array{country_id: int, department_id: int, municipality_id: int, locality_id: int|null, address: string}
+     */
+    private function resolveLocation(int $row, array $rowData): array
+    {
+        $fail = fn (string $message) => throw ValidationException::withMessages(['ubicacion' => ["Fila {$row}: {$message}"]]);
+        $geography = $this->geography();
+
+        $departmentName = $this->nullableTrim($rowData['departamento'] ?? null);
+        $municipalityName = $this->nullableTrim($rowData['municipio'] ?? null);
+        $localityName = $this->nullableTrim($rowData['localidad'] ?? null);
+        $address = $this->nullableTrim($rowData['direccion_sede'] ?? null);
+
+        foreach (['departamento' => $departmentName, 'municipio' => $municipalityName, 'direccion_sede' => $address] as $column => $value) {
+            if ($value === null) {
+                $fail("{$column} es obligatorio.");
+            }
+        }
+
+        $department = $geography['departments'][$this->normalizePlace($departmentName)]
+            ?? $fail("el departamento '{$departmentName}' no existe.");
+        $municipality = $geography['municipalities'][$department->id][$this->normalizePlace($municipalityName)]
+            ?? $fail("el municipio '{$municipalityName}' no existe en {$department->name}.");
+
+        $localities = $geography['localities'][$municipality->id] ?? [];
+        $localityId = null;
+        if ($localities !== []) {
+            if ($localityName === null) {
+                $fail("localidad es obligatoria para {$municipality->name}.");
+            }
+            $localityId = $localities[$this->normalizePlace($localityName)]
+                ?? $fail("la localidad '{$localityName}' no existe en {$municipality->name}.");
+        }
+
+        return [
+            'country_id' => $geography['country_id'],
+            'department_id' => $department->id,
+            'municipality_id' => $municipality->id,
+            'locality_id' => $localityId,
+            'address' => $address,
+        ];
+    }
+
+    /**
+     * @return array{country_id: int|null, departments: array<string, Department>, municipalities: array<int, array<string, Municipality>>, localities: array<int, array<string, int>>}
+     */
+    private function geography(): array
+    {
+        if ($this->geography !== null) {
+            return $this->geography;
+        }
+
+        $countryId = Country::query()->where('iso_code', 'CO')->where('is_active', true)->value('id');
+        $departments = Department::query()->where('country_id', $countryId)->where('is_active', true)->get(['id', 'name']);
+        $municipalities = Municipality::query()
+            ->whereIn('department_id', $departments->pluck('id'))
+            ->where('is_active', true)
+            ->get(['id', 'department_id', 'name']);
+        $localities = Locality::query()
+            ->whereIn('municipality_id', $municipalities->pluck('id'))
+            ->where('is_active', true)
+            ->get(['id', 'municipality_id', 'name']);
+
+        return $this->geography = [
+            'country_id' => $countryId,
+            'departments' => $departments->keyBy(fn (Department $department) => $this->normalizePlace($department->name))->all(),
+            'municipalities' => $municipalities->groupBy('department_id')
+                ->map(fn ($group) => $group->keyBy(fn (Municipality $municipality) => $this->normalizePlace($municipality->name))->all())
+                ->all(),
+            'localities' => $localities->groupBy('municipality_id')
+                ->map(fn ($group) => $group->mapWithKeys(fn (Locality $locality) => [$this->normalizePlace($locality->name) => $locality->id])->all())
+                ->all(),
+        ];
+    }
+
+    private function normalizePlace(string $name): string
+    {
+        return Str::of(Str::ascii($name))->upper()->squish()->toString();
     }
 
     /**

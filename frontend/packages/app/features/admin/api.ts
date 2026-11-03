@@ -2266,7 +2266,11 @@ export async function deleteFile(id: number | string): Promise<{ message: string
 // (`ensureCsrfCookie()`), solo necesita la cookie de sesión (`credentials:
 // 'include'`) + el header `Accept` que evita el manejo roto del backend.
 async function fetchFileBlob(id: number | string): Promise<Blob> {
-  const response = await fetch(apiUrl(`/api/admin/files/${id}/download`), {
+  return fetchAuthenticatedBlob(`/api/admin/files/${id}/download`)
+}
+
+async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
+  const response = await fetch(apiUrl(path), {
     credentials: 'include',
     headers: { Accept: 'application/json' },
   })
@@ -2287,7 +2291,10 @@ async function fetchFileBlob(id: number | string): Promise<Blob> {
 // generado en cliente de `WasteBulkImportScreen.tsx`, aplicado aquí a un
 // archivo remoto autenticado.
 export async function downloadFile(id: number | string, filename: string): Promise<void> {
-  const blob = await fetchFileBlob(id)
+  saveBlob(await fetchFileBlob(id), filename)
+}
+
+function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -3425,8 +3432,18 @@ export async function createDelegatedTreatmentApproval(
   })
 }
 
-// ---- Carga Masiva de Generadores (CSV) por Subgestor/Gestor --
-// autoservicio confirmado por el usuario 2026-08-11
+// Plantilla .xlsx de la carga (GET /api/admin/generators/bulk-import/template,
+// decisión del usuario 2026-11-02): la arma el backend desde los catálogos
+// vigentes, con listas desplegables de departamento/municipio/localidad.
+export async function downloadGeneratorBulkImportTemplate(): Promise<void> {
+  saveBlob(
+    await fetchAuthenticatedBlob('/api/admin/generators/bulk-import/template'),
+    'plantilla-carga-masiva-generadores.xlsx'
+  )
+}
+
+// ---- Carga Masiva de Generadores (Excel .xlsx desde 2026-11-02, antes CSV)
+// por Subgestor/Gestor -- autoservicio confirmado por el usuario 2026-08-11
 // (POST /api/admin/generators/bulk-import). `linkAs` solo aplica cuando la
 // organización actora tiene AMBAS capacidades (can_transport_waste Y
 // can_treat_waste) -- caso raro, ver docblock de GeneratorBulkImportController.

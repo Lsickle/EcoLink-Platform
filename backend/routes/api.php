@@ -580,6 +580,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Subgestor/Gestor, confirmado por el usuario 2026-08-11. Ver
         // docblock de GeneratorBulkImportController.
         Route::post('generators/bulk-import', [GeneratorBulkImportController::class, 'store'])->name('generators.bulk-import')->middleware('throttle:generator-bulk-import');
+        Route::get('generators/bulk-import/template', [GeneratorBulkImportController::class, 'template'])->name('generators.bulk-import.template');
 
         // CRUD de Conductores (`transport_personnel`, CU-030/D-PRG-03/D-PRG-04)
         // -- gap real: `TransportScheduleController` ya exigía
