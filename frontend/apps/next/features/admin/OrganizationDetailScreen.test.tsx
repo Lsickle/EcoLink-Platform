@@ -325,6 +325,40 @@ describe('OrganizationDetailScreen', () => {
     expect(updateOrganizationMock).toHaveBeenCalledWith(7, expect.objectContaining({ legal_name: 'EcoRecicla Actualizada' }))
   })
 
+  // `organizations.risk_level` tiene DEFAULT 'BAJO' en la migración: una
+  // organización que no nació por `store()` llega en mayúscula, y el backend
+  // valida contra 'bajo'/'medio'/... -- el formulario debe normalizar al cargar.
+  // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): sin valor se
+  // muestra "Sin especificar" (antes caía en "bajo") y se guarda NULL.
+  test('sin nivel de riesgo muestra "Sin especificar" y guarda null', async () => {
+    fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ risk_level: null }) })
+    updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail({ risk_level: null }) })
+    render(<OrganizationDetailScreen organizationId={7} />)
+    await screen.findByText('EcoRecicla S.A.S.')
+
+    expect(screen.getByRole('combobox', { name: /Nivel de Riesgo/ })).toHaveTextContent('Sin especificar')
+    const riskCard = screen.getByText('Riesgo actual').closest('[data-slot="card"]') as HTMLElement
+    expect(within(riskCard).getByText('Sin especificar')).toBeInTheDocument()
+    expect(within(riskCard).queryByText('bajo')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateOrganizationMock).toHaveBeenCalledWith(7, expect.objectContaining({ risk_level: null }))
+  })
+
+  test('normaliza un risk_level en mayúscula antes de guardar', async () => {
+    fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ risk_level: 'BAJO' }) })
+    updateOrganizationMock.mockResolvedValueOnce({ organization: organizationDetail() })
+    render(<OrganizationDetailScreen organizationId={7} />)
+    await screen.findByText('EcoRecicla S.A.S.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateOrganizationMock).toHaveBeenCalledWith(7, expect.objectContaining({ risk_level: 'bajo' }))
+  })
+
   test('navigates to /admin/branches/new with organizationId when "Crear Sucursal" is clicked (Sucursales tab)', async () => {
     render(<OrganizationDetailScreen organizationId={7} />)
     await screen.findByText('EcoRecicla S.A.S.')

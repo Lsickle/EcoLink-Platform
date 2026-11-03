@@ -212,7 +212,9 @@ class GeneratorBulkImportService
             'currency_code' => 'COP',
             'email' => $this->nullableTrim($rowData['correo_organizacion'] ?? null),
             'phone' => $this->nullableTrim($rowData['telefono_organizacion'] ?? null),
-            'risk_level' => 'bajo',
+            // Opcional y sin regla de negocio (2026-11-02): el CSV no lo trae,
+            // así que no se le inventa un valor.
+            'risk_level' => null,
             'is_active' => true,
             'custom_fields_enabled' => true,
             'created_by' => $actor->id,

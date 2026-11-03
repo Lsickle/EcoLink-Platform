@@ -143,6 +143,26 @@ describe('CreateOrganizationForm', () => {
     expect(pushMock).toHaveBeenCalledWith('/admin/organizations/42')
   })
 
+  // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): arranca en
+  // "Sin especificar" y, si no se elige, no se envía un valor inventado.
+  test('el nivel de riesgo es opcional y no se envía si no se elige', async () => {
+    createOrganizationMock.mockResolvedValueOnce({ organization: { id: 42, legal_name: 'EcoRecicla S.A.S.' } })
+    render(<CreateOrganizationForm />)
+    await screen.findByLabelText('Razón Social')
+    await screen.findByRole('checkbox', { name: 'Generador' })
+
+    expect(screen.getByText('Nivel de Riesgo').parentElement).toHaveTextContent('(opcional)')
+    expect(screen.getByRole('combobox', { name: /Nivel de Riesgo/ })).toHaveTextContent('Sin especificar')
+
+    fireEvent.change(screen.getByLabelText('Razón Social'), { target: { value: 'EcoRecicla S.A.S.' } })
+    fireEvent.change(screen.getByLabelText('NIT / Identificación Tributaria'), { target: { value: '900123456-1' } })
+    fireEvent.change(screen.getByLabelText('Correo Electrónico'), { target: { value: 'contacto@ecorecicla.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Organización' }))
+
+    await vi.waitFor(() => expect(createOrganizationMock).toHaveBeenCalled())
+    expect(createOrganizationMock.mock.calls[0][0].risk_level).toBeUndefined()
+  })
+
   test('shows the backend validation error (e.g. duplicate tax_id) without navigating', async () => {
     createOrganizationMock.mockRejectedValueOnce(
       new ApiValidationError('Error de validación.', { tax_id: ['Ya existe una organización con este NIT.'] })

@@ -46,7 +46,7 @@ import {
   RISK_LEVEL_BAR_CLASSES,
   RISK_LEVEL_CLASSES,
   RISK_LEVEL_LABELS,
-  normalizeRiskLevel,
+  normalizeOptionalRiskLevel,
 } from 'app/features/admin/riskLevel'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
@@ -213,7 +213,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
   const [economicActivityName, setEconomicActivityName] = useState('')
   const [environmentalAuthority, setEnvironmentalAuthority] = useState('')
   const [environmentalRegistration, setEnvironmentalRegistration] = useState('')
-  const [riskLevel, setRiskLevel] = useState<RiskLevel>('bajo')
+  const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null)
   const [contractExpirationDate, setContractExpirationDate] = useState('')
   // Sobreescrito SIEMPRE por `org.organization_status_id` en cuanto
   // fetchOrganization() resuelve (ver efecto de carga abajo) -- el `0`
@@ -311,7 +311,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
         setEconomicActivityName(org.economic_activity_name ?? '')
         setEnvironmentalAuthority(org.environmental_authority ?? '')
         setEnvironmentalRegistration(org.environmental_registration ?? '')
-        setRiskLevel(org.risk_level)
+        setRiskLevel(normalizeOptionalRiskLevel(org.risk_level))
         setContractExpirationDate(org.contract_expiration_date ?? '')
         setOrganizationStatusId(org.organization_status_id)
         setTimezone(org.timezone)
@@ -629,6 +629,8 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
     )
   }
 
+  // Opcional (2026-11-02): `null` = sin especificar, sin color ni nivel.
+  const currentRiskLevel = normalizeOptionalRiskLevel(organization.risk_level)
   const primaryBranch = organization.primary_branch
   const cityLabel = primaryBranch?.municipality
     ? `${primaryBranch.municipality.name}${primaryBranch.department ? `, ${primaryBranch.department.name}` : ''}`
@@ -637,7 +639,7 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
   return (
     <div className="flex flex-col gap-4">
       <Card className="overflow-hidden py-0">
-        <div className={cn('h-1.5 w-full', RISK_LEVEL_CLASSES[normalizeRiskLevel(organization.risk_level)].split(' ')[0])} />
+        <div className={cn('h-1.5 w-full', currentRiskLevel ? RISK_LEVEL_CLASSES[currentRiskLevel].split(' ')[0] : 'bg-muted')} />
         <CardHeader className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground">
@@ -807,16 +809,22 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="riskLevel">Nivel de Riesgo</Label>
+                  <Label htmlFor="riskLevel">
+                    Nivel de Riesgo <span className="text-muted-foreground">(opcional)</span>
+                  </Label>
                   <Select
-                    items={RISK_LEVELS.map((v) => ({ value: v, label: RISK_LEVEL_LABELS[v] }))}
-                    value={riskLevel}
-                    onValueChange={(v) => setRiskLevel(v as RiskLevel)}
+                    items={[
+                      { value: 'none', label: 'Sin especificar' },
+                      ...RISK_LEVELS.map((v) => ({ value: v, label: RISK_LEVEL_LABELS[v] })),
+                    ]}
+                    value={riskLevel ?? 'none'}
+                    onValueChange={(v) => setRiskLevel(v === 'none' ? null : (v as RiskLevel))}
                   >
                     <SelectTrigger id="riskLevel">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="none">Sin especificar</SelectItem>
                       {RISK_LEVELS.map((option) => (
                         <SelectItem key={option} value={option}>
                           {RISK_LEVEL_LABELS[option]}
@@ -1262,16 +1270,18 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                     key={level}
                     className={cn(
                       'h-2 flex-1 rounded-full bg-muted',
-                      level === normalizeRiskLevel(organization.risk_level) && RISK_LEVEL_BAR_CLASSES[level]
+                      level === currentRiskLevel && RISK_LEVEL_BAR_CLASSES[level]
                     )}
                   />
                 ))}
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">Riesgo actual</span>
-                <Badge className={RISK_LEVEL_CLASSES[normalizeRiskLevel(organization.risk_level)]}>
-                  {RISK_LEVEL_LABELS[normalizeRiskLevel(organization.risk_level)]}
-                </Badge>
+                {currentRiskLevel ? (
+                  <Badge className={RISK_LEVEL_CLASSES[currentRiskLevel]}>{RISK_LEVEL_LABELS[currentRiskLevel]}</Badge>
+                ) : (
+                  <Badge variant="outline">Sin especificar</Badge>
+                )}
               </div>
             </CardContent>
           </Card>

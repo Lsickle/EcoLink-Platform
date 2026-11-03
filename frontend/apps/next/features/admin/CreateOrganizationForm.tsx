@@ -85,7 +85,8 @@ export function CreateOrganizationForm() {
   // Sección 4 -- Comercial
   const [customerSince, setCustomerSince] = useState('')
   const [contractExpirationDate, setContractExpirationDate] = useState('')
-  const [riskLevel, setRiskLevel] = useState<string>('bajo')
+  // Opcional (decisión del usuario, 2026-11-02): arranca sin especificar.
+  const [riskLevel, setRiskLevel] = useState<string>('none')
   // `null` hasta que fetchOrganizationStatuses() resuelva -- a diferencia de
   // OrganizationDetailScreen.tsx (que siempre tiene un
   // org.organization_status_id ya asignado que sobreescribe el valor
@@ -198,7 +199,7 @@ export function CreateOrganizationForm() {
       website,
       environmentalAuthority,
       environmentalRegistration,
-      riskLevel,
+      riskLevel: riskLevel === 'none' ? undefined : riskLevel,
       contractExpirationDate,
       // `?? 0` -- fuerza el mensaje amigable "Selecciona un estado." de
       // `createOrganizationSchema` (z.number().int().positive(...)) en vez
@@ -517,9 +518,14 @@ export function CreateOrganizationForm() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="riskLevel">Nivel de Riesgo</Label>
+                <Label htmlFor="riskLevel">
+                  Nivel de Riesgo <span className="text-muted-foreground">(opcional)</span>
+                </Label>
                 <Select
-                  items={RISK_LEVELS.map((v) => ({ value: v, label: RISK_LEVEL_LABELS[v] }))}
+                  items={[
+                    { value: 'none', label: 'Sin especificar' },
+                    ...RISK_LEVELS.map((v) => ({ value: v, label: RISK_LEVEL_LABELS[v] })),
+                  ]}
                   value={riskLevel}
                   onValueChange={(v) => setRiskLevel(v as string)}
                 >
@@ -527,6 +533,7 @@ export function CreateOrganizationForm() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="none">Sin especificar</SelectItem>
                     {RISK_LEVELS.map((option) => (
                       <SelectItem key={option} value={option}>
                         {RISK_LEVEL_LABELS[option]}

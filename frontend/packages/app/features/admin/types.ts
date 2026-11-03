@@ -984,7 +984,8 @@ export type AdminOrganization = {
   company_size: string | null
   employee_count: number | null
   customer_since: string | null
-  risk_level: RiskLevel
+  // Opcional (2026-11-02): NULL = sin especificar.
+  risk_level: RiskLevel | null
   custom_fields_enabled: boolean
   storage_quota_gb: number | string | null
   contract_expiration_date: string | null
@@ -1223,7 +1224,8 @@ export type OrganizationFormFields = {
   website?: string
   environmental_authority?: string
   environmental_registration?: string
-  risk_level?: RiskLevel
+  // `null` lo vacía al editar; ausente al crear = sin especificar.
+  risk_level?: RiskLevel | null
   contract_expiration_date?: string
   organization_status_id: number
   timezone: string

@@ -66,12 +66,15 @@ use Illuminate\Validation\ValidationException;
  * cerrar sin una migración que agregue el índice único compuesto real
  * (fuera de alcance de este lote, señalado en el resumen entregado).
  *
- * GAP de negocio, declarado explícitamente: `organizations.risk_level` tiene
- * `DEFAULT 'BAJO'` (mayúscula) en la migración, pero el resto del sistema
- * (`RoleController::riskLevel()`) usa `bajo/medio/alto/critico` en
+ * GAP de negocio, declarado explícitamente: `organizations.risk_level` tuvo
+ * `DEFAULT 'BAJO'` (mayúscula) en la migración original, pero el resto del
+ * sistema (`RoleController::riskLevel()`) usa `bajo/medio/alto/critico` en
  * minúscula para el mismo concepto. `store()`/`update()` normalizan
- * explícitamente a minúscula y NUNCA dejan que el DEFAULT de la columna se
- * aplique sin pasar por esa normalización -- ver comentario en `store()`.
+ * explícitamente a minúscula. Desde 2026-11-02 el campo es OPCIONAL y el
+ * DEFAULT de la columna es NULL (migración
+ * `2026_11_02_000003_make_organizations_risk_level_default_null`); las filas
+ * viejas que ya tienen 'BAJO' en mayúscula siguen así -- el frontend las
+ * normaliza al mostrarlas.
  */
 class OrganizationController extends Controller
 {
@@ -235,11 +238,12 @@ class OrganizationController extends Controller
 
         $data = $request->validate($this->validationRules($request));
 
-        // GAP de negocio (ver docblock de clase): el DEFAULT real de
-        // `organizations.risk_level` en la migración es 'BAJO' (mayúscula),
-        // inconsistente con el resto del sistema. Se fija explícitamente en
-        // minúscula aquí en vez de confiar en ese DEFAULT.
-        $data['risk_level'] = strtolower($data['risk_level'] ?? 'bajo');
+        // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): no tiene
+        // regla de negocio asociada, así que sin valor queda NULL -- ya no
+        // 'bajo' implícito. Se fija explícitamente (también el NULL) para no
+        // depender del DEFAULT de la columna; normalizado a minúscula, mismo
+        // criterio que `update()` (ver GAP en el docblock de clase).
+        $data['risk_level'] = isset($data['risk_level']) ? strtolower($data['risk_level']) : null;
         $data['is_active'] = $data['is_active'] ?? true;
         // Mismo DEFAULT que la columna real (migración) y que el mock de
         // Figma (toggle "Campos Personalizados" encendido por defecto).

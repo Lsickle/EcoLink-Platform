@@ -52,3 +52,16 @@ export function normalizeRiskLevel(value: string | null | undefined): RiskLevel 
 
   return normalized in RISK_LEVEL_CLASSES ? (normalized as RiskLevel) : 'bajo'
 }
+
+/**
+ * Variante para `organizations.risk_level`, que es OPCIONAL (decisión del
+ * usuario, 2026-11-02 -- no tiene regla de negocio asociada): un valor vacío
+ * o desconocido queda en `null` ("Sin especificar") en vez de caer en `bajo`,
+ * que sería mostrar un nivel que nadie eligió. Sigue normalizando la
+ * mayúscula heredada ('BAJO').
+ */
+export function normalizeOptionalRiskLevel(value: string | null | undefined): RiskLevel | null {
+  const normalized = (value ?? '').toLowerCase()
+
+  return normalized in RISK_LEVEL_CLASSES ? (normalized as RiskLevel) : null
+}

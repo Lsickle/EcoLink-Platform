@@ -445,7 +445,9 @@ test('store crea la organización, valida catálogos fijos y business_role_ids',
     expect($organization->created_by)->toBe($actor->id)
         ->and($organization->updated_by)->toBe($actor->id)
         ->and($organization->is_active)->toBeTrue()
-        ->and($organization->risk_level)->toBe('bajo');
+        // Nivel de riesgo OPCIONAL (decisión del usuario, 2026-11-02): sin
+        // valor queda NULL, ya no 'bajo' implícito.
+        ->and($organization->risk_level)->toBeNull();
 
     expect(OrganizationBusinessRole::query()
         ->where('organization_id', $organization->id)
@@ -478,6 +480,35 @@ test('store rechaza tax_id_type fuera de la lista fija (422)', function () {
     $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['tax_id_type' => 'RUT']))
         ->assertUnprocessable()
         ->assertJsonValidationErrors('tax_id_type');
+});
+
+// Nivel de riesgo OPCIONAL al crear y al editar (decisión del usuario,
+// 2026-11-02): no tiene ninguna regla de negocio asociada todavía, así que no
+// se le inventa un valor -- ni en store() ni vía el DEFAULT de la columna.
+test('store guarda el nivel de riesgo elegido, normalizado, o NULL si no viene', function () {
+    $actor = organizationTestActor();
+
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload(['risk_level' => 'medio']))
+        ->assertCreated()->assertJsonPath('organization.risk_level', 'medio');
+
+    $this->actingAs($actor)->postJson('/api/admin/organizations', validOrganizationPayload([
+        'legal_name' => 'Sin Riesgo S.A.S.', 'tax_id' => '900999888-1', 'risk_level' => null,
+    ]))->assertCreated()->assertJsonPath('organization.risk_level', null);
+});
+
+test('update permite vaciar el nivel de riesgo', function () {
+    $actor = organizationTestActor();
+    $organization = Organization::factory()->create(['risk_level' => 'alto']);
+
+    $this->actingAs($actor)->putJson("/api/admin/organizations/{$organization->id}", validOrganizationPayload([
+        'risk_level' => null,
+    ]))->assertOk();
+
+    expect($organization->fresh()->risk_level)->toBeNull();
+});
+
+test('una organización creada fuera del formulario ya no recibe un nivel de riesgo por defecto', function () {
+    expect(Organization::factory()->create()->fresh()->risk_level)->toBeNull();
 });
 
 test('store rechaza timezone/currency_code/company_size/risk_level fuera de las listas fijas (422)', function () {
