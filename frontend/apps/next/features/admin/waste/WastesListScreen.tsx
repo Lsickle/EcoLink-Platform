@@ -212,7 +212,7 @@ export function WastesListScreen() {
           de "Pendientes de evaluación" (mismo filtro que su checkbox); se
           combinan entre sí. "Total" limpia ambos. Activos/Inactivos salieron:
           no correspondían a ningún filtro de esta pantalla. */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
         <CatalogStatCard
           value={kpis.total}
           label="Total"
