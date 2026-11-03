@@ -83,19 +83,32 @@ function highestRiskLevel(permissions: AdminPermission[]): RiskLevel {
   return permissionPriorityLevel(maxPriority)
 }
 
+// Permisos críticos (`is_critical`) en rojo en vez del verde primario (pedido
+// del usuario, 2026-11-03), en las 3 vistas: borde rojizo sin marcar, relleno
+// rojo marcado. `data-critical` lo deja visible para tests y estilos.
+const CRITICAL_CHECKBOX_CLASSES =
+  'border-destructive/60 data-checked:border-destructive data-checked:bg-destructive data-checked:text-white dark:data-checked:bg-destructive'
+
 // Visual de check de solo-lectura (Comparativa): deliberadamente NO es un
 // <Checkbox> real -- esa vista no tiene toggle (ver ComparisonView), así
 // que exponerlo como role="checkbox" sería un control interactivo
 // engañoso. Mismo look (cuadro con borde, relleno al marcar) que el
 // Checkbox real de las otras 2 sub-vistas, para que las 3 tablas se vean
 // consistentes.
-function ReadOnlyMark({ checked, label }: { checked: boolean; label: string }) {
+function ReadOnlyMark({ checked, critical, label }: { checked: boolean; critical: boolean; label: string }) {
   return (
     <div
       className={cn(
         'mx-auto flex size-4 items-center justify-center rounded-[4px] border',
-        checked ? 'border-primary bg-primary text-primary-foreground' : 'border-input'
+        checked
+          ? critical
+            ? 'border-destructive bg-destructive text-white'
+            : 'border-primary bg-primary text-primary-foreground'
+          : critical
+            ? 'border-destructive/60'
+            : 'border-input'
       )}
+      data-critical={critical || undefined}
       aria-label={label}
     >
       {checked && <Check className="size-3.5" aria-hidden="true" />}
@@ -330,6 +343,8 @@ function RoleMatrixView({
                               ) : (
                                 <Checkbox
                                   aria-label={permission.name}
+                                  data-critical={permission.is_critical || undefined}
+                                  className={permission.is_critical ? CRITICAL_CHECKBOX_CLASSES : undefined}
                                   checked={isAssigned}
                                   disabled={!role.is_editable}
                                   onCheckedChange={() => handleToggle(permission)}
@@ -534,6 +549,8 @@ function ModuleMatrixView({
                               ) : (
                                 <Checkbox
                                   aria-label={`${permission.name} - ${role.name}`}
+                                  data-critical={permission.is_critical || undefined}
+                                  className={permission.is_critical ? CRITICAL_CHECKBOX_CLASSES : undefined}
                                   checked={assigned}
                                   disabled={!role.is_editable}
                                   onCheckedChange={() => handleToggle(permission, role)}
@@ -853,14 +870,14 @@ function ComparisonView({
                         >
                           <TableCell>{permission.name}</TableCell>
                           <TableCell className={cn(isDifferent && !inA && 'rounded-md ring-2 ring-amber-400')}>
-                            <ReadOnlyMark checked={inA} label={inA ? 'Sí' : 'No'} />
+                            <ReadOnlyMark checked={inA} critical={permission.is_critical} label={inA ? 'Sí' : 'No'} />
                           </TableCell>
                           <TableCell className={cn(isDifferent && !inB && 'rounded-md ring-2 ring-amber-400')}>
-                            <ReadOnlyMark checked={inB} label={inB ? 'Sí' : 'No'} />
+                            <ReadOnlyMark checked={inB} critical={permission.is_critical} label={inB ? 'Sí' : 'No'} />
                           </TableCell>
                           {roleC && (
                             <TableCell className={cn(isDifferent && !inC && 'rounded-md ring-2 ring-amber-400')}>
-                              <ReadOnlyMark checked={Boolean(inC)} label={inC ? 'Sí' : 'No'} />
+                              <ReadOnlyMark checked={Boolean(inC)} critical={permission.is_critical} label={inC ? 'Sí' : 'No'} />
                             </TableCell>
                           )}
                           <TableCell>

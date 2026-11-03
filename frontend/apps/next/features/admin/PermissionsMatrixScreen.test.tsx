@@ -219,6 +219,69 @@ describe('PermissionsMatrixScreen', () => {
   // Ajuste #3 (2026-07-14): feedback visual en la celda mientras el toggle
   // está en vuelo -- el checkbox se reemplaza por un spinner (Loader2) y
   // vuelve a aparecer cuando la petición resuelve.
+  // Permisos críticos en rojo (pedido del usuario, 2026-11-03): la casilla de
+  // un permiso `is_critical` se rellena en rojo en vez de verde, en las 3
+  // vistas. "Eliminar usuarios" pasa a ser crítico en todos los mocks.
+  function makeDeleteUsersCritical() {
+    const critical = permission({ id: 2, name: 'Eliminar usuarios', code: 'users.delete', action: 'delete', is_critical: true })
+    fetchPermissionsMock.mockResolvedValue(paginated([permission({ id: 1, name: 'Crear usuarios', action: 'create' }), critical]))
+    fetchRoleMock.mockImplementation((id: number) =>
+      Promise.resolve({
+        role: role({
+          id,
+          name: id === 2 ? 'Coordinador' : 'Supervisor',
+          permissions: id === 2 ? [permission({ id: 1, name: 'Crear usuarios' })] : [permission({ id: 1, name: 'Crear usuarios' }), critical],
+        }),
+      })
+    )
+    fetchPermissionMatrixByModuleMock.mockResolvedValue({
+      module: 'users',
+      permissions: [permission({ id: 1, name: 'Crear usuarios' }), critical],
+      roles: [role({ id: 2, name: 'Coordinador', is_editable: true }), role({ id: 3, name: 'Supervisor', is_editable: false })],
+      assignments: { '1': [2], '2': [3] },
+    })
+  }
+
+  function expectCriticalStyle(element: HTMLElement) {
+    expect(element).toHaveAttribute('data-critical')
+    expect(element.className).toContain('bg-destructive')
+  }
+
+  test('"Por Rol": the checkbox of a critical permission is red, the others keep the default color', async () => {
+    makeDeleteUsersCritical()
+    render(<PermissionsMatrixScreen />)
+    await screen.findByRole('tab', { name: 'Por Rol' })
+    await selectOption(/^rol$/i, 'Coordinador')
+
+    expectCriticalStyle(await screen.findByRole('checkbox', { name: 'Eliminar usuarios' }))
+    expect(screen.getByRole('checkbox', { name: 'Crear usuarios' })).not.toHaveAttribute('data-critical')
+  })
+
+  test('"Por Módulo": the checkboxes of a critical permission are red in every role column', async () => {
+    makeDeleteUsersCritical()
+    render(<PermissionsMatrixScreen />)
+    await goToTab('Por Módulo')
+
+    expectCriticalStyle(await screen.findByRole('checkbox', { name: 'Eliminar usuarios - Coordinador' }))
+    expectCriticalStyle(screen.getByRole('checkbox', { name: 'Eliminar usuarios - Supervisor' }))
+    expect(screen.getByRole('checkbox', { name: 'Crear usuarios - Coordinador' })).not.toHaveAttribute('data-critical')
+  })
+
+  test('"Comparativa": the read-only marks of a critical permission are red', async () => {
+    makeDeleteUsersCritical()
+    render(<PermissionsMatrixScreen />)
+    await goToTab('Comparativa')
+    await selectOption(/^rol a$/i, 'Coordinador')
+    await selectOption(/^rol b$/i, 'Supervisor')
+
+    const criticalRow = (await screen.findByText('Eliminar usuarios')).closest('tr') as HTMLElement
+    const marks = criticalRow.querySelectorAll('[data-critical]')
+    expect(marks).toHaveLength(2)
+    expect((marks[1] as HTMLElement).className).toContain('bg-destructive') // Supervisor lo tiene
+    const normalRow = screen.getByText('Crear usuarios').closest('tr') as HTMLElement
+    expect(normalRow.querySelectorAll('[data-critical]')).toHaveLength(0)
+  })
+
   test('"Por Rol": shows a loading spinner in the cell while the toggle request is pending, then reverts to the checkbox', async () => {
     let resolveRevoke: (value: unknown) => void = () => {}
     revokePermissionFromRoleMock.mockImplementation(
