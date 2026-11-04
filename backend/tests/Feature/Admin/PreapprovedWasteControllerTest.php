@@ -3,6 +3,7 @@
 use App\Models\Branch;
 use App\Models\BranchTreatment;
 use App\Models\BusinessRole;
+use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
@@ -243,12 +244,7 @@ test('store crea el residuo preaprobado Y su WasteTreatmentApproval auto-aprobad
     $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Aceites usados aptos para coprocesamiento',
         'waste_stream_ids' => [$wasteStream->id],
-        'approval' => [
-            'branch_treatment_id' => $branchTreatment->id,
-            'unit_price' => 850,
-            'minimum_quantity' => 50,
-            'maximum_quantity' => 5000,
-        ],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertCreated();
 
     $response->assertJsonPath('waste.organization_id', $organization->id)
@@ -267,8 +263,7 @@ test('store crea el residuo preaprobado Y su WasteTreatmentApproval auto-aprobad
         ->and($approval->organization_id)->toBe($organization->id)
         ->and($approval->branch_treatment_id)->toBe($branchTreatment->id)
         ->and($approval->technical_approved_at)->not->toBeNull()
-        ->and($approval->commercial_approved_at)->toBeNull()
-        ->and((float) $approval->unit_price)->toBe(850.0);
+        ->and($approval->commercial_approved_at)->toBeNull();
 
     expect(SecurityLog::query()->where('event_type', 'PREAPPROVED_WASTE_CREATED')->exists())->toBeTrue();
 });
@@ -354,7 +349,133 @@ test('store rechaza un waste_stream_id privado de OTRO tenant (IDOR)', function 
     ])->assertUnprocessable()->assertJsonValidationErrors('waste_stream_ids');
 });
 
+// Decisión del usuario (2026-11-03): el formulario de CREAR preaprobado se
+// alinea con el asistente de declaración (los preaprobados son la base para
+// que el Generador declare). Al crear, el backend deja de aceptar estos
+// campos -- mismo criterio que 813761e: sin puerta trasera al dato que se
+// quitó de la pantalla. update() NO cambia en este pase.
+test('store ignora los campos retirados del residuo y de la aprobación: quedan con su default/null', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $wasteStream = WasteStream::factory()->create();
+
+    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Residuo preaprobado',
+        'waste_stream_ids' => [$wasteStream->id],
+        'average_weight' => 120,
+        'requires_special_transport' => true,
+        'requires_special_ppe' => true,
+        'requires_characterization' => true,
+        'requires_sds' => true,
+        'approval' => [
+            'branch_treatment_id' => $branchTreatment->id,
+            'unit_price' => 850,
+            'currency' => 'USD',
+            'billing_unit' => 'TON',
+            'minimum_quantity' => 50,
+            'maximum_quantity' => 5000,
+            'requires_lab_analysis' => true,
+            'requires_sds' => true,
+            'requires_special_transport' => true,
+            'requires_special_ppe' => true,
+            'restrictions' => 'Solo en horario diurno',
+            'valid_from' => '2026-11-01',
+            'valid_until' => '2027-11-01',
+        ],
+    ])->assertCreated();
+
+    $waste = Waste::findOrFail($response->json('waste.id'));
+    expect($waste->average_weight)->toBeNull()
+        ->and($waste->requires_special_transport)->toBeFalse()
+        ->and($waste->requires_special_ppe)->toBeFalse()
+        ->and($waste->requires_characterization)->toBeFalse()
+        ->and($waste->requires_sds)->toBeFalse();
+
+    $approval = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->firstOrFail();
+    expect($approval->unit_price)->toBeNull()
+        ->and($approval->currency)->toBe('COP')
+        ->and($approval->billing_unit)->toBe('KG')
+        ->and($approval->minimum_quantity)->toBeNull()
+        ->and($approval->maximum_quantity)->toBeNull()
+        ->and($approval->requires_lab_analysis)->toBeFalse()
+        ->and($approval->requires_sds)->toBeFalse()
+        ->and($approval->requires_special_transport)->toBeFalse()
+        ->and($approval->requires_special_ppe)->toBeFalse()
+        ->and($approval->restrictions)->toBeNull()
+        ->and($approval->valid_from)->toBeNull()
+        ->and($approval->valid_until)->toBeNull()
+        ->and($approval->branch_treatment_id)->toBe($branchTreatment->id);
+});
+
+test('store guarda hazard_characteristic_ids, recalcula waste_danger y devuelve las características', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $wasteStream = WasteStream::factory()->create();
+    $low = HazardCharacteristic::factory()->create(['risk_level' => 2]);
+    $high = HazardCharacteristic::factory()->create(['risk_level' => 8]);
+
+    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Residuo preaprobado',
+        'waste_stream_ids' => [$wasteStream->id],
+        'hazard_characteristic_ids' => [$low->id, $high->id],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
+    ])->assertCreated();
+
+    $waste = Waste::findOrFail($response->json('waste.id'));
+    expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->sort()->values()->all())
+        ->toBe(collect([$low->id, $high->id])->sort()->values()->all())
+        ->and($waste->waste_danger)->toBe($high->code)
+        ->and($waste->wasteHazardCharacteristics()->first()->created_by)->toBe($actor->id);
+
+    expect(collect($response->json('waste.waste_hazard_characteristics'))->pluck('hazard_characteristic.id')->all())
+        ->toContain($low->id)->toContain($high->id);
+    expect($response->json('waste.waste_danger_characteristic.code'))->toBe($high->code);
+});
+
+test('store rechaza un hazard_characteristic_id inexistente o inactivo (422)', function (string $case) {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $wasteStream = WasteStream::factory()->create();
+
+    $hazardId = $case === 'inexistente'
+        ? 999999
+        : HazardCharacteristic::factory()->create(['is_active' => false])->id;
+
+    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Residuo preaprobado',
+        'waste_stream_ids' => [$wasteStream->id],
+        'hazard_characteristic_ids' => [$hazardId],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
+    ])->assertUnprocessable()->assertJsonValidationErrors('hazard_characteristic_ids.0');
+
+    expect(Waste::query()->where('organization_id', $organization->id)->exists())->toBeFalse();
+})->with(['inexistente', 'inactivo']);
+
 // ---- show(): 404 si no es PREAPPROVED ----
+
+test('show incluye las características de peligrosidad y la peligrosidad cacheada del residuo', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $waste = makePreapprovedWaste($organization);
+    $actor = preapprovedWasteActor(['preapproved_wastes.read'], $organization->id);
+
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+    $waste->recalculateWasteDanger();
+
+    $response = $this->actingAs($actor)->getJson("/api/admin/preapproved-wastes/{$waste->id}")->assertOk();
+
+    expect(collect($response->json('waste.waste_hazard_characteristics'))->pluck('hazard_characteristic.id')->all())->toBe([$hazard->id]);
+    expect($response->json('waste.waste_danger_characteristic.code'))->toBe($hazard->code);
+});
 
 test('show devuelve 404 si el residuo NO es de tipo PREAPPROVED', function () {
     $organization = gestorOrganizationForPreapproved();
@@ -399,9 +520,15 @@ test('show/update/activate/deactivate responden IGUAL (403) para un actor sin pe
     'deactivate' => ['POST', fn (int $id) => "/api/admin/preapproved-wastes/{$id}/deactivate"],
 ]);
 
-// ---- update(): clasificación + términos de la aprobación ----
+// ---- update(): clasificación + tratamiento de la aprobación ----
 
-test('update permite editar la clasificación (corrientes Y/A) y los términos comerciales de la aprobación', function () {
+/**
+ * Prepara un preaprobado con su aprobación para los tests de update().
+ *
+ * @return array{organization: Organization, branch: Branch, approval: WasteTreatmentApproval, waste: Waste, actor: User}
+ */
+function preapprovedWasteForUpdate(): array
+{
     $organization = gestorOrganizationForPreapproved();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
@@ -410,20 +537,158 @@ test('update permite editar la clasificación (corrientes Y/A) y los términos c
         'branch_treatment_id' => $branchTreatment->id,
     ]);
     $waste = makePreapprovedWaste($organization, $approval);
+    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+
+    return compact('organization', 'branch', 'approval', 'waste', 'actor');
+}
+
+// Decisión del usuario (2026-11-03): la EDICIÓN se alinea con la creación --
+// la aprobación solo admite `branch_treatment_id` (antes este test editaba
+// `approval.unit_price`, campo ya retirado).
+test('update permite editar la clasificación (corrientes Y/A) y el tratamiento de sede de la aprobación', function () {
+    ['organization' => $organization, 'branch' => $branch, 'approval' => $approval, 'waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
 
     $newStream = WasteStream::factory()->create();
-
-    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+    $newBranchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
 
     $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
         'name' => 'Nombre actualizado',
         'waste_stream_ids' => [$newStream->id],
-        'approval' => ['unit_price' => 999.50],
+        'approval' => ['branch_treatment_id' => $newBranchTreatment->id],
     ])->assertOk()->assertJsonPath('waste.name', 'Nombre actualizado');
 
     expect($waste->wasteStreams()->pluck('waste_streams.id')->all())->toBe([$newStream->id]);
-    expect((float) $approval->fresh()->unit_price)->toBe(999.5);
+    expect($approval->fresh()->branch_treatment_id)->toBe($newBranchTreatment->id);
 });
+
+// Convertido (decisión 2026-11-03): antes verificaba que update() SÍ
+// aceptaba estos campos; ahora se ignoran igual que en store().
+test('update ignora los campos retirados del residuo y de la aprobación: conservan su valor anterior', function () {
+    ['approval' => $approval, 'waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $wasteFields = ['average_weight', 'requires_special_transport', 'requires_special_ppe', 'requires_characterization', 'requires_sds'];
+    $approvalFields = [
+        'unit_price', 'currency', 'billing_unit', 'minimum_quantity', 'maximum_quantity',
+        'requires_lab_analysis', 'requires_sds', 'requires_special_transport', 'requires_special_ppe',
+        'restrictions', 'valid_from', 'valid_until',
+    ];
+    $wasteBefore = $waste->fresh()->only($wasteFields);
+    $approvalBefore = $approval->fresh()->only($approvalFields);
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'name' => 'Nombre actualizado',
+        'average_weight' => 75.5,
+        'requires_special_transport' => true,
+        'requires_special_ppe' => true,
+        'requires_characterization' => true,
+        'requires_sds' => true,
+        'approval' => [
+            'unit_price' => 850,
+            'currency' => 'USD',
+            'billing_unit' => 'TON',
+            'minimum_quantity' => 50,
+            'maximum_quantity' => 5000,
+            'requires_lab_analysis' => true,
+            'requires_sds' => true,
+            'requires_special_transport' => true,
+            'requires_special_ppe' => true,
+            'restrictions' => 'Solo en horario diurno',
+            'valid_from' => '2026-11-01',
+            'valid_until' => '2027-11-01',
+        ],
+    ])->assertOk();
+
+    expect($waste->fresh()->name)->toBe('Nombre actualizado')
+        ->and($waste->fresh()->only($wasteFields))->toEqual($wasteBefore)
+        ->and($approval->fresh()->only($approvalFields))->toEqual($approvalBefore);
+});
+
+// Convertido (decisión 2026-11-03): la vigencia ya no se acepta en update(),
+// así que una vigencia "invertida" no es 422 -- simplemente se ignora.
+test('update ya no valida la vigencia: valid_until anterior a valid_from se ignora (200) sin tocar la aprobación', function () {
+    ['approval' => $approval, 'waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $before = $approval->fresh()->only(['valid_from', 'valid_until']);
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'approval' => ['valid_from' => '2027-01-01', 'valid_until' => '2026-01-01'],
+    ])->assertOk();
+
+    expect($approval->fresh()->only(['valid_from', 'valid_until']))->toEqual($before);
+});
+
+test('update reemplaza hazard_characteristic_ids completos, recalcula waste_danger y devuelve las características', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $old = HazardCharacteristic::factory()->create(['risk_level' => 9]);
+    $keep = HazardCharacteristic::factory()->create(['risk_level' => 3]);
+    $new = HazardCharacteristic::factory()->create(['risk_level' => 5]);
+    $waste->hazardCharacteristics()->sync([$old->id => ['created_by' => $actor->id], $keep->id => ['created_by' => $actor->id]]);
+    $waste->recalculateWasteDanger();
+    expect($waste->fresh()->waste_danger)->toBe($old->code);
+
+    $response = $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'hazard_characteristic_ids' => [$keep->id, $new->id],
+    ])->assertOk();
+
+    $waste->refresh();
+    expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->sort()->values()->all())
+        ->toBe(collect([$keep->id, $new->id])->sort()->values()->all())
+        ->and($waste->waste_danger)->toBe($new->code)
+        ->and($waste->wasteHazardCharacteristics()->where('hazard_characteristic_id', $new->id)->first()->created_by)->toBe($actor->id);
+
+    expect(collect($response->json('waste.waste_hazard_characteristics'))->pluck('hazard_characteristic.id')->all())
+        ->toContain($keep->id)->toContain($new->id)->not->toContain($old->id);
+    expect($response->json('waste.waste_danger_characteristic.code'))->toBe($new->code);
+});
+
+test('update con hazard_characteristic_ids vacío quita todas las características y deja waste_danger en null', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+    $waste->recalculateWasteDanger();
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'hazard_characteristic_ids' => [],
+    ])->assertOk();
+
+    expect($waste->hazardCharacteristics()->count())->toBe(0)
+        ->and($waste->fresh()->waste_danger)->toBeNull();
+});
+
+test('update sin hazard_characteristic_ids NO toca las características ni waste_danger', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+    $waste->recalculateWasteDanger();
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'name' => 'Solo cambio de nombre',
+    ])->assertOk();
+
+    expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->all())->toBe([$hazard->id])
+        ->and($waste->fresh()->waste_danger)->toBe($hazard->code);
+});
+
+test('update rechaza un hazard_characteristic_id inexistente o inactivo (422) sin tocar las características', function (string $case) {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+
+    $invalidId = $case === 'inexistente'
+        ? 999999
+        : HazardCharacteristic::factory()->create(['is_active' => false])->id;
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'hazard_characteristic_ids' => [$invalidId],
+    ])->assertUnprocessable()->assertJsonValidationErrors('hazard_characteristic_ids.0');
+
+    expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->all())->toBe([$hazard->id]);
+})->with(['inexistente', 'inactivo']);
+
 
 test('update rechaza un approval.branch_treatment_id que pertenece a OTRA organización (422)', function () {
     $organization = gestorOrganizationForPreapproved();

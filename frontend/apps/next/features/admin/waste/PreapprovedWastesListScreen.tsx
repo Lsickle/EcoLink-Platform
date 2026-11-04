@@ -49,15 +49,6 @@ function classificationSummary(waste: AdminPreapprovedWaste): { key: string; lab
   return [...streams, ...unCodes]
 }
 
-// Términos comerciales resumidos -- toma la ÚNICA `WasteTreatmentApproval`
-// asociada (siempre exactamente una, creada en la misma transacción de
-// `store()`, ver docblock del backend).
-function commercialTermsSummary(waste: AdminPreapprovedWaste): string {
-  const approval = (waste.treatment_approvals ?? [])[0]
-  if (!approval || approval.unit_price == null) return 'Sin definir'
-  return `${approval.unit_price} ${approval.currency}/${approval.billing_unit}`
-}
-
 // "Residuos Preaprobados" (`wastes.waste_type_id=PREAPPROVED`, RN-191, ver
 // docblock completo de `PreapprovedWasteController`) -- listado, mismo
 // patrón EXACTO que WasteStreamsListScreen.tsx/WastesListScreen.tsx (grupo
@@ -215,7 +206,6 @@ export function PreapprovedWastesListScreen() {
                 <TableHead>Residuo</TableHead>
                 {isPlatformStaff && <TableHead>Organización</TableHead>}
                 <TableHead>Clasificación</TableHead>
-                <TableHead>Términos Comerciales</TableHead>
                 <TableHead>Estado</TableHead>
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
@@ -223,7 +213,7 @@ export function PreapprovedWastesListScreen() {
             <TableBody>
               {wastes.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={isPlatformStaff ? 6 : 5} className="text-center text-muted-foreground">
+                  <TableCell colSpan={isPlatformStaff ? 5 : 4} className="text-center text-muted-foreground">
                     No hay residuos preaprobados que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -257,7 +247,6 @@ export function PreapprovedWastesListScreen() {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell className="text-muted-foreground">{commercialTermsSummary(waste)}</TableCell>
                     <TableCell>
                       <Badge variant={waste.is_active ? 'default' : 'secondary'}>
                         {waste.is_active ? 'Activo' : 'Inactivo'}

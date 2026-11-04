@@ -13,6 +13,7 @@ import {
   createPreapprovedWaste,
   fetchBranchTreatments,
   fetchGenerationFrequencies,
+  fetchHazardCharacteristics,
   fetchMeasurementUnits,
   fetchPhysicalStates,
   fetchUnCodes,
@@ -20,6 +21,7 @@ import {
   fetchWasteStreams,
   type AdminBranchTreatment,
   type AdminGenerationFrequency,
+  type AdminHazardCharacteristic,
   type AdminMeasurementUnit,
   type AdminPhysicalState,
   type AdminUnCode,
@@ -27,7 +29,9 @@ import {
   type AdminWasteStream,
 } from 'app/features/admin/api'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
+import { HAZARD_RISK_LEVEL_CLASSES, HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } from 'app/features/admin/hazardRiskLevel'
 import { MultiChipPicker } from './MultiChipPicker'
+import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
@@ -71,11 +75,15 @@ type FieldErrors = Partial<Record<'name' | 'branchTreatmentId' | 'classification
 // Gestor típico tiene pocos `branch_treatments` propios) SCOPED a la
 // organización elegida arriba, filtrado a `operationalStatus: 'ACTIVE'`.
 //
-// Términos comerciales -- mismo bloque de campos EXACTO que
-// TreatmentApprovalDetailScreen.tsx (precio unitario, moneda, unidad de
-// facturación, cantidades mínima/máxima, requiere análisis de laboratorio,
-// requiere SDS, restricciones), anidados bajo `approval.*` en el payload
-// (ver docblock de `CreatePreapprovedWastePayload` en types.ts).
+// Alineado con el asistente de declaración (WasteWizard.tsx) por decisión
+// del usuario 2026-11-03 -- los preaprobados son la base sobre la que los
+// Generadores declaran sus residuos. Por eso se retiraron el peso promedio,
+// las 4 casillas del residuo (transporte/EPP especial, caracterización
+// química, SDS) y toda la sección "Términos Comerciales" (de `approval`
+// solo viaja `branch_treatment_id`), y se agregaron las "Características de
+// Peligrosidad" (opcionales, `hazard_characteristic_ids`) con la misma
+// presentación que el asistente. Ver docblock de
+// `CreatePreapprovedWastePayload` en types.ts.
 export function CreatePreapprovedWasteForm() {
   const router = useRouter()
   const { user } = useAuth()
@@ -91,28 +99,14 @@ export function CreatePreapprovedWasteForm() {
   const [wasteCategoryId, setWasteCategoryId] = useState<number | null>(null)
   const [physicalStateId, setPhysicalStateId] = useState<number | null>(null)
   const [measurementUnitId, setMeasurementUnitId] = useState<number | null>(null)
-  const [averageWeight, setAverageWeight] = useState('')
   const [generationFrequencyId, setGenerationFrequencyId] = useState<number | null>(null)
-  const [requiresSpecialTransport, setRequiresSpecialTransport] = useState(false)
-  const [requiresSpecialPpe, setRequiresSpecialPpe] = useState(false)
-  const [requiresCharacterization, setRequiresCharacterization] = useState(false)
-  const [wasteRequiresSds, setWasteRequiresSds] = useState(false)
 
   const [streamYIds, setStreamYIds] = useState<number[]>([])
   const [streamAIds, setStreamAIds] = useState<number[]>([])
   const [unCodeIds, setUnCodeIds] = useState<number[]>([])
+  const [hazardCharacteristicIds, setHazardCharacteristicIds] = useState<number[]>([])
 
   const [branchTreatmentId, setBranchTreatmentId] = useState<number | null>(null)
-  const [unitPrice, setUnitPrice] = useState('')
-  const [currency, setCurrency] = useState('COP')
-  const [billingUnit, setBillingUnit] = useState('KG')
-  const [minimumQuantity, setMinimumQuantity] = useState('')
-  const [maximumQuantity, setMaximumQuantity] = useState('')
-  const [requiresLabAnalysis, setRequiresLabAnalysis] = useState(false)
-  const [approvalRequiresSds, setApprovalRequiresSds] = useState(false)
-  const [restrictions, setRestrictions] = useState('')
-  const [validFrom, setValidFrom] = useState('')
-  const [validUntil, setValidUntil] = useState('')
 
   const [wasteCategories, setWasteCategories] = useState<AdminWasteCategory[]>([])
   const [physicalStates, setPhysicalStates] = useState<AdminPhysicalState[]>([])
@@ -121,6 +115,7 @@ export function CreatePreapprovedWasteForm() {
   const [wasteStreamsY, setWasteStreamsY] = useState<AdminWasteStream[]>([])
   const [wasteStreamsA, setWasteStreamsA] = useState<AdminWasteStream[]>([])
   const [unCodes, setUnCodes] = useState<AdminUnCode[]>([])
+  const [hazardCharacteristics, setHazardCharacteristics] = useState<AdminHazardCharacteristic[]>([])
   const [branchTreatments, setBranchTreatments] = useState<AdminBranchTreatment[]>([])
   const [catalogsError, setCatalogsError] = useState<string | null>(null)
 
@@ -139,6 +134,7 @@ export function CreatePreapprovedWasteForm() {
       fetchWasteStreams({ perPage: 200, status: 'active', tipo: 'Y' }).then((result) => setWasteStreamsY(result.data)),
       fetchWasteStreams({ perPage: 200, status: 'active', tipo: 'A' }).then((result) => setWasteStreamsA(result.data)),
       fetchUnCodes({ perPage: 200, status: 'active' }).then((result) => setUnCodes(result.data)),
+      fetchHazardCharacteristics({ perPage: 100, status: 'active' }).then((result) => setHazardCharacteristics(result.data)),
     ]).catch((error) => setCatalogsError(error instanceof Error ? error.message : 'Error inesperado.'))
   }, [isAuthorized])
 
@@ -204,26 +200,12 @@ export function CreatePreapprovedWasteForm() {
         waste_category_id: wasteCategoryId ?? undefined,
         physical_state_id: physicalStateId ?? undefined,
         measurement_unit_id: measurementUnitId ?? undefined,
-        average_weight: averageWeight ? Number(averageWeight) : undefined,
         generation_frequency_id: generationFrequencyId ?? undefined,
-        requires_special_transport: requiresSpecialTransport,
-        requires_special_ppe: requiresSpecialPpe,
-        requires_characterization: requiresCharacterization,
-        requires_sds: wasteRequiresSds,
         waste_stream_ids: [...streamYIds, ...streamAIds],
         un_code_ids: unCodeIds,
+        hazard_characteristic_ids: hazardCharacteristicIds,
         approval: {
           branch_treatment_id: branchTreatmentId!,
-          unit_price: unitPrice ? Number(unitPrice) : undefined,
-          currency,
-          billing_unit: billingUnit,
-          minimum_quantity: minimumQuantity ? Number(minimumQuantity) : undefined,
-          maximum_quantity: maximumQuantity ? Number(maximumQuantity) : undefined,
-          requires_lab_analysis: requiresLabAnalysis,
-          requires_sds: approvalRequiresSds,
-          restrictions: restrictions || undefined,
-          valid_from: validFrom || undefined,
-          valid_until: validUntil || undefined,
         },
       })
       router.push(`/admin/preapproved-wastes/${created.id}`)
@@ -384,79 +366,25 @@ export function CreatePreapprovedWasteForm() {
                 </Select>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="averageWeight">
-                  Peso Promedio
+                <Label htmlFor="generationFrequencyId">
+                  Frecuencia de Generación
                 </Label>
-                <Input
-                  id="averageWeight"
-                  type="number"
-                  min={0}
-                  value={averageWeight}
-                  onChange={(event) => setAverageWeight(event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="generationFrequencyId">
-                Frecuencia de Generación
-              </Label>
-              <Select
-                items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
-                value={generationFrequencyId !== null ? String(generationFrequencyId) : null}
-                onValueChange={(value) => setGenerationFrequencyId(value !== null ? Number(value) : null)}
-              >
-                <SelectTrigger id="generationFrequencyId">
-                  <SelectValue placeholder="Selecciona una frecuencia" />
-                </SelectTrigger>
-                <SelectContent>
-                  {generationFrequencies.map((frequency) => (
-                    <SelectItem key={frequency.id} value={String(frequency.id)}>
-                      {frequency.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresSpecialTransport"
-                  checked={requiresSpecialTransport}
-                  onCheckedChange={(checked) => setRequiresSpecialTransport(checked === true)}
-                />
-                <Label htmlFor="requiresSpecialTransport" className="font-normal">
-                  Requiere transporte especial
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresSpecialPpe"
-                  checked={requiresSpecialPpe}
-                  onCheckedChange={(checked) => setRequiresSpecialPpe(checked === true)}
-                />
-                <Label htmlFor="requiresSpecialPpe" className="font-normal">
-                  Requiere EPP especial
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresCharacterization"
-                  checked={requiresCharacterization}
-                  onCheckedChange={(checked) => setRequiresCharacterization(checked === true)}
-                />
-                <Label htmlFor="requiresCharacterization" className="font-normal">
-                  Requiere caracterización química
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="wasteRequiresSds"
-                  checked={wasteRequiresSds}
-                  onCheckedChange={(checked) => setWasteRequiresSds(checked === true)}
-                />
-                <Label htmlFor="wasteRequiresSds" className="font-normal">
-                  Requiere ficha de seguridad (SDS)
-                </Label>
+                <Select
+                  items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
+                  value={generationFrequencyId !== null ? String(generationFrequencyId) : null}
+                  onValueChange={(value) => setGenerationFrequencyId(value !== null ? Number(value) : null)}
+                >
+                  <SelectTrigger id="generationFrequencyId">
+                    <SelectValue placeholder="Selecciona una frecuencia" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {generationFrequencies.map((frequency) => (
+                      <SelectItem key={frequency.id} value={String(frequency.id)}>
+                        {frequency.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           </div>
@@ -490,6 +418,41 @@ export function CreatePreapprovedWasteForm() {
                 {fieldErrors.classification}
               </p>
             )}
+
+            {/* Características de Peligrosidad -- misma presentación que el
+                asistente de declaración (WasteWizard.tsx): casillas con el
+                nivel de riesgo y `HazardRiskLevelInfo`. Opcionales, fuera del
+                requisito de grupo de arriba (decisión del usuario 2026-11-03). */}
+            <div className="flex flex-col gap-3">
+              <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                Características de Peligrosidad
+                <HazardRiskLevelInfo />
+              </span>
+              <div className="flex flex-col gap-2">
+                {hazardCharacteristics.map((characteristic) => {
+                  const checked = hazardCharacteristicIds.includes(characteristic.id)
+                  const level = hazardRiskLevel(characteristic.risk_level)
+                  return (
+                    <label key={characteristic.id} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2">
+                      <span className="flex items-center gap-2 text-sm">
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={(next) => {
+                            setHazardCharacteristicIds((current) =>
+                              next === true ? [...current, characteristic.id] : current.filter((id) => id !== characteristic.id)
+                            )
+                          }}
+                        />
+                        {characteristic.name}
+                      </span>
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${HAZARD_RISK_LEVEL_CLASSES[level]}`}>
+                        {HAZARD_RISK_LEVEL_LABELS[level]}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-col gap-4 border-t border-border pt-4">
@@ -521,101 +484,6 @@ export function CreatePreapprovedWasteForm() {
                   {fieldErrors.branchTreatmentId}
                 </p>
               )}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-4 border-t border-border pt-4">
-            <SectionHeading>Términos Comerciales</SectionHeading>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="unitPrice">
-                  Precio Unitario
-                </Label>
-                <Input id="unitPrice" type="number" min={0} value={unitPrice} onChange={(event) => setUnitPrice(event.target.value)} />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="currency">Moneda</Label>
-                  <Input id="currency" value={currency} onChange={(event) => setCurrency(event.target.value)} />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="billingUnit">Unidad de Facturación</Label>
-                  <Input id="billingUnit" value={billingUnit} onChange={(event) => setBillingUnit(event.target.value)} />
-                </div>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="minimumQuantity">
-                  Cantidad Mínima
-                </Label>
-                <Input
-                  id="minimumQuantity"
-                  type="number"
-                  min={0}
-                  value={minimumQuantity}
-                  onChange={(event) => setMinimumQuantity(event.target.value)}
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="maximumQuantity">
-                  Cantidad Máxima
-                </Label>
-                <Input
-                  id="maximumQuantity"
-                  type="number"
-                  min={0}
-                  value={maximumQuantity}
-                  onChange={(event) => setMaximumQuantity(event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresLabAnalysis"
-                  checked={requiresLabAnalysis}
-                  onCheckedChange={(checked) => setRequiresLabAnalysis(checked === true)}
-                />
-                <Label htmlFor="requiresLabAnalysis" className="font-normal">
-                  Requiere análisis de laboratorio
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="approvalRequiresSds"
-                  checked={approvalRequiresSds}
-                  onCheckedChange={(checked) => setApprovalRequiresSds(checked === true)}
-                />
-                <Label htmlFor="approvalRequiresSds" className="font-normal">
-                  Esta evaluación requiere ficha de seguridad (SDS)
-                </Label>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="validFrom">
-                  Vigente Desde
-                </Label>
-                <Input id="validFrom" type="date" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="validUntil">
-                  Vigente Hasta
-                </Label>
-                <Input id="validUntil" type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
-              </div>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="restrictions">
-                Restricciones
-              </Label>
-              <textarea
-                id="restrictions"
-                className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                value={restrictions}
-                onChange={(event) => setRestrictions(event.target.value)}
-              />
             </div>
           </div>
 

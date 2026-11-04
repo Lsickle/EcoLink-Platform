@@ -107,14 +107,24 @@ describe('PreapprovedWastesListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('renders the row with name, code, classification badges and commercial terms', async () => {
+  test('renders the row with name, code and classification badges', async () => {
     render(<PreapprovedWastesListScreen />)
 
     await screen.findByText('Aceite Usado Preaprobado')
     expect(screen.getByText('PRE-0001')).toBeInTheDocument()
     expect(screen.getByText('Y9')).toBeInTheDocument()
-    expect(screen.getByText('50000 COP/KG')).toBeInTheDocument()
     expect(screen.getByText('Activo')).toBeInTheDocument()
+  })
+
+  // Decisión del usuario 2026-11-03: los preaprobados ya no llevan términos
+  // comerciales (ni al crear ni al editar), así que el listado no muestra precio.
+  test('no longer shows a price / commercial terms column', async () => {
+    render(<PreapprovedWastesListScreen />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    expect(screen.queryByRole('columnheader', { name: /Términos Comerciales|Precio/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('50000 COP/KG')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sin definir')).not.toBeInTheDocument()
   })
 
   test('hides the Organización column and filter for a non-platform-staff actor', async () => {

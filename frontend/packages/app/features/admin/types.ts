@@ -2454,6 +2454,9 @@ export type AdminPreapprovedWasteDetail = Omit<
   generation_frequency: AdminGenerationFrequency | null
   waste_stream_assignments: AdminWasteStreamAssignment[]
   waste_un_codes: AdminWasteUnCodeAssignment[]
+  // Características de peligrosidad del preaprobado (decisión del usuario
+  // 2026-11-03, editables igual que en el asistente de declaración).
+  waste_hazard_characteristics: AdminWasteHazardCharacteristicAssignment[]
   treatment_approvals: PreapprovedWasteApproval[]
 }
 
@@ -2462,27 +2465,18 @@ export type AdminPreapprovedWasteDetail = Omit<
 // `approvalValidationRules()`. `organization_id` SOLO viaja si el actor es
 // `is_platform_staff` (REQUERIDO en ese caso), mismo criterio que
 // `CreateWastePayload`/`CreateBranchTreatmentPayload`. `approval.*` va
-// ANIDADO (no aplanado) a propósito -- ver docblock de
-// `approvalValidationRules()` en el backend (evita que `requires_sds` del
-// residuo colisione con `requires_sds` de la aprobación, cada uno con
-// significado distinto). El backend exige al menos una corriente Y/A o un
+// ANIDADO (no aplanado), ver docblock de `approvalValidationRules()` en el
+// backend. El backend exige al menos una corriente Y/A o un
 // código UN (422 en `waste_stream_ids` si ambos arrays vienen vacíos).
-export type CreatePreapprovedWasteApprovalPayload = {
-  branch_treatment_id: number
-  unit_price?: number
-  currency?: string
-  billing_unit?: string
-  minimum_quantity?: number
-  maximum_quantity?: number
-  requires_lab_analysis?: boolean
-  requires_sds?: boolean
-  requires_special_transport?: boolean
-  requires_special_ppe?: boolean
-  restrictions?: string
-  valid_from?: string
-  valid_until?: string
-}
-
+//
+// Decisión del usuario 2026-11-03: creación Y edición se alinean con el
+// asistente de declaración (WasteWizard.tsx), porque los preaprobados son la
+// base para que los Generadores declaren sus residuos. Se retiraron
+// `average_weight`, las 4 casillas del residuo (`requires_special_transport`/
+// `requires_special_ppe`/`requires_characterization`/`requires_sds`) y todos
+// los términos comerciales de `approval` (queda solo `branch_treatment_id`).
+// Se agregó `hazard_characteristic_ids` (opcional, catálogo
+// `hazard_characteristics`).
 export type CreatePreapprovedWastePayload = {
   organization_id?: number
   branch_id?: number
@@ -2492,24 +2486,21 @@ export type CreatePreapprovedWastePayload = {
   description?: string
   physical_state_id?: number
   measurement_unit_id?: number
-  average_weight?: number
   generation_frequency_id?: number
-  requires_special_transport?: boolean
-  requires_special_ppe?: boolean
-  requires_characterization?: boolean
-  requires_sds?: boolean
   waste_stream_ids?: number[]
   un_code_ids?: number[]
-  approval: CreatePreapprovedWasteApprovalPayload
+  hazard_characteristic_ids?: number[]
+  approval: { branch_treatment_id: number }
 }
 
 // PUT /api/admin/preapproved-wastes/{waste} -- mismos campos MENOS
 // `organization_id`/`waste_type_id` (inmutables tras crear); TODOS
 // `sometimes` en el backend, incluido `approval.branch_treatment_id`.
+// `hazard_characteristic_ids`, si viaja, REEMPLAZA el conjunto completo.
 export type UpdatePreapprovedWastePayload = Partial<
   Omit<CreatePreapprovedWastePayload, 'organization_id' | 'approval'>
 > & {
-  approval?: Partial<CreatePreapprovedWasteApprovalPayload>
+  approval?: Partial<CreatePreapprovedWastePayload['approval']>
 }
 
 // ---- Motor de Workflow genérico (workflows / CU-021 "Configurar Workflow") -

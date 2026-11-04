@@ -15,6 +15,7 @@ import {
   deactivatePreapprovedWaste,
   fetchBranchTreatments,
   fetchGenerationFrequencies,
+  fetchHazardCharacteristics,
   fetchMeasurementUnits,
   fetchPhysicalStates,
   fetchPreapprovedWaste,
@@ -24,6 +25,7 @@ import {
   updatePreapprovedWaste,
   type AdminBranchTreatment,
   type AdminGenerationFrequency,
+  type AdminHazardCharacteristic,
   type AdminMeasurementUnit,
   type AdminPhysicalState,
   type AdminPreapprovedWasteDetail,
@@ -33,7 +35,9 @@ import {
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
+import { HAZARD_RISK_LEVEL_CLASSES, HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } from 'app/features/admin/hazardRiskLevel'
 import { MultiChipPicker } from './MultiChipPicker'
+import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 function errorMessage(error: unknown, key: string): string {
@@ -72,6 +76,13 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
 // (show(), SIEMPRE completo) en vez de intentar mezclar la respuesta parcial
 // de `update()`/`activate()`/`deactivate()` -- evita el GAP de contrato
 // documentado en api.ts (esas 3 respuestas no traen todas las relaciones).
+//
+// Decisión del usuario 2026-11-03: misma forma que la creación
+// (CreatePreapprovedWasteForm.tsx, alineada con el asistente de declaración)
+// -- sin peso promedio, sin las 4 casillas del residuo y sin términos
+// comerciales (de `approval` solo viaja `branch_treatment_id`); con
+// "Características de Peligrosidad" editables (`hazard_characteristic_ids`,
+// conjunto completo en cada guardado).
 export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprovedWasteId: number | string }) {
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('preapproved_wastes.read')
@@ -87,28 +98,14 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
   const [wasteCategoryId, setWasteCategoryId] = useState<number | null>(null)
   const [physicalStateId, setPhysicalStateId] = useState<number | null>(null)
   const [measurementUnitId, setMeasurementUnitId] = useState<number | null>(null)
-  const [averageWeight, setAverageWeight] = useState('')
   const [generationFrequencyId, setGenerationFrequencyId] = useState<number | null>(null)
-  const [requiresSpecialTransport, setRequiresSpecialTransport] = useState(false)
-  const [requiresSpecialPpe, setRequiresSpecialPpe] = useState(false)
-  const [requiresCharacterization, setRequiresCharacterization] = useState(false)
-  const [wasteRequiresSds, setWasteRequiresSds] = useState(false)
 
   const [streamYIds, setStreamYIds] = useState<number[]>([])
   const [streamAIds, setStreamAIds] = useState<number[]>([])
   const [unCodeIds, setUnCodeIds] = useState<number[]>([])
+  const [hazardCharacteristicIds, setHazardCharacteristicIds] = useState<number[]>([])
 
   const [branchTreatmentId, setBranchTreatmentId] = useState<number | null>(null)
-  const [unitPrice, setUnitPrice] = useState('')
-  const [currency, setCurrency] = useState('COP')
-  const [billingUnit, setBillingUnit] = useState('KG')
-  const [minimumQuantity, setMinimumQuantity] = useState('')
-  const [maximumQuantity, setMaximumQuantity] = useState('')
-  const [requiresLabAnalysis, setRequiresLabAnalysis] = useState(false)
-  const [approvalRequiresSds, setApprovalRequiresSds] = useState(false)
-  const [restrictions, setRestrictions] = useState('')
-  const [validFrom, setValidFrom] = useState('')
-  const [validUntil, setValidUntil] = useState('')
 
   const [wasteCategories, setWasteCategories] = useState<AdminWasteCategory[]>([])
   const [physicalStates, setPhysicalStates] = useState<AdminPhysicalState[]>([])
@@ -117,6 +114,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
   const [wasteStreamsY, setWasteStreamsY] = useState<AdminWasteStream[]>([])
   const [wasteStreamsA, setWasteStreamsA] = useState<AdminWasteStream[]>([])
   const [unCodes, setUnCodes] = useState<AdminUnCode[]>([])
+  const [hazardCharacteristics, setHazardCharacteristics] = useState<AdminHazardCharacteristic[]>([])
   const [branchTreatments, setBranchTreatments] = useState<AdminBranchTreatment[]>([])
 
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -134,28 +132,14 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
     setWasteCategoryId(loaded.waste_category_id)
     setPhysicalStateId(loaded.physical_state_id)
     setMeasurementUnitId(loaded.measurement_unit_id)
-    setAverageWeight(loaded.average_weight != null ? String(loaded.average_weight) : '')
     setGenerationFrequencyId(loaded.generation_frequency_id)
-    setRequiresSpecialTransport(loaded.requires_special_transport)
-    setRequiresSpecialPpe(loaded.requires_special_ppe)
-    setRequiresCharacterization(loaded.requires_characterization)
-    setWasteRequiresSds(loaded.requires_sds)
     setStreamYIds(loaded.waste_stream_assignments.filter((a) => a.waste_stream.tipo === 'Y').map((a) => a.waste_stream_id))
     setStreamAIds(loaded.waste_stream_assignments.filter((a) => a.waste_stream.tipo === 'A').map((a) => a.waste_stream_id))
     setUnCodeIds(loaded.waste_un_codes.map((a) => a.un_code_id))
+    setHazardCharacteristicIds((loaded.waste_hazard_characteristics ?? []).map((a) => a.hazard_characteristic_id))
 
     const approval = loaded.treatment_approvals[0] ?? null
     setBranchTreatmentId(approval?.branch_treatment_id ?? null)
-    setUnitPrice(approval?.unit_price ?? '')
-    setCurrency(approval?.currency ?? 'COP')
-    setBillingUnit(approval?.billing_unit ?? 'KG')
-    setMinimumQuantity(approval?.minimum_quantity ?? '')
-    setMaximumQuantity(approval?.maximum_quantity ?? '')
-    setRequiresLabAnalysis(approval?.requires_lab_analysis ?? false)
-    setApprovalRequiresSds(approval?.requires_sds ?? false)
-    setRestrictions(approval?.restrictions ?? '')
-    setValidFrom(approval?.valid_from ?? '')
-    setValidUntil(approval?.valid_until ?? '')
   }
 
   useEffect(() => {
@@ -190,6 +174,7 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
       fetchWasteStreams({ perPage: 200, status: 'active', tipo: 'Y' }).then((result) => setWasteStreamsY(result.data)),
       fetchWasteStreams({ perPage: 200, status: 'active', tipo: 'A' }).then((result) => setWasteStreamsA(result.data)),
       fetchUnCodes({ perPage: 200, status: 'active' }).then((result) => setUnCodes(result.data)),
+      fetchHazardCharacteristics({ perPage: 100, status: 'active' }).then((result) => setHazardCharacteristics(result.data)),
     ]).catch(() => {})
   }, [isAuthorized])
 
@@ -229,26 +214,12 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
         waste_category_id: wasteCategoryId ?? undefined,
         physical_state_id: physicalStateId ?? undefined,
         measurement_unit_id: measurementUnitId ?? undefined,
-        average_weight: averageWeight ? Number(averageWeight) : undefined,
         generation_frequency_id: generationFrequencyId ?? undefined,
-        requires_special_transport: requiresSpecialTransport,
-        requires_special_ppe: requiresSpecialPpe,
-        requires_characterization: requiresCharacterization,
-        requires_sds: wasteRequiresSds,
         waste_stream_ids: [...streamYIds, ...streamAIds],
         un_code_ids: unCodeIds,
+        hazard_characteristic_ids: hazardCharacteristicIds,
         approval: {
           branch_treatment_id: branchTreatmentId ?? undefined,
-          unit_price: unitPrice ? Number(unitPrice) : undefined,
-          currency,
-          billing_unit: billingUnit,
-          minimum_quantity: minimumQuantity ? Number(minimumQuantity) : undefined,
-          maximum_quantity: maximumQuantity ? Number(maximumQuantity) : undefined,
-          requires_lab_analysis: requiresLabAnalysis,
-          requires_sds: approvalRequiresSds,
-          restrictions: restrictions || undefined,
-          valid_from: validFrom || undefined,
-          valid_until: validUntil || undefined,
         },
       })
       const refreshed = await fetchPreapprovedWaste(waste.id)
@@ -432,85 +403,26 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                   </Select>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editAverageWeight">
-                    Peso Promedio
+                  <Label htmlFor="editGenerationFrequencyId">
+                    Frecuencia de Generación
                   </Label>
-                  <Input
-                    id="editAverageWeight"
-                    type="number"
-                    min={0}
+                  <Select
+                    items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
+                    value={generationFrequencyId !== null ? String(generationFrequencyId) : null}
                     disabled={!canManage}
-                    value={averageWeight}
-                    onChange={(event) => setAverageWeight(event.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editGenerationFrequencyId">
-                  Frecuencia de Generación
-                </Label>
-                <Select
-                  items={generationFrequencies.map((f) => ({ value: String(f.id), label: f.name }))}
-                  value={generationFrequencyId !== null ? String(generationFrequencyId) : null}
-                  disabled={!canManage}
-                  onValueChange={(value) => setGenerationFrequencyId(value !== null ? Number(value) : null)}
-                >
-                  <SelectTrigger id="editGenerationFrequencyId">
-                    <SelectValue placeholder="Selecciona una frecuencia" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {generationFrequencies.map((frequency) => (
-                      <SelectItem key={frequency.id} value={String(frequency.id)}>
-                        {frequency.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editRequiresSpecialTransport"
-                    disabled={!canManage}
-                    checked={requiresSpecialTransport}
-                    onCheckedChange={(checked) => setRequiresSpecialTransport(checked === true)}
-                  />
-                  <Label htmlFor="editRequiresSpecialTransport" className="font-normal">
-                    Requiere transporte especial
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editRequiresSpecialPpe"
-                    disabled={!canManage}
-                    checked={requiresSpecialPpe}
-                    onCheckedChange={(checked) => setRequiresSpecialPpe(checked === true)}
-                  />
-                  <Label htmlFor="editRequiresSpecialPpe" className="font-normal">
-                    Requiere EPP especial
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editRequiresCharacterization"
-                    disabled={!canManage}
-                    checked={requiresCharacterization}
-                    onCheckedChange={(checked) => setRequiresCharacterization(checked === true)}
-                  />
-                  <Label htmlFor="editRequiresCharacterization" className="font-normal">
-                    Requiere caracterización química
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editWasteRequiresSds"
-                    disabled={!canManage}
-                    checked={wasteRequiresSds}
-                    onCheckedChange={(checked) => setWasteRequiresSds(checked === true)}
-                  />
-                  <Label htmlFor="editWasteRequiresSds" className="font-normal">
-                    Requiere ficha de seguridad (SDS)
-                  </Label>
+                    onValueChange={(value) => setGenerationFrequencyId(value !== null ? Number(value) : null)}
+                  >
+                    <SelectTrigger id="editGenerationFrequencyId">
+                      <SelectValue placeholder="Selecciona una frecuencia" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {generationFrequencies.map((frequency) => (
+                        <SelectItem key={frequency.id} value={String(frequency.id)}>
+                          {frequency.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
             </div>
@@ -538,6 +450,40 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                 selectedIds={unCodeIds}
                 onChange={canManage ? setUnCodeIds : () => {}}
               />
+
+              {/* Características de Peligrosidad -- misma presentación que
+                  CreatePreapprovedWasteForm.tsx / WasteWizard.tsx. Opcionales. */}
+              <div className="flex flex-col gap-3">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                  Características de Peligrosidad
+                  <HazardRiskLevelInfo />
+                </span>
+                <div className="flex flex-col gap-2">
+                  {hazardCharacteristics.map((characteristic) => {
+                    const checked = hazardCharacteristicIds.includes(characteristic.id)
+                    const level = hazardRiskLevel(characteristic.risk_level)
+                    return (
+                      <label key={characteristic.id} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2">
+                        <span className="flex items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={checked}
+                            disabled={!canManage}
+                            onCheckedChange={(next) => {
+                              setHazardCharacteristicIds((current) =>
+                                next === true ? [...current, characteristic.id] : current.filter((id) => id !== characteristic.id)
+                              )
+                            }}
+                          />
+                          {characteristic.name}
+                        </span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${HAZARD_RISK_LEVEL_CLASSES[level]}`}>
+                          {HAZARD_RISK_LEVEL_LABELS[level]}
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-col gap-4 border-t border-border pt-4">
@@ -564,130 +510,6 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-4 border-t border-border pt-4">
-              <h3 className="text-sm font-semibold">Términos Comerciales</h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editUnitPrice">
-                    Precio Unitario
-                  </Label>
-                  <Input
-                    id="editUnitPrice"
-                    type="number"
-                    min={0}
-                    disabled={!canManage}
-                    value={unitPrice}
-                    onChange={(event) => setUnitPrice(event.target.value)}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="editCurrency">Moneda</Label>
-                    <Input id="editCurrency" disabled={!canManage} value={currency} onChange={(event) => setCurrency(event.target.value)} />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="editBillingUnit">Unidad de Facturación</Label>
-                    <Input
-                      id="editBillingUnit"
-                      disabled={!canManage}
-                      value={billingUnit}
-                      onChange={(event) => setBillingUnit(event.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editMinimumQuantity">
-                    Cantidad Mínima
-                  </Label>
-                  <Input
-                    id="editMinimumQuantity"
-                    type="number"
-                    min={0}
-                    disabled={!canManage}
-                    value={minimumQuantity}
-                    onChange={(event) => setMinimumQuantity(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editMaximumQuantity">
-                    Cantidad Máxima
-                  </Label>
-                  <Input
-                    id="editMaximumQuantity"
-                    type="number"
-                    min={0}
-                    disabled={!canManage}
-                    value={maximumQuantity}
-                    onChange={(event) => setMaximumQuantity(event.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editRequiresLabAnalysis"
-                    disabled={!canManage}
-                    checked={requiresLabAnalysis}
-                    onCheckedChange={(checked) => setRequiresLabAnalysis(checked === true)}
-                  />
-                  <Label htmlFor="editRequiresLabAnalysis" className="font-normal">
-                    Requiere análisis de laboratorio
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="editApprovalRequiresSds"
-                    disabled={!canManage}
-                    checked={approvalRequiresSds}
-                    onCheckedChange={(checked) => setApprovalRequiresSds(checked === true)}
-                  />
-                  <Label htmlFor="editApprovalRequiresSds" className="font-normal">
-                    Esta evaluación requiere ficha de seguridad (SDS)
-                  </Label>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editValidFrom">
-                    Vigente Desde
-                  </Label>
-                  <Input
-                    id="editValidFrom"
-                    type="date"
-                    disabled={!canManage}
-                    value={validFrom}
-                    onChange={(event) => setValidFrom(event.target.value)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="editValidUntil">
-                    Vigente Hasta
-                  </Label>
-                  <Input
-                    id="editValidUntil"
-                    type="date"
-                    disabled={!canManage}
-                    value={validUntil}
-                    onChange={(event) => setValidUntil(event.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="editRestrictions">
-                  Restricciones
-                </Label>
-                <textarea
-                  id="editRestrictions"
-                  disabled={!canManage}
-                  className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                  value={restrictions}
-                  onChange={(event) => setRestrictions(event.target.value)}
-                />
               </div>
             </div>
 

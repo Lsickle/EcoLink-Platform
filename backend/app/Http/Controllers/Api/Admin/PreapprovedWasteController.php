@@ -159,6 +159,11 @@ class PreapprovedWasteController extends Controller
             'generationFrequency',
             'wasteStreamAssignments.wasteStream',
             'wasteUnCodes.unCode',
+            // La edición precarga las casillas desde aquí y envía el conjunto
+            // completo al guardar (update() reemplaza): sin esto, guardar
+            // borraría las características existentes.
+            'wasteHazardCharacteristics.hazardCharacteristic',
+            'wasteDangerCharacteristic:code,name',
             'treatmentApprovals.branchTreatment.treatment',
             'treatmentApprovals.branchTreatment.branch:id,name',
             'treatmentApprovals.technicalApprovedBy:id,username',
@@ -191,6 +196,7 @@ class PreapprovedWasteController extends Controller
         $rules = array_merge(
             $this->wasteValidationRules(),
             $this->classificationValidationRules(),
+            $this->hazardCharacteristicValidationRules(),
             $this->approvalValidationRules(),
         );
 
@@ -227,8 +233,10 @@ class PreapprovedWasteController extends Controller
             throw new \LogicException("Catálogo WasteType sin el valor por defecto 'PREAPPROVED' sembrado.");
         }
 
-        $waste = DB::transaction(function () use ($data, $organizationId, $actor, $preapprovedWasteTypeId, $wasteStreamIds, $unCodeIds, $branchTreatment) {
-            $wasteData = collect($data)->except(['organization_id', 'approval', 'waste_stream_ids', 'un_code_ids'])->all();
+        $hazardCharacteristicIds = $data['hazard_characteristic_ids'] ?? [];
+
+        $waste = DB::transaction(function () use ($data, $organizationId, $actor, $preapprovedWasteTypeId, $wasteStreamIds, $unCodeIds, $hazardCharacteristicIds, $branchTreatment) {
+            $wasteData = collect($data)->except(['organization_id', 'approval', 'waste_stream_ids', 'un_code_ids', 'hazard_characteristic_ids'])->all();
             $wasteData['organization_id'] = $organizationId;
             $wasteData['waste_type_id'] = $preapprovedWasteTypeId;
             $wasteData['measurement_unit_id'] ??= $this->defaultCatalogId(MeasurementUnit::class, 'KG');
@@ -269,14 +277,19 @@ class PreapprovedWasteController extends Controller
                 $waste->unCodes()->sync($syncData);
             }
 
-            $approvalAttributes = collect($data['approval'])->only([
-                'unit_price', 'currency', 'billing_unit', 'minimum_quantity', 'maximum_quantity',
-                'requires_lab_analysis', 'requires_sds', 'requires_special_transport',
-                'requires_special_ppe', 'restrictions', 'valid_from', 'valid_until',
-            ])->all();
+            // Mismo patrón que `WasteController::syncHazardCharacteristics()`/
+            // `WasteBulkImportService`: pivote con `created_by` y
+            // `waste_danger` recalculado a partir de la característica de
+            // mayor `risk_level`.
+            if ($hazardCharacteristicIds !== []) {
+                $this->syncHazardCharacteristics($waste, $hazardCharacteristicIds, $actor->id);
+            }
 
+            // Decisión del usuario (2026-11-03): al CREAR, la aprobación
+            // solo recibe `branch_treatment_id`; términos comerciales,
+            // requisitos y vigencia quedan con el default/null de la columna
+            // (tampoco se editan vía update(), misma decisión).
             $approval = WasteTreatmentApproval::query()->create([
-                ...$approvalAttributes,
                 'organization_id' => $organizationId,
                 'waste_id' => $waste->id,
                 'branch_treatment_id' => $branchTreatment->id,
@@ -318,13 +331,18 @@ class PreapprovedWasteController extends Controller
             'organization:id,legal_name',
             'wasteStreamAssignments.wasteStream',
             'wasteUnCodes.unCode',
+            'wasteHazardCharacteristics.hazardCharacteristic',
+            'wasteDangerCharacteristic:code,name',
             'treatmentApprovals.branchTreatment.treatment',
         ])], 201);
     }
 
     /**
-     * Permite editar clasificación (corrientes Y/A, códigos UN) y/o los
-     * términos comerciales/técnicos de la `WasteTreatmentApproval` asociada.
+     * Permite editar clasificación (corrientes Y/A, códigos UN),
+     * características de peligrosidad y el tratamiento de sede
+     * (`approval.branch_treatment_id`) de la `WasteTreatmentApproval`
+     * asociada. Los términos comerciales/vigencia ya no se editan aquí
+     * (decisión del usuario, 2026-11-03 -- ver `approvalValidationRules()`).
      * `organization_id`/`waste_type_id` NUNCA editables tras creación --
      * mismo criterio que `WasteController::update()`.
      */
@@ -337,6 +355,7 @@ class PreapprovedWasteController extends Controller
         $rules = array_merge(
             $this->wasteValidationRules(sometimes: true),
             $this->classificationValidationRules(),
+            $this->hazardCharacteristicValidationRules(),
             $this->approvalValidationRules(sometimes: true),
         );
 
@@ -346,7 +365,7 @@ class PreapprovedWasteController extends Controller
             $this->assertBranchBelongsToOrganization($data['branch_id'], $waste->organization_id);
         }
 
-        $wasteData = collect($data)->except(['approval', 'waste_stream_ids', 'un_code_ids'])->all();
+        $wasteData = collect($data)->except(['approval', 'waste_stream_ids', 'un_code_ids', 'hazard_characteristic_ids'])->all();
 
         $waste->fill($wasteData);
         $waste->updated_by = $actor->id;
@@ -380,6 +399,12 @@ class PreapprovedWasteController extends Controller
             $waste->unCodes()->sync($syncData);
         }
 
+        // Presente = reemplaza el conjunto completo (incluido `[]`, que lo
+        // vacía); ausente = no se toca.
+        if (array_key_exists('hazard_characteristic_ids', $data)) {
+            $this->syncHazardCharacteristics($waste, $data['hazard_characteristic_ids'], $actor->id);
+        }
+
         if (array_key_exists('approval', $data)) {
             $approval = $this->primaryApprovalFor($waste);
 
@@ -389,7 +414,9 @@ class PreapprovedWasteController extends Controller
                     $this->assertBranchTreatmentBelongsToOrganization($branchTreatment, $waste->organization_id);
                 }
 
-                $approval->fill($data['approval']);
+                // Decisión del usuario (2026-11-03): la edición solo cambia
+                // el tratamiento de sede; los términos ya no se aceptan.
+                $approval->fill(collect($data['approval'])->only(['branch_treatment_id'])->all());
                 $approval->save();
             }
         }
@@ -404,6 +431,8 @@ class PreapprovedWasteController extends Controller
             'organization:id,legal_name',
             'wasteStreamAssignments.wasteStream',
             'wasteUnCodes.unCode',
+            'wasteHazardCharacteristics.hazardCharacteristic',
+            'wasteDangerCharacteristic:code,name',
             'treatmentApprovals.branchTreatment.treatment',
         ])]);
     }
@@ -483,6 +512,15 @@ class PreapprovedWasteController extends Controller
     /**
      * `organization_id`/`waste_type_id` nunca aceptados aquí -- se resuelven
      * server-side en store()/no editables en update() (ver docblocks).
+     *
+     * Decisión del usuario (2026-11-03): crear Y editar se alinean con el
+     * asistente de declaración, así que `average_weight` y los `requires_*`
+     * del residuo NO se aceptan. Al no estar en las reglas, `validate()` no
+     * los devuelve y se ignoran si llegan -- mismo criterio que 813761e (sin
+     * puerta trasera al dato retirado de la pantalla). Las columnas y los
+     * datos existentes no se tocan.
+     *
+     * @return array<string, array<int, mixed>>
      */
     private function wasteValidationRules(bool $sometimes = false): array
     {
@@ -496,12 +534,40 @@ class PreapprovedWasteController extends Controller
             'description' => ['sometimes', 'nullable', 'string'],
             'physical_state_id' => ['sometimes', 'nullable', 'integer', 'exists:physical_states,id'],
             'measurement_unit_id' => ['sometimes', 'integer', 'exists:measurement_units,id'],
-            'average_weight' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'generation_frequency_id' => ['sometimes', 'nullable', 'integer', 'exists:generation_frequencies,id'],
-            'requires_special_transport' => ['sometimes', 'boolean'],
-            'requires_special_ppe' => ['sometimes', 'boolean'],
-            'requires_characterization' => ['sometimes', 'boolean'],
-            'requires_sds' => ['sometimes', 'boolean'],
+        ];
+    }
+
+    /**
+     * Presente = reemplaza el conjunto completo; mismo patrón que
+     * `WasteController::syncHazardCharacteristics()`/`WasteBulkImportService`
+     * (pivote con `created_by`, `waste_danger` recalculado desde la
+     * característica de mayor `risk_level`).
+     *
+     * @param  array<int, int>  $hazardCharacteristicIds
+     */
+    private function syncHazardCharacteristics(Waste $waste, array $hazardCharacteristicIds, int $actorId): void
+    {
+        $waste->hazardCharacteristics()->sync(
+            collect($hazardCharacteristicIds)->mapWithKeys(fn ($id) => [$id => ['created_by' => $actorId]])->all()
+        );
+        $waste->recalculateWasteDanger();
+    }
+
+    /**
+     * Mismo criterio que `WasteController::syncHazardCharacteristics()`:
+     * solo características activas y no borradas, sin repetidos.
+     *
+     * @return array<string, array<int, mixed>>
+     */
+    private function hazardCharacteristicValidationRules(): array
+    {
+        return [
+            'hazard_characteristic_ids' => ['sometimes', 'array'],
+            'hazard_characteristic_ids.*' => [
+                'integer', 'distinct',
+                Rule::exists('hazard_characteristics', 'id')->where('is_active', true)->whereNull('deleted_at'),
+            ],
         ];
     }
 
@@ -522,34 +588,25 @@ class PreapprovedWasteController extends Controller
     }
 
     /**
-     * Anidados bajo `approval.*` (en vez de aplanados) a propósito: tanto
-     * `wastes` como `waste_treatment_approvals` tienen una columna
-     * `requires_sds` con significado distinto (el residuo en sí requiere
-     * SDS vs. esta evaluación puntual la requiere) -- aplanar ambos grupos
-     * de campos en el mismo nivel del payload los haría colisionar.
+     * Anidados bajo `approval.*` (en vez de aplanados) para no colisionar
+     * con los campos del residuo. Decisión del usuario (2026-11-03): al
+     * crear y al editar, la aprobación SOLO admite `branch_treatment_id`;
+     * términos comerciales, requisitos y vigencia ya no se aceptan (al crear
+     * quedan con el default/null de la columna: `currency`='COP',
+     * `billing_unit`='KG', booleanos en false; al editar conservan su valor).
+     *
+     * @return array<string, array<int, mixed>>
      */
     private function approvalValidationRules(bool $sometimes = false): array
     {
         $required = $sometimes ? 'sometimes' : 'required';
 
         return [
-            'approval' => [$sometimes ? 'sometimes' : 'required', 'array'],
+            'approval' => [$required, 'array'],
             'approval.branch_treatment_id' => [
                 $required, 'integer',
                 Rule::exists('branch_treatments', 'id')->where('is_active', true)->whereNull('deleted_at'),
             ],
-            'approval.unit_price' => ['sometimes', 'nullable', 'numeric', 'min:0'],
-            'approval.currency' => ['sometimes', 'string', 'max:10'],
-            'approval.billing_unit' => ['sometimes', 'string', 'max:20'],
-            'approval.minimum_quantity' => ['sometimes', 'nullable', 'numeric', 'min:0'],
-            'approval.maximum_quantity' => ['sometimes', 'nullable', 'numeric', 'min:0'],
-            'approval.requires_lab_analysis' => ['sometimes', 'boolean'],
-            'approval.requires_sds' => ['sometimes', 'boolean'],
-            'approval.requires_special_transport' => ['sometimes', 'boolean'],
-            'approval.requires_special_ppe' => ['sometimes', 'boolean'],
-            'approval.restrictions' => ['sometimes', 'nullable', 'string'],
-            'approval.valid_from' => ['sometimes', 'nullable', 'date'],
-            'approval.valid_until' => ['sometimes', 'nullable', 'date', 'after_or_equal:approval.valid_from'],
         ];
     }
 

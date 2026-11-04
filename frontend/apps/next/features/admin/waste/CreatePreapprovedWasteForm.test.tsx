@@ -10,6 +10,7 @@ const fetchGenerationFrequenciesMock = vi.fn()
 const fetchWasteStreamsMock = vi.fn()
 const fetchUnCodesMock = vi.fn()
 const fetchBranchTreatmentsMock = vi.fn()
+const fetchHazardCharacteristicsMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -24,6 +25,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchWasteStreams: (...args: unknown[]) => fetchWasteStreamsMock(...args),
     fetchUnCodes: (...args: unknown[]) => fetchUnCodesMock(...args),
     fetchBranchTreatments: (...args: unknown[]) => fetchBranchTreatmentsMock(...args),
+    fetchHazardCharacteristics: (...args: unknown[]) => fetchHazardCharacteristicsMock(...args),
   }
 })
 
@@ -55,6 +57,13 @@ describe('CreatePreapprovedWasteForm', () => {
     fetchMeasurementUnitsMock.mockResolvedValue(emptyPage)
     fetchGenerationFrequenciesMock.mockResolvedValue(emptyPage)
     fetchWasteStreamsMock.mockResolvedValue(emptyPage)
+    fetchHazardCharacteristicsMock.mockResolvedValue({
+      ...emptyPage,
+      data: [
+        { id: 21, uuid: 'hc-21', code: 'INF', name: 'Inflamable', risk_level: 3, is_system: true, is_active: true, created_at: '', updated_at: '' },
+        { id: 22, uuid: 'hc-22', code: 'COR', name: 'Corrosivo', risk_level: 2, is_system: true, is_active: true, created_at: '', updated_at: '' },
+      ],
+    })
     fetchUnCodesMock.mockResolvedValue({
       ...emptyPage,
       data: [{ id: 7, uuid: 'un-7', code: 'UN1993', name: 'Líquido inflamable', is_system: true, is_active: true, created_at: '', updated_at: '' }],
@@ -104,6 +113,7 @@ describe('CreatePreapprovedWasteForm', () => {
     fetchWasteStreamsMock.mockReset()
     fetchUnCodesMock.mockReset()
     fetchBranchTreatmentsMock.mockReset()
+    fetchHazardCharacteristicsMock.mockReset()
     pushMock.mockReset()
   })
 
@@ -124,7 +134,7 @@ describe('CreatePreapprovedWasteForm', () => {
     // Requisito de grupo: al menos una corriente Y/A o un código UN.
     expect(screen.getByRole('heading', { name: 'Clasificación' })).toHaveAttribute('data-required')
     expect(screen.getByText('Código', { selector: 'label' })).not.toHaveAttribute('data-required')
-    expect(screen.getByText('Precio Unitario', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Descripción', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText(/Unidad de Medida/, { selector: 'label' })).toHaveTextContent('Unidad de Medida (por defecto KG)')
     expect(screen.queryByText(/opcional/)).not.toBeInTheDocument()
   })
@@ -159,6 +169,44 @@ describe('CreatePreapprovedWasteForm', () => {
     expect(fetchBranchTreatmentsMock).not.toHaveBeenCalled()
   })
 
+  // Decisión del usuario 2026-11-03: el formulario de creación se alinea con
+  // el asistente de declaración (WasteWizard.tsx) -- los preaprobados son la
+  // base sobre la que el Generador declara sus residuos.
+  test('no longer shows average weight, the 4 waste checkboxes nor the commercial terms section', async () => {
+    render(<CreatePreapprovedWasteForm />)
+    await screen.findByLabelText('Nombre')
+
+    for (const text of [
+      /Peso Promedio/i,
+      /Requiere transporte especial/i,
+      /Requiere EPP especial/i,
+      /Requiere caracterización química/i,
+      /Requiere ficha de seguridad/i,
+      /Términos Comerciales/i,
+      /Precio Unitario/i,
+      /Moneda/i,
+      /Unidad de Facturación/i,
+      /Cantidad Mínima/i,
+      /Cantidad Máxima/i,
+      /Requiere análisis de laboratorio/i,
+      /Esta evaluación requiere ficha de seguridad/i,
+      /Vigente Desde/i,
+      /Vigente Hasta/i,
+      /Restricciones/i,
+    ]) {
+      expect(screen.queryByText(text)).not.toBeInTheDocument()
+    }
+  })
+
+  test('shows the hazard characteristics as optional checkboxes with their risk level, like the declaration wizard', async () => {
+    render(<CreatePreapprovedWasteForm />)
+
+    expect(await screen.findByRole('checkbox', { name: /Inflamable/ })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /Corrosivo/ })).toBeInTheDocument()
+    expect(screen.getByText(/Características de Peligrosidad/i)).not.toHaveAttribute('data-required')
+    expect(fetchHazardCharacteristicsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'active' }))
+  })
+
   test('submits with the nested approval payload and navigates to the detail page', async () => {
     createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 55 } })
     render(<CreatePreapprovedWasteForm />)
@@ -170,6 +218,9 @@ describe('CreatePreapprovedWasteForm', () => {
     fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar UN' }))
     const unOption = await screen.findByRole('option', { name: /UN1993/ })
     fireEvent.click(unOption)
+
+    // Característica de peligrosidad (opcional).
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Inflamable/ }))
 
     // Selección del tratamiento de sede.
     fireEvent.click(screen.getByRole('combobox', { name: /tratamiento de sede/i }))
@@ -183,9 +234,18 @@ describe('CreatePreapprovedWasteForm', () => {
     const payload = createPreapprovedWasteMock.mock.calls[0]![0]
     expect(payload.name).toBe('Aceite Preaprobado')
     expect(payload.un_code_ids).toEqual([7])
-    expect(payload.approval).toEqual(
-      expect.objectContaining({ branch_treatment_id: 10, currency: 'COP', billing_unit: 'KG' })
-    )
+    expect(payload.hazard_characteristic_ids).toEqual([21])
+    // De `approval` solo queda el tratamiento de sede.
+    expect(payload.approval).toEqual({ branch_treatment_id: 10 })
+    for (const removed of [
+      'average_weight',
+      'requires_special_transport',
+      'requires_special_ppe',
+      'requires_characterization',
+      'requires_sds',
+    ]) {
+      expect(payload).not.toHaveProperty(removed)
+    }
     expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
   })
 })

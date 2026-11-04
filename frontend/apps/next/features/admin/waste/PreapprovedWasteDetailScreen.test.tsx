@@ -13,6 +13,7 @@ const fetchGenerationFrequenciesMock = vi.fn()
 const fetchWasteStreamsMock = vi.fn()
 const fetchUnCodesMock = vi.fn()
 const fetchBranchTreatmentsMock = vi.fn()
+const fetchHazardCharacteristicsMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -29,6 +30,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchWasteStreams: (...args: unknown[]) => fetchWasteStreamsMock(...args),
     fetchUnCodes: (...args: unknown[]) => fetchUnCodesMock(...args),
     fetchBranchTreatments: (...args: unknown[]) => fetchBranchTreatmentsMock(...args),
+    fetchHazardCharacteristics: (...args: unknown[]) => fetchHazardCharacteristicsMock(...args),
   }
 })
 
@@ -50,6 +52,9 @@ vi.mock('app/provider/auth', () => ({
 let useRequireAuthCalls: (string | undefined)[] = []
 
 const emptyPage = { data: [], current_page: 1, last_page: 1, total: 0, per_page: 100 }
+
+const inflamable = { id: 21, uuid: 'hc-21', code: 'INF', name: 'Inflamable', risk_level: 3, description: null, is_system: true, is_active: true, created_at: '', updated_at: '' }
+const corrosivo = { id: 22, uuid: 'hc-22', code: 'COR', name: 'Corrosivo', risk_level: 2, description: null, is_system: true, is_active: true, created_at: '', updated_at: '' }
 
 function makeDetail(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -82,6 +87,7 @@ function makeDetail(overrides: Partial<Record<string, unknown>> = {}) {
       { id: 1, waste_stream_id: 119, is_primary: true, waste_stream: { id: 119, code: 'Y9', name: 'Mezclas', tipo: 'Y', is_system: true, is_active: true, created_at: '', updated_at: '' } },
     ],
     waste_un_codes: [],
+    waste_hazard_characteristics: [{ id: 5, hazard_characteristic_id: 21, hazard_characteristic: inflamable }],
     treatment_approvals: [
       {
         id: 1,
@@ -140,6 +146,7 @@ describe('PreapprovedWasteDetailScreen', () => {
       )
     )
     fetchUnCodesMock.mockResolvedValue(emptyPage)
+    fetchHazardCharacteristicsMock.mockResolvedValue({ ...emptyPage, data: [inflamable, corrosivo] })
     fetchBranchTreatmentsMock.mockResolvedValue({
       ...emptyPage,
       data: [
@@ -188,6 +195,7 @@ describe('PreapprovedWasteDetailScreen', () => {
     fetchWasteStreamsMock.mockReset()
     fetchUnCodesMock.mockReset()
     fetchBranchTreatmentsMock.mockReset()
+    fetchHazardCharacteristicsMock.mockReset()
   })
 
   test('requires the preapproved_wastes.read permission via useRequireAuth', async () => {
@@ -197,13 +205,50 @@ describe('PreapprovedWasteDetailScreen', () => {
     expect(useRequireAuthCalls).toContain('preapproved_wastes.read')
   })
 
-  test('renders the organization, classification and pre-filled commercial terms', async () => {
+  test('renders the organization and classification', async () => {
     render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
 
     await screen.findByText('Aceite Usado Preaprobado')
     expect(screen.getByText(/EcoGestor SAS/)).toBeInTheDocument()
     expect(screen.getByText('Y9', { exact: false })).toBeInTheDocument()
-    expect(screen.getByDisplayValue('50000')).toBeInTheDocument()
+  })
+
+  // Decisión del usuario 2026-11-03: la edición se alinea con la creación
+  // (CreatePreapprovedWasteForm.tsx), que a su vez sigue al asistente de
+  // declaración.
+  test('no longer shows average weight, the 4 waste checkboxes nor the commercial terms', async () => {
+    render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    for (const text of [
+      /Peso Promedio/i,
+      /Requiere transporte especial/i,
+      /Requiere EPP especial/i,
+      /Requiere caracterización química/i,
+      /Requiere ficha de seguridad/i,
+      /Términos Comerciales/i,
+      /Precio Unitario/i,
+      /Moneda/i,
+      /Unidad de Facturación/i,
+      /Cantidad Mínima/i,
+      /Cantidad Máxima/i,
+      /Requiere análisis de laboratorio/i,
+      /Esta evaluación requiere ficha de seguridad/i,
+      /Vigente Desde/i,
+      /Vigente Hasta/i,
+      /Restricciones/i,
+    ]) {
+      expect(screen.queryByText(text)).not.toBeInTheDocument()
+    }
+    expect(screen.queryByDisplayValue('50000')).not.toBeInTheDocument()
+  })
+
+  test('shows the hazard characteristics pre-checked with the ones the waste already has', async () => {
+    render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+    expect(await screen.findByRole('checkbox', { name: /Inflamable/ })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /Corrosivo/ })).not.toBeChecked()
+    expect(screen.getByText(/Características de Peligrosidad/i)).not.toHaveAttribute('data-required')
   })
 
   test('scopes the branch_treatment select to the waste organization', async () => {
@@ -247,7 +292,7 @@ describe('PreapprovedWasteDetailScreen', () => {
     expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
     expect(screen.getByText('Tratamiento de Sede', { selector: 'label' })).toHaveAttribute('data-required')
     expect(screen.getByText('Código', { selector: 'label' })).not.toHaveAttribute('data-required')
-    expect(screen.getByText('Restricciones', { selector: 'label' })).not.toHaveAttribute('data-required')
+    expect(screen.getByText('Descripción', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.queryByText(/\(opcional\)/)).not.toBeInTheDocument()
   })
 
@@ -259,12 +304,27 @@ describe('PreapprovedWasteDetailScreen', () => {
     render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
     await screen.findByText('Aceite Usado Preaprobado')
 
+    // Se agrega Corrosivo y se quita Inflamable: viaja el conjunto completo.
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Corrosivo/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /Inflamable/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
 
-    await vi.waitFor(() => expect(updatePreapprovedWasteMock).toHaveBeenCalledWith(30, expect.objectContaining({
-      name: 'Aceite Usado Preaprobado',
-      approval: expect.objectContaining({ branch_treatment_id: 10 }),
-    })))
+    await vi.waitFor(() => expect(updatePreapprovedWasteMock).toHaveBeenCalled())
+    const [id, payload] = updatePreapprovedWasteMock.mock.calls[0]!
+    expect(id).toBe(30)
+    expect(payload.name).toBe('Aceite Usado Preaprobado')
+    expect(payload.hazard_characteristic_ids).toEqual([22])
+    // De `approval` solo queda el tratamiento de sede.
+    expect(payload.approval).toEqual({ branch_treatment_id: 10 })
+    for (const removed of [
+      'average_weight',
+      'requires_special_transport',
+      'requires_special_ppe',
+      'requires_characterization',
+      'requires_sds',
+    ]) {
+      expect(payload).not.toHaveProperty(removed)
+    }
     expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument()
   })
 })
