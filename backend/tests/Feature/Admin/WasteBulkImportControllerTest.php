@@ -303,7 +303,7 @@ test('una fila completa crea el residuo en Borrador con sede, categoría, cantid
     $response = wbiImport($this, $actor, wbiFile([
         'nombre' => 'Residuo Completo', 'categoria_residuo' => 'Peligroso Industrial', 'cantidad' => '12.5',
         'unidad_medida' => 'Tonelada', 'frecuencia_generacion' => 'Diaria', 'estado_fisico' => 'Sólido',
-        'codigos_corrientes' => 'Y1', 'codigos_un' => 'UN1230', 'peso_promedio' => '3.25',
+        'codigos_corrientes' => 'Y1', 'codigos_un' => 'UN1230',
         'descripcion' => 'Lodos', 'referencia_interna' => 'REF-9', 'observaciones_operativas' => 'Tanque 2',
     ]))->assertOk();
 
@@ -318,7 +318,6 @@ test('una fila completa crea el residuo en Borrador con sede, categoría, cantid
         ->and($waste->measurement_unit_id)->toBe($unit->id)
         ->and($waste->generation_frequency_id)->toBe($frequency->id)
         ->and($waste->physical_state_id)->toBe($physicalState->id)
-        ->and((float) $waste->average_weight)->toBe(3.25)
         ->and($waste->description)->toBe('Lodos')
         ->and($waste->internal_reference)->toBe('REF-9')
         ->and($waste->operational_notes)->toBe('Tanque 2')
@@ -564,40 +563,32 @@ test('el mismo Subgestor SÍ puede usar esa corriente privada al declarar para S
     expect($waste->wasteStreams()->pluck('waste_streams.id')->all())->toBe([$stream->id]);
 });
 
-// ---- Números y fechas (research R5) ----
+// ---- Números (research R5) ----
 
-test('cantidad o peso promedio no numérico o negativo rechaza la fila', function (string $column, string $value) {
+test('una cantidad no numérica o negativa rechaza la fila', function (string $column, string $value) {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
     $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Número Malo', $column => $value]))->assertOk();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("{$column} debe ser un número mayor o igual a 0; se recibió '{$value}'.");
-})->with(['cantidad', 'peso_promedio'])->with(['abc', '-1', '12,5']);
+})->with(['cantidad'])->with(['abc', '-1', '12,5']);
 
-test('fecha_generacion como texto AAAA-MM-DD y como fecha de Excel guardan la misma fecha', function () {
+// Peso promedio y fecha de generación salieron de la carga (decisión del
+// usuario, 2026-11-03: todavía no está claro para qué servirían). Aunque un
+// archivo las traiga, quedan fuera de las columnas que se leen y no se guardan.
+test('peso_promedio y fecha_generacion ya no se leen aunque el archivo las traiga', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
-    $serial = ExcelDate::PHPToExcel(new DateTimeImmutable('2026-11-03'));
-    $file = wbiXlsxFile(
-        implode("\n", [implode(',', WBI_COLUMNS), wbiRow(['nombre' => 'Fecha Texto', 'fecha_generacion' => '2026-11-03']), wbiRow(['nombre' => 'Fecha Excel'])]),
-        WasteBulkImportTemplate::CAPTURE_SHEET,
-        [3 => [wbiColumn('fecha_generacion') => $serial]],
-    );
+    $columns = [...WBI_COLUMNS, 'peso_promedio', 'fecha_generacion'];
+    $file = wbiXlsxFile(implode(',', $columns)."
+".wbiRow(['nombre' => 'Sin Peso Ni Fecha']).',3.25,2026-11-03');
 
-    wbiImport($this, $actor, $file)->assertOk()->assertJsonPath('created', 2)->assertJsonPath('errors', []);
+    wbiImport($this, $actor, $file)->assertOk()->assertJsonPath('created', 1)->assertJsonPath('errors', []);
 
-    expect(Waste::query()->where('name', 'Fecha Texto')->firstOrFail()->generation_date->toDateString())->toBe('2026-11-03')
-        ->and(Waste::query()->where('name', 'Fecha Excel')->firstOrFail()->generation_date->toDateString())->toBe('2026-11-03');
+    $waste = Waste::query()->where('name', 'Sin Peso Ni Fecha')->firstOrFail();
+    expect($waste->average_weight)->toBeNull()
+        ->and($waste->generation_date)->toBeNull();
 });
-
-test('una fecha_generacion inválida rechaza la fila indicando el valor', function (string $value) {
-    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
-
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Fecha Mala', 'fecha_generacion' => $value]))->assertOk();
-
-    expect($response->json('created'))->toBe(0)
-        ->and($response->json('errors.0.message'))->toBe("fecha_generacion debe tener formato AAAA-MM-DD; se recibió '{$value}'.");
-})->with(['03/11/2026', '2026-02-30', 'mañana']);
 
 // ---- Auditoría (especialista-seguridad, 2026-08-12) ----
 

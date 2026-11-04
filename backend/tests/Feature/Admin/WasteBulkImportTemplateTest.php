@@ -163,14 +163,14 @@ test('hallazgo #9: la descarga de la plantilla tiene límite de 10 por minuto po
 
 // ---- Contenido (FR-002 a FR-007, data-model.md) ----
 
-test('la hoja activa es Residuos, con las 16 columnas en el orden de data-model', function () {
+test('la hoja activa es Residuos, con las 14 columnas en el orden de data-model', function () {
     $spreadsheet = wbtDownload($this, wbtActor());
     $capture = $spreadsheet->getSheetByName(WasteBulkImportTemplate::CAPTURE_SHEET);
 
     $expected = [
         'nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion',
         'codigos_corrientes', 'codigos_un', 'estado_fisico', 'codigos_caracteristicas_peligrosidad',
-        'codigo_residuo', 'peso_promedio', 'fecha_generacion', 'descripcion', 'referencia_interna',
+        'codigo_residuo', 'descripcion', 'referencia_interna',
         'observaciones_operativas',
     ];
 
@@ -213,8 +213,7 @@ test('cada encabezado trae su nota; corrientes y códigos UN explican que basta 
     }
 
     // Edge case de la spec: una organización sin sedes activas.
-    expect($note('sede'))->toContain('crea una sede')
-        ->and($note('fecha_generacion'))->toContain('AAAA-MM-DD');
+    expect($note('sede'))->toContain('crea una sede');
 });
 
 test('las hojas de catálogo van VERY HIDDEN, con solo los valores activos y no borrados, ordenados', function () {
@@ -274,7 +273,7 @@ test('sede, categoría, estado físico, unidad y frecuencia tienen lista despleg
 
 test('las columnas de códigos, fecha y referencia van en formato texto', function () {
     $capture = wbtDownload($this, wbtActor())->getSheetByName(WasteBulkImportTemplate::CAPTURE_SHEET);
-    $textColumns = ['codigo_residuo', 'codigos_corrientes', 'codigos_un', 'codigos_caracteristicas_peligrosidad', 'fecha_generacion', 'referencia_interna'];
+    $textColumns = ['codigo_residuo', 'codigos_corrientes', 'codigos_un', 'codigos_caracteristicas_peligrosidad', 'referencia_interna'];
 
     foreach (WasteBulkImportTemplate::COLUMNS as $header) {
         $format = $capture->getStyle(wbtColumnLetter($capture, $header).'2')->getNumberFormat()->getFormatCode();

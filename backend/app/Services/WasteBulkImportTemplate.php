@@ -42,11 +42,12 @@ class WasteBulkImportTemplate
 {
     public const CAPTURE_SHEET = 'Residuos';
 
+    // Sin `peso_promedio` ni `fecha_generacion` (decisión del usuario,
+    // 2026-11-03: todavía no está claro para qué servirían).
     public const COLUMNS = [
         'nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion',
         'codigos_corrientes', 'codigos_un', 'estado_fisico', 'codigos_caracteristicas_peligrosidad',
-        'codigo_residuo', 'peso_promedio', 'fecha_generacion', 'descripcion', 'referencia_interna',
-        'observaciones_operativas',
+        'codigo_residuo', 'descripcion', 'referencia_interna', 'observaciones_operativas',
     ];
 
     /**
@@ -63,10 +64,10 @@ class WasteBulkImportTemplate
     /** Mismo tope que la carga (`WasteBulkImportService::MAX_ROWS`) + encabezado. */
     public const LAST_ROW = WasteBulkImportService::MAX_ROWS + 1;
 
-    /** Columnas que Excel no debe convertir a número o fecha (ceros a la izquierda, guiones). */
+    /** Columnas que Excel no debe convertir a número (ceros a la izquierda, guiones). */
     private const TEXT_COLUMNS = [
         'codigo_residuo', 'codigos_corrientes', 'codigos_un', 'codigos_caracteristicas_peligrosidad',
-        'fecha_generacion', 'referencia_interna',
+        'referencia_interna',
     ];
 
     private const NOTES = [
@@ -81,8 +82,6 @@ class WasteBulkImportTemplate
         'estado_fisico' => 'Opcional. Elige de la lista el estado físico del residuo.',
         'codigos_caracteristicas_peligrosidad' => "Opcional. Códigos de las características de peligrosidad del residuo.\n\nVarios códigos se separan con punto y coma: COR;TOX.",
         'codigo_residuo' => "Opcional. Código del residuo; no puede repetirse dentro de la organización.\n\nSi lo dejas vacío, el sistema asigna uno.",
-        'peso_promedio' => "Opcional. Peso promedio del residuo.\n\nNúmero mayor o igual a 0; usa punto para los decimales.",
-        'fecha_generacion' => "Opcional. Fecha de generación con el formato AAAA-MM-DD (por ejemplo 2026-11-03).",
         'descripcion' => 'Opcional. Descripción libre del residuo.',
         'referencia_interna' => 'Opcional. Referencia interna de tu organización, máximo 100 caracteres.',
         'observaciones_operativas' => 'Opcional. Observaciones operativas libres.',

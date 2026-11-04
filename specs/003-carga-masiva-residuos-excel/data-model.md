@@ -21,17 +21,17 @@ Una fila = un residuo. Encabezados en este orden (nombre de columna = clave que 
 | 9 | `estado_fisico` | No | Lista: estados físicos activos (por nombre) | `wastes.physical_state_id` |
 | 10 | `codigos_caracteristicas_peligrosidad` | No | Códigos separados por `;` | pivote `waste_hazard_characteristics` (+ recálculo de `waste_danger`) |
 | 11 | `codigo_residuo` | No | Texto; único en la organización | `wastes.code` |
-| 12 | `peso_promedio` | No | Número ≥ 0 | `wastes.average_weight` |
-| 13 | `fecha_generacion` | No | Fecha `AAAA-MM-DD` (columna en formato texto) | `wastes.generation_date` |
-| 14 | `descripcion` | No | Texto libre | `wastes.description` |
-| 15 | `referencia_interna` | No | Texto, máx. 100 | `wastes.internal_reference` |
-| 16 | `observaciones_operativas` | No | Texto libre | `wastes.operational_notes` |
+| 12 | `descripcion` | No | Texto libre | `wastes.description` |
+| 13 | `referencia_interna` | No | Texto, máx. 100 | `wastes.internal_reference` |
+| 14 | `observaciones_operativas` | No | Texto libre | `wastes.operational_notes` |
 
 \* Al menos una de las dos. Las dos llevan `*` rojo y la nota lo aclara.
 
+**Columnas retiradas** (decisión del usuario, 2026-11-03, después de implementar la spec): `peso_promedio` y `fecha_generacion` ya no están en la plantilla ni se leen en la carga, porque todavía no está claro para qué servirían. Si un archivo las trae, se ignoran.
+
 Los nombres de columna cambian respecto del CSV (`codigo_sede` → `sede`, `codigo_categoria_residuo` → `categoria_residuo`, etc.) porque ahora llevan nombres, no códigos. Corte limpio, como el que se hizo con el CSV en 2026-08-13: el CSV anterior deja de aceptarse.
 
-Columnas en formato texto: `codigo_residuo`, `codigos_corrientes`, `codigos_un`, `codigos_caracteristicas_peligrosidad`, `fecha_generacion`, `referencia_interna` (evita que Excel convierta códigos con ceros o guiones, y fechas a número).
+Columnas en formato texto: `codigo_residuo`, `codigos_corrientes`, `codigos_un`, `codigos_caracteristicas_peligrosidad`, `referencia_interna` (evita que Excel convierta códigos con ceros o guiones).
 
 ### Hojas de catálogo (VERY HIDDEN)
 
@@ -45,10 +45,9 @@ Columnas en formato texto: `codigo_residuo`, `codigos_corrientes`, `codigos_un`,
 4. Valor de lista no reconocido entre los activos (comparación sin mayúsculas ni tildes) → error con el valor.
 5. Nombre ambiguo (dos activos con el mismo nombre normalizado) → error indicando la ambigüedad.
 6. Sede que no es de la organización elegida → error "no existe una sede … en esta organización".
-7. `cantidad`/`peso_promedio` no numérico o negativo → error con el valor.
-8. `fecha_generacion` inválida → error con el valor.
-9. Código de corriente/UN/peligrosidad inexistente o no accesible → error (comportamiento actual).
-10. `codigo_residuo` repetido en la organización → error (comportamiento actual).
+7. `cantidad` no numérica o negativa → error con el valor.
+8. Código de corriente/UN/peligrosidad inexistente o no accesible → error (comportamiento actual).
+9. `codigo_residuo` repetido en la organización → error (comportamiento actual).
 
 Una fila con error no deja datos: todo se hace en una transacción por fila, incluido el evento `WASTE_CREATED`.
 

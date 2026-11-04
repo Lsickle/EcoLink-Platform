@@ -30,6 +30,8 @@ Todas las decisiones salen del código existente (carga masiva de Generadores, c
 
 ## R5. Fecha de generación y números
 
+> **Retirado 2026-11-03** (decisión del usuario, después de implementar): `fecha_generacion` y `peso_promedio` salieron de la plantilla y de la carga. Lo de abajo queda como registro; `cantidad` sigue aceptando número o texto numérico.
+
 - **Decision**: la columna `fecha_generacion` se formatea como texto en la plantilla y la nota pide `AAAA-MM-DD`. Si igual llega un número (Excel convirtió lo tecleado a fecha), la carga lo convierte desde el número de serie de Excel con la utilidad de fechas de PhpSpreadsheet antes de validar. `cantidad` y `peso_promedio` aceptan número o texto numérico (`cellToString()` ya devuelve el texto que el usuario ve).
 - **Rationale**: con `setReadDataOnly(true)`, una celda de fecha llega como número de serie. Sin esto, una fecha válida se rechazaría.
 - **Alternatives considered**: exigir texto y rechazar números (mala experiencia: Excel convierte solo).

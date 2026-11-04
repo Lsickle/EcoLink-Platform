@@ -16,14 +16,12 @@ use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteType;
 use App\Services\Spreadsheets\SafeXlsxReader;
-use DateTimeImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use Throwable;
 
 /**
@@ -187,7 +185,7 @@ class WasteBulkImportService
             $data = [];
             foreach ($header as $index => $column) {
                 if ($column !== '') {
-                    $data[$column] = $this->cellValue($column, $row[$index] ?? null);
+                    $data[$column] = SafeXlsxReader::cellToString($row[$index] ?? null);
                 }
             }
 
@@ -214,24 +212,6 @@ class WasteBulkImportService
         }
 
         return [$rows, $errors];
-    }
-
-    /**
-     * Valor de celda como texto. `fecha_generacion` va en formato texto en la
-     * plantilla, pero si Excel la convirtió a fecha llega como número de serie
-     * (`setReadDataOnly`): se pasa a `AAAA-MM-DD` antes de validar (research R5).
-     */
-    private function cellValue(string $column, mixed $value): ?string
-    {
-        if ($column === 'fecha_generacion' && (is_int($value) || is_float($value))) {
-            try {
-                return ExcelDate::excelToDateTimeObject($value)->format('Y-m-d');
-            } catch (Throwable) {
-                return SafeXlsxReader::cellToString($value);
-            }
-        }
-
-        return SafeXlsxReader::cellToString($value);
     }
 
     /**
@@ -304,8 +284,6 @@ class WasteBulkImportService
             'measurement_unit_id' => $this->resolveNamedCatalogId($rowData, 'unidad_medida'),
             'generation_frequency_id' => $this->resolveNamedCatalogId($rowData, 'frecuencia_generacion'),
             'quantity' => $this->nullableFloat($rowData['cantidad'] ?? null, 'cantidad'),
-            'average_weight' => $this->nullableFloat($rowData['peso_promedio'] ?? null, 'peso_promedio'),
-            'generation_date' => $this->nullableDate($rowData['fecha_generacion'] ?? null),
             // `requiere_transporte_especial` / `requiere_epp_especial` se
             // retiraron de la carga el 2026-08-13: son características
             // especiales que ahora marca el GESTOR al evaluar, no el Generador
@@ -553,25 +531,4 @@ class WasteBulkImportService
         return (float) $trimmed;
     }
 
-    /**
-     * `AAAA-MM-DD` y una fecha que exista (`2026-02-30` no pasa).
-     */
-    private function nullableDate(mixed $value): ?string
-    {
-        $trimmed = $this->nullableTrim($value);
-
-        if ($trimmed === null) {
-            return null;
-        }
-
-        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $trimmed);
-
-        if ($date === false || $date->format('Y-m-d') !== $trimmed) {
-            throw ValidationException::withMessages([
-                'fecha_generacion' => ["fecha_generacion debe tener formato AAAA-MM-DD; se recibió '{$trimmed}'."],
-            ]);
-        }
-
-        return $trimmed;
-    }
 }

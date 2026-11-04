@@ -154,7 +154,7 @@ La pantalla de Carga Masiva de Residuos deja elegir la organización (la propia 
 
 - **Tope de filas**: se usa el mismo tope que la carga de generadores (1000 filas de datos por archivo, decisión del usuario 2026-11-03 para esa carga). Hoy la carga de residuos admite 10.000; se reduce para mantener la carga dentro de los tiempos de espera y por consistencia. Ajustable si el usuario decide otro.
 - **Corrientes Y/A y códigos UN**: ambos encabezados llevan `*` porque la fila exige al menos uno; la nota aclara que basta con uno de los dos.
-- **Opcionales**: código de residuo (si se omite lo propone el sistema, RN-047), estado físico, características de peligrosidad, descripción, referencia interna, observaciones operativas, peso promedio y fecha de generación.
+- **Opcionales**: código de residuo (si se omite lo propone el sistema, RN-047), estado físico, características de peligrosidad, descripción, referencia interna, observaciones operativas. Peso promedio y fecha de generación se retiraron de la plantilla y de la carga (decisión del usuario, 2026-11-03): todavía no está claro para qué servirían.
 - **Tipo de residuo y estado operativo**: se siguen asignando los valores por defecto de hoy (operativo y activo); no son columnas de la plantilla.
 - **Peligrosidad, corrientes Y/A y códigos UN** se siguen escribiendo por código, como hoy, porque admiten varios valores por celda.
 - **Fotografías y ficha de seguridad**: un Excel no transporta archivos; se siguen subiendo aparte desde el residuo. La carga exige los datos de la declaración, no sus adjuntos.
