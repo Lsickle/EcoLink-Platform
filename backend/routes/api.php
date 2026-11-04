@@ -416,6 +416,9 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // colisión de route-model-binding con el segmento "bulk-import"
         // (mismo cuidado que `waste-streams/import`/`un-codes/import`).
         Route::post('wastes/bulk-import', [WasteBulkImportController::class, 'store'])->name('wastes.bulk-import')->middleware('throttle:waste-bulk-import');
+        // Plantilla .xlsx por organización (spec 003-carga-masiva-residuos-excel,
+        // research R3) -- mismo cuidado de orden que la ruta de arriba.
+        Route::get('wastes/bulk-import/template', [WasteBulkImportController::class, 'template'])->name('wastes.bulk-import.template')->middleware('throttle:waste-bulk-import-template');
         Route::get('wastes/next-code', [WasteController::class, 'nextCode'])->name('wastes.next-code');
         Route::get('wastes/{waste}', [WasteController::class, 'show'])->name('wastes.show');
         Route::put('wastes/{waste}', [WasteController::class, 'update'])->name('wastes.update');

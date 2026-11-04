@@ -2300,9 +2300,9 @@ async function fetchAuthenticatedBlob(path: string): Promise<Blob> {
 }
 
 // Blob -> `URL.createObjectURL` -> `<a download>` sintético -> click ->
-// `URL.revokeObjectURL` -- mismo patrón mecánico ya usado para el CSV
-// generado en cliente de `WasteBulkImportScreen.tsx`, aplicado aquí a un
-// archivo remoto autenticado.
+// `URL.revokeObjectURL` -- patrón que nació con el CSV generado en cliente de
+// la carga de residuos (ya retirado, specs/003), aplicado aquí a un archivo
+// remoto autenticado.
 export async function downloadFile(id: number | string, filename: string): Promise<void> {
   saveBlob(await fetchFileBlob(id), filename)
 }
@@ -3473,8 +3473,27 @@ export async function importGeneratorsBulk(
   return apiFetch('/api/admin/generators/bulk-import', { method: 'POST', body: formData })
 }
 
-// Carga Masiva de Residuos (CSV) -- pedido explícito del usuario,
-// 2026-08-11. `onBehalfOfOrganizationId` solo tiene efecto si el actor es
+// Plantilla .xlsx de la carga de residuos (GET
+// /api/admin/wastes/bulk-import/template, specs/003 FR-019): la arma el
+// backend con las sedes activas de la organización resuelta y listas de los
+// catálogos vigentes. `onBehalfOfOrganizationId` sigue la misma regla que
+// `importWastesBulk()` (obligatorio para staff; Generador vinculado para
+// Subgestor/Gestor; sin él, el propio tenant) -- la resuelve el backend.
+export async function downloadWasteBulkImportTemplate(
+  options: { onBehalfOfOrganizationId?: number } = {}
+): Promise<void> {
+  const query = options.onBehalfOfOrganizationId
+    ? `?on_behalf_of_organization_id=${encodeURIComponent(String(options.onBehalfOfOrganizationId))}`
+    : ''
+  saveBlob(
+    await fetchAuthenticatedBlob(`/api/admin/wastes/bulk-import/template${query}`),
+    'plantilla-carga-masiva-residuos.xlsx'
+  )
+}
+
+// Carga Masiva de Residuos (Excel .xlsx desde specs/003, antes CSV) -- pedido
+// explícito del usuario, 2026-08-11; el backend rechaza CSV con 422
+// (`file|mimes:xlsx|max:5120`). `onBehalfOfOrganizationId` solo tiene efecto si el actor es
 // platform staff o tiene una relación Subgestor/Gestor ACTIVA hacia esa
 // organización Generador -- la autorización real la resuelve el backend
 // (WasteBulkImportController::store()).

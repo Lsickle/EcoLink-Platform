@@ -624,7 +624,8 @@ function gbiNewGeneratorRow(array $values = []): string
 test('rechaza un archivo CSV: solo se acepta la plantilla Excel', function () {
     $csv = UploadedFile::fake()->createWithContent('generadores.csv', implode(',', GBI_CSV_COLUMNS)."\n".gbiNewGeneratorRow());
 
-    gbiImportAsSubgestor($this, $csv)->assertUnprocessable()->assertJsonValidationErrors('file');
+    gbiImportAsSubgestor($this, $csv)->assertUnprocessable()
+        ->assertJsonValidationErrors(['file' => 'El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.']);
 });
 
 test('rechaza un Excel sin la hoja Generadores', function () {

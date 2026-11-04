@@ -6,10 +6,10 @@ use App\Models\Country;
 use App\Models\Department;
 use App\Models\Locality;
 use App\Models\Municipality;
+use App\Services\Spreadsheets\TemplateHeaderWriter;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\NamedRange;
-use PhpOffice\PhpSpreadsheet\RichText\RichText;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
@@ -108,8 +108,10 @@ class GeneratorBulkImportTemplate
         [$departmentCount, $municipalityCount, $localityCount] = self::addCatalogSheets($spreadsheet);
 
         $capture->getStyle('A1:'.self::column(self::COLUMNS[count(self::COLUMNS) - 1]).'1')->getFont()->setBold(true);
+        // Encabezados guiados (decisión del usuario, 2026-11-03), compartidos
+        // con la plantilla de Residuos desde la spec 003 (research R2).
         foreach (self::COLUMNS as $index => $header) {
-            self::writeHeader($capture, $index + 1, $header);
+            TemplateHeaderWriter::write($capture, $index + 1, $header, in_array($header, self::REQUIRED_COLUMNS, true), self::NOTES[$header]);
         }
         $capture->freezePane('A2');
 
@@ -133,35 +135,6 @@ class GeneratorBulkImportTemplate
         $spreadsheet->setActiveSheetIndex(0);
 
         return $spreadsheet;
-    }
-
-    /**
-     * Encabezado en negrita, con `*` rojo si es obligatorio, y su nota.
-     * La carga quita el `*` al leer el encabezado
-     * (`GeneratorBulkImportService::parseAndGroup()`).
-     */
-    private static function writeHeader(Worksheet $sheet, int $column, string $header): void
-    {
-        $cell = Coordinate::stringFromColumnIndex($column).'1';
-
-        if (in_array($header, self::REQUIRED_COLUMNS, true)) {
-            $text = new RichText;
-            $text->createTextRun($header)->getFont()->setBold(true);
-            $asterisk = $text->createTextRun(' *')->getFont();
-            $asterisk->setBold(true);
-            $asterisk->getColor()->setRGB('FF0000');
-            $sheet->setCellValue($cell, $text);
-        } else {
-            $sheet->setCellValue($cell, $header);
-        }
-
-        $note = $sheet->getComment($cell);
-        $note->setAuthor('EcoLink');
-        $note->getText()->createText(self::NOTES[$header]);
-        $note->setWidth('320pt');
-        $note->setHeight('150pt');
-
-        $sheet->getColumnDimensionByColumn($column)->setAutoSize(true);
     }
 
     /**

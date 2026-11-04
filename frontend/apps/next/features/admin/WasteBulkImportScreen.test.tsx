@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError } from 'app/features/admin/api'
 import { WasteBulkImportScreen } from './WasteBulkImportScreen'
 
 const importWastesBulkMock = vi.fn()
+const downloadWasteBulkImportTemplateMock = vi.fn()
 const fetchGeneratorSubgestorRelationshipsMock = vi.fn()
 const fetchGeneratorGestorRelationshipsMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
@@ -12,6 +14,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   return {
     ...actual,
     importWastesBulk: (...args: unknown[]) => importWastesBulkMock(...args),
+    downloadWasteBulkImportTemplate: (...args: unknown[]) => downloadWasteBulkImportTemplateMock(...args),
     fetchGeneratorSubgestorRelationships: (...args: unknown[]) => fetchGeneratorSubgestorRelationshipsMock(...args),
     fetchGeneratorGestorRelationships: (...args: unknown[]) => fetchGeneratorGestorRelationshipsMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
@@ -31,8 +34,17 @@ vi.mock('app/provider/auth', () => ({
 
 const emptyPage = { data: [], current_page: 1, last_page: 1, total: 0, per_page: 100 }
 
-function csvFile() {
-  return new File(['nombre\nResiduo de Prueba'], 'residuos.csv', { type: 'text/csv' })
+const linkedGeneratorPage = {
+  ...emptyPage,
+  data: [{ id: 1, generator_organization: { id: 42, legal_name: 'Distribuidora Ejemplo Uno S.A.S.' } }],
+}
+
+// Desde specs/003 la carga solo acepta la plantilla Excel; el contenido no
+// importa aquí (la API está mockeada).
+function xlsxFile() {
+  return new File(['xlsx'], 'residuos.xlsx', {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  })
 }
 
 function bulkImportResult(overrides: Partial<Record<string, unknown>> = {}) {
@@ -42,6 +54,11 @@ function bulkImportResult(overrides: Partial<Record<string, unknown>> = {}) {
     wastes: [{ id: 9, name: 'Residuo de Prueba', code: null, branch_name: null, waste_danger: null, waste_danger_name: null }],
     ...overrides,
   }
+}
+
+async function uploadAndImport() {
+  fireEvent.change(await screen.findByLabelText('Archivo Excel'), { target: { files: [xlsxFile()] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
 }
 
 describe('WasteBulkImportScreen', () => {
@@ -54,6 +71,7 @@ describe('WasteBulkImportScreen', () => {
 
   afterEach(() => {
     importWastesBulkMock.mockReset()
+    downloadWasteBulkImportTemplateMock.mockReset()
     fetchGeneratorSubgestorRelationshipsMock.mockReset()
     fetchGeneratorGestorRelationshipsMock.mockReset()
     searchOrganizationsMock.mockReset()
@@ -66,41 +84,13 @@ describe('WasteBulkImportScreen', () => {
     expect(await screen.findByText('No tiene permiso para realizar carga masiva de Residuos.')).toBeInTheDocument()
   })
 
-  test('muestra la tabla de referencia con las 18 columnas', async () => {
-    render(<WasteBulkImportScreen />)
-
-    expect(await screen.findByRole('columnheader', { name: 'Columna' })).toBeInTheDocument()
-    expect(screen.getByText('nombre')).toBeInTheDocument()
-    expect(screen.getByText('codigos_caracteristicas_peligrosidad')).toBeInTheDocument()
-    expect(screen.getByText('codigos_un')).toBeInTheDocument()
-    // nombre es la única columna obligatoria.
-    expect(screen.getAllByText('Sí')).toHaveLength(1)
-  })
-
-  test('el botón "Descargar plantilla CSV" dispara la descarga de un archivo', async () => {
-    const createObjectURLMock = vi.fn().mockReturnValue('blob:mock-url')
-    URL.createObjectURL = createObjectURLMock
-    URL.revokeObjectURL = vi.fn()
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
-    render(<WasteBulkImportScreen />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Descargar plantilla CSV' }))
-
-    expect(createObjectURLMock).toHaveBeenCalledTimes(1)
-    const blob = createObjectURLMock.mock.calls[0][0] as Blob
-    expect(blob.type).toBe('text/csv;charset=utf-8;')
-    expect(clickSpy).toHaveBeenCalledTimes(1)
-
-    clickSpy.mockRestore()
-  })
-
   // Convención de etiquetas (2026-11-03): el archivo es `required` en
   // WasteBulkImportController y sin él no se puede cargar.
-  test('marca con * el archivo CSV', async () => {
+  test('marca con * el archivo Excel', async () => {
     render(<WasteBulkImportScreen />)
 
-    const input = await screen.findByLabelText('Archivo CSV')
-    expect(screen.getByText('Archivo CSV', { selector: 'label' })).toHaveAttribute('data-required')
+    const input = await screen.findByLabelText('Archivo Excel')
+    expect(screen.getByText('Archivo Excel', { selector: 'label' })).toHaveAttribute('data-required')
     expect(input).toHaveAttribute('aria-required', 'true')
   })
 
@@ -108,12 +98,11 @@ describe('WasteBulkImportScreen', () => {
     importWastesBulkMock.mockResolvedValue(bulkImportResult())
     render(<WasteBulkImportScreen />)
 
-    const input = await screen.findByLabelText('Archivo CSV')
-    fireEvent.change(input, { target: { files: [csvFile()] } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
+    await uploadAndImport()
 
     await waitFor(() => expect(importWastesBulkMock).toHaveBeenCalledWith(expect.any(File), { onBehalfOfOrganizationId: undefined }))
-    expect(await screen.findByText(/residuo\(s\) declarado\(s\)/)).toBeInTheDocument()
+    // Los residuos de la carga quedan en Borrador, no declarados (spec 003, FR-015).
+    expect(await screen.findByText(/residuo\(s\) creado\(s\) en Borrador/)).toBeInTheDocument()
     expect(screen.getByText('Residuo de Prueba')).toBeInTheDocument()
   })
 
@@ -125,27 +114,21 @@ describe('WasteBulkImportScreen', () => {
     )
     render(<WasteBulkImportScreen />)
 
-    const input = await screen.findByLabelText('Archivo CSV')
-    fireEvent.change(input, { target: { files: [csvFile()] } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
+    await uploadAndImport()
 
     expect(await screen.findByText('TOXICO')).toBeInTheDocument()
     expect(screen.queryByText('TOX')).not.toBeInTheDocument()
   })
 
   test('cuando hay Generadores vinculados, el selector "Declarar para" aparece y permite declarar a nombre de uno', async () => {
-    fetchGeneratorSubgestorRelationshipsMock.mockResolvedValue({
-      ...emptyPage,
-      data: [{ id: 1, generator_organization: { id: 42, legal_name: 'Distribuidora Ejemplo Uno S.A.S.' } }],
-    })
+    fetchGeneratorSubgestorRelationshipsMock.mockResolvedValue(linkedGeneratorPage)
     importWastesBulkMock.mockResolvedValue(bulkImportResult())
 
     render(<WasteBulkImportScreen />)
 
     fireEvent.change(await screen.findByLabelText('Declarar para'), { target: { value: 'generator' } })
     fireEvent.change(screen.getByLabelText('Generador'), { target: { value: '42' } })
-    fireEvent.change(screen.getByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
+    await uploadAndImport()
 
     await waitFor(() => expect(importWastesBulkMock).toHaveBeenCalledWith(expect.any(File), { onBehalfOfOrganizationId: 42 }))
   })
@@ -155,22 +138,142 @@ describe('WasteBulkImportScreen', () => {
 
     render(<WasteBulkImportScreen />)
 
-    fireEvent.change(await screen.findByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
+    await uploadAndImport()
 
     expect(await screen.findByText('Selecciona en nombre de qué organización se ejecuta la carga.')).toBeInTheDocument()
     expect(importWastesBulkMock).not.toHaveBeenCalled()
   })
 
-  test('muestra los errores por fila devueltos por el backend', async () => {
+  test('muestra los errores por fila devueltos por el backend, con su número', async () => {
     importWastesBulkMock.mockResolvedValue(
-      bulkImportResult({ created: 0, wastes: [], errors: [{ row: 2, message: "'XYZ' no es un valor válido para codigo_categoria_residuo." }] })
+      bulkImportResult({ created: 0, wastes: [], errors: [{ row: 2, message: "'XYZ' no es un valor válido para categoria_residuo." }] })
     )
     render(<WasteBulkImportScreen />)
 
-    fireEvent.change(await screen.findByLabelText('Archivo CSV'), { target: { files: [csvFile()] } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cargar Residuos' }))
+    await uploadAndImport()
 
-    expect(await screen.findByText(/Fila 2:/)).toBeInTheDocument()
+    expect(await screen.findByText("Fila 2: 'XYZ' no es un valor válido para categoria_residuo.")).toBeInTheDocument()
+  })
+
+  // El contrato (contracts/api.md) muestra mensajes que ya traen "Fila N:";
+  // la pantalla no debe repetirlo.
+  test('no repite el número de fila si el mensaje ya lo trae', async () => {
+    importWastesBulkMock.mockResolvedValue(
+      bulkImportResult({ created: 0, wastes: [], errors: [{ row: 4, message: 'Fila 4: faltan categoria_residuo, cantidad.' }] })
+    )
+    render(<WasteBulkImportScreen />)
+
+    await uploadAndImport()
+
+    expect(await screen.findByText('Fila 4: faltan categoria_residuo, cantidad.')).toBeInTheDocument()
+    expect(screen.queryByText(/Fila 4: Fila 4/)).not.toBeInTheDocument()
+  })
+
+  test('muestra el error del servidor cuando rechaza el archivo', async () => {
+    importWastesBulkMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', {
+        file: ['El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.'],
+      })
+    )
+    render(<WasteBulkImportScreen />)
+
+    await uploadAndImport()
+
+    expect(
+      await screen.findByText('El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.')
+    ).toBeInTheDocument()
+  })
+
+  // specs/003 US4 / FR-019: la plantilla la arma el backend para la
+  // organización elegida; ya no hay plantilla CSV ni tabla de códigos.
+  describe('plantilla Excel', () => {
+    test('el selector de archivo solo ofrece .xlsx', async () => {
+      render(<WasteBulkImportScreen />)
+
+      const input = await screen.findByLabelText('Archivo Excel')
+      expect(input).toHaveAttribute('accept', expect.stringContaining('.xlsx'))
+      expect(input.getAttribute('accept')).not.toContain('csv')
+    })
+
+    test('ya no muestra la tabla de columnas/códigos ni la plantilla CSV', async () => {
+      render(<WasteBulkImportScreen />)
+
+      await screen.findByLabelText('Archivo Excel')
+      expect(screen.queryByRole('columnheader', { name: 'Columna' })).not.toBeInTheDocument()
+      expect(screen.queryByText('codigos_caracteristicas_peligrosidad')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /plantilla CSV/ })).not.toBeInTheDocument()
+    })
+
+    test('organización propia: descarga la plantilla sin on_behalf_of', async () => {
+      downloadWasteBulkImportTemplateMock.mockResolvedValueOnce(undefined)
+      render(<WasteBulkImportScreen />)
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Descargar plantilla Excel' }))
+
+      await waitFor(() =>
+        expect(downloadWasteBulkImportTemplateMock).toHaveBeenCalledWith({ onBehalfOfOrganizationId: undefined })
+      )
+    })
+
+    test('Generador vinculado: deshabilitada hasta elegirlo y luego descarga la de ese Generador', async () => {
+      fetchGeneratorSubgestorRelationshipsMock.mockResolvedValue(linkedGeneratorPage)
+      downloadWasteBulkImportTemplateMock.mockResolvedValueOnce(undefined)
+      render(<WasteBulkImportScreen />)
+
+      fireEvent.change(await screen.findByLabelText('Declarar para'), { target: { value: 'generator' } })
+      const button = screen.getByRole('button', { name: 'Descargar plantilla Excel' })
+      expect(button).toBeDisabled()
+
+      fireEvent.change(screen.getByLabelText('Generador'), { target: { value: '42' } })
+      expect(button).toBeEnabled()
+      fireEvent.click(button)
+
+      await waitFor(() => expect(downloadWasteBulkImportTemplateMock).toHaveBeenCalledWith({ onBehalfOfOrganizationId: 42 }))
+    })
+
+    test('volver a "Mis propios residuos" descarga la plantilla propia', async () => {
+      fetchGeneratorSubgestorRelationshipsMock.mockResolvedValue(linkedGeneratorPage)
+      downloadWasteBulkImportTemplateMock.mockResolvedValueOnce(undefined)
+      render(<WasteBulkImportScreen />)
+
+      fireEvent.change(await screen.findByLabelText('Declarar para'), { target: { value: 'generator' } })
+      fireEvent.change(screen.getByLabelText('Generador'), { target: { value: '42' } })
+      fireEvent.change(screen.getByLabelText('Declarar para'), { target: { value: 'self' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar plantilla Excel' }))
+
+      await waitFor(() =>
+        expect(downloadWasteBulkImportTemplateMock).toHaveBeenCalledWith({ onBehalfOfOrganizationId: undefined })
+      )
+    })
+
+    test('platform staff: deshabilitada hasta elegir la organización y luego descarga la de esa organización', async () => {
+      currentUser = { id: 1, is_platform_staff: true, permissions: ['wastes.create'] }
+      searchOrganizationsMock.mockResolvedValue({
+        ...emptyPage,
+        data: [{ id: 7, legal_name: 'EcoRecicla S.A.S.', tax_id: '900123456' }],
+      })
+      downloadWasteBulkImportTemplateMock.mockResolvedValueOnce(undefined)
+      render(<WasteBulkImportScreen />)
+
+      const button = await screen.findByRole('button', { name: 'Descargar plantilla Excel' })
+      expect(button).toBeDisabled()
+
+      fireEvent.focus(screen.getByLabelText('En nombre de'))
+      fireEvent.click(await screen.findByRole('button', { name: /EcoRecicla S\.A\.S\./ }, { timeout: 3000 }))
+
+      await waitFor(() => expect(button).toBeEnabled())
+      fireEvent.click(button)
+
+      await waitFor(() => expect(downloadWasteBulkImportTemplateMock).toHaveBeenCalledWith({ onBehalfOfOrganizationId: 7 }))
+    })
+
+    test('si la descarga falla, muestra el mensaje del servidor', async () => {
+      downloadWasteBulkImportTemplateMock.mockRejectedValueOnce(new Error('Tu sesión expiró. Vuelve a iniciar sesión.'))
+      render(<WasteBulkImportScreen />)
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Descargar plantilla Excel' }))
+
+      expect(await screen.findByText('Tu sesión expiró. Vuelve a iniciar sesión.')).toBeInTheDocument()
+    })
   })
 })

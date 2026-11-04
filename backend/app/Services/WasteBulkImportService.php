@@ -15,54 +15,101 @@ use App\Models\WasteCategory;
 use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteType;
+use App\Services\Spreadsheets\SafeXlsxReader;
+use DateTimeImmutable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use Throwable;
 
 /**
- * Carga Masiva de Residuos (CSV) -- autoservicio (Generador/Subgestor/Gestor
+ * Carga Masiva de Residuos -- autoservicio (Generador/Subgestor/Gestor
  * declarando sus propios residuos) o a nombre de un Generador con relación
  * ACTIVA (Subgestor/Gestor, vía `User::hasActiveGeneratorRelationshipWith()`)
  * -- confirmado por el usuario, 2026-08-11. A diferencia de
  * `GeneratorBulkImportService` (que agrupa filas por NIT porque un Generador
- * abarca N sedes), aquí **cada fila = un residuo** -- mismo patrón de
- * `fgetcsv` fila-por-fila que `WasteStreamController::import()`/
- * `UnCodeController::import()`, una `DB::transaction()` por fila.
+ * abarca N sedes), aquí **cada fila = un residuo**, una `DB::transaction()`
+ * por fila.
  *
- * Mismo set de campos y defaults de aplicación que `WasteController::store()`
- * (`waste_type_id`/`measurement_unit_id`/`operational_status_id` por defecto
- * vía catálogo si se omiten) -- no se duplica lógica de negocio nueva, solo
- * se adapta la resolución de catálogos desde código (string) a id (CSV no
- * puede referenciar ids directamente).
+ * Desde la spec 003-carga-masiva-residuos-excel (decisiones del usuario,
+ * 2026-11-03):
+ * - lee SOLO la plantilla .xlsx (`WasteBulkImportTemplate`) con el lector
+ *   seguro compartido con la carga de Generadores (`SafeXlsxReader`,
+ *   research R1); el CSV anterior deja de aceptarse;
+ * - cada fila exige los datos de la declaración (`WasteController::submit()`)
+ *   más la sede: nombre, sede, categoría, cantidad, unidad, frecuencia y al
+ *   menos una corriente Y/A o un código UN (decisión 2, research R6). La
+ *   unidad ya NO cae en KG por defecto;
+ * - sede, categoría, estado físico, unidad y frecuencia se resuelven por
+ *   NOMBRE, sin mayúsculas ni tildes, solo entre valores activos (decisión 3,
+ *   research R4); peligrosidad, corrientes Y/A y códigos UN siguen por código.
  *
  * La ficha de seguridad ya NO se deriva aquí (2026-08-13): antes, si la fila
  * traía alguna característica de peligrosidad se forzaba `requires_sds=true`
  * en el residuo. Ese requisito pasó a ser del GESTOR, que lo marca al evaluar
  * (`waste_treatment_approvals.requires_sds`), así que el import ya no lo
  * decide. El PDF se sigue subiendo aparte desde Evidencias (`FileController`,
- * categoría `SDS`) -- un CSV no puede transportar archivos.
+ * categoría `SDS`) -- un Excel no transporta archivos.
  */
 class WasteBulkImportService
 {
-    private const MAX_ROWS = 10000;
-
-    // Encabezado del CSV en español (decisión del usuario, 2026-08-13, corte
-    // limpio -- el nombre en inglés usado antes ya NO se reconoce).
-    private const REQUIRED_COLUMNS = ['nombre'];
+    /**
+     * Mismo tope que la carga de Generadores (hallazgo #4,
+     * especialista-seguridad, 2026-11-03: la carga es síncrona y con 10.000
+     * filas podía cortarse por tiempo a mitad del lote). 1000 lo fijó el
+     * usuario para esa carga (2026-11-03) y la spec
+     * 003-carga-masiva-residuos-excel lo extiende aquí (supuesto de la spec,
+     * ajustable). Público: la plantilla lo usa para el alcance de sus listas.
+     */
+    public const MAX_ROWS = 1000;
 
     /**
-     * Códigos múltiples dentro de una misma celda CSV (`hazard_characteristics_codes`/
-     * `waste_stream_codes`/`un_code_codes`) van separados por `;` -- la coma
-     * ya es el delimitador de columnas del CSV.
+     * Obligatorias simples, en el orden en que se nombran en el error
+     * (data-model.md, regla 2). Corrientes Y/A y códigos UN se validan aparte:
+     * basta con una de las dos (regla 3).
+     */
+    private const REQUIRED_COLUMNS = ['nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion'];
+
+    /**
+     * Varios códigos en una celda (`codigos_caracteristicas_peligrosidad`/
+     * `codigos_corrientes`/`codigos_un`) van separados por `;`.
      */
     private const MULTI_VALUE_SEPARATOR = ';';
 
     /**
+     * Catálogos de un solo valor que se resuelven por nombre: columna => modelo.
+     *
+     * @var array<string, class-string<Model>>
+     */
+    private const NAMED_CATALOGS = [
+        'categoria_residuo' => WasteCategory::class,
+        'estado_fisico' => PhysicalState::class,
+        'unidad_medida' => MeasurementUnit::class,
+        'frecuencia_generacion' => GenerationFrequency::class,
+    ];
+
+    /**
+     * Catálogos por nombre normalizado, cargados UNA vez por carga.
+     *
+     * @var array<string, array<string, list<int>>>
+     */
+    private array $catalogIndex = [];
+
+    /**
+     * `$onWasteCreated` corre DENTRO de la transacción de cada fila (hallazgo
+     * #4 de la carga de Generadores, 2026-11-03, aplicado aquí por la spec
+     * 003, research R7): el controller registra ahí `WASTE_CREATED`, así que
+     * si la auditoría falla el residuo no se crea, y si la petición se corta a
+     * mitad del lote lo ya confirmado tiene su evento.
+     *
+     * @param  (callable(array<string, mixed>): void)|null  $onWasteCreated
      * @return array{created: int, errors: list<array{row: int, message: string}>, wastes: list<array<string, mixed>>}
      */
-    public function import(UploadedFile $file, Organization $actingOrganization, User $actor): array
+    public function import(UploadedFile $file, Organization $actingOrganization, User $actor, ?callable $onWasteCreated = null): array
     {
         [$rows, $errors] = $this->parse($file);
 
@@ -71,15 +118,23 @@ class WasteBulkImportService
 
         foreach ($rows as $rowEntry) {
             try {
-                $waste = DB::transaction(fn () => $this->processRow($rowEntry['data'], $actingOrganization, $actor));
-                $wastes[] = [
-                    'id' => $waste->id,
-                    'name' => $waste->name,
-                    'code' => $waste->code,
-                    'branch_name' => $waste->branch?->name,
-                    'waste_danger' => $waste->waste_danger,
-                    'waste_danger_name' => $waste->wasteDangerCharacteristic?->name,
-                ];
+                $wastes[] = DB::transaction(function () use ($rowEntry, $actingOrganization, $actor, $onWasteCreated) {
+                    $waste = $this->processRow($rowEntry['data'], $actingOrganization, $actor);
+                    $summary = [
+                        'id' => $waste->id,
+                        'name' => $waste->name,
+                        'code' => $waste->code,
+                        'branch_name' => $waste->branch?->name,
+                        'waste_danger' => $waste->waste_danger,
+                        'waste_danger_name' => $waste->wasteDangerCharacteristic?->name,
+                    ];
+
+                    if ($onWasteCreated !== null) {
+                        $onWasteCreated($summary);
+                    }
+
+                    return $summary;
+                });
                 $created++;
             } catch (ValidationException $e) {
                 $errors[] = ['row' => $rowEntry['row'], 'message' => collect($e->errors())->flatten()->first() ?? 'Error de validación.'];
@@ -93,32 +148,59 @@ class WasteBulkImportService
     }
 
     /**
-     * @return array{0: list<array{row: int, data: array<string, mixed>}>, 1: list<array{row: int, message: string}>}
+     * Lee la hoja de captura y aplica las validaciones que no consultan la
+     * base (data-model.md, reglas 1 a 3). Los errores se reportan con el
+     * número de fila de Excel.
+     *
+     * @return array{0: list<array{row: int, data: array<string, string|null>}>, 1: list<array{row: int, message: string}>}
      */
     private function parse(UploadedFile $file): array
     {
-        $handle = fopen($file->getRealPath(), 'r');
-        $header = array_map(fn ($column) => trim((string) $column), fgetcsv($handle) ?: []);
+        $sheetRows = SafeXlsxReader::read(
+            $file->getRealPath(),
+            WasteBulkImportTemplate::CAPTURE_SHEET,
+            count(WasteBulkImportTemplate::COLUMNS),
+            self::MAX_ROWS,
+        );
+        // No `array_shift()`: renumeraría las claves y se perdería el número
+        // de fila de Excel que se reporta en los errores.
+        $header = array_map(SafeXlsxReader::headerName(...), $sheetRows[1] ?? []);
+        unset($sheetRows[1]);
 
         $rows = [];
         $errors = [];
-        $rowNumber = 1;
+        $dataRows = 0;
 
-        while (($row = fgetcsv($handle)) !== false) {
-            $rowNumber++;
+        foreach ($sheetRows as $rowNumber => $row) {
+            // Excel deja filas "vacías" (formato, contenido borrado): no son
+            // datos ni cuentan para el tope (regla 1).
+            if (collect($row)->every(fn ($value) => $value === null || trim((string) $value) === '')) {
+                continue;
+            }
 
-            if ($rowNumber - 1 > self::MAX_ROWS) {
+            if (++$dataRows > self::MAX_ROWS) {
                 $errors[] = ['row' => $rowNumber, 'message' => 'Se alcanzó el máximo de '.self::MAX_ROWS.' filas por archivo; el resto no se procesó.'];
 
                 break;
             }
 
-            $data = array_combine($header, array_pad($row, count($header), null));
+            $data = [];
+            foreach ($header as $index => $column) {
+                if ($column !== '') {
+                    $data[$column] = $this->cellValue($column, $row[$index] ?? null);
+                }
+            }
 
-            $missing = array_filter(self::REQUIRED_COLUMNS, fn ($column) => trim((string) ($data[$column] ?? '')) === '');
+            $missing = array_values(array_filter(self::REQUIRED_COLUMNS, fn ($column) => $this->nullableTrim($data[$column] ?? null) === null));
 
             if ($missing !== []) {
-                $errors[] = ['row' => $rowNumber, 'message' => 'Las columnas '.implode(', ', self::REQUIRED_COLUMNS).' son requeridas.'];
+                $errors[] = ['row' => $rowNumber, 'message' => "Fila {$rowNumber}: faltan ".implode(', ', $missing).'.'];
+
+                continue;
+            }
+
+            if ($this->nullableTrim($data['codigos_corrientes'] ?? null) === null && $this->nullableTrim($data['codigos_un'] ?? null) === null) {
+                $errors[] = ['row' => $rowNumber, 'message' => "Fila {$rowNumber}: se requiere al menos una corriente Y/A (codigos_corrientes) o un código UN (codigos_un)."];
 
                 continue;
             }
@@ -126,18 +208,41 @@ class WasteBulkImportService
             $rows[] = ['row' => $rowNumber, 'data' => $data];
         }
 
-        fclose($handle);
+        // Edge case de la spec: archivo con solo la fila de encabezados.
+        if ($dataRows === 0) {
+            $errors[] = ['row' => 1, 'message' => 'El archivo no tiene filas de residuos para procesar.'];
+        }
 
         return [$rows, $errors];
     }
 
     /**
-     * @param  array<string, mixed>  $rowData
+     * Valor de celda como texto. `fecha_generacion` va en formato texto en la
+     * plantilla, pero si Excel la convirtió a fecha llega como número de serie
+     * (`setReadDataOnly`): se pasa a `AAAA-MM-DD` antes de validar (research R5).
+     */
+    private function cellValue(string $column, mixed $value): ?string
+    {
+        if ($column === 'fecha_generacion' && (is_int($value) || is_float($value))) {
+            try {
+                return ExcelDate::excelToDateTimeObject($value)->format('Y-m-d');
+            } catch (Throwable) {
+                return SafeXlsxReader::cellToString($value);
+            }
+        }
+
+        return SafeXlsxReader::cellToString($value);
+    }
+
+    /**
+     * @param  array<string, string|null>  $rowData
      */
     private function processRow(array $rowData, Organization $actingOrganization, User $actor): Waste
     {
         $data = $this->resolveAttributes($rowData, $actingOrganization, $actor);
         $hazardCharacteristicIds = $this->resolveCodes($rowData['codigos_caracteristicas_peligrosidad'] ?? null, HazardCharacteristic::class, 'codigos_caracteristicas_peligrosidad');
+        $wasteStreamIds = $this->resolveWasteStreamIds($rowData['codigos_corrientes'] ?? null, $actingOrganization->id);
+        $unCodeIds = $this->resolveUnCodeIds($rowData['codigos_un'] ?? null, $actingOrganization->id);
 
         try {
             $waste = Waste::query()->create($data);
@@ -146,9 +251,6 @@ class WasteBulkImportService
                 'codigo_residuo' => ['Ya existe un residuo con este código en la organización.'],
             ]);
         }
-
-        $wasteStreamIds = $this->resolveWasteStreamIds($rowData['codigos_corrientes'] ?? null, $actingOrganization->id);
-        $unCodeIds = $this->resolveUnCodeIds($rowData['codigos_un'] ?? null, $actingOrganization->id);
 
         if ($wasteStreamIds !== []) {
             $waste->wasteStreams()->sync(collect($wasteStreamIds)->mapWithKeys(fn ($id) => [$id => [
@@ -179,11 +281,11 @@ class WasteBulkImportService
     }
 
     /**
-     * Mismo set de campos y defaults de aplicación que
-     * `WasteController::store()` -- adaptado para resolver catálogos desde
-     * código (CSV) en vez de id (formulario).
+     * Mismo set de campos que `WasteController::store()`, resolviendo sede y
+     * catálogos por nombre (la plantilla los ofrece en listas). Tipo
+     * `OPERATIONAL` y estado operativo `ACTIVE` por defecto, como hoy (R8).
      *
-     * @param  array<string, mixed>  $rowData
+     * @param  array<string, string|null>  $rowData
      * @return array<string, mixed>
      */
     private function resolveAttributes(array $rowData, Organization $actingOrganization, User $actor): array
@@ -191,24 +293,23 @@ class WasteBulkImportService
         $data = [
             'organization_id' => $actingOrganization->id,
             'name' => trim((string) $rowData['nombre']),
+            // RN-047: si se omite, el modelo propone el código al crear.
             'code' => $this->nullableTrim($rowData['codigo_residuo'] ?? null),
             'description' => $this->nullableTrim($rowData['descripcion'] ?? null),
             'internal_reference' => $this->nullableTrim($rowData['referencia_interna'] ?? null),
             'operational_notes' => $this->nullableTrim($rowData['observaciones_operativas'] ?? null),
-            'branch_id' => $this->resolveBranchId($rowData['codigo_sede'] ?? null, $actingOrganization),
-            'waste_category_id' => $this->resolveCatalogId($rowData['codigo_categoria_residuo'] ?? null, WasteCategory::class, 'codigo_categoria_residuo'),
-            'physical_state_id' => $this->resolveCatalogId($rowData['codigo_estado_fisico'] ?? null, PhysicalState::class, 'codigo_estado_fisico'),
-            'generation_frequency_id' => $this->resolveCatalogId($rowData['codigo_frecuencia_generacion'] ?? null, GenerationFrequency::class, 'codigo_frecuencia_generacion'),
+            'branch_id' => $this->resolveBranchId($rowData['sede'], $actingOrganization),
+            'waste_category_id' => $this->resolveNamedCatalogId($rowData, 'categoria_residuo'),
+            'physical_state_id' => $this->resolveNamedCatalogId($rowData, 'estado_fisico'),
+            'measurement_unit_id' => $this->resolveNamedCatalogId($rowData, 'unidad_medida'),
+            'generation_frequency_id' => $this->resolveNamedCatalogId($rowData, 'frecuencia_generacion'),
             'quantity' => $this->nullableFloat($rowData['cantidad'] ?? null, 'cantidad'),
             'average_weight' => $this->nullableFloat($rowData['peso_promedio'] ?? null, 'peso_promedio'),
             'generation_date' => $this->nullableDate($rowData['fecha_generacion'] ?? null),
             // `requiere_transporte_especial` / `requiere_epp_especial` se
-            // retiraron del CSV el 2026-08-13: son características especiales
-            // que ahora marca el GESTOR al evaluar, no el Generador al
-            // declarar. Dejarlas aquí habría sido una puerta trasera al mismo
-            // dato que se quitó del wizard (ver WasteController::validationRules()).
-            'measurement_unit_id' => $this->resolveCatalogId($rowData['codigo_unidad_medida'] ?? null, MeasurementUnit::class, 'codigo_unidad_medida')
-                ?? $this->defaultCatalogId(MeasurementUnit::class, 'KG'),
+            // retiraron de la carga el 2026-08-13: son características
+            // especiales que ahora marca el GESTOR al evaluar, no el Generador
+            // al declarar (ver WasteController::validationRules()).
             'waste_type_id' => $this->defaultCatalogId(WasteType::class, 'OPERATIONAL'),
             'operational_status_id' => $this->defaultCatalogId(WasteOperationalStatus::class, 'ACTIVE'),
             'is_active' => true,
@@ -217,57 +318,92 @@ class WasteBulkImportService
         ];
 
         // Mismo comportamiento que `WasteController::store()`: los campos
-        // opcionales AUSENTES en el CSV no se pasan como `null` explícito a
-        // `create()` (violaría columnas booleanas NOT NULL con default de
-        // esquema, ej. `requires_special_transport`) -- se omiten para que
-        // el default de la BD aplique, igual que `sometimes` en la
-        // validación del formulario manual.
+        // opcionales vacíos no se pasan como `null` explícito a `create()`
+        // (violaría columnas booleanas NOT NULL con default de esquema), se
+        // omiten para que aplique el default de la BD.
         return array_filter($data, fn ($value) => $value !== null);
     }
 
-    private function resolveBranchId(mixed $branchCode, Organization $actingOrganization): ?int
-    {
-        $code = $this->nullableTrim($branchCode);
-
-        if ($code === null) {
-            return null;
-        }
-
-        $branchId = Branch::query()->where('organization_id', $actingOrganization->id)->where('code', $code)->value('id');
-
-        if ($branchId === null) {
-            throw ValidationException::withMessages([
-                'codigo_sede' => ["No existe una sede con código '{$code}' en esta organización."],
-            ]);
-        }
-
-        return $branchId;
-    }
-
     /**
-     * @param  class-string<\Illuminate\Database\Eloquent\Model>  $modelClass
+     * Sede por nombre, SOLO entre las sedes activas (no borradas) de la
+     * organización para la que se carga (FR-013): una sede de otra
+     * organización no se reconoce, aunque la plantilla se haya descargado
+     * para ella (edge case de la spec).
      */
-    private function resolveCatalogId(mixed $rawCode, string $modelClass, string $field): ?int
+    private function resolveBranchId(?string $rawName, Organization $actingOrganization): int
     {
-        $code = $this->nullableTrim($rawCode);
+        $name = trim((string) $rawName);
+        $index = $this->catalogIndex['sede'] ??= $this->indexByName(
+            Branch::query()->where('organization_id', $actingOrganization->id)->where('is_active', true)->get(['id', 'name']),
+        );
+        $ids = $index[$this->normalizeName($name)] ?? [];
 
-        if ($code === null) {
-            return null;
+        if ($ids === []) {
+            throw ValidationException::withMessages(['sede' => ["No existe una sede activa '{$name}' en esta organización."]]);
         }
 
-        $id = $modelClass::query()->where('code', $code)->value('id');
-
-        if ($id === null) {
-            throw ValidationException::withMessages([
-                $field => ["'{$code}' no es un valor válido para {$field}."],
-            ]);
+        if (count($ids) > 1) {
+            throw ValidationException::withMessages(['sede' => ["'{$name}' es ambiguo en sede: hay más de una sede activa con ese nombre en esta organización."]]);
         }
 
-        return $id;
+        return $ids[0];
     }
 
     /**
-     * @param  class-string<\Illuminate\Database\Eloquent\Model>  $modelClass
+     * Valor de catálogo por nombre normalizado, solo entre los activos (los
+     * borrados los excluye `SoftDeletes`). Dos activos con el mismo nombre
+     * normalizado rechazan la fila: no se elige uno al azar (research R4).
+     *
+     * @param  array<string, string|null>  $rowData
+     */
+    private function resolveNamedCatalogId(array $rowData, string $column): ?int
+    {
+        $name = $this->nullableTrim($rowData[$column] ?? null);
+
+        if ($name === null) {
+            return null;
+        }
+
+        $modelClass = self::NAMED_CATALOGS[$column];
+        $index = $this->catalogIndex[$column] ??= $this->indexByName($modelClass::query()->where('is_active', true)->get(['id', 'name']));
+        $ids = $index[$this->normalizeName($name)] ?? [];
+
+        if ($ids === []) {
+            throw ValidationException::withMessages([$column => ["'{$name}' no es un valor activo de {$column}. Elígelo de la lista de la plantilla."]]);
+        }
+
+        if (count($ids) > 1) {
+            throw ValidationException::withMessages([$column => ["'{$name}' es ambiguo en {$column}: hay más de un valor activo con ese nombre."]]);
+        }
+
+        return $ids[0];
+    }
+
+    /**
+     * @param  iterable<Model>  $records
+     * @return array<string, list<int>>
+     */
+    private function indexByName(iterable $records): array
+    {
+        $index = [];
+        foreach ($records as $record) {
+            $index[$this->normalizeName((string) $record->name)][] = $record->id;
+        }
+
+        return $index;
+    }
+
+    /**
+     * Mismo criterio que `GeneratorBulkImportService::normalizePlace()`: sin
+     * tildes, en mayúsculas y con los espacios colapsados.
+     */
+    private function normalizeName(string $name): string
+    {
+        return Str::of(Str::ascii($name))->upper()->squish()->toString();
+    }
+
+    /**
+     * @param  class-string<Model>  $modelClass
      * @return list<int>
      */
     private function resolveCodes(mixed $rawValue, string $modelClass, string $field): array
@@ -380,7 +516,7 @@ class WasteBulkImportService
     }
 
     /**
-     * @param  class-string<\Illuminate\Database\Eloquent\Model>  $modelClass
+     * @param  class-string<Model>  $modelClass
      */
     private function defaultCatalogId(string $modelClass, string $code): int
     {
@@ -410,13 +546,16 @@ class WasteBulkImportService
 
         if (! is_numeric($trimmed) || (float) $trimmed < 0) {
             throw ValidationException::withMessages([
-                $field => ["{$field} debe ser un número mayor o igual a 0."],
+                $field => ["{$field} debe ser un número mayor o igual a 0; se recibió '{$trimmed}'."],
             ]);
         }
 
         return (float) $trimmed;
     }
 
+    /**
+     * `AAAA-MM-DD` y una fecha que exista (`2026-02-30` no pasa).
+     */
     private function nullableDate(mixed $value): ?string
     {
         $trimmed = $this->nullableTrim($value);
@@ -425,23 +564,14 @@ class WasteBulkImportService
             return null;
         }
 
-        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed) || strtotime($trimmed) === false) {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $trimmed);
+
+        if ($date === false || $date->format('Y-m-d') !== $trimmed) {
             throw ValidationException::withMessages([
-                'fecha_generacion' => ['fecha_generacion debe tener formato AAAA-MM-DD.'],
+                'fecha_generacion' => ["fecha_generacion debe tener formato AAAA-MM-DD; se recibió '{$trimmed}'."],
             ]);
         }
 
         return $trimmed;
-    }
-
-    private function nullableBoolean(mixed $value): ?bool
-    {
-        $trimmed = $this->nullableTrim($value);
-
-        if ($trimmed === null) {
-            return null;
-        }
-
-        return in_array(strtolower($trimmed), ['1', 'true', 'si', 'sí', 'yes'], true);
     }
 }

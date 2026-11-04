@@ -198,11 +198,28 @@ class AppServiceProvider extends ServiceProvider
         });
 
         // Mismo criterio que `generator-bulk-import` de arriba -- `POST
-        // /admin/wastes/bulk-import` puede crear hasta 10 000 residuos por
+        // /admin/wastes/bulk-import` puede crear hasta 1000 residuos por
         // request (ver `WasteBulkImportService::MAX_ROWS`), operación
         // ocasional, no interactiva.
+        //
+        // Hallazgo #9 de la carga de Generadores (2026-11-03), aplicado aquí
+        // por la spec 003 (research R7): además, 10/hora por ORGANIZACIÓN del
+        // actor. Criterio propio, no confirmado con negocio.
         RateLimiter::for('waste-bulk-import', function (Request $request) {
-            return Limit::perHour(5)->by($request->user()?->id ?? $request->ip());
+            $user = $request->user();
+
+            return [
+                Limit::perHour(5)->by('user:'.($user?->id ?? $request->ip())),
+                Limit::perHour(10)->by('organization:'.($user?->tenant_organization_id ?? $request->ip())),
+            ];
+        });
+
+        // Hallazgo #9 de la carga de Generadores (2026-11-03), aplicado a
+        // Residuos por la spec 003-carga-masiva-residuos-excel (research R7):
+        // la plantilla se arma en cada descarga con las sedes y los catálogos
+        // vigentes. Mismo criterio que `generator-bulk-import-template`.
+        RateLimiter::for('waste-bulk-import-template', function (Request $request) {
+            return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
         });
     }
 }

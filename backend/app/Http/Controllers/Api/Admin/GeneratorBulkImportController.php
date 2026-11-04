@@ -70,7 +70,11 @@ class GeneratorBulkImportController extends Controller
             ? ['required', 'in:gestor,subgestor']
             : ['sometimes', 'nullable', 'in:gestor,subgestor'];
 
-        $data = $request->validate($rules);
+        // Mismo mensaje que la carga de Residuos (spec 003, FR-008): pide usar
+        // la plantilla, no el genérico de Laravel.
+        $data = $request->validate($rules, [
+            'file.extensions' => 'El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.',
+        ]);
 
         $linkAs = $data['link_as'] ?? null;
         abort_unless(
@@ -150,7 +154,7 @@ class GeneratorBulkImportController extends Controller
                 // Para ligar cada vínculo/creación a su archivo de origen
                 // (hallazgo #5, 2026-11-03).
                 'file_sha256' => hash_file('sha256', $file->getRealPath()),
-                'file_name' => $file->getClientOriginalName(),
+                'file_name' => mb_substr($file->getClientOriginalName(), 0, 255), // Hallazgo B2 (especialista-seguridad, 2026-11-03): nombre enviado por el cliente, sin límite de largo.
             ],
         );
 

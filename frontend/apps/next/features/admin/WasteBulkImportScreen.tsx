@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   ApiValidationError,
+  downloadWasteBulkImportTemplate,
   fetchGeneratorGestorRelationships,
   fetchGeneratorSubgestorRelationships,
   importWastesBulk,
@@ -23,88 +24,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
 
-type BulkImportFieldDoc = {
-  column: string
-  required: boolean
-  format: string
-  notes?: string
-}
-
-// Fuente única de las 18 columnas reconocidas por `WasteBulkImportService`
-// (backend/app/Services/WasteBulkImportService.php) -- alimenta la plantilla
-// descargable, la tabla de referencia y el hint de columnas. Verificado
-// contra el backend real (WasteController::validationRules(), los seeders de
-// catálogos, y assertValidTaxIdType()-equivalente para cada código) al
-// pedido del usuario, 2026-08-11.
-const BULK_IMPORT_FIELDS: BulkImportFieldDoc[] = [
-  { column: 'nombre', required: true, format: 'Texto, máx. 255 caracteres' },
-  { column: 'codigo_sede', required: false, format: 'Código de una sede existente en la organización' },
-  {
-    column: 'codigo_categoria_residuo',
-    required: false,
-    format: 'INDUSTRIAL, HOSPITALARIO_Y_SIMILARES, APROVECHABLE, ORGANICO, POSCONSUMO, RCD, ESPECIAL, ORDINARIO',
-  },
-  {
-    column: 'codigo_estado_fisico',
-    required: false,
-    format:
-      'SOLIDO, LIQUIDO, GASEOSO, SEMISOLIDO, LODO, PASTA, GEL, AEROSOL, MEZCLA_SOLIDO_LIQUIDO, MEZCLA_LIQUIDO_LODO, POLVO, GRANULADO, CENIZA, EMULSION, SUSPENSION, NO_DETERMINADO',
-  },
-  { column: 'codigo_unidad_medida', required: false, format: 'KG, TON, LT, M3, LB', notes: 'Por defecto KG si se omite.' },
-  { column: 'cantidad', required: false, format: 'Numérico, mayor o igual a 0' },
-  { column: 'peso_promedio', required: false, format: 'Numérico, mayor o igual a 0' },
-  { column: 'codigo_frecuencia_generacion', required: false, format: 'DAILY, WEEKLY, MONTHLY, OCCASIONAL' },
-  { column: 'fecha_generacion', required: false, format: 'Fecha AAAA-MM-DD' },
-  {
-    column: 'codigos_caracteristicas_peligrosidad',
-    required: false,
-    format: 'COR, INF, TOX, EXP, REA, INFEC, RAD, ECO, IRR -- separados por ;',
-    notes: 'Si trae alguno, la ficha de seguridad (SDS) queda marcada como obligatoria automáticamente.',
-  },
-  { column: 'codigos_corrientes', required: false, format: 'Códigos de Corrientes Y/A, separados por ;' },
-  { column: 'codigos_un', required: false, format: 'Códigos UN, separados por ;' },
-  { column: 'codigo_residuo', required: false, format: 'Texto, único por organización' },
-  { column: 'descripcion', required: false, format: 'Texto libre' },
-  { column: 'referencia_interna', required: false, format: 'Texto, máx. 100 caracteres' },
-  { column: 'observaciones_operativas', required: false, format: 'Texto libre' },
-  { column: 'requiere_transporte_especial', required: false, format: 'true / false' },
-  { column: 'requiere_epp_especial', required: false, format: 'true / false' },
-]
-
-const BULK_IMPORT_EXAMPLE_ROW: Record<string, string> = {
-  nombre: 'Residuo de Ejemplo',
-  codigo_sede: 'SP01',
-  codigo_categoria_residuo: 'INDUSTRIAL',
-  codigo_estado_fisico: 'SOLIDO',
-  codigo_unidad_medida: 'KG',
-  cantidad: '150',
-  codigos_caracteristicas_peligrosidad: 'COR;INF',
-}
-
-// Escapado CSV mínimo (RFC 4180), mismo helper que
-// GeneratorBulkImportScreen.tsx -- necesario porque varios campos de texto
-// libre (description, operational_notes) pueden traer comas.
-function csvField(value: string): string {
-  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
-}
-
-function downloadBulkImportTemplate() {
-  const header = BULK_IMPORT_FIELDS.map((field) => csvField(field.column)).join(',')
-  const example = BULK_IMPORT_FIELDS.map((field) => csvField(BULK_IMPORT_EXAMPLE_ROW[field.column] ?? '')).join(',')
-  const blob = new Blob([`${header}\n${example}\n`], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'plantilla-carga-masiva-residuos.csv'
-  link.click()
-  URL.revokeObjectURL(url)
+// Algunos mensajes del backend ya traen "Fila N:" (contracts/api.md); no
+// repetir el prefijo en ese caso.
+function rowErrorText(row: number, message: string): string {
+  return message.startsWith(`Fila ${row}:`) ? message : `Fila ${row}: ${message}`
 }
 
 type LinkedGenerator = { id: number; legal_name: string }
 
 /**
- * Carga Masiva de Residuos (CSV) -- pedido explícito del usuario,
- * 2026-08-11. Autoservicio para cualquier organización (Generador/
+ * Carga Masiva de Residuos (Excel .xlsx desde specs/003, antes CSV) -- pedido
+ * explícito del usuario, 2026-08-11. Autoservicio para cualquier organización (Generador/
  * Subgestor/Gestor declarando sus propios residuos, sin restricción de
  * business_role -- mismo criterio que el formulario manual) o, para un
  * Subgestor/Gestor, a nombre de un Generador con relación comercial ACTIVA
@@ -119,9 +49,17 @@ type LinkedGenerator = { id: number; legal_name: string }
  * `OrganizationSearchSelect` (capability `can_generate_waste`), igual que
  * `GeneratorBulkImportScreen.tsx`.
  *
- * Peligrosidad -> ficha de seguridad (confirmado por el usuario): el PDF en
- * sí NO se sube por este medio -- se sube después desde la pantalla de
- * Evidencias ya existente, sin bloquear esta carga masiva.
+ * Plantilla (specs/003 US4, FR-019): la arma el backend para la organización
+ * elegida (sus sedes activas + listas de los catálogos vigentes), así que ya
+ * no hay tabla de columnas/códigos ni CSV generado en cliente. La descarga
+ * usa la MISMA organización que la carga y queda deshabilitada mientras
+ * falte elegirla (staff sin "En nombre de", o "Generador vinculado" sin
+ * Generador).
+ *
+ * Ficha de seguridad y fotos: un Excel no transporta archivos -- se suben
+ * después desde el residuo. Desde 2026-08-13 la carga ya no marca la ficha
+ * como obligatoria por traer peligrosidad: eso lo decide el Gestor al
+ * evaluar (ver WasteBulkImportService).
  */
 export function WasteBulkImportScreen() {
   const { user } = useAuth()
@@ -140,6 +78,13 @@ export function WasteBulkImportScreen() {
   const [isImporting, setIsImporting] = useState(false)
   const [result, setResult] = useState<WasteBulkImportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false)
+
+  // Organización destino, compartida por la descarga de la plantilla y la
+  // carga: `undefined` = propio tenant.
+  const actsOnBehalf = isPlatformStaff || declareFor === 'generator'
+  const targetOrganizationId = actsOnBehalf ? (onBehalfOfId ?? undefined) : undefined
+  const isTargetMissing = actsOnBehalf && !onBehalfOfId
 
   useEffect(() => {
     if (!isAuthorized || isPlatformStaff) return
@@ -164,6 +109,19 @@ export function WasteBulkImportScreen() {
     }
   }, [isAuthorized, isPlatformStaff])
 
+  async function handleDownloadTemplate() {
+    if (isTargetMissing) return
+    setIsDownloadingTemplate(true)
+    setError(null)
+    try {
+      await downloadWasteBulkImportTemplate({ onBehalfOfOrganizationId: targetOrganizationId })
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setIsDownloadingTemplate(false)
+    }
+  }
+
   async function handleImport() {
     if (!file) return
     if (isPlatformStaff && !onBehalfOfId) {
@@ -177,9 +135,7 @@ export function WasteBulkImportScreen() {
     setIsImporting(true)
     setError(null)
     try {
-      const importResult = await importWastesBulk(file, {
-        onBehalfOfOrganizationId: isPlatformStaff || declareFor === 'generator' ? (onBehalfOfId ?? undefined) : undefined,
-      })
+      const importResult = await importWastesBulk(file, { onBehalfOfOrganizationId: targetOrganizationId })
       setResult(importResult)
     } catch (err) {
       setError(errorMessage(err))
@@ -205,9 +161,10 @@ export function WasteBulkImportScreen() {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
-        Sube un archivo CSV para declarar residuos de forma masiva. Si una fila trae características de peligrosidad,
-        la ficha de seguridad queda marcada como obligatoria -- el archivo en sí se sube después desde Evidencias,
-        sin bloquear esta carga.
+        Elige para qué organización declaras, descarga su plantilla Excel, llénala y súbela. La plantilla trae las
+        sedes de esa organización y las listas de categoría, unidad, frecuencia y estado físico, y explica cada
+        columna. Cada residuo queda en Borrador, con los datos que pide la declaración; las fotos y la ficha de
+        seguridad se suben después desde el residuo.
       </p>
 
       <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
@@ -278,42 +235,29 @@ export function WasteBulkImportScreen() {
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="wasteBulkImport-file" required>Archivo CSV</Label>
-            <Button type="button" variant="outline" size="sm" onClick={downloadBulkImportTemplate}>
-              Descargar plantilla CSV
+            <Label htmlFor="wasteBulkImport-file" required>Archivo Excel</Label>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isTargetMissing || isDownloadingTemplate}
+              onClick={handleDownloadTemplate}
+            >
+              Descargar plantilla Excel
             </Button>
           </div>
           <Input
             id="wasteBulkImport-file"
             aria-required="true"
             type="file"
-            accept=".csv,.txt,text/csv"
+            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           />
-          <p className="text-xs text-muted-foreground">Máximo 5MB. Una fila = un residuo. Formato de cada columna abajo.</p>
-        </div>
-
-        <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/10">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Columna</TableHead>
-                <TableHead>Obligatoria</TableHead>
-                <TableHead>Formato / valores válidos</TableHead>
-                <TableHead>Nota</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {BULK_IMPORT_FIELDS.map((field) => (
-                <TableRow key={field.column}>
-                  <TableCell className="font-mono text-xs">{field.column}</TableCell>
-                  <TableCell>{field.required ? 'Sí' : 'No'}</TableCell>
-                  <TableCell>{field.format}</TableCell>
-                  <TableCell className="text-muted-foreground">{field.notes ?? '—'}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <p className="text-xs text-muted-foreground">
+            {isTargetMissing
+              ? 'Elige primero la organización para descargar su plantilla.'
+              : 'Solo la plantilla Excel (.xlsx), máximo 5MB y hasta 1000 filas. Una fila = un residuo.'}
+          </p>
         </div>
 
         {error && (
@@ -332,7 +276,7 @@ export function WasteBulkImportScreen() {
       {result && (
         <div className="flex flex-col gap-3" role="status">
           <p className="text-sm">
-            <strong>{result.created}</strong> residuo(s) declarado(s)
+            <strong>{result.created}</strong> residuo(s) creado(s) en Borrador
             {result.errors.length > 0 && (
               <>
                 , <strong>{result.errors.length}</strong> fila(s) con error
@@ -370,7 +314,7 @@ export function WasteBulkImportScreen() {
             <ul className="flex flex-col gap-1 text-sm text-destructive" role="alert">
               {result.errors.map((rowError, index) => (
                 <li key={`${rowError.row}-${index}`}>
-                  Fila {rowError.row}: {rowError.message}
+                  {rowErrorText(rowError.row, rowError.message)}
                 </li>
               ))}
             </ul>

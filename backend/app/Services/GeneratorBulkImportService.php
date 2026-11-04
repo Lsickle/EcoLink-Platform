@@ -15,15 +15,12 @@ use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationStatus;
 use App\Models\User;
+use App\Services\Spreadsheets\SafeXlsxReader;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
-use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
-use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use Throwable;
-use ZipArchive;
 
 /**
  * Carga Masiva de Generadores (Excel .xlsx desde 2026-11-02, antes CSV) por Subgestor/Gestor -- autoservicio
@@ -52,14 +49,6 @@ class GeneratorBulkImportService
      * sin terminar el lote. 1000 lo fijó el usuario (2026-11-03).
      */
     public const MAX_ROWS = 1000;
-
-    /**
-     * Tope del contenido DESCOMPRIMIDO del .xlsx (es un zip): defensa contra
-     * zip bombs antes de abrirlo -- recomendación de stack-advisor
-     * (2026-11-02). Con el límite de 5 MB de subida y 10.000 filas, un archivo
-     * legítimo queda muy por debajo.
-     */
-    private const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
 
     // Encabezados en español (decisión del usuario, 2026-08-13, corte
     // limpio -- los nombres en inglés usados antes ya NO se reconocen). Desde
@@ -134,7 +123,7 @@ class GeneratorBulkImportService
         // de fila de Excel que se reporta en los errores.
         // El `*` rojo que marca los obligatorios en la plantilla
         // (2026-11-03) no forma parte del nombre de la columna.
-        $header = array_map(fn ($column) => preg_replace('/\s*\*$/', '', trim((string) $column)), $rows[1] ?? []);
+        $header = array_map(SafeXlsxReader::headerName(...), $rows[1] ?? []);
         unset($rows[1]);
 
         $groups = [];
@@ -157,7 +146,7 @@ class GeneratorBulkImportService
             $data = [];
             foreach ($header as $index => $column) {
                 if ($column !== '') {
-                    $data[$column] = $this->cellToString($row[$index] ?? null);
+                    $data[$column] = SafeXlsxReader::cellToString($row[$index] ?? null);
                 }
             }
 
@@ -205,103 +194,19 @@ class GeneratorBulkImportService
     }
 
     /**
-     * Lectura del archivo SUBIDO POR EL USUARIO, con las salvaguardas de
-     * stack-advisor (2026-11-02) para PhpSpreadsheet:
-     * - lector XLSX explícito, nunca autodetección: no se activan los lectores
-     *   XML/ODS/XLS/HTML, donde se concentran los avisos de seguridad;
-     * - tope de contenido descomprimido antes de abrirlo (zip bomb);
-     * - solo la hoja de captura, solo valores, sin celdas vacías y sin pasar
-     *   del tope de filas (`IReadFilter`);
-     * - NUNCA se calculan fórmulas (`toArray(..., calculateFormulas: false)`):
-     *   una fórmula llega como su texto y no pasa la validación.
-     * PhpSpreadsheet solo recibe la ruta temporal local de la subida.
+     * Lectura segura del archivo SUBIDO POR EL USUARIO. Desde la spec
+     * 003-carga-masiva-residuos-excel (research R1) los controles viven en
+     * `SafeXlsxReader`, compartido con la carga de Residuos: lector XLSX
+     * explícito, tope de contenido descomprimido (zip bomb), solo la hoja de
+     * captura, solo las columnas de la plantilla (hallazgo #3,
+     * especialista-seguridad, 2026-11-03), hasta el tope de filas y sin
+     * calcular fórmulas.
      *
      * @return array<int, array<int, mixed>> filas indexadas por número de fila de Excel
      */
     private function readCaptureSheet(string $path): array
     {
-        $this->assertSafeArchive($path);
-
-        $reader = new Xlsx;
-
-        try {
-            $sheetNames = array_column($reader->listWorksheetInfo($path), 'worksheetName');
-        } catch (Throwable) {
-            throw ValidationException::withMessages(['file' => ['El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.']]);
-        }
-
-        if (! in_array(GeneratorBulkImportTemplate::CAPTURE_SHEET, $sheetNames, true)) {
-            throw ValidationException::withMessages(['file' => ['El archivo no tiene la hoja "'.GeneratorBulkImportTemplate::CAPTURE_SHEET.'". Descarga la plantilla y llénala ahí.']]);
-        }
-
-        $reader->setReadDataOnly(true);
-        $reader->setReadEmptyCells(false);
-        $reader->setLoadSheetsOnly([GeneratorBulkImportTemplate::CAPTURE_SHEET]);
-        // +2: encabezado y una fila de más para detectar que se pasó del tope.
-        // Hallazgo #3 (especialista-seguridad, 2026-11-03): también se limitan
-        // las COLUMNAS a las de la plantilla. Una sola celda en XFD hacía que
-        // `toArray()` armara 16.384 columnas por fila y agotara la memoria.
-        $lastRow = self::MAX_ROWS + 2;
-        $lastColumn = count(GeneratorBulkImportTemplate::COLUMNS);
-        $reader->setReadFilter(new class($lastRow, $lastColumn) implements IReadFilter
-        {
-            public function __construct(private int $lastRow, private int $lastColumn) {}
-
-            public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
-            {
-                return $row <= $this->lastRow && Coordinate::columnIndexFromString($columnAddress) <= $this->lastColumn;
-            }
-        });
-
-        $sheet = $reader->load($path)->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
-        $range = 'A1:'.Coordinate::stringFromColumnIndex($lastColumn).min(max($sheet->getHighestDataRow(), 1), $lastRow);
-
-        $rows = [];
-        foreach ($sheet->rangeToArray($range, null, false, false, false) as $index => $row) {
-            $rows[$index + 1] = $row;
-        }
-
-        return $rows;
-    }
-
-    private function assertSafeArchive(string $path): void
-    {
-        $zip = new ZipArchive;
-
-        if ($zip->open($path) !== true) {
-            throw ValidationException::withMessages(['file' => ['El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.']]);
-        }
-
-        $uncompressed = 0;
-        for ($index = 0; $index < $zip->numFiles; $index++) {
-            $uncompressed += $zip->statIndex($index)['size'] ?? 0;
-        }
-        $zip->close();
-
-        if ($uncompressed > self::MAX_UNCOMPRESSED_BYTES) {
-            throw ValidationException::withMessages(['file' => ['El archivo es demasiado grande para procesarse.']]);
-        }
-    }
-
-    /**
-     * Excel guarda como NÚMERO lo que el usuario tecleó sin formato de texto
-     * (un NIT, un teléfono): se devuelve como el texto que el usuario ve.
-     */
-    private function cellToString(mixed $value): ?string
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        if (is_bool($value)) {
-            return $value ? 'TRUE' : 'FALSE';
-        }
-
-        if (is_int($value) || is_float($value)) {
-            return is_float($value) && floor($value) === $value ? (string) (int) $value : (string) $value;
-        }
-
-        return (string) $value;
+        return SafeXlsxReader::read($path, GeneratorBulkImportTemplate::CAPTURE_SHEET, count(GeneratorBulkImportTemplate::COLUMNS), self::MAX_ROWS);
     }
 
     /**

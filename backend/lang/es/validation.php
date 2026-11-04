@@ -214,6 +214,8 @@ return [
         'operational_notes' => 'notas operativas',
         'internal_reference' => 'referencia interna',
         'title' => 'título',
+        // Cargas masivas a nombre de otra organización (spec 003).
+        'on_behalf_of_organization_id' => 'organización',
 
         // Contacto
         'email' => 'correo electrónico',
