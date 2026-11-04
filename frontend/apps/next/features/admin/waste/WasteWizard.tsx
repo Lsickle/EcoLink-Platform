@@ -583,6 +583,12 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
 
   const isRespelDetected = hasClassification
 
+  // Residuo PELIGROSO: corriente Y/A o característica de peligrosidad. Exige la
+  // ficha de seguridad para declarar (decisión del usuario, 2026-11-03; mismo
+  // criterio que `Waste::isHazardous()` en el backend, que también la exige).
+  const isHazardous =
+    state.streamYIds.length > 0 || state.streamAIds.length > 0 || state.hazardCharacteristicIds.length > 0
+
   const finalChecklist: ChecklistItem[] = useMemo(
     () => [
       { label: 'Residuo identificado y clasificado', complete: state.name.trim().length > 0 && state.wasteCategoryId != null },
@@ -591,11 +597,12 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       { label: 'Sede generadora confirmada', complete: state.branchId != null },
       { label: 'Frecuencia de generación registrada', complete: state.generationFrequencyId != null },
       { label: 'Fotografías adjuntas', complete: photos.length > 0 },
-      // La ficha SDS ya NO condiciona el envío (2026-08-13): quién la exige es
-      // el Gestor al evaluar, y eso ocurre DESPUÉS de declarar. El Generador
-      // la adjunta si la tiene; si el Gestor la exige y falta, se le solicita.
+      // Solo para residuos peligrosos (2026-11-03). Para los demás sigue siendo
+      // opcional al declarar; el Gestor puede pedirla al evaluar
+      // (`waste_treatment_approvals.requires_sds`, decisión del 2026-08-13).
+      ...(isHazardous ? [{ label: 'Ficha de seguridad SDS (residuo peligroso)', complete: sdsFile != null }] : []),
     ],
-    [state, hasClassification, photos.length]
+    [state, hasClassification, photos.length, isHazardous, sdsFile]
   )
 
   const isReadyToSubmit = finalChecklist.every((item) => item.complete)
@@ -624,10 +631,14 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     }
     return [
       { label: 'Fotografías (mín. 1)', complete: photos.length > 0 },
-      // Opcional: se marca si ya se adjuntó, pero no bloquea el envío.
-      { label: 'Ficha de seguridad SDS (opcional)', complete: sdsFile != null },
+      // Obligatoria solo para residuos peligrosos (2026-11-03); si no, se marca
+      // si ya se adjuntó, pero no bloquea el envío.
+      {
+        label: isHazardous ? 'Ficha de seguridad SDS (obligatoria)' : 'Ficha de seguridad SDS (opcional)',
+        complete: sdsFile != null,
+      },
     ]
-  }, [step, state, hasClassification, photos.length, sdsFile])
+  }, [step, state, hasClassification, photos.length, sdsFile, isHazardous])
 
   if (!isAuthorized || isLoadingDraft) {
     return (
@@ -1098,16 +1109,23 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
               </div>
 
-              {/* Siempre visible y OPCIONAL desde 2026-08-13: antes solo
-                  aparecía si el Generador marcaba "Requiere SDS" en el paso de
-                  Caracterización. Al pasar ese requisito al Gestor (que evalúa
-                  DESPUÉS de la declaración), condicionarla habría hecho
-                  desaparecer la zona de carga sin que nadie pudiera adjuntar
-                  la ficha. */}
+              {/* Siempre visible (2026-08-13). Obligatoria para un residuo
+                  peligroso -- corriente Y/A o característica de peligrosidad
+                  (decisión del usuario, 2026-11-03; el backend también la
+                  exige al declarar). Para los demás es opcional y el Gestor
+                  puede pedirla al evaluar. */}
               <div className="flex flex-col gap-2 border-b border-border pb-4">
-                <span className="text-xs font-semibold text-muted-foreground">FICHA DE SEGURIDAD (SDS)</span>
+                <span
+                  className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"
+                  data-slot="label"
+                  data-required={isHazardous || undefined}
+                >
+                  FICHA DE SEGURIDAD (SDS)
+                </span>
                 <p className="text-xs text-muted-foreground">
-                  Formato PDF · Adjúntela si la tiene; el Gestor puede solicitarla al evaluar
+                  {isHazardous
+                    ? 'Formato PDF · Obligatoria: el residuo es peligroso (tiene corriente Y/A o característica de peligrosidad)'
+                    : 'Formato PDF · Adjúntela si la tiene; el Gestor puede solicitarla al evaluar'}
                 </p>
                   {sdsFile ? (
                     <div className="flex items-center justify-between rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-sm dark:bg-emerald-950/20">

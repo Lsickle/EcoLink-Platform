@@ -381,6 +381,16 @@ class WasteController extends Controller
             ]);
         }
 
+        // Ficha de seguridad obligatoria para declarar un residuo peligroso
+        // (decisión del usuario, 2026-11-03; revierte en parte la del
+        // 2026-08-13, que la dejaba solo como exigencia del tratamiento: el
+        // Gestor puede seguir pidiéndola al evaluar). Ver Waste::isHazardous().
+        if ($waste->isHazardous() && ! $waste->hasActiveSds()) {
+            throw ValidationException::withMessages([
+                'sds' => ['La ficha de seguridad (SDS) es obligatoria para declarar un residuo peligroso (con corriente Y/A o característica de peligrosidad).'],
+            ]);
+        }
+
         $waste->forceFill(['status' => Waste::STATUS_DECLARED, 'updated_by' => $request->user()->id])->save();
 
         $this->logSecurityEvent(

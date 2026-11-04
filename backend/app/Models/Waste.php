@@ -258,6 +258,29 @@ class Waste extends Model
         )->withPivot(['id', 'created_by']);
     }
 
+    /**
+     * Residuo PELIGROSO a efectos de exigir la ficha de seguridad al declarar
+     * (decisión del usuario, 2026-11-03): al menos una corriente Y o A (los
+     * dos listados de residuos peligrosos) o al menos una característica de
+     * peligrosidad. Mismo criterio que el asistente de declaración.
+     */
+    public function isHazardous(): bool
+    {
+        return $this->wasteStreams()->whereIn('waste_streams.tipo', ['Y', 'A'])->exists()
+            || $this->hazardCharacteristics()->exists();
+    }
+
+    /** Tiene una ficha de seguridad (SDS) vigente: máx. 1 activa (FileController). */
+    public function hasActiveSds(): bool
+    {
+        return File::query()
+            ->where('entity_type', 'WASTE')
+            ->where('entity_id', $this->id)
+            ->where('file_category', 'SDS')
+            ->where('is_active', true)
+            ->exists();
+    }
+
     public function createdBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

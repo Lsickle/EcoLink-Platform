@@ -188,6 +188,28 @@ describe('WasteWizard', () => {
     expect(screen.getByText('FICHA DE SEGURIDAD (SDS)')).not.toHaveAttribute('data-required')
   })
 
+  // Ficha de seguridad obligatoria para un residuo PELIGROSO (decisión del
+  // usuario, 2026-11-03): corriente Y/A o característica de peligrosidad. Mismo
+  // criterio que `Waste::isHazardous()` en el backend, que también la exige al
+  // declarar.
+  test('con una característica de peligrosidad, la ficha de seguridad es obligatoria y entra en la validación final', async () => {
+    createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
+    render(<WasteWizard />)
+
+    await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Tóxico/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+    await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+    fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+    await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+
+    expect(screen.getByText('FICHA DE SEGURIDAD (SDS)')).toHaveAttribute('data-required')
+    expect(screen.getByText(/Obligatoria: el residuo es peligroso/)).toBeInTheDocument()
+    expect(screen.getByText('Ficha de seguridad SDS (residuo peligroso)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeDisabled()
+  })
+
   test('"Residuo Existente" and "Residuo Preaprobado" cards are disabled with a "Próximamente" hint', async () => {
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })

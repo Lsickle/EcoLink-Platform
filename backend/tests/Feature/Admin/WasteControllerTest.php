@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\File;
 use App\Models\GenerationFrequency;
 use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
@@ -287,6 +288,20 @@ test('activate/deactivate togglean is_active', function () {
 
 // ---- Workflow: submit()/startReview()/classify()/reject() ----
 
+// Ficha de seguridad (SDS) vigente del residuo (FileController: categoría SDS,
+// máx. 1 activa por residuo).
+function wasteAttachSds(Waste $waste, bool $isActive = true): void
+{
+    File::factory()->create([
+        'entity_type' => 'WASTE',
+        'entity_id' => $waste->id,
+        'file_category' => 'SDS',
+        'file_extension' => 'pdf',
+        'mime_type' => 'application/pdf',
+        'is_active' => $isActive,
+    ]);
+}
+
 test('submit rechaza sin al menos una corriente Y/A o código UN asignado', function () {
     $organization = Organization::factory()->create();
     $waste = Waste::factory()->create([
@@ -335,6 +350,7 @@ test('submit transiciona BR->DEC cuando el residuo está completo', function () 
         'organization_id' => $waste->organization_id,
         'waste_stream_id' => WasteStream::factory()->create()->id,
     ]);
+    wasteAttachSds($waste); // corriente Y/A = peligroso: exige SDS al declarar
 
     $actor = wasteActor(['wastes.submit'], $organization->id);
 
@@ -357,6 +373,54 @@ test('submit acepta un código UN como clasificación alternativa (sin corriente
     $actor = wasteActor(['wastes.submit'], $organization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")->assertOk();
+});
+
+// Ficha de seguridad obligatoria para declarar un residuo PELIGROSO (decisión
+// del usuario, 2026-11-03): peligroso = al menos una corriente Y/A o una
+// característica de peligrosidad. Revierte en parte la decisión del
+// 2026-08-13 (la SDS solo como exigencia del tratamiento): el Gestor puede
+// seguir pidiéndola al evaluar (`waste_treatment_approvals.requires_sds`).
+test('submit rechaza un residuo con corriente Y/A sin ficha de seguridad', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 100]);
+    $waste->wasteStreamAssignments()->create([
+        'tenant_organization_id' => $waste->tenant_organization_id,
+        'organization_id' => $waste->organization_id,
+        'waste_stream_id' => WasteStream::factory()->create(['tipo' => 'A'])->id,
+    ]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['sds' => 'La ficha de seguridad (SDS) es obligatoria para declarar un residuo peligroso (con corriente Y/A o característica de peligrosidad).']);
+
+    expect($waste->fresh()->status)->toBe('BR');
+});
+
+test('submit rechaza un residuo con característica de peligrosidad sin ficha de seguridad, aunque solo tenga código UN', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 100]);
+    $waste->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()->assertJsonValidationErrors('sds');
+});
+
+test('submit acepta un residuo peligroso con su ficha de seguridad vigente, y no cuenta una ficha reemplazada', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 100]);
+    $waste->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
+    wasteAttachSds($waste, isActive: false);
+    $actor = wasteActor(['wastes.submit'], $organization->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()->assertJsonValidationErrors('sds');
+
+    wasteAttachSds($waste);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()->assertJsonPath('waste.status', 'DEC');
 });
 
 test('submit rechaza si el residuo NO está en Borrador', function () {
@@ -404,6 +468,7 @@ test('una organización SUBGESTOR (transporta pero no trata residuos) declara y 
         'organization_id' => $waste->organization_id,
         'waste_stream_id' => WasteStream::factory()->create()->id,
     ]);
+    wasteAttachSds($waste); // corriente Y/A = peligroso: exige SDS al declarar
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()->assertJsonPath('waste.status', 'DEC');
