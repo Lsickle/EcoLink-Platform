@@ -107,13 +107,56 @@ describe('PreapprovedWastesListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('renders the row with name, code and classification badges', async () => {
+  test('renders the row with name and classification badges', async () => {
     render(<PreapprovedWastesListScreen />)
 
     await screen.findByText('Aceite Usado Preaprobado')
-    expect(screen.getByText('PRE-0001')).toBeInTheDocument()
     expect(screen.getByText('Y9')).toBeInTheDocument()
     expect(screen.getByText('Activo')).toBeInTheDocument()
+  })
+
+  // Pedido del usuario (2026-11-03): mismo criterio que el listado de
+  // residuos ("Ver códigos internos"), el código queda oculto por defecto.
+  test('the internal code is hidden until "Ver códigos internos" is checked', async () => {
+    render(<PreapprovedWastesListScreen />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    expect(screen.queryByText('PRE-0001')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ver códigos internos' }))
+
+    expect(screen.getByText('PRE-0001')).toBeInTheDocument()
+  })
+
+  // Pedido del usuario (2026-11-03): columna con el tratamiento preaprobado
+  // (tratamiento de sede de la evaluación activa) y ayuda en su encabezado.
+  test('shows the preapproved treatment with its branch, and explains the conditions from the header', async () => {
+    render(<PreapprovedWastesListScreen />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    const header = screen.getAllByRole('columnheader').find((th) => th.textContent === 'Tratamiento?') as HTMLElement
+    expect(header).toBeDefined()
+    expect(
+      within(header).getByRole('button', { name: 'Ver las condiciones de un tratamiento preaprobado' })
+    ).toBeInTheDocument()
+
+    const row = screen.getByText('Aceite Usado Preaprobado').closest('tr') as HTMLElement
+    expect(within(row).getByText('Incineración')).toBeInTheDocument()
+    expect(within(row).getByText(/Planta Norte/)).toBeInTheDocument()
+  })
+
+  test('a preapproved waste without an active approval shows a dash in the treatment column', async () => {
+    fetchPreapprovedWastesMock.mockResolvedValue({
+      ...emptyPage,
+      data: [makeWaste({ treatment_approvals: [] })],
+      total: 1,
+    })
+    render(<PreapprovedWastesListScreen />)
+    await screen.findByText('Aceite Usado Preaprobado')
+
+    const headers = screen.getAllByRole('columnheader').map((th) => th.textContent)
+    const row = screen.getByText('Aceite Usado Preaprobado').closest('tr') as HTMLElement
+    expect(row.querySelectorAll('td')[headers.indexOf('Tratamiento?')]).toHaveTextContent(/^—$/)
   })
 
   // Decisión del usuario 2026-11-03: los preaprobados ya no llevan términos

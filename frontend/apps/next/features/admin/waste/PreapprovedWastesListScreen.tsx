@@ -22,6 +22,9 @@ import {
 } from 'app/features/admin/api'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
+import { PreapprovedTreatmentInfo } from './PreapprovedTreatmentInfo'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 const PER_PAGE = 15
@@ -37,6 +40,12 @@ function errorMessage(error: unknown, key: string): string {
 // Clasificación resumida de la fila -- corrientes Y/A + códigos UN
 // eager-cargados por `index()` (ver `AdminPreapprovedWaste.waste_stream_
 // assignments`/`.waste_un_codes`, ambos opcionales -- ver docblock del tipo).
+// Evaluaciones activas del preaprobado: su tratamiento de sede es el
+// "tratamiento preaprobado" que se sugiere a los Generadores.
+function activeApprovals(waste: AdminPreapprovedWaste) {
+  return (waste.treatment_approvals ?? []).filter((approval) => approval.is_active)
+}
+
 function classificationSummary(waste: AdminPreapprovedWaste): { key: string; label: string }[] {
   const streams = (waste.waste_stream_assignments ?? []).map((assignment) => ({
     key: `stream-${assignment.id}`,
@@ -82,6 +91,9 @@ export function PreapprovedWastesListScreen() {
   const [page, setPage] = useState(1)
   const [lastPage, setLastPage] = useState(1)
   const [total, setTotal] = useState(0)
+  // Código interno oculto por defecto (pedido del usuario, 2026-11-03), mismo
+  // criterio que "Ver códigos internos" del listado de residuos.
+  const [showsCodes, setShowsCodes] = useState(false)
 
   const [busyId, setBusyId] = useState<number | null>(null)
   const [actionErrors, setActionErrors] = useState<Record<number, string>>({})
@@ -186,6 +198,12 @@ export function PreapprovedWastesListScreen() {
               />
             </div>
           )}
+          <div className="flex items-center gap-2">
+            <Checkbox id="showsCodes" checked={showsCodes} onCheckedChange={(checked) => setShowsCodes(checked === true)} />
+            <Label htmlFor="showsCodes" className="font-normal">
+              Ver códigos internos
+            </Label>
+          </div>
         </div>
         <Button onClick={() => router.push('/admin/preapproved-wastes/new')}>+ Crear Residuo Preaprobado</Button>
       </div>
@@ -206,6 +224,12 @@ export function PreapprovedWastesListScreen() {
                 <TableHead>Residuo</TableHead>
                 {isPlatformStaff && <TableHead>Organización</TableHead>}
                 <TableHead>Clasificación</TableHead>
+                <TableHead>
+                  <span className="flex items-center gap-1.5">
+                    Tratamiento
+                    <PreapprovedTreatmentInfo />
+                  </span>
+                </TableHead>
                 <TableHead>Estado</TableHead>
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
@@ -213,7 +237,7 @@ export function PreapprovedWastesListScreen() {
             <TableBody>
               {wastes.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={isPlatformStaff ? 5 : 4} className="text-center text-muted-foreground">
+                  <TableCell colSpan={isPlatformStaff ? 6 : 5} className="text-center text-muted-foreground">
                     No hay residuos preaprobados que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -229,7 +253,7 @@ export function PreapprovedWastesListScreen() {
                         onClick={() => router.push(`/admin/preapproved-wastes/${waste.id}`)}
                       >
                         <div className="font-medium">{waste.name}</div>
-                        <div className="text-xs text-muted-foreground">{waste.code ?? '—'}</div>
+                        {showsCodes && <div className="text-xs text-muted-foreground">{waste.code ?? '—'}</div>}
                       </button>
                     </TableCell>
                     {isPlatformStaff && (
@@ -246,6 +270,22 @@ export function PreapprovedWastesListScreen() {
                           </Badge>
                         ))}
                       </div>
+                    </TableCell>
+                    <TableCell>
+                      {/* Tratamiento preaprobado = tratamiento de sede de las
+                          evaluaciones activas del preaprobado (normalmente una). */}
+                      {activeApprovals(waste).length === 0 ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          {activeApprovals(waste).map((approval) => (
+                            <div key={approval.id}>
+                              <div className="font-medium">{approval.branch_treatment.treatment.name}</div>
+                              <div className="text-xs text-muted-foreground">{approval.branch_treatment.branch.name}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Badge variant={waste.is_active ? 'default' : 'secondary'}>
