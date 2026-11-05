@@ -38,6 +38,16 @@ use App\Models\Waste;
  * `update()`/`submit()`/etc. NO se tocan -- el Gestor puede ver y ofrecer su
  * propio tratamiento (`requestEvaluation()`), nunca editar/clasificar el
  * residuo ajeno.
+ *
+ * Residuos PREAPPROVED (/code-review de la spec 004, 2026-11-04): toda
+ * habilidad de ESCRITURA (`update` -- y con ella activate/deactivate, los
+ * tres sync de clasificación, la sugerencia y el origen preaprobado --,
+ * `submit`, `startReview`, `classify`, `reject`, `requestEvaluation`)
+ * deniega sobre un residuo de referencia del Gestor: ese residuo solo se
+ * modifica por `PreapprovedWasteController`, bajo `PreapprovedWastePolicy`
+ * (que no pasa por esta clase, igual que `FileController::authorizeEntity()`).
+ * Cerrarlo aquí cubre cualquier controlador que autorice contra el residuo.
+ * `view` no cambia.
  */
 class WastePolicy
 {
@@ -87,6 +97,10 @@ class WastePolicy
      */
     public function update(User $actor, Waste $waste): bool
     {
+        if ($waste->isPreapprovedReference()) {
+            return false;
+        }
+
         if (! $actor->hasPermission('wastes.update') || ! $waste->isAccessibleBy($actor)) {
             return false;
         }
@@ -100,22 +114,22 @@ class WastePolicy
 
     public function submit(User $actor, Waste $waste): bool
     {
-        return $actor->hasPermission('wastes.submit') && $waste->isAccessibleBy($actor);
+        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.submit') && $waste->isAccessibleBy($actor);
     }
 
     public function startReview(User $actor, Waste $waste): bool
     {
-        return $actor->hasPermission('wastes.review') && $waste->isAccessibleBy($actor);
+        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.review') && $waste->isAccessibleBy($actor);
     }
 
     public function classify(User $actor, Waste $waste): bool
     {
-        return $actor->hasPermission('wastes.classify') && $waste->isAccessibleBy($actor);
+        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.classify') && $waste->isAccessibleBy($actor);
     }
 
     public function reject(User $actor, Waste $waste): bool
     {
-        return $actor->hasPermission('wastes.reject') && $waste->isAccessibleBy($actor);
+        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.reject') && $waste->isAccessibleBy($actor);
     }
 
     /**
@@ -138,7 +152,7 @@ class WastePolicy
      */
     public function requestEvaluation(User $actor, Waste $waste): bool
     {
-        if (! $actor->hasPermission('treatment_approvals.create')) {
+        if ($waste->isPreapprovedReference() || ! $actor->hasPermission('treatment_approvals.create')) {
             return false;
         }
 

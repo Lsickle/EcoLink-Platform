@@ -2029,6 +2029,8 @@ CREATE TABLE wastes (
   is_template BOOLEAN NOT NULL DEFAULT false,
   is_preapproved BOOLEAN NOT NULL DEFAULT false,
   preapproved_by_organization_id BIGINT NULL,
+  preapproved_source_approval_id BIGINT NULL, -- NUEVO spec 004 (2026-11-04): evaluación técnica del preaprobado de origen
+  preapproved_source_mode VARCHAR(20) NULL, -- NUEVO spec 004: TEMPLATE (tarjeta, clasificación fija) | SUGGESTION (sugerencia pasiva); NULL si no hay origen
   requires_characterization BOOLEAN NOT NULL DEFAULT false,
   requires_sds BOOLEAN NOT NULL DEFAULT false,
   physical_state VARCHAR(20) NULL,
@@ -2051,6 +2053,7 @@ CREATE TABLE wastes (
   -- FK branch_id -> branches.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK waste_stream_id -> waste_streams.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK preapproved_by_organization_id -> organizations.id  ON DELETE SET NULL  ON UPDATE CASCADE
+  -- FK preapproved_source_approval_id -> waste_treatment_approvals.id  ON DELETE SET NULL  (índice; spec 004)
   -- FK created_by -> users.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK updated_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
 

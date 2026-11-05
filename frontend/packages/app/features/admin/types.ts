@@ -1968,6 +1968,12 @@ export type AdminWaste = {
   is_template: boolean
   is_preapproved: boolean
   preapproved_by_organization_id: number | null
+  // Spec 004 (research D1): origen preaprobado del residuo del Generador.
+  // Ambos NULL o ambos con valor. `TEMPLATE` = tarjeta "Residuo Preaprobado"
+  // (clasificación fija); `SUGGESTION` = sugerencia pasiva (FR-017b).
+  // Opcionales porque no todos los endpoints los serializan todavía.
+  preapproved_source_approval_id?: number | null
+  preapproved_source_mode?: 'TEMPLATE' | 'SUGGESTION' | null
   requires_characterization: boolean
   requires_sds: boolean
   physical_state_id: number | null
@@ -2014,6 +2020,63 @@ export type AdminWasteDetail = Omit<
   updated_by: AdminActorRef | null
   has_viable_treatment: boolean
   treatment_approval_mode: 'owner' | 'forward' | 'offer' | null
+  // Spec 004 (contracts/api.md `GET wastes/{waste}`): de qué preaprobado y
+  // Gestor salió el residuo. Opcional porque solo `show()` lo serializa.
+  preapproved_source?: PreapprovedSource | null
+}
+
+// Spec 004: origen preaprobado resumido (`Waste::preapprovedSourceSummary()`).
+// `TEMPLATE` = tarjeta "Residuo Preaprobado" del asistente (clasificación
+// fija, FR-008); `SUGGESTION` = sugerencia pasiva (FR-017b).
+export type PreapprovedSource = {
+  mode: 'TEMPLATE' | 'SUGGESTION'
+  treatment_approval_id: number
+  preapproved_waste: { id: number; name: string } | null
+  organization: { id: number; legal_name: string } | null
+}
+
+// Spec 004: resumen de la SDS activa (`Waste::activeSdsSummary()`), en
+// `GET preapproved-wastes/{id}` y en la respuesta de `preapproved-source`.
+export type SdsFileSummary = {
+  id: number
+  original_filename: string
+  uploaded_at: string
+}
+
+// Spec 004, research D7: una fila por evaluación visible del catálogo de la
+// tarjeta "Residuo Preaprobado" (`GET wastes/{waste}/preapproved-catalog`).
+// No expone precios, notas internas ni archivos (solo `has_sds`).
+export type PreapprovedCatalogItem = {
+  treatment_approval_id: number
+  preapproved_waste: {
+    id: number
+    name: string
+    description: string | null
+    waste_streams: { id: number; code: string; tipo: 'Y' | 'A' }[]
+    un_codes: { id: number; code: string }[]
+    hazard_characteristics: { id: number; code: string; name: string }[]
+    has_sds: boolean
+  }
+  organization: { id: number; legal_name: string }
+  branch_treatment: {
+    id: number
+    treatment: { id: number; name: string }
+    branch: { id: number; name: string }
+  }
+}
+
+// Spec 004 (contracts/api.md, POST/DELETE `wastes/{waste}/preapproved-source`):
+// el residuo refrescado con su clasificación, origen y SDS. No trae
+// `organization`/`branch` ni los demás campos de `show()`.
+export type AdminWasteWithPreapprovedSource = AdminWaste & {
+  physical_state: AdminPhysicalState | null
+  measurement_unit: AdminMeasurementUnit | null
+  generation_frequency: AdminGenerationFrequency | null
+  waste_stream_assignments: AdminWasteStreamAssignment[]
+  waste_un_codes: AdminWasteUnCodeAssignment[]
+  waste_hazard_characteristics: AdminWasteHazardCharacteristicAssignment[]
+  preapproved_source: PreapprovedSource | null
+  sds_file: SdsFileSummary | null
 }
 
 // KPIs del listado -- objeto PLANO, mismo shape que `VehicleKpis` (ver
@@ -2250,10 +2313,12 @@ export type AdminTreatmentApprovalForWaste = Omit<AdminTreatmentApproval, 'organ
   branch_treatment: TreatmentApprovalBranchTreatmentRef
 }
 
-// GET /api/admin/wastes/{waste}/preapproved-matches -- mismo shape que
-// `AdminTreatmentApprovalForWaste` (misma forma de eager-load en el
-// controller), sin `waste` (no se carga esa relación en este endpoint).
-export type PreapprovedTreatmentMatch = AdminTreatmentApprovalForWaste
+// GET /api/admin/wastes/{waste}/preapproved-matches -- desde el ajuste de
+// seguridad de spec 004 cada sugerencia tiene EXACTAMENTE la forma de un
+// elemento del catálogo de preaprobados (sin precios, restricciones ni
+// notas del Gestor). El actor que no puede editar el residuo (Gestor/
+// Subgestor vinculado, o dueño en APR/SUS) recibe `matches: []`.
+export type PreapprovedTreatmentMatch = PreapprovedCatalogItem
 
 // GET /api/admin/treatment-approvals/{id} -- ambos lados de la relación
 // cruzada pueden ver el detalle. `waste` agrega `waste.organization` (a
@@ -2458,6 +2523,9 @@ export type AdminPreapprovedWasteDetail = Omit<
   // 2026-11-03, editables igual que en el asistente de declaración).
   waste_hazard_characteristics: AdminWasteHazardCharacteristicAssignment[]
   treatment_approvals: PreapprovedWasteApproval[]
+  // Spec 004 (FR-016b): ficha de seguridad opcional del preaprobado. Opcional
+  // en el tipo por compatibilidad con respuestas anteriores al cambio.
+  sds_file?: SdsFileSummary | null
 }
 
 // POST /api/admin/preapproved-wastes -- ver

@@ -144,6 +144,8 @@ import type {
   PermissionActivityEvent,
   PermissionMatrixByModule,
   PreapprovedTreatmentMatch,
+  PreapprovedCatalogItem,
+  AdminWasteWithPreapprovedSource,
   ProposePlantReceptionSchedulePayload,
   RejectInvitationRequestPayload,
   RejectServiceRequestItemPayload,
@@ -2085,7 +2087,17 @@ export async function deactivateWaste(id: number | string): Promise<{ waste: Adm
 
 // Workflow de declaración -- BR -> DEC. Ver `WasteController::submit()`
 // (422 si falta algún campo obligatorio o ninguna corriente/UN asignado).
-export async function submitWaste(id: number | string): Promise<{ waste: AdminWaste }> {
+// Spec 004 (contracts/api.md): si el residuo tiene un preaprobado de origen
+// válido, hereda la aprobación técnica y queda CLS
+// (`inherited_treatment_approval`); si el origen ya no es válido, queda DEC sin
+// heredar y `preapproved_warning` trae el aviso para el usuario (FR-013).
+export type SubmitWasteResponse = {
+  waste: AdminWaste
+  inherited_treatment_approval: AdminTreatmentApprovalForWaste | null
+  preapproved_warning: string | null
+}
+
+export async function submitWaste(id: number | string): Promise<SubmitWasteResponse> {
   return apiFetch(`/api/admin/wastes/${id}/submit`, { method: 'POST' })
 }
 
@@ -2388,14 +2400,54 @@ export async function fetchWastePreapprovedMatches(
 }
 
 // POST /api/admin/wastes/{waste}/preapproved-matches/{treatmentApproval}/use
-// -- el Generador confirma usar la sugerencia. La evaluación nueva SIEMPRE
-// nace PENDING/DRAFT (nunca auto-aprobada) -- el caller debe comunicarlo
-// explícitamente en la UI, no dar a entender que ya quedó aprobada.
+// -- el Generador usa la sugerencia (spec 004, FR-017b, contracts/api.md):
+// - residuo en BR: 200 `{ waste, inherited: false }`. Solo deja elegido el
+//   tratamiento (`preapproved_source_mode = 'SUGGESTION'`); el estado no cambia
+//   y la herencia ocurre al declarar (`submitWaste()`).
+// - residuo fuera de BR: 201 `{ treatment_approval, inherited: true }`. Hereda
+//   en el momento la aprobación técnica y el residuo pasa a CLS.
+// 404 si el preaprobado no es visible; 422 si está duplicado o no coincide.
+export type UsePreapprovedTreatmentMatchResponse =
+  | { waste: AdminWaste; inherited: false }
+  | { treatment_approval: AdminTreatmentApprovalForWaste; inherited: true }
+
 export async function usePreapprovedTreatmentMatch(
   wasteId: number | string,
   treatmentApprovalId: number | string
-): Promise<{ treatment_approval: AdminTreatmentApprovalForWaste }> {
+): Promise<UsePreapprovedTreatmentMatchResponse> {
   return apiFetch(`/api/admin/wastes/${wasteId}/preapproved-matches/${treatmentApprovalId}/use`, { method: 'POST' })
+}
+
+// ---- Spec 004: tarjeta "Residuo Preaprobado" (contracts/api.md) ----------
+// Catálogo de preaprobados visibles para el Generador dueño del residuo
+// (research D2/D7). Va con alcance de residuo para no aceptar un
+// `organization_id` del cliente. 422 `errors.status` fuera de Borrador.
+export async function fetchWastePreapprovedCatalog(
+  wasteId: number | string,
+  params: { search?: string; page?: number; perPage?: number } = {}
+): Promise<Paginated<PreapprovedCatalogItem>> {
+  const query = buildQuery({ search: params.search, page: params.page, per_page: params.perPage })
+  return apiFetch(`/api/admin/wastes/${wasteId}/preapproved-catalog${query}`)
+}
+
+// Aplica el preaprobado como origen TEMPLATE: el backend copia datos,
+// clasificación y SDS (FR-007/FR-010b). 404 si no es visible; 422 fuera de BR.
+export async function applyPreapprovedSource(
+  wasteId: number | string,
+  treatmentApprovalId: number
+): Promise<{ waste: AdminWasteWithPreapprovedSource }> {
+  return apiFetch(`/api/admin/wastes/${wasteId}/preapproved-source`, {
+    method: 'POST',
+    body: JSON.stringify({ treatment_approval_id: treatmentApprovalId }),
+  })
+}
+
+// Quita el origen (FR-015): los datos quedan, la clasificación vuelve a ser
+// editable. 422 fuera de BR.
+export async function clearPreapprovedSource(
+  wasteId: number | string
+): Promise<{ waste: AdminWasteWithPreapprovedSource }> {
+  return apiFetch(`/api/admin/wastes/${wasteId}/preapproved-source`, { method: 'DELETE' })
 }
 
 // GET /api/admin/treatment-approvals -- listado GENERAL desde la

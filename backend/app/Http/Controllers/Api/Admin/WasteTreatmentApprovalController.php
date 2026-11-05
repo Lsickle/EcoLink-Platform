@@ -10,11 +10,16 @@ use App\Models\SubgestorGestorRelationship;
 use App\Models\User;
 use App\Models\Waste;
 use App\Models\WasteTreatmentApproval;
-use App\Models\WasteType;
 use App\Models\Workflow;
 use App\Models\WorkflowLog;
 use App\Models\WorkflowTransition;
+use App\Services\PreapprovedCatalogPresenter;
+use App\Services\PreapprovedTreatmentInheritanceService;
+use App\Services\PreapprovedVisibilityService;
+use App\Services\WasteEvaluationStatusService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -322,33 +327,9 @@ class WasteTreatmentApprovalController extends Controller
      */
     private function syncWasteStatus(Request $request, WasteTreatmentApproval $treatmentApproval, string $toStatus, string $eventType, string $description): void
     {
-        $waste = $treatmentApproval->waste;
-
-        if ($waste === null) {
-            return;
-        }
-
-        $frozen = [Waste::STATUS_APPROVED, Waste::STATUS_SUSPENDED];
-
-        // Al aprobar FINAL si se entra a APR desde CLS; el resto de
-        // transiciones no puede tocar un residuo ya congelado.
-        if ($toStatus !== Waste::STATUS_APPROVED && in_array($waste->status, $frozen, true)) {
-            return;
-        }
-
-        if ($waste->status === $toStatus) {
-            return;
-        }
-
-        $waste->forceFill(['status' => $toStatus, 'updated_by' => $request->user()->id])->save();
-
-        // Mismo mecanismo que las transiciones manuales del residuo: el evento
-        // lleva `waste_id` en la metadata, que es por donde filtra la pestana
-        // Actividad (`WasteController::activity()`).
-        $this->logSecurityEvent(
-            $request, $eventType, 'SUCCESS', $description, $request->user(),
-            ['waste_id' => $waste->id, 'waste_treatment_approval_id' => $treatmentApproval->id, 'organization_id' => $treatmentApproval->organization_id],
-        );
+        // Centralizado en el servicio (/code-review de la spec 004): la
+        // herencia del preaprobado usa el mismo.
+        app(WasteEvaluationStatusService::class)->syncWasteStatus($request, $request->user(), $treatmentApproval, $toStatus, $eventType, $description);
     }
 
     /**
@@ -726,12 +707,33 @@ class WasteTreatmentApprovalController extends Controller
      * GET /admin/wastes/{waste}/preapproved-matches -- "Tratamiento
      * Preaprobado Detectado". Busca residuos EXISTENTES de tipo
      * `PREAPPROVED` que compartan AL MENOS UNA corriente Y/A o código UN con
-     * este residuo Y tengan al menos una evaluación con AMBOS ejes
-     * aprobados -- de solo lectura, no crea nada.
+     * este residuo Y tengan al menos una evaluación con el eje TÉCNICO
+     * aprobado -- de solo lectura, no crea nada.
+     *
+     * Spec 004 (FR-001..FR-004, FR-017): solo preaprobados VISIBLES para la
+     * organización dueña del residuo (relación comercial activa, directa o
+     * vía Subgestor), nunca según la del actor (FR-002). Antes no filtraba
+     * por relación: cualquier Generador veía preaprobados, organización,
+     * tratamiento y sede de cualquier Gestor de la plataforma.
      */
-    public function preapprovedMatches(Request $request, Waste $waste)
+    public function preapprovedMatches(Request $request, Waste $waste, PreapprovedVisibilityService $visibility, PreapprovedCatalogPresenter $presenter)
     {
         Gate::authorize('view', $waste);
+
+        // Hallazgo A1 (especialista-seguridad, 2026-11-04): `view` deja pasar
+        // a Gestores/Subgestores vinculados una vez declarado el residuo, y
+        // verían los preaprobados de sus competidores. La sugerencia es para
+        // quien puede usarla (`usePreapprovedMatch()` exige `update`); al
+        // resto, `[]` en vez de 403 para no romper el detalle que la consume.
+        if (! Gate::allows('update', $waste)) {
+            return response()->json(['matches' => []]);
+        }
+
+        // FR-018: un residuo armado con la tarjeta "Residuo Preaprobado" ya
+        // trae su tratamiento; la sugerencia pasiva no aplica.
+        if ($waste->isClassificationLocked()) {
+            return response()->json(['matches' => []]);
+        }
 
         $wasteStreamIds = $waste->wasteStreams()->pluck('waste_streams.id');
         $unCodeIds = $waste->unCodes()->pluck('un_codes.id');
@@ -740,136 +742,149 @@ class WasteTreatmentApprovalController extends Controller
             return response()->json(['matches' => []]);
         }
 
-        $preapprovedWasteTypeId = WasteType::query()->where('code', 'PREAPPROVED')->value('id');
-
-        if ($preapprovedWasteTypeId === null) {
-            return response()->json(['matches' => []]);
-        }
-
-        $candidateWasteIds = Waste::query()
-            ->where('waste_type_id', $preapprovedWasteTypeId)
-            ->where('id', '!=', $waste->id)
-            ->where(function ($query) use ($wasteStreamIds, $unCodeIds) {
-                $query->when(
-                    $wasteStreamIds->isNotEmpty(),
-                    fn ($query) => $query->orWhereHas('wasteStreams', fn ($query) => $query->whereIn('waste_streams.id', $wasteStreamIds)),
-                )->when(
-                    $unCodeIds->isNotEmpty(),
-                    fn ($query) => $query->orWhereHas('unCodes', fn ($query) => $query->whereIn('un_codes.id', $unCodeIds)),
-                );
+        // El eje COMERCIAL dejo de exigirse (Fase 3, 2026-08-15): se resuelve
+        // fuera de la plataforma y no debe bloquear. El servicio exige solo
+        // evaluación activa con técnico APPROVED sobre un PREAPPROVED activo.
+        $matches = $visibility->visibleApprovalsQuery($waste->organization_id)
+            ->where('waste_id', '!=', $waste->id)
+            ->whereHas('waste', function ($query) use ($wasteStreamIds, $unCodeIds) {
+                $query->where(function ($query) use ($wasteStreamIds, $unCodeIds) {
+                    $query->when(
+                        $wasteStreamIds->isNotEmpty(),
+                        fn ($query) => $query->orWhereHas('wasteStreams', fn ($query) => $query->whereIn('waste_streams.id', $wasteStreamIds)),
+                    )->when(
+                        $unCodeIds->isNotEmpty(),
+                        fn ($query) => $query->orWhereHas('unCodes', fn ($query) => $query->whereIn('un_codes.id', $unCodeIds)),
+                    );
+                });
             })
-            ->pluck('id');
-
-        $matches = WasteTreatmentApproval::query()
-            ->whereIn('waste_id', $candidateWasteIds)
-            ->technicalStatusCode('APPROVED')
-            // El eje COMERCIAL dejo de exigirse (Fase 3, 2026-08-15): se
-            // resuelve fuera de la plataforma y no debe bloquear, misma regla
-            // que ya aplica el resto del ciclo.
-            ->where('is_active', true)
-            ->with(['organization:id,legal_name', 'branchTreatment.treatment', 'branchTreatment.branch:id,name'])
+            ->with(PreapprovedCatalogPresenter::RELATIONS)
             ->get();
 
-        return response()->json(['matches' => $matches]);
+        // Misma proyección explícita que el catálogo (hallazgo A1): antes se
+        // devolvía la evaluación completa, con precios y notas del Gestor.
+        return response()->json(['matches' => $presenter->present($matches)]);
     }
 
     /**
      * POST /admin/wastes/{waste}/preapproved-matches/{treatmentApproval}/use
-     * -- el Generador confirma usar la sugerencia: crea una evaluación
-     * NUEVA para SU residuo, copiando los términos comerciales/técnicos de
-     * la aprobación preexistente como punto de partida. Decisión propia,
-     * documentada (no se auto-aprueba): nace `technical_status=PENDING`/
-     * `commercial_status=DRAFT` igual que cualquier otra solicitud nueva --
-     * el Gestor siempre debe confirmar explícitamente la solicitud real,
-     * aunque el match preaprobado la haga muy probable/rápida de aprobar;
-     * auto-aprobar sin acción del Gestor vincularía a una organización a un
-     * compromiso sin su participación directa.
+     * -- el usuario usa la sugerencia "Tratamiento Preaprobado Detectado".
+     *
+     * Usarla HEREDA la aprobación técnica del Gestor (Fase 3, commit 014a1b8,
+     * 2026-08-18; el usuario confirmó conservarlo el 2026-11-04): la
+     * evaluación nueva nace técnicamente APPROVED con quién/cuándo del
+     * ORIGEN, comercial en borrador, y el residuo queda CLASIFICADO, nunca
+     * APROBADO. El Gestor NO vuelve a confirmar nada. (El docblock anterior
+     * decía que nacía PENDING "pendiente de confirmación del Gestor": estaba
+     * desactualizado desde la Fase 3.)
+     *
+     * Spec 004 (research D3):
+     * - Visibilidad (FR-001..FR-005): el preaprobado debe ser visible para la
+     *   organización DUEÑA del residuo; si no lo es, 404 idéntico al de un id
+     *   inexistente.
+     * - Residuo en BORRADOR: solo deja elegido el origen (`SUGGESTION`) y
+     *   responde 200 `{waste, inherited:false}`. La herencia ocurre al
+     *   declarar (`WasteController::submit()`), después de sus validaciones
+     *   (FR-017b). Antes heredaba aquí y el residuo saltaba BR -> CLS sin
+     *   pasar por la declaración (defecto 2 de research.md).
+     * - Residuo ya declarado (DEC/REV, caso del detalle): hereda en el momento,
+     *   como antes, vía `PreapprovedTreatmentInheritanceService`; 201
+     *   `{treatment_approval, inherited:true}`.
+     * - FR-012: 422 si ya hay una evaluación activa del mismo tratamiento.
      */
-    public function usePreapprovedMatch(Request $request, Waste $waste, WasteTreatmentApproval $treatmentApproval)
-    {
+    public function usePreapprovedMatch(
+        Request $request,
+        Waste $waste,
+        WasteTreatmentApproval $treatmentApproval,
+        PreapprovedVisibilityService $visibility,
+        PreapprovedTreatmentInheritanceService $inheritance,
+    ) {
         Gate::authorize('update', $waste);
         abort_unless($request->user()->hasPermission('treatment_approvals.create'), 403, 'No tiene permiso para solicitar evaluaciones de tratamiento.');
 
-        if (! $treatmentApproval->is_active || $treatmentApproval->technical_status !== 'APPROVED') {
+        // FR-005: misma respuesta que si el id no existiera (incluye las
+        // evaluaciones inactivas o sin técnico aprobado, que ya no se
+        // distinguen con un 422 propio).
+        if (! $visibility->isApprovalVisibleForWaste($waste, $treatmentApproval)) {
+            // Hallazgo B5: el intento queda auditado.
+            $this->logSecurityEvent(
+                $request, 'WASTE_PREAPPROVED_ACCESS_DENIED', 'FAILURE',
+                "Intento de usar la evaluación '{$treatmentApproval->id}', no visible para la organización del residuo '{$waste->name}'.", $request->user(),
+                ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id, 'treatment_approval_id' => $treatmentApproval->id],
+            );
+
+            // Hallazgo B2: el mismo mensaje que el 404 implícito del binding,
+            // que usa el valor CRUDO de la ruta (p. ej. con ceros a la
+            // izquierda), no la clave del modelo.
+            throw (new ModelNotFoundException)->setModel(WasteTreatmentApproval::class, [$request->route()->originalParameter('treatmentApproval')]);
+        }
+
+        // FR-018 (preparado para la tarjeta "Residuo Preaprobado"): un residuo
+        // con clasificación fija ya tiene su tratamiento; usar una sugerencia
+        // lo pasaría a SUGGESTION y desbloquearía la clasificación.
+        if ($waste->isClassificationLocked()) {
             throw ValidationException::withMessages([
-                'treatment_approval_id' => ['La evaluación indicada no es una aprobación preaprobada válida.'],
+                'treatment_approval_id' => ['El residuo ya tiene el tratamiento de su residuo preaprobado de origen.'],
             ]);
         }
 
-        $preapprovedWasteTypeId = WasteType::query()->where('code', 'PREAPPROVED')->value('id');
         $sourceWaste = $treatmentApproval->waste;
 
-        $isValidCandidate = $sourceWaste !== null
-            && $sourceWaste->id !== $waste->id
-            && $sourceWaste->waste_type_id === $preapprovedWasteTypeId
-            && (
-                $sourceWaste->wasteStreams()->whereIn('waste_streams.id', $waste->wasteStreams()->pluck('waste_streams.id'))->exists()
-                || $sourceWaste->unCodes()->whereIn('un_codes.id', $waste->unCodes()->pluck('un_codes.id'))->exists()
-            );
-
-        if (! $isValidCandidate) {
+        if ($sourceWaste->id === $waste->id || ! $inheritance->sharesClassification($waste, $sourceWaste)) {
             throw ValidationException::withMessages([
                 'treatment_approval_id' => ['La evaluación indicada no corresponde a un match preaprobado válido para este residuo.'],
             ]);
         }
 
-        $newApproval = WasteTreatmentApproval::query()->create([
-            'organization_id' => $treatmentApproval->organization_id,
-            'waste_id' => $waste->id,
-            'branch_treatment_id' => $treatmentApproval->branch_treatment_id,
-            'unit_price' => $treatmentApproval->unit_price,
-            'currency' => $treatmentApproval->currency,
-            'billing_unit' => $treatmentApproval->billing_unit,
-            'minimum_quantity' => $treatmentApproval->minimum_quantity,
-            'maximum_quantity' => $treatmentApproval->maximum_quantity,
-            'requires_lab_analysis' => $treatmentApproval->requires_lab_analysis,
-            'requires_sds' => $treatmentApproval->requires_sds,
-            'requires_special_transport' => $treatmentApproval->requires_special_transport,
-            'requires_special_ppe' => $treatmentApproval->requires_special_ppe,
-            'restrictions' => $treatmentApproval->restrictions,
-            'technical_notes' => $treatmentApproval->technical_notes,
-            'is_active' => true,
-            'metadata' => ['preapproved_match_source_id' => $treatmentApproval->id],
-        ]);
+        $this->assertNoActiveDuplicateRequest($waste->id, $treatmentApproval->branch_treatment_id);
 
-        // HEREDA la aprobacion tecnica del Gestor (Fase 3, 2026-08-15). Antes
-        // la copia nacia PENDING y no heredaba nada, lo que vaciaba el sentido
-        // del preaprobado: el Generador copiaba la caracterizacion pero volvia
-        // a esperar la misma evaluacion que el Gestor YA habia resuelto sobre
-        // este mismo tratamiento.
-        //
-        // `technical_approved_by/at` se copian del ORIGEN, no del actor: la
-        // decision tecnica es del Gestor, no del Generador que usa la
-        // plantilla. `technical_status` es un atributo virtual y NO esta en
-        // $fillable -- por eso va aparte, en un forceFill().
-        $newApproval->forceFill([
-            'technical_status' => 'APPROVED',
-            'technical_approved_at' => $treatmentApproval->technical_approved_at,
-            'technical_approved_by' => $treatmentApproval->technical_approved_by,
-        ])->save();
+        if ($waste->status === Waste::STATUS_DRAFT) {
+            $waste->forceFill([
+                'preapproved_source_approval_id' => $treatmentApproval->id,
+                'preapproved_source_mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION,
+                'updated_by' => $request->user()->id,
+            ])->save();
 
-        $waste->forceFill([
-            'is_preapproved' => true,
-            'preapproved_by_organization_id' => $treatmentApproval->organization_id,
-        ])->save();
+            $this->logSecurityEvent(
+                $request, 'WASTE_PREAPPROVED_SOURCE_SET', 'SUCCESS',
+                "Tratamiento preaprobado elegido para el residuo '{$waste->name}' (fuente: evaluación '{$treatmentApproval->id}'); se heredará al declarar.", $request->user(),
+                [
+                    'waste_id' => $waste->id,
+                    'organization_id' => $waste->organization_id,
+                    'mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION,
+                    'source_approval_id' => $treatmentApproval->id,
+                    'source_waste_id' => $sourceWaste->id,
+                ],
+            );
 
-        // ...y con eso el residuo queda CLASIFICADO. NO llega a APROBADO: la
-        // aprobacion final sigue siendo un acto humano con permiso propio,
-        // que es el control que pediste conservar antes de que un residuo
-        // entre a Solicitudes de Servicio.
-        $newApproval->setRelation('waste', $waste);
-        $this->syncWasteStatus(
-            $request, $newApproval, Waste::STATUS_CLASSIFIED,
-            'WASTE_CLASSIFIED', 'Residuo clasificado: hereda el tratamiento de un residuo preaprobado.',
-        );
+            return response()->json(['waste' => $waste->fresh(), 'inherited' => false]);
+        }
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED', 'SUCCESS',
-            "Match preaprobado usado para el residuo '{$waste->name}' (fuente: evaluación '{$treatmentApproval->id}').", $request->user(),
-            ['waste_treatment_approval_id' => $newApproval->id, 'source_waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $waste->id],
-        );
+        // /code-review punto 4 (como B1 en submit): dos `use` simultáneos
+        // pasaban ambos el chequeo de duplicado de arriba. Se relee el residuo
+        // con bloqueo de fila y se repiten los chequeos dentro.
+        $newApproval = DB::transaction(function () use ($request, $waste, $treatmentApproval, $inheritance) {
+            $locked = Waste::query()->whereKey($waste->id)->lockForUpdate()->firstOrFail();
 
-        return response()->json(['treatment_approval' => $newApproval->fresh(['organization:id,legal_name', 'branchTreatment.treatment'])], 201);
+            if ($locked->status === Waste::STATUS_DRAFT || $locked->isClassificationLocked()) {
+                throw ValidationException::withMessages([
+                    'treatment_approval_id' => ['El residuo cambió mientras se usaba la sugerencia. Vuelva a intentarlo.'],
+                ]);
+            }
+
+            $this->assertNoActiveDuplicateRequest($waste->id, $treatmentApproval->branch_treatment_id);
+            $waste->setRawAttributes($locked->getAttributes(), true);
+
+            return $inheritance->inherit(
+                $waste, $treatmentApproval, $request->user(),
+                'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED',
+            );
+        });
+
+        return response()->json([
+            'treatment_approval' => $newApproval->fresh(['organization:id,legal_name', 'branchTreatment.treatment']),
+            'inherited' => true,
+        ], 201);
     }
 
     private function validationRules(): array
@@ -1054,6 +1069,10 @@ class WasteTreatmentApprovalController extends Controller
             403,
             'No tiene permiso para asignar tratamientos en nombre de un Gestor.',
         );
+        // No pasa por `WastePolicy` (autoriza con assertActorMayDelegateTo):
+        // mismo cierre que la Policy para los residuos PREAPPROVED
+        // (/code-review de la spec 004).
+        abort_if($waste->isPreapprovedReference(), 403, 'Un residuo preaprobado solo se gestiona desde Residuos Preaprobados.');
 
         $data = $request->validate([
             'branch_treatment_id' => [
@@ -1218,16 +1237,6 @@ class WasteTreatmentApprovalController extends Controller
      */
     private function assertNoActiveDuplicateRequest(int $wasteId, int $branchTreatmentId): void
     {
-        $exists = WasteTreatmentApproval::query()
-            ->where('waste_id', $wasteId)
-            ->where('branch_treatment_id', $branchTreatmentId)
-            ->where('is_active', true)
-            ->exists();
-
-        if ($exists) {
-            throw ValidationException::withMessages([
-                'branch_treatment_id' => ['Ya existe una solicitud de evaluación activa para este residuo y este tratamiento de sede.'],
-            ]);
-        }
+        app(WasteEvaluationStatusService::class)->assertNoActiveDuplicateRequest($wasteId, $branchTreatmentId);
     }
 }

@@ -48,6 +48,7 @@ use App\Http\Controllers\Api\Admin\WasteBulkImportController;
 use App\Http\Controllers\Api\Admin\WasteCategoryController;
 use App\Http\Controllers\Api\Admin\WasteController;
 use App\Http\Controllers\Api\Admin\WasteOperationalStatusController;
+use App\Http\Controllers\Api\Admin\WastePreapprovedSourceController;
 use App\Http\Controllers\Api\Admin\WasteStreamController;
 use App\Http\Controllers\Api\Admin\WasteTreatmentApprovalController;
 use App\Http\Controllers\Api\Admin\WasteTypeController;
@@ -450,8 +451,17 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('wastes/{waste}/delegated-treatment-approvals', [WasteTreatmentApprovalController::class, 'storeDelegatedForWaste'])->name('wastes.delegated-treatment-approvals.store')->middleware('throttle:treatment-approval-request');
 
         // Preaprobación automática ("Tratamiento Preaprobado Detectado").
-        Route::get('wastes/{waste}/preapproved-matches', [WasteTreatmentApprovalController::class, 'preapprovedMatches'])->name('wastes.preapproved-matches.index');
-        Route::post('wastes/{waste}/preapproved-matches/{treatmentApproval}/use', [WasteTreatmentApprovalController::class, 'usePreapprovedMatch'])->name('wastes.preapproved-matches.use');
+        // Hallazgo B2 (especialista-seguridad, 2026-11-04): solo ids numéricos
+        // -- con un texto, el binding llegaba a PostgreSQL y respondía 500.
+        Route::get('wastes/{waste}/preapproved-matches', [WasteTreatmentApprovalController::class, 'preapprovedMatches'])->name('wastes.preapproved-matches.index')->whereNumber('waste');
+        Route::post('wastes/{waste}/preapproved-matches/{treatmentApproval}/use', [WasteTreatmentApprovalController::class, 'usePreapprovedMatch'])->name('wastes.preapproved-matches.use')->whereNumber(['waste', 'treatmentApproval']);
+
+        // Spec 004 (US2, research D4/D7): tarjeta "Residuo Preaprobado" --
+        // catálogo de preaprobados visibles y origen TEMPLATE del Borrador.
+        // Hallazgo M3: el POST copia archivos, así que lleva límite de tasa.
+        Route::get('wastes/{waste}/preapproved-catalog', [WastePreapprovedSourceController::class, 'catalog'])->name('wastes.preapproved-catalog.index')->whereNumber('waste');
+        Route::post('wastes/{waste}/preapproved-source', [WastePreapprovedSourceController::class, 'store'])->name('wastes.preapproved-source.store')->whereNumber('waste')->middleware('throttle:preapproved-source-apply');
+        Route::delete('wastes/{waste}/preapproved-source', [WastePreapprovedSourceController::class, 'destroy'])->name('wastes.preapproved-source.destroy')->whereNumber('waste');
 
         Route::get('treatment-approvals', [WasteTreatmentApprovalController::class, 'index'])->name('treatment-approvals.index');
         Route::get('treatment-approvals/{treatmentApproval}', [WasteTreatmentApprovalController::class, 'show'])->name('treatment-approvals.show');

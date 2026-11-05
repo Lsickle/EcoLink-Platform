@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError } from 'app/features/admin/api'
 import { WasteWizard } from './WasteWizard'
 
 const fetchWasteMock = vi.fn()
@@ -24,6 +25,10 @@ const usePreapprovedTreatmentMatchMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
 const pushMock = vi.fn()
 const fetchNextWasteCodeMock = vi.fn()
+const fetchWastePreapprovedCatalogMock = vi.fn()
+const applyPreapprovedSourceMock = vi.fn()
+const clearPreapprovedSourceMock = vi.fn()
+const deleteFileMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -50,6 +55,10 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     usePreapprovedTreatmentMatch: (...args: unknown[]) => usePreapprovedTreatmentMatchMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
     fetchNextWasteCode: (...args: unknown[]) => fetchNextWasteCodeMock(...args),
+    fetchWastePreapprovedCatalog: (...args: unknown[]) => fetchWastePreapprovedCatalogMock(...args),
+    applyPreapprovedSource: (...args: unknown[]) => applyPreapprovedSourceMock(...args),
+    clearPreapprovedSource: (...args: unknown[]) => clearPreapprovedSourceMock(...args),
+    deleteFile: (...args: unknown[]) => deleteFileMock(...args),
   }
 })
 
@@ -210,12 +219,17 @@ describe('WasteWizard', () => {
     expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeDisabled()
   })
 
-  test('"Residuo Existente" and "Residuo Preaprobado" cards are disabled with a "Próximamente" hint', async () => {
+  // Spec 004, US2 escenario 1: la tarjeta "Residuo Preaprobado" queda
+  // habilitada; "Residuo Existente" sigue en "Próximamente".
+  test('"Residuo Existente" sigue deshabilitada con "Próximamente" y "Residuo Preaprobado" queda habilitada', async () => {
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
     expect(screen.getByRole('radio', { name: /Residuo Existente/ })).toBeDisabled()
-    expect(screen.getByRole('radio', { name: /Residuo Preaprobado/ })).toBeDisabled()
+    const preapproved = screen.getByRole('radio', { name: /Residuo Preaprobado/ })
+    expect(preapproved).toBeEnabled()
+    expect(preapproved.closest('label')).not.toHaveAttribute('title', 'Próximamente')
+    expect(screen.getByRole('radio', { name: /Residuo Nuevo/ })).toBeChecked()
   })
 
   // Paso 1 fusionado (Identificación + Caracterización, RN transversal de
@@ -284,28 +298,23 @@ describe('WasteWizard', () => {
     expect(payload).not.toHaveProperty('average_weight')
   })
 
+  // Forma de `GET wastes/{id}/preapproved-matches` desde el ajuste de
+  // seguridad de spec 004: igual a un elemento del catálogo
+  // (`PreapprovedCatalogItem`), sin precios ni restricciones.
   function preapprovedMatch(overrides: Partial<Record<string, unknown>> = {}) {
     return {
-      id: 42,
-      organization_id: 2,
-      branch_treatment_id: 11,
-      technical_status: 'APPROVED',
-      commercial_status: 'APPROVED',
-      unit_price: '200.00',
-      currency: 'COP',
-      billing_unit: 'KG',
-      is_active: true,
-      organization: { id: 2, legal_name: 'EcoGestor SAS' },
-      branch_treatment: {
-        id: 11,
-        operational_name: 'Horno 2',
-        branch_id: 8,
-        treatment_id: 4,
-        max_capacity: null,
-        capacity_unit: 'KG',
-        treatment: { id: 4, uuid: 'treat-4', code: 'RECY', name: 'Reciclaje' },
-        branch: { id: 8, name: 'Planta Sur' },
+      treatment_approval_id: 42,
+      preapproved_waste: {
+        id: 30,
+        name: 'Aceite usado tipo',
+        description: null,
+        waste_streams: [{ id: 1, code: 'Y8', tipo: 'Y' }],
+        un_codes: [],
+        hazard_characteristics: [],
+        has_sds: false,
       },
+      organization: { id: 2, legal_name: 'EcoGestor SAS' },
+      branch_treatment: { id: 11, treatment: { id: 4, name: 'Reciclaje' }, branch: { id: 8, name: 'Planta Sur' } },
       ...overrides,
     }
   }
@@ -346,10 +355,17 @@ describe('WasteWizard', () => {
     expect(screen.queryByText('Tratamiento Preaprobado Detectado')).not.toBeInTheDocument()
   })
 
-  test('Paso 1: "Usar este tratamiento" calls usePreapprovedTreatmentMatch and shows the pending-confirmation message', async () => {
+  // Spec 004, FR-017b/FR-017c (T015): en Borrador, usar la sugerencia solo
+  // deja elegido el tratamiento (200 `{ waste, inherited: false }`); la
+  // herencia ocurre al declarar. El mensaje no debe decir que el Gestor tiene
+  // que confirmar nada.
+  test('Paso 1: "Usar este tratamiento" calls usePreapprovedTreatmentMatch and says the treatment is chosen and inherited on declare (FR-017c)', async () => {
     createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
     fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [preapprovedMatch()] })
-    usePreapprovedTreatmentMatchMock.mockResolvedValue({ treatment_approval: { id: 100 } })
+    usePreapprovedTreatmentMatchMock.mockResolvedValue({
+      waste: { id: 50, status: 'BR', preapproved_source_mode: 'SUGGESTION', preapproved_source_approval_id: 42 },
+      inherited: false,
+    })
 
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
@@ -360,12 +376,171 @@ describe('WasteWizard', () => {
     fireEvent.click(option)
 
     await screen.findByText('Tratamiento Preaprobado Detectado')
+    // Ya no llegan precio ni restricciones: se muestra el preaprobado de origen.
+    expect(screen.getByText(/Planta Sur · Aceite usado tipo/)).toBeInTheDocument()
+    expect(screen.queryByText(/COP/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Usar este tratamiento' }))
 
     await vi.waitFor(() => {
       expect(usePreapprovedTreatmentMatchMock).toHaveBeenCalledWith(50, 42)
     })
-    expect(await screen.findByText(/debe confirmarla/i)).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        'Tratamiento elegido. Al declarar, el residuo heredará la aprobación técnica y quedará Clasificado; falta la aprobación final.'
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/debe confirmarla|Gestor debe confirmar/i)).not.toBeInTheDocument()
+  })
+
+  describe('Declarar desde una sugerencia preaprobada (spec 004, US4)', () => {
+    // Borrador listo para declarar: todo el checklist final completo. Corriente
+    // Y8 => residuo peligroso, así que también trae la ficha SDS.
+    function readyDraft() {
+      return {
+        id: 77,
+        organization_id: 1,
+        branch_id: 3,
+        waste_category_id: 1,
+        code: 'RES-0077',
+        name: 'Aceite Lubricante Usado',
+        description: 'Aceite de motor',
+        status: 'BR',
+        waste_danger: null,
+        waste_type_id: 1,
+        physical_state_id: 1,
+        measurement_unit_id: 1,
+        average_weight: null,
+        generation_frequency_id: 1,
+        requires_special_transport: false,
+        requires_special_ppe: false,
+        requires_sds: false,
+        requires_characterization: false,
+        quantity: '10',
+        generation_date: null,
+        internal_reference: null,
+        operational_notes: null,
+        is_active: true,
+        organization: { id: 1, legal_name: 'Hospital San José' },
+        branch: { id: 3, name: 'Sede Principal' },
+        waste_category: catalogItem({ id: 1, uuid: 'wc-1', code: 'INDUSTRIAL', name: 'Industrial' }),
+        waste_type: catalogItem({ id: 1, uuid: 'wt-1', code: 'OPERATIONAL', name: 'Operacional' }),
+        physical_state: { id: 1, uuid: 'ps-1', code: 'LIQUID', name: 'Líquido', is_system: true, is_active: true, created_at: '', updated_at: '' },
+        measurement_unit: { id: 1, uuid: 'mu-1', code: 'KG', name: 'Kilogramo', is_system: true, is_active: true, created_at: '', updated_at: '' },
+        generation_frequency: { id: 1, uuid: 'gf-1', code: 'MONTHLY', name: 'Mensual', is_system: true, is_active: true, created_at: '', updated_at: '' },
+        operational_status: catalogItem({ id: 1, uuid: 'os-1', code: 'ACTIVE', name: 'Activo' }),
+        waste_stream_assignments: [{ id: 1, waste_stream_id: 1, waste_stream: { id: 1, code: 'Y8', name: 'Aceites minerales', tipo: 'Y' } }],
+        waste_un_codes: [],
+        waste_hazard_characteristics: [],
+        created_by: { id: 1, username: 'admin' },
+        updated_by: { id: 1, username: 'admin' },
+      }
+    }
+
+    function file(id: number, category: string) {
+      return { id, original_filename: `${category}-${id}.pdf`, file_category: category, mime_type: 'application/pdf', size_bytes: 10 }
+    }
+
+    beforeEach(() => {
+      fetchWasteMock.mockResolvedValue({ waste: readyDraft() })
+      fetchWasteFilesMock.mockResolvedValue({ files: { WASTE_PHOTO: [file(1, 'WASTE_PHOTO')], SDS: [file(2, 'SDS')] } })
+      updateWasteMock.mockResolvedValue({ waste: { id: 77 } })
+      fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [preapprovedMatch()] })
+      usePreapprovedTreatmentMatchMock.mockResolvedValue({
+        waste: { id: 77, status: 'BR', preapproved_source_mode: 'SUGGESTION', preapproved_source_approval_id: 42 },
+        inherited: false,
+      })
+    })
+
+    async function useSuggestionAndGoToStep3() {
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByText('Tratamiento Preaprobado Detectado')
+      fireEvent.click(screen.getByRole('button', { name: 'Usar este tratamiento' }))
+      await vi.waitFor(() => {
+        expect(usePreapprovedTreatmentMatchMock).toHaveBeenCalledWith(77, 42)
+      })
+      await screen.findByText(/Tratamiento elegido/)
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+    }
+
+    // FR-011/FR-017b: el residuo sigue en Borrador tras usar la sugerencia,
+    // así que Declarar funciona y hereda la aprobación técnica (queda CLS).
+    test('después de usar la sugerencia, Declarar funciona y confirma que heredó la aprobación técnica y quedó Clasificado', async () => {
+      submitWasteMock.mockResolvedValue({
+        waste: { id: 77, status: 'CLS' },
+        inherited_treatment_approval: {
+          id: 300,
+          waste_id: 77,
+          technical_status: 'APPROVED',
+          commercial_status: 'DRAFT',
+          organization: { id: 2, legal_name: 'EcoGestor SAS' },
+          branch_treatment: { id: 11, treatment: { id: 4, name: 'Reciclaje' }, branch: { id: 8, name: 'Planta Sur' } },
+        },
+        preapproved_warning: null,
+      })
+
+      await useSuggestionAndGoToStep3()
+      const submitButton = screen.getByRole('button', { name: /Enviar Declaración/ })
+      expect(submitButton).toBeEnabled()
+      fireEvent.click(submitButton)
+
+      await vi.waitFor(() => {
+        expect(submitWasteMock).toHaveBeenCalledWith(77)
+      })
+      expect(
+        await screen.findByText(
+          'Residuo declarado. Heredó la aprobación técnica de Reciclaje (EcoGestor SAS) y quedó Clasificado; falta la aprobación final.'
+        )
+      ).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      // Ya no es un Borrador: no se puede volver a declarar.
+      expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Ver residuo' }))
+      expect(pushMock).toHaveBeenCalledWith('/admin/wastes/77')
+    })
+
+    // FR-013: el preaprobado dejó de ser válido al declarar; el residuo queda
+    // Declarado sin heredar y se muestra el aviso del backend.
+    test('si la declaración trae preapproved_warning, lo muestra como aviso y no navega sola', async () => {
+      submitWasteMock.mockResolvedValue({
+        waste: { id: 77, status: 'DEC' },
+        inherited_treatment_approval: null,
+        preapproved_warning: 'El tratamiento preaprobado elegido ya no está disponible.',
+      })
+
+      await useSuggestionAndGoToStep3()
+      fireEvent.click(screen.getByRole('button', { name: /Enviar Declaración/ }))
+
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Residuo declarado sin heredar el tratamiento preaprobado.')
+      expect(alert).toHaveTextContent('El tratamiento preaprobado elegido ya no está disponible.')
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeDisabled()
+    })
+
+    test('sin herencia ni aviso, declarar navega al detalle como siempre', async () => {
+      fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [] })
+      submitWasteMock.mockResolvedValue({
+        waste: { id: 77, status: 'DEC' },
+        inherited_treatment_approval: null,
+        preapproved_warning: null,
+      })
+
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+      fireEvent.click(screen.getByRole('button', { name: /Enviar Declaración/ }))
+
+      await vi.waitFor(() => {
+        expect(pushMock).toHaveBeenCalledWith('/admin/wastes/77')
+      })
+    })
   })
 
   // Riesgo menor cubierto en la fusión del Paso 1: Corrientes/Peligrosidad y
@@ -946,6 +1121,354 @@ describe('WasteWizard', () => {
         expect(screen.getByText('5 foto(s) cargada(s)')).toBeInTheDocument()
       })
       expect(uploadFileMock).toHaveBeenCalledTimes(5)
+    })
+  })
+  // Spec 004, US2 (T027, FR-006–FR-010, FR-015, FR-018) y US3 (T037,
+  // FR-010b, FR-016c, FR-016d): tarjeta "Residuo Preaprobado".
+  describe('Declarar desde un residuo preaprobado (spec 004, US2/US3)', () => {
+    const LOCKED_MESSAGE = 'La clasificación viene del residuo preaprobado «Aceite usado» de «EcoGestor SAS» y no se puede modificar.'
+
+    function catalogRow(overrides: Partial<{ id: number; name: string; gestor: string }> = {}) {
+      const id = overrides.id ?? 10
+      return {
+        treatment_approval_id: id,
+        preapproved_waste: {
+          id: 30 + id,
+          name: overrides.name ?? 'Aceite usado',
+          description: null,
+          waste_streams: [{ id: 1, code: 'Y8', tipo: 'Y' }],
+          un_codes: [{ id: 5, code: 'UN3082' }],
+          hazard_characteristics: [{ id: 2, code: 'TOXICO', name: 'Tóxico' }],
+          has_sds: true,
+        },
+        organization: { id: 2, legal_name: overrides.gestor ?? 'EcoGestor SAS' },
+        branch_treatment: { id: 10, treatment: { id: 4, name: 'Incineración' }, branch: { id: 3, name: 'Planta Norte' } },
+      }
+    }
+
+    function catalogPage(data: unknown[]) {
+      return { data, current_page: 1, last_page: 1, total: data.length, per_page: 10 }
+    }
+
+    // Respuesta de POST wastes/{id}/preapproved-source (contracts/api.md).
+    function appliedWaste(overrides: Partial<Record<string, unknown>> = {}) {
+      return {
+        id: 50,
+        organization_id: 1,
+        branch_id: null,
+        code: 'RES-0004',
+        name: 'Aceite usado',
+        description: 'Aceite de motor usado',
+        status: 'BR',
+        waste_category_id: 1,
+        physical_state_id: 1,
+        measurement_unit_id: 1,
+        generation_frequency_id: 1,
+        waste_danger: 'TOXICO',
+        waste_danger_characteristic: { code: 'TOXICO', name: 'Tóxico' },
+        preapproved_source_approval_id: 10,
+        preapproved_source_mode: 'TEMPLATE',
+        waste_stream_assignments: [{ id: 1, waste_stream_id: 1, waste_stream: { id: 1, code: 'Y8', name: 'Aceites minerales', tipo: 'Y' } }],
+        waste_un_codes: [{ id: 1, un_code_id: 5, un_code: { id: 5, code: 'UN3082' } }],
+        waste_hazard_characteristics: [{ id: 1, hazard_characteristic_id: 2, hazard_characteristic: { id: 2, code: 'TOXICO', name: 'Tóxico' } }],
+        preapproved_source: {
+          mode: 'TEMPLATE',
+          treatment_approval_id: 10,
+          preapproved_waste: { id: 40, name: 'Aceite usado' },
+          organization: { id: 2, legal_name: 'EcoGestor SAS' },
+        },
+        sds_file: { id: 900, original_filename: 'sds-aceite.pdf', uploaded_at: '2026-11-04T10:00:00Z' },
+        ...overrides,
+      }
+    }
+
+    // Borrador existente (GET wastes/{id}) para reapertura y ediciones.
+    function existingWaste(overrides: Partial<Record<string, unknown>> = {}) {
+      return {
+        ...appliedWaste(),
+        id: 77,
+        branch_id: 3,
+        quantity: '10',
+        internal_reference: null,
+        operational_notes: null,
+        organization: { id: 1, legal_name: 'Hospital San José' },
+        branch: { id: 3, name: 'Sede Principal' },
+        ...overrides,
+      }
+    }
+
+    beforeEach(() => {
+      createWasteMock.mockResolvedValue({ waste: { id: 50, code: 'RES-0004', name: 'Residuo desde preaprobado' } })
+      fetchWastePreapprovedCatalogMock.mockResolvedValue(catalogPage([catalogRow(), catalogRow({ id: 11, name: 'Lodos', gestor: 'Otro Gestor SAS' })]))
+      applyPreapprovedSourceMock.mockResolvedValue({ waste: appliedWaste() })
+      clearPreapprovedSourceMock.mockResolvedValue({
+        waste: appliedWaste({ preapproved_source_approval_id: null, preapproved_source_mode: null, preapproved_source: null }),
+      })
+      updateWasteMock.mockResolvedValue({ waste: { id: 50 } })
+    })
+
+    async function chooseCardAndApply() {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Usar Aceite usado' }))
+      await screen.findByText(LOCKED_MESSAGE)
+    }
+
+    async function goToStep3() {
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+    }
+
+    test('al elegir la tarjeta guarda primero el Borrador (con nombre provisional) y abre el catálogo de ese residuo', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+
+      await vi.waitFor(() => {
+        expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ name: 'Residuo desde preaprobado' }))
+      })
+      await vi.waitFor(() => {
+        expect(fetchWastePreapprovedCatalogMock).toHaveBeenCalledWith(50, expect.objectContaining({ page: 1 }))
+      })
+      expect(await screen.findByText('Aceite usado')).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: /Residuo Preaprobado/ })).toBeChecked()
+      // El campo refleja el nombre provisional que quedó guardado en el
+      // servidor (y que ya muestra el listado); el usuario puede cambiarlo.
+      expect(screen.getByLabelText('Nombre del Residuo')).toHaveValue('Residuo desde preaprobado')
+    })
+
+    test('si cancela el catálogo sin aplicar, el siguiente guardado conserva el nombre provisional y no envía un nombre vacío', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+      await screen.findByText('Aceite usado')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+      expect(screen.getByRole('radio', { name: /Residuo Nuevo/ })).toBeChecked()
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      expect(updateWasteMock).toHaveBeenCalledWith(50, expect.objectContaining({ name: 'Residuo desde preaprobado' }))
+      expect(updateWasteMock).not.toHaveBeenCalledWith(50, expect.objectContaining({ name: '' }))
+    })
+
+    test('si el residuo ya tiene nombre, lo guarda con su nombre', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Mi aceite' } })
+
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+
+      await vi.waitFor(() => {
+        expect(createWasteMock).toHaveBeenCalledWith(expect.objectContaining({ name: 'Mi aceite' }))
+      })
+    })
+
+    test('al aplicar llena el asistente desde la respuesta y bloquea la clasificación con la explicación y el origen', async () => {
+      await chooseCardAndApply()
+
+      expect(applyPreapprovedSourceMock).toHaveBeenCalledWith(50, 10)
+      expect(screen.getByLabelText('Nombre del Residuo')).toHaveValue('Aceite usado')
+      expect(screen.getByLabelText('Nombre del Residuo')).toBeEnabled()
+      expect(screen.getByLabelText('Descripción Técnica')).toHaveValue('Aceite de motor usado')
+      // Origen visible.
+      expect(screen.getByText(/Origen: residuo preaprobado/)).toHaveTextContent('Origen: residuo preaprobado «Aceite usado» de EcoGestor SAS')
+      // Clasificación fija: sin agregar ni quitar.
+      expect(screen.queryByRole('combobox', { name: '+ Agregar Y' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: '+ Agregar UN' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Quitar Y8/ })).not.toBeInTheDocument()
+      expect(screen.getByText('Y8')).toBeInTheDocument()
+      expect(screen.getByText('UN3082')).toBeInTheDocument()
+      expect(screen.getByRole('checkbox', { name: /Tóxico/ })).toBeChecked()
+      expect(screen.getByRole('checkbox', { name: /Tóxico/ })).toHaveAttribute('data-disabled')
+      // El catálogo se cierra tras aplicar.
+      expect(screen.queryByLabelText('Buscar residuos preaprobados por nombre')).not.toBeInTheDocument()
+    })
+
+    test('en modo preaprobado "Siguiente" guarda los datos editables sin intentar sincronizar la clasificación', async () => {
+      await chooseCardAndApply()
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite de la planta 2' } })
+
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+
+      expect(updateWasteMock).toHaveBeenCalledWith(50, expect.objectContaining({ name: 'Aceite de la planta 2', description: 'Aceite de motor usado' }))
+      expect(syncWasteWasteStreamsMock).not.toHaveBeenCalled()
+      expect(syncWasteUnCodesMock).not.toHaveBeenCalled()
+      expect(syncWasteHazardCharacteristicsMock).not.toHaveBeenCalled()
+    })
+
+    test('la sugerencia pasiva queda oculta con un preaprobado de origen (FR-018)', async () => {
+      fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [preapprovedMatch()] })
+      await chooseCardAndApply()
+
+      expect(fetchWastePreapprovedMatchesMock).not.toHaveBeenCalled()
+      expect(screen.queryByText('Tratamiento Preaprobado Detectado')).not.toBeInTheDocument()
+    })
+
+    test('volver a "Residuo Nuevo" quita el origen y la clasificación vuelve a ser editable (FR-015)', async () => {
+      await chooseCardAndApply()
+
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Nuevo/ }))
+
+      await vi.waitFor(() => {
+        expect(clearPreapprovedSourceMock).toHaveBeenCalledWith(50)
+      })
+      expect(await screen.findByRole('combobox', { name: '+ Agregar Y' })).toBeInTheDocument()
+      expect(screen.queryByText(LOCKED_MESSAGE)).not.toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: /Residuo Nuevo/ })).toBeChecked()
+      // Los datos copiados se conservan, ahora editables.
+      expect(screen.getByLabelText('Nombre del Residuo')).toHaveValue('Aceite usado')
+    })
+
+    test('si quitar el origen falla, muestra el error y sigue en modo preaprobado', async () => {
+      clearPreapprovedSourceMock.mockRejectedValue(new Error('Solo se puede quitar el origen de un residuo en Borrador.'))
+      await chooseCardAndApply()
+
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Nuevo/ }))
+
+      expect(await screen.findByText('Solo se puede quitar el origen de un residuo en Borrador.')).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: /Residuo Preaprobado/ })).toBeChecked()
+      expect(screen.getByText(LOCKED_MESSAGE)).toBeInTheDocument()
+    })
+
+    test('elegir otro preaprobado reemplaza los datos y el origen', async () => {
+      await chooseCardAndApply()
+      applyPreapprovedSourceMock.mockResolvedValue({
+        waste: appliedWaste({
+          name: 'Lodos',
+          preapproved_source_approval_id: 11,
+          preapproved_source: {
+            mode: 'TEMPLATE',
+            treatment_approval_id: 11,
+            preapproved_waste: { id: 41, name: 'Lodos' },
+            organization: { id: 3, legal_name: 'Otro Gestor SAS' },
+          },
+        }),
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cambiar preaprobado' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Usar Lodos' }))
+
+      expect(
+        await screen.findByText('La clasificación viene del residuo preaprobado «Lodos» de «Otro Gestor SAS» y no se puede modificar.')
+      ).toBeInTheDocument()
+      expect(applyPreapprovedSourceMock).toHaveBeenLastCalledWith(50, 11)
+      expect(screen.getByLabelText('Nombre del Residuo')).toHaveValue('Lodos')
+    })
+
+    test('si el servidor rechaza el preaprobado, muestra su mensaje y no bloquea la clasificación', async () => {
+      applyPreapprovedSourceMock.mockRejectedValue(new Error('No encontrado.'))
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Usar Aceite usado' }))
+
+      expect(await screen.findByText('No encontrado.')).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: '+ Agregar Y' })).toBeInTheDocument()
+    })
+
+    test('sin preaprobados visibles muestra el estado vacío y se puede volver a "Residuo Nuevo" sin llamar al servidor', async () => {
+      fetchWastePreapprovedCatalogMock.mockResolvedValue(catalogPage([]))
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Preaprobado/ }))
+
+      expect(await screen.findByText('No hay residuos preaprobados de tus Gestores.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('radio', { name: /Residuo Nuevo/ }))
+
+      expect(screen.queryByText('No hay residuos preaprobados de tus Gestores.')).not.toBeInTheDocument()
+      expect(clearPreapprovedSourceMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('radio', { name: /Residuo Nuevo/ })).toBeChecked()
+    })
+
+    test('reabrir un Borrador con origen preaprobado restaura el modo de la tarjeta y la clasificación fija', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: existingWaste() })
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      render(<WasteWizard wasteId={77} />)
+
+      expect(await screen.findByText(LOCKED_MESSAGE)).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: /Residuo Preaprobado/ })).toBeChecked()
+      expect(screen.queryByRole('combobox', { name: '+ Agregar Y' })).not.toBeInTheDocument()
+      expect(fetchWastePreapprovedMatchesMock).not.toHaveBeenCalled()
+    })
+
+    test('la SDS heredada del preaprobado aparece adjunta y se puede reemplazar (FR-010b)', async () => {
+      uploadFileMock.mockResolvedValue({ file: { id: 901, original_filename: 'mi-sds.pdf' } })
+      await chooseCardAndApply()
+      await goToStep3()
+
+      expect(screen.getByText('sds-aceite.pdf')).toBeInTheDocument()
+      expect(screen.getByText('Heredada del residuo preaprobado; puede reemplazarla por la suya.')).toBeInTheDocument()
+      expect(screen.getByText('Ficha de seguridad SDS (residuo peligroso)').previousSibling).toHaveTextContent('✓')
+
+      const file = new File(['sds'], 'mi-sds.pdf', { type: 'application/pdf' })
+      fireEvent.change(screen.getByLabelText('Reemplazar Ficha de Seguridad'), { target: { files: [file] } })
+
+      expect(await screen.findByText('mi-sds.pdf')).toBeInTheDocument()
+      expect(uploadFileMock).toHaveBeenCalledWith(expect.objectContaining({ file, entityType: 'WASTE', entityId: 50, fileCategory: 'SDS' }))
+      expect(screen.queryByText('Heredada del residuo preaprobado; puede reemplazarla por la suya.')).not.toBeInTheDocument()
+    })
+
+    test('si el servidor rechaza el reemplazo de la SDS (Aprobado/Suspendido) muestra su mensaje (FR-016c)', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: existingWaste({ status: 'APR', preapproved_source: null, preapproved_source_mode: null, preapproved_source_approval_id: null }),
+      })
+      fetchWasteFilesMock.mockResolvedValue({
+        files: { WASTE_PHOTO: [{ id: 1, original_filename: 'foto.jpg' }], SDS: [{ id: 900, original_filename: 'sds-aceite.pdf' }] },
+      })
+      uploadFileMock.mockRejectedValue(new Error('Este residuo ya no se puede editar.'))
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite usado')
+      await goToStep3()
+
+      fireEvent.change(screen.getByLabelText('Reemplazar Ficha de Seguridad'), {
+        target: { files: [new File(['sds'], 'otra.pdf', { type: 'application/pdf' })] },
+      })
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Este residuo ya no se puede editar.')
+      expect(screen.getByText('sds-aceite.pdf')).toBeInTheDocument()
+    })
+
+    test('en un residuo peligroso fuera de Borrador no ofrece quitar la SDS, solo reemplazarla (FR-016d)', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: existingWaste({ status: 'CLS' }) })
+      fetchWasteFilesMock.mockResolvedValue({ files: { SDS: [{ id: 900, original_filename: 'sds-aceite.pdf' }] } })
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite usado')
+      await goToStep3()
+
+      expect(screen.queryByRole('button', { name: 'Quitar Ficha de Seguridad' })).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Reemplazar Ficha de Seguridad')).toBeInTheDocument()
+      expect(screen.getByText('En un residuo peligroso ya declarado la ficha no se puede quitar, solo reemplazar.')).toBeInTheDocument()
+    })
+
+    test('en Borrador se puede quitar la SDS; si el servidor lo rechaza muestra su mensaje', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: existingWaste() })
+      fetchWasteFilesMock.mockResolvedValue({ files: { SDS: [{ id: 900, original_filename: 'sds-aceite.pdf' }] } })
+      deleteFileMock.mockRejectedValueOnce(
+        new ApiValidationError('Error de validación.', {
+          file: ['La ficha de seguridad (SDS) es obligatoria en un residuo peligroso: reemplácela por otra en lugar de quitarla.'],
+        })
+      )
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite usado')
+      await goToStep3()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar Ficha de Seguridad' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'La ficha de seguridad (SDS) es obligatoria en un residuo peligroso: reemplácela por otra en lugar de quitarla.'
+      )
+      expect(deleteFileMock).toHaveBeenCalledWith(900)
+      expect(screen.getByText('sds-aceite.pdf')).toBeInTheDocument()
+
+      deleteFileMock.mockResolvedValueOnce({ message: 'Archivo eliminado.' })
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar Ficha de Seguridad' }))
+      expect(await screen.findByLabelText('Adjuntar Ficha de Seguridad')).toBeInTheDocument()
+      expect(screen.queryByText('sds-aceite.pdf')).not.toBeInTheDocument()
     })
   })
 })

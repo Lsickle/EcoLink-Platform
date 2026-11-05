@@ -14,6 +14,9 @@ const fetchWasteStreamsMock = vi.fn()
 const fetchUnCodesMock = vi.fn()
 const fetchBranchTreatmentsMock = vi.fn()
 const fetchHazardCharacteristicsMock = vi.fn()
+const uploadFileMock = vi.fn()
+const deleteFileMock = vi.fn()
+const downloadFileMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -31,6 +34,9 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchUnCodes: (...args: unknown[]) => fetchUnCodesMock(...args),
     fetchBranchTreatments: (...args: unknown[]) => fetchBranchTreatmentsMock(...args),
     fetchHazardCharacteristics: (...args: unknown[]) => fetchHazardCharacteristicsMock(...args),
+    uploadFile: (...args: unknown[]) => uploadFileMock(...args),
+    deleteFile: (...args: unknown[]) => deleteFileMock(...args),
+    downloadFile: (...args: unknown[]) => downloadFileMock(...args),
   }
 })
 
@@ -184,6 +190,9 @@ describe('PreapprovedWasteDetailScreen', () => {
   })
 
   afterEach(() => {
+    uploadFileMock.mockReset()
+    deleteFileMock.mockReset()
+    downloadFileMock.mockReset()
     fetchPreapprovedWasteMock.mockReset()
     updatePreapprovedWasteMock.mockReset()
     activatePreapprovedWasteMock.mockReset()
@@ -326,5 +335,82 @@ describe('PreapprovedWasteDetailScreen', () => {
       expect(payload).not.toHaveProperty(removed)
     }
     expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument()
+  })
+  // Spec 004, T035 (edición) / T036 (FR-016b): ver, descargar, reemplazar y
+  // quitar la ficha de seguridad del preaprobado.
+  describe('ficha de seguridad (SDS) del preaprobado (spec 004)', () => {
+    const sds = { id: 900, original_filename: 'sds-aceite.pdf', uploaded_at: '2026-11-04T10:00:00Z' }
+
+    test('muestra la ficha y la descarga con la descarga autenticada', async () => {
+      fetchPreapprovedWasteMock.mockResolvedValue({ waste: makeDetail({ sds_file: sds }) })
+      downloadFileMock.mockResolvedValue(undefined)
+      render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+      expect(await screen.findByText('sds-aceite.pdf')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Descargar' }))
+
+      await vi.waitFor(() => {
+        expect(downloadFileMock).toHaveBeenCalledWith(900, 'sds-aceite.pdf')
+      })
+    })
+
+    test('si la descarga falla muestra el error', async () => {
+      fetchPreapprovedWasteMock.mockResolvedValue({ waste: makeDetail({ sds_file: sds }) })
+      downloadFileMock.mockRejectedValue(new Error('Archivo no encontrado.'))
+      render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Descargar' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Archivo no encontrado.')
+    })
+
+    test('sin ficha, el Gestor puede adjuntarla al preaprobado', async () => {
+      fetchPreapprovedWasteMock.mockResolvedValue({ waste: makeDetail({ sds_file: null }) })
+      uploadFileMock.mockResolvedValue({ file: { id: 901, original_filename: 'nueva.pdf', uploaded_at: '2026-11-04T11:00:00Z' } })
+      render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+      const file = new File(['%PDF'], 'nueva.pdf', { type: 'application/pdf' })
+      fireEvent.change(await screen.findByLabelText('Adjuntar Ficha de Seguridad'), { target: { files: [file] } })
+
+      await vi.waitFor(() => {
+        expect(uploadFileMock).toHaveBeenCalledWith({ file, entityType: 'WASTE', entityId: 30, fileCategory: 'SDS' })
+      })
+      expect(await screen.findByText('nueva.pdf')).toBeInTheDocument()
+    })
+
+    test('reemplaza y quita la ficha; los errores del servidor se muestran', async () => {
+      fetchPreapprovedWasteMock.mockResolvedValue({ waste: makeDetail({ sds_file: sds }) })
+      uploadFileMock.mockRejectedValueOnce(new Error('No tiene acceso a este residuo preaprobado.'))
+      render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+      fireEvent.change(await screen.findByLabelText('Reemplazar Ficha de Seguridad'), {
+        target: { files: [new File(['%PDF'], 'otra.pdf', { type: 'application/pdf' })] },
+      })
+      expect(await screen.findByRole('alert')).toHaveTextContent('No tiene acceso a este residuo preaprobado.')
+      expect(screen.getByText('sds-aceite.pdf')).toBeInTheDocument()
+
+      uploadFileMock.mockResolvedValueOnce({ file: { id: 902, original_filename: 'otra.pdf', uploaded_at: '2026-11-04T12:00:00Z' } })
+      fireEvent.change(screen.getByLabelText('Reemplazar Ficha de Seguridad'), {
+        target: { files: [new File(['%PDF'], 'otra.pdf', { type: 'application/pdf' })] },
+      })
+      expect(await screen.findByText('otra.pdf')).toBeInTheDocument()
+
+      deleteFileMock.mockResolvedValueOnce({ message: 'Archivo eliminado.' })
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar Ficha de Seguridad' }))
+      await vi.waitFor(() => {
+        expect(deleteFileMock).toHaveBeenCalledWith(902)
+      })
+      expect(await screen.findByLabelText('Adjuntar Ficha de Seguridad')).toBeInTheDocument()
+    })
+
+    test('sin preapproved_wastes.manage solo se ve y descarga, sin reemplazar ni quitar', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['preapproved_wastes.read'] }
+      fetchPreapprovedWasteMock.mockResolvedValue({ waste: makeDetail({ sds_file: sds }) })
+      render(<PreapprovedWasteDetailScreen preapprovedWasteId={30} />)
+
+      expect(await screen.findByText('sds-aceite.pdf')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Descargar' })).toBeInTheDocument()
+      expect(screen.queryByLabelText('Reemplazar Ficha de Seguridad')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Quitar Ficha de Seguridad' })).not.toBeInTheDocument()
+    })
   })
 })

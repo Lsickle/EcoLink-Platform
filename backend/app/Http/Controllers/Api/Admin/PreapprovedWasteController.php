@@ -170,6 +170,10 @@ class PreapprovedWasteController extends Controller
             'treatmentApprovals.commercialApprovedBy:id,username',
         ]);
 
+        // Spec 004, FR-016b: SDS opcional del preaprobado (la heredan los
+        // residuos que se arman desde él). Sin ruta de almacenamiento ni hash.
+        $waste->sds_file = $waste->activeSdsSummary();
+
         return response()->json(['waste' => $waste]);
     }
 
@@ -485,7 +489,7 @@ class PreapprovedWasteController extends Controller
 
     private function preapprovedWasteTypeId(): ?int
     {
-        return WasteType::query()->where('code', 'PREAPPROVED')->value('id');
+        return WasteType::preapprovedTypeId();
     }
 
     /**

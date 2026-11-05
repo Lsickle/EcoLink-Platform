@@ -11,8 +11,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 //   el eje comercial no se auto-aprueba (se resuelve fuera de la plataforma).
 // - `WasteTreatmentApprovalController::preapprovedMatches()`: se sugiere a un
 //   residuo que comparte al menos una corriente Y/A o un código UN.
-// - `usePreapprovedMatch()`: usarlo crea una evaluación NUEVA pendiente, que
-//   el Gestor debe confirmar.
+// - `usePreapprovedMatch()` + `WasteController::submit()` (spec 004,
+//   FR-017b/FR-017c): el residuo hereda la aprobación técnica del preaprobado
+//   y queda Clasificado (al declarar si estaba en Borrador, en el momento si ya
+//   estaba declarado). Falta la aprobación final; el Gestor no confirma nada.
 const CONDITIONS: { title: string; text: string }[] = [
   {
     title: 'Sede',
@@ -28,7 +30,7 @@ const CONDITIONS: { title: string; text: string }[] = [
   },
   {
     title: 'Al usarlo',
-    text: 'El residuo del Generador no queda aprobado automáticamente: se crea una solicitud de evaluación nueva que el Gestor debe confirmar.',
+    text: 'El residuo del Generador hereda la aprobación técnica de este tratamiento (al declararlo, o en el momento si ya estaba declarado) y queda Clasificado. Falta la aprobación final.',
   },
 ]
 

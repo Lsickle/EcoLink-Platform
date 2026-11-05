@@ -39,6 +39,7 @@ import {
   startReviewWaste,
   suspendWaste,
   usePreapprovedTreatmentMatch,
+  uploadFile,
   type AdminFile,
   type AdminTreatmentApprovalForWaste,
   type AdminWasteDetail,
@@ -58,6 +59,8 @@ import { isWasteEditableByOwner } from 'app/features/admin/wasteStatus'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { WasteStatusBadge } from './WasteStatusBadge'
+import { SDS_INVALID_FILE_MESSAGE, isValidSdsFile } from './PreapprovedSdsField'
+import { PREAPPROVED_CHOSEN_MESSAGE, PREAPPROVED_INHERITED_MESSAGE } from './preapprovedMessages'
 
 const FILE_CATEGORY_LABELS: Record<string, string> = {
   WASTE_PHOTO: 'Fotografías',
@@ -600,6 +603,11 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   const [filesLoaded, setFilesLoaded] = useState(false)
   const [filesLoading, setFilesLoading] = useState(false)
   const [filesError, setFilesError] = useState<string | null>(null)
+  // Spec 004, T037b (FR-016c): reemplazo de la SDS después de declarar. Vive
+  // aquí y no en el asistente (decisión del usuario, 2026-11-04).
+  const [isReplacingSds, setIsReplacingSds] = useState(false)
+  const [sdsReplaceError, setSdsReplaceError] = useState<string | null>(null)
+  const [sdsReplaceMessage, setSdsReplaceMessage] = useState<string | null>(null)
 
   const [activityEvents, setActivityEvents] = useState<RoleActivityEvent[]>([])
   const [activityLoaded, setActivityLoaded] = useState(false)
@@ -768,14 +776,13 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
     setUseMatchMessage(null)
     setIsUsingMatch(true)
     try {
-      await usePreapprovedTreatmentMatch(wasteId, matchId)
-      // Desde 2026-08-15 la copia HEREDA la aprobación técnica del Gestor y el
-      // residuo queda Clasificado -- antes nacía pendiente y el mensaje decía
-      // que el Gestor debía confirmarla. Lo que falta ahora es el visto bueno
-      // final, que es otro acto y otro permiso.
-      setUseMatchMessage(
-        'El residuo hereda el tratamiento preaprobado y queda Clasificado. Falta el visto bueno final para que pueda usarse en Solicitudes de Servicio.'
-      )
+      const result = await usePreapprovedTreatmentMatch(wasteId, matchId)
+      // Spec 004, FR-017c / T016: desde el detalle (DEC/REV) el backend hereda
+      // en el momento (`inherited: true`): la aprobación técnica queda heredada
+      // y el residuo pasa a Clasificado. Lo que falta es la aprobación final,
+      // que es otro acto y otro permiso; el Gestor no confirma nada. Si el
+      // residuo siguiera en Borrador (`inherited: false`) solo queda elegido.
+      setUseMatchMessage(result.inherited ? PREAPPROVED_INHERITED_MESSAGE : PREAPPROVED_CHOSEN_MESSAGE)
       await refreshTreatmentApprovals()
     } catch (error) {
       setUseMatchError(errorMessage(error, 'treatment_approval_id'))
@@ -838,6 +845,30 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
     }
   }
 
+  // Sube la nueva SDS con el mismo mecanismo que el asistente; el backend
+  // desactiva la anterior (FR-016e) y responde 403 en APR/SUS salvo staff.
+  async function handleReplaceSds(fileList: FileList | null) {
+    const file = fileList?.[0]
+    if (!file || !waste) return
+    setSdsReplaceMessage(null)
+    if (!isValidSdsFile(file)) {
+      setSdsReplaceError(SDS_INVALID_FILE_MESSAGE)
+      return
+    }
+    setSdsReplaceError(null)
+    setIsReplacingSds(true)
+    try {
+      await uploadFile({ file, entityType: 'WASTE', entityId: waste.id, fileCategory: 'SDS' })
+      const refreshed = await fetchWasteFiles(waste.id)
+      setFiles(refreshed.files)
+      setSdsReplaceMessage('Ficha de seguridad reemplazada.')
+    } catch (error) {
+      setSdsReplaceError(errorMessage(error, 'file'))
+    } finally {
+      setIsReplacingSds(false)
+    }
+  }
+
   if (!isAuthorized || isLoading) {
     return (
       <EcoLinkSpinner />
@@ -880,6 +911,13 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   // soporte de EcoLink, porque el residuo ya arrastra solicitudes y
   // certificados que quedarian describiendo algo distinto.
   const canEditDraft = canEditWaste && permissions.includes('wastes.update') && isWasteEditableByOwner(waste.status)
+  // T037b (FR-016c): mismo criterio dueño/staff + `wastes.update` que el resto
+  // de la edición; en DEC/REV/CLS (en BR se usa el asistente). En APR/SUS solo
+  // el staff de EcoLink, igual que `WastePolicy::update()`.
+  const canReplaceSds =
+    canEditWaste &&
+    permissions.includes('wastes.update') &&
+    (['DEC', 'REV', 'CLS'].includes(waste.status) || (isPlatformStaff && ['APR', 'SUS'].includes(waste.status)))
   const canRequestTreatmentApproval = treatmentApprovalMode !== null
   // Fase 2: registrar la evaluacion de un Gestor DE REFERENCIA. Permiso
   // propio, fuera de `GESTOR_ONLY_CODES`: lo ejercen EcoLink y los
@@ -905,7 +943,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   // tarjeta de un match ya solicitado.
   const requestedBranchTreatmentIds = new Set(treatmentApprovals.map((approval) => approval.branch_treatment_id))
   const visiblePreapprovedMatches = preapprovedMatches.filter(
-    (match) => !requestedBranchTreatmentIds.has(match.branch_treatment_id)
+    (match) => !requestedBranchTreatmentIds.has(match.branch_treatment.id)
   )
 
   return (
@@ -1065,6 +1103,20 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                 <InfoField label="Referencia Interna">{waste.internal_reference ?? '—'}</InfoField>
                 <InfoField label="Descripción Técnica">{waste.description ?? '—'}</InfoField>
                 <InfoField label="Observaciones Operativas">{waste.operational_notes ?? '—'}</InfoField>
+                {/* Spec 004, FR-014/SC-005: de qué preaprobado salió el residuo. */}
+                {waste.preapproved_source && (
+                  <InfoField label="Residuo Preaprobado de Origen">
+                    <span className="block text-foreground">
+                      {waste.preapproved_source.preapproved_waste?.name ?? 'Residuo preaprobado'}
+                      {waste.preapproved_source.organization ? ` · ${waste.preapproved_source.organization.legal_name}` : ''}
+                    </span>
+                    <span className="block text-xs">
+                      {waste.preapproved_source.mode === 'TEMPLATE'
+                        ? 'Declarado desde la opción "Residuo Preaprobado"'
+                        : 'Tratamiento elegido desde la sugerencia "Tratamiento Preaprobado Detectado"'}
+                    </span>
+                  </InfoField>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -1149,10 +1201,42 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                           {documentFiles.map((file) => (
                             <li key={file.id} className="flex items-center justify-between rounded-lg border border-border p-2 text-sm">
                               <span>{file.original_filename}</span>
-                              <FileDownloadButton file={file} />
+                              <div className="flex items-center gap-2">
+                                {category === 'SDS' && canReplaceSds && (
+                                  <label
+                                    className={`text-xs font-medium text-primary hover:underline ${
+                                      isReplacingSds ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                                    }`}
+                                  >
+                                    {isReplacingSds ? 'Reemplazando…' : 'Reemplazar ficha'}
+                                    <input
+                                      type="file"
+                                      accept="application/pdf"
+                                      className="sr-only"
+                                      aria-label="Reemplazar ficha"
+                                      disabled={isReplacingSds}
+                                      onChange={(event) => {
+                                        handleReplaceSds(event.target.files)
+                                        event.target.value = ''
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                                <FileDownloadButton file={file} />
+                              </div>
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {category === 'SDS' && sdsReplaceError && (
+                        <p className="text-xs text-destructive" role="alert">
+                          {sdsReplaceError}
+                        </p>
+                      )}
+                      {category === 'SDS' && sdsReplaceMessage && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          {sdsReplaceMessage}
+                        </p>
                       )}
                     </div>
                   )
@@ -1172,25 +1256,30 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                       </span>
                       {visiblePreapprovedMatches.map((match) => (
                         <div
-                          key={match.id}
+                          key={match.treatment_approval_id}
                           className="flex flex-col items-start justify-between gap-2 rounded-lg border border-blue-200 bg-background p-2 sm:flex-row sm:items-center dark:border-blue-900"
                         >
                           <div className="text-sm">
                             <p className="font-medium">
                               {match.branch_treatment.treatment.name} · {match.organization.legal_name}
                             </p>
+                            {/* Spec 004 (ajuste de seguridad): ya no llegan
+                                precio ni restricciones; se muestra el
+                                preaprobado de origen. */}
                             <p className="text-xs text-muted-foreground">
-                              {match.branch_treatment.branch.name} · {treatmentApprovalPrice(match)}
-                              {match.restrictions ? ` · ${match.restrictions}` : ''}
+                              {`${match.branch_treatment.branch.name} · ${match.preapproved_waste.name}`}
                             </p>
                           </div>
+                          {/* Solo el lado dueño/staff recibe sugerencias
+                              (Gestor/Subgestor vinculado recibe `[]`), así
+                              que ya no hay variantes "Reenviar"/"Ofrecer". */}
                           {canRequestTreatmentApproval && (
-                            <Button size="sm" disabled={isUsingMatch} onClick={() => handleUsePreapprovedMatch(match.id)}>
-                              {treatmentApprovalMode === 'forward'
-                                ? 'Reenviar con este tratamiento'
-                                : treatmentApprovalMode === 'offer'
-                                  ? 'Ofrecer con este tratamiento'
-                                  : 'Usar este tratamiento'}
+                            <Button
+                              size="sm"
+                              disabled={isUsingMatch}
+                              onClick={() => handleUsePreapprovedMatch(match.treatment_approval_id)}
+                            >
+                              Usar este tratamiento
                             </Button>
                           )}
                         </div>

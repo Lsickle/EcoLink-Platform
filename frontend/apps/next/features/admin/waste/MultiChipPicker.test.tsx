@@ -93,4 +93,21 @@ describe('MultiChipPicker', () => {
 
     expect(await screen.findByText('No hay corrientes que coincidan.')).toBeInTheDocument()
   })
+
+  // Spec 004, FR-008: clasificación heredada de un preaprobado (TEMPLATE).
+  test('readOnly muestra los chips elegidos sin quitar ni agregar', () => {
+    render(
+      <MultiChipPicker label="Corrientes Y" addLabel="+ Agregar Y" items={items} selectedIds={[1]} onChange={vi.fn()} readOnly />
+    )
+
+    expect(screen.getByText('Y8')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /quitar y8/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: '+ Agregar Y' })).not.toBeInTheDocument()
+  })
+
+  test('readOnly sin elementos elegidos lo dice', () => {
+    render(<MultiChipPicker label="Corrientes A" addLabel="+ Agregar A" items={items} selectedIds={[]} onChange={vi.fn()} readOnly />)
+
+    expect(screen.getByText('Ninguna')).toBeInTheDocument()
+  })
 })

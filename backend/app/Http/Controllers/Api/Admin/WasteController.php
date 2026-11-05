@@ -14,9 +14,13 @@ use App\Models\UnCode;
 use App\Models\Waste;
 use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
+use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
+use App\Services\PreapprovedTreatmentInheritanceService;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -58,6 +62,10 @@ class WasteController extends Controller
         'WASTE_TREATMENT_APPROVAL_TECHNICAL_APPROVED', 'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED',
         'WASTE_TREATMENT_APPROVAL_COMMERCIAL_APPROVED', 'WASTE_TREATMENT_APPROVAL_COMMERCIAL_REJECTED',
         'WASTE_TREATMENT_APPROVAL_CANCELLED', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED',
+        // Spec 004 (research D8, FR-019): origen preaprobado y herencia al declarar.
+        'WASTE_PREAPPROVED_SOURCE_SET', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_INHERITED',
+        'WASTE_PREAPPROVED_INHERITANCE_SKIPPED', 'WASTE_PREAPPROVED_SOURCE_CLEARED',
+        'WASTE_PREAPPROVED_ACCESS_DENIED',
         // Transiciones que ahora dispara la EVALUACION (2026-08-14), mas la
         // suspension/reactivacion exclusiva de EcoLink.
         'WASTE_APPROVED', 'WASTE_RETURNED_TO_DECLARED', 'WASTE_SUSPENDED', 'WASTE_REACTIVATED',
@@ -181,6 +189,13 @@ class WasteController extends Controller
             }
         }
         $waste->treatment_approval_mode = $treatmentApprovalMode;
+
+        // Spec 004, FR-014: de qué preaprobado salió el residuo (se conserva
+        // después de declarar). Forma en contracts/api.md. Solo para el lado
+        // dueño o EcoLink (/code-review punto 5, mismo criterio que A1): un
+        // Gestor/Subgestor vinculado ve el residuo pero no de qué Gestor
+        // -- posible competidor -- ni de qué preaprobado salió.
+        $waste->preapproved_source = $waste->isAccessibleBy($actor) ? $waste->preapprovedSourceSummary() : null;
 
         return response()->json(['waste' => $waste]);
     }
@@ -347,7 +362,7 @@ class WasteController extends Controller
      * aplicación (no constraint de columna), ver docblock de la migración de
      * `wastes`.
      */
-    public function submit(Request $request, Waste $waste)
+    public function submit(Request $request, Waste $waste, PreapprovedTreatmentInheritanceService $inheritance)
     {
         Gate::authorize('submit', $waste);
 
@@ -391,15 +406,88 @@ class WasteController extends Controller
             ]);
         }
 
-        $waste->forceFill(['status' => Waste::STATUS_DECLARED, 'updated_by' => $request->user()->id])->save();
+        // Spec 004 (research D3): declarar y heredar van en la MISMA
+        // transacción, después de todas las validaciones de arriba (FR-011,
+        // FR-017b, SC-003). Si la herencia falla a mitad, tampoco se declara.
+        [$inheritedApproval, $warning] = DB::transaction(function () use ($request, $waste, $inheritance) {
+            // Hallazgo B1 (especialista-seguridad, 2026-11-04): dos `submit`
+            // simultáneos pasaban ambos el chequeo de Borrador de arriba y
+            // declaraban/heredaban dos veces. Se relee con bloqueo de fila y
+            // se vuelve a exigir Borrador.
+            $locked = Waste::query()->whereKey($waste->id)->lockForUpdate()->first();
+
+            if ($locked === null || $locked->status !== Waste::STATUS_DRAFT) {
+                throw ValidationException::withMessages([
+                    'status' => ['Solo se puede declarar un residuo en estado Borrador.'],
+                ]);
+            }
+
+            $waste->setRawAttributes($locked->getAttributes(), true);
+            $waste->forceFill(['status' => Waste::STATUS_DECLARED, 'updated_by' => $request->user()->id])->save();
+
+            $this->logSecurityEvent(
+                $request, 'WASTE_SUBMITTED', 'SUCCESS',
+                "Residuo '{$waste->name}' declarado.", $request->user(),
+                ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id],
+            );
+
+            return $this->inheritPreapprovedSource($request, $waste, $inheritance);
+        });
+
+        return response()->json([
+            'waste' => $waste->fresh(),
+            'inherited_treatment_approval' => $inheritedApproval?->fresh(['organization:id,legal_name', 'branchTreatment.treatment', 'branchTreatment.branch:id,name']),
+            'preapproved_warning' => $warning,
+        ]);
+    }
+
+    /**
+     * Herencia del tratamiento preaprobado al declarar (spec 004, research
+     * D3). Revalida el origen elegido en Borrador:
+     * - visibilidad para la organización dueña (FR-001..FR-004, FR-013);
+     * - en `SUGGESTION`, ≥1 corriente Y/A o código UN en común (FR-017b); en
+     *   `TEMPLATE` no se exige, la clasificación es la del origen;
+     * - sin evaluación activa del mismo tratamiento de sede (FR-012).
+     *
+     * Válido: hereda (técnico APPROVED del origen, comercial DRAFT) y el
+     * residuo queda CLS, nunca APR (FR-011). Inválido: queda DEC, se limpia el
+     * origen y se devuelve el aviso (FR-013). El origen válido se conserva
+     * después de declarar (FR-014).
+     *
+     * @return array{0: ?WasteTreatmentApproval, 1: ?string}
+     */
+    private function inheritPreapprovedSource(Request $request, Waste $waste, PreapprovedTreatmentInheritanceService $inheritance): array
+    {
+        if ($waste->preapproved_source_approval_id === null) {
+            return [null, null];
+        }
+
+        $source = $waste->preapprovedSourceApproval;
+        $reason = $source === null
+            ? PreapprovedTreatmentInheritanceService::REASON_NOT_VISIBLE
+            : $inheritance->canInherit($waste, $source);
+
+        if ($reason === null) {
+            return [$inheritance->inherit($waste, $source, $request->user()), null];
+        }
+
+        $mode = $waste->preapproved_source_mode;
+        $waste->forceFill(['preapproved_source_approval_id' => null, 'preapproved_source_mode' => null])->save();
 
         $this->logSecurityEvent(
-            $request, 'WASTE_SUBMITTED', 'SUCCESS',
-            "Residuo '{$waste->name}' declarado.", $request->user(),
-            ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id],
+            $request, 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED', 'SUCCESS',
+            "Residuo '{$waste->name}' declarado sin heredar el tratamiento preaprobado ({$reason}).", $request->user(),
+            [
+                'waste_id' => $waste->id,
+                'organization_id' => $waste->organization_id,
+                'reason' => $reason,
+                'mode' => $mode,
+                'source_approval_id' => $source?->id,
+                'source_waste_id' => $source?->waste_id,
+            ],
         );
 
-        return response()->json(['waste' => $waste->fresh()]);
+        return [null, PreapprovedTreatmentInheritanceService::WARNINGS[$reason]];
     }
 
     /**
@@ -493,6 +581,7 @@ class WasteController extends Controller
     public function syncWasteStreams(Request $request, Waste $waste)
     {
         Gate::authorize('update', $waste);
+        $this->assertClassificationNotLocked($waste, 'waste_stream_ids');
 
         $data = $request->validate([
             'waste_stream_ids' => ['present', 'array'],
@@ -504,18 +593,7 @@ class WasteController extends Controller
 
         $this->assertWasteStreamsAccessibleBy($data['waste_stream_ids'], $request->user());
 
-        $syncData = collect($data['waste_stream_ids'])
-            ->mapWithKeys(fn ($id) => [$id => [
-                'tenant_organization_id' => $waste->tenant_organization_id,
-                'organization_id' => $waste->organization_id,
-                'classification_source' => 'MANUAL',
-                'classified_by' => $request->user()->id,
-                'classified_at' => now(),
-                'created_by' => $request->user()->id,
-            ]])
-            ->all();
-
-        $waste->wasteStreams()->sync($syncData);
+        $waste->replaceWasteStreams($data['waste_stream_ids'], $request->user()->id);
 
         return response()->json(['waste' => $waste->fresh(['wasteStreamAssignments.wasteStream', 'wasteDangerCharacteristic:code,name'])]);
     }
@@ -526,6 +604,7 @@ class WasteController extends Controller
     public function syncUnCodes(Request $request, Waste $waste)
     {
         Gate::authorize('update', $waste);
+        $this->assertClassificationNotLocked($waste, 'un_code_ids');
 
         $data = $request->validate([
             'un_code_ids' => ['present', 'array'],
@@ -537,16 +616,7 @@ class WasteController extends Controller
 
         $this->assertUnCodesAccessibleBy($data['un_code_ids'], $request->user());
 
-        $syncData = collect($data['un_code_ids'])
-            ->mapWithKeys(fn ($id) => [$id => [
-                'classification_source' => 'MANUAL',
-                'classified_by' => $request->user()->id,
-                'classified_at' => now(),
-                'created_by' => $request->user()->id,
-            ]])
-            ->all();
-
-        $waste->unCodes()->sync($syncData);
+        $waste->replaceUnCodes($data['un_code_ids'], $request->user()->id);
 
         return response()->json(['waste' => $waste->fresh(['wasteUnCodes.unCode', 'wasteDangerCharacteristic:code,name'])]);
     }
@@ -560,6 +630,7 @@ class WasteController extends Controller
     public function syncHazardCharacteristics(Request $request, Waste $waste)
     {
         Gate::authorize('update', $waste);
+        $this->assertClassificationNotLocked($waste, 'hazard_characteristic_ids');
 
         $data = $request->validate([
             'hazard_characteristic_ids' => ['present', 'array'],
@@ -569,14 +640,39 @@ class WasteController extends Controller
             ],
         ]);
 
-        $syncData = collect($data['hazard_characteristic_ids'])
-            ->mapWithKeys(fn ($id) => [$id => ['created_by' => $request->user()->id]])
-            ->all();
-
-        $waste->hazardCharacteristics()->sync($syncData);
-        $waste->recalculateWasteDanger();
+        $waste->replaceHazardCharacteristics($data['hazard_characteristic_ids'], $request->user()->id);
 
         return response()->json(['waste' => $waste->fresh(['wasteHazardCharacteristics.hazardCharacteristic', 'wasteDangerCharacteristic:code,name'])]);
+    }
+
+    /**
+     * Un residuo PREAPPROVED (catálogo de referencia del Gestor) solo se
+     * modifica por `PreapprovedWasteController`, bajo `PreapprovedWastePolicy`.
+     * Para las acciones que autorizan con `Gate` lo impone `WastePolicy`
+     * (/code-review de la spec 004, 2026-11-04). `suspend()`/`reactivate()`
+     * no pasan por la Policy (son exclusivas de EcoLink), así que aquí va el
+     * mismo 403.
+     */
+    private function assertNotPreapprovedReference(Waste $waste): void
+    {
+        abort_if($waste->isPreapprovedReference(), 403, 'Un residuo preaprobado solo se gestiona desde Residuos Preaprobados.');
+    }
+
+    /**
+     * Spec 004, FR-008 / research D5: un residuo armado con la tarjeta
+     * "Residuo Preaprobado" (origen TEMPLATE) tiene la clasificación fija,
+     * porque la validez del tratamiento preaprobado depende de ella. Aplica
+     * en TODOS los estados y también al personal de EcoLink: la regla es del
+     * residuo, no del actor. Va después de `Gate::authorize()` para no
+     * cambiar la respuesta de quien no puede editar (sigue siendo 403).
+     */
+    private function assertClassificationNotLocked(Waste $waste, string $field): void
+    {
+        if ($waste->isClassificationLocked()) {
+            throw ValidationException::withMessages([
+                $field => ['La clasificación viene de un residuo preaprobado y no se puede modificar.'],
+            ]);
+        }
     }
 
     /**
@@ -593,6 +689,7 @@ class WasteController extends Controller
     public function suspend(Request $request, Waste $waste)
     {
         $this->assertPlatformStaffCanSuspend($request);
+        $this->assertNotPreapprovedReference($waste);
 
         if ($waste->status !== Waste::STATUS_APPROVED) {
             throw ValidationException::withMessages([
@@ -620,6 +717,7 @@ class WasteController extends Controller
     public function reactivate(Request $request, Waste $waste)
     {
         $this->assertPlatformStaffCanSuspend($request);
+        $this->assertNotPreapprovedReference($waste);
 
         if ($waste->status !== Waste::STATUS_SUSPENDED) {
             throw ValidationException::withMessages([
@@ -821,7 +919,11 @@ class WasteController extends Controller
             'code' => $sometimes ? ['sometimes', 'required', 'string', 'max:50'] : ['sometimes', 'nullable', 'string', 'max:50'],
             'name' => [$required, 'string', 'max:255'],
             'description' => ['sometimes', 'nullable', 'string'],
-            'waste_type_id' => ['sometimes', 'integer', 'exists:waste_types,id'],
+            // Hallazgo M2(a), especialista-seguridad (2026-11-04): el tipo
+            // PREAPPROVED solo nace en `PreapprovedWasteController::store()`
+            // (con su evaluación técnica y su Policy propia); por esta vía un
+            // residuo ordinario se haría pasar por preaprobado.
+            'waste_type_id' => ['sometimes', 'integer', Rule::exists('waste_types', 'id')->whereNot('code', 'PREAPPROVED')],
             'is_template' => ['sometimes', 'boolean'],
             // Las "características especiales" (`requires_characterization`,
             // `requires_sds`, `requires_special_transport`,
@@ -866,7 +968,7 @@ class WasteController extends Controller
      * expresar como default de FK. Falla explícito si el catálogo no está
      * sembrado (nunca inventa un id).
      *
-     * @param  class-string<\Illuminate\Database\Eloquent\Model>  $modelClass
+     * @param  class-string<Model>  $modelClass
      */
     private function defaultCatalogId(string $modelClass, string $code): int
     {

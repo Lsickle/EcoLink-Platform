@@ -12,6 +12,8 @@ import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   ApiValidationError,
+  applyPreapprovedSource,
+  clearPreapprovedSource,
   createWaste,
   fetchBranches,
   fetchGenerationFrequencies,
@@ -43,7 +45,11 @@ import {
   type AdminWasteCategory,
   type AdminWasteDetail,
   type AdminWasteStream,
+  type AdminWasteWithPreapprovedSource,
+  type PreapprovedCatalogItem,
+  type PreapprovedSource,
   type PreapprovedTreatmentMatch,
+  type WasteStatus,
 } from 'app/features/admin/api'
 import { HAZARD_RISK_LEVEL_CLASSES, HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } from 'app/features/admin/hazardRiskLevel'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
@@ -51,9 +57,17 @@ import { MultiChipPicker } from './MultiChipPicker'
 import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { OrganizationQuickSelect } from '../OrganizationQuickSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { PREAPPROVED_CHOSEN_MESSAGE, PREAPPROVED_INHERITED_MESSAGE } from './preapprovedMessages'
+import { PreapprovedPicker } from './PreapprovedPicker'
 
 const TOTAL_STEPS = 3
 const MAX_PHOTOS = 5
+// Spec 004 (research D7): el backend exige `name` para crear el Borrador, y la
+// tarjeta "Residuo Preaprobado" necesita un Borrador antes de abrir el
+// catálogo. Solo viaja al servidor; al aplicar el preaprobado se reemplaza.
+const PROVISIONAL_PREAPPROVED_NAME = 'Residuo desde preaprobado'
+
+type SdsFileRef = { id: number; original_filename: string }
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -125,6 +139,23 @@ const initialState: WizardState = {
   generationFrequencyId: null,
   internalReference: '',
   operationalNotes: '',
+}
+
+// Tarjetas de "TIPO DE DECLARACIÓN": la elegida con borde de acento.
+function declarationCardClass(isSelected: boolean): string {
+  return isSelected
+    ? 'flex cursor-pointer flex-col gap-1 rounded-lg border-2 border-primary bg-primary/5 p-3'
+    : 'flex cursor-pointer flex-col gap-1 rounded-lg border border-border p-3 hover:border-primary/50'
+}
+
+// Spec 004, FR-008 / US2 escenario 4.
+function classificationLockedMessage(source: PreapprovedSource | null): string {
+  const wasteName = source?.preapproved_waste?.name
+  const gestor = source?.organization?.legal_name
+  if (wasteName && gestor) {
+    return `La clasificación viene del residuo preaprobado «${wasteName}» de «${gestor}» y no se puede modificar.`
+  }
+  return 'La clasificación viene de un residuo preaprobado y no se puede modificar.'
 }
 
 type ChecklistItem = { label: string; complete: boolean }
@@ -210,12 +241,22 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   const [generationFrequencies, setGenerationFrequencies] = useState<AdminGenerationFrequency[]>([])
 
   const [photos, setPhotos] = useState<AdminFile[]>([])
-  const [sdsFile, setSdsFile] = useState<AdminFile | null>(null)
+  const [sdsFile, setSdsFile] = useState<SdsFileRef | null>(null)
+  // Spec 004, FR-010b: la ficha vino copiada del preaprobado al aplicarlo.
+  const [isSdsInherited, setIsSdsInherited] = useState(false)
+  // Estado del residuo en el servidor (BR al crear). Decide si se ofrece
+  // quitar la SDS de un residuo peligroso (FR-016d).
+  const [wasteStatus, setWasteStatus] = useState<WasteStatus>('BR')
   const [additionalDocuments, setAdditionalDocuments] = useState<AdminFile[]>([])
   const [filesError, setFilesError] = useState<string | null>(null)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  // Resultado de declarar con un preaprobado de origen (spec 004, FR-011/
+  // FR-013): en vez de navegar de inmediato, se muestra qué pasó (heredó la
+  // aprobación técnica o se declaró sin heredar) con un botón al detalle. Con
+  // un valor, el residuo ya no es Borrador y no se puede volver a declarar.
+  const [declarationResult, setDeclarationResult] = useState<{ kind: 'inherited' | 'warning'; message: string } | null>(null)
 
   // "Tratamiento Preaprobado Detectado" (Paso 2) -- se revisa UNA SOLA VEZ
   // por sesión de wizard, al agregar la PRIMERA corriente/código. `useRef`
@@ -233,6 +274,17 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   const [isUsingPreapprovedMatch, setIsUsingPreapprovedMatch] = useState(false)
   const [usePreapprovedMessage, setUsePreapprovedMessage] = useState<string | null>(null)
   const [usePreapprovedError, setUsePreapprovedError] = useState<string | null>(null)
+
+  // Spec 004, US2 (FR-006–FR-009, FR-015): tarjeta "Residuo Preaprobado".
+  // `declarationMode` es la tarjeta marcada; `preapprovedSource` es el origen
+  // que el servidor tiene registrado (TEMPLATE = clasificación fija).
+  const [declarationMode, setDeclarationMode] = useState<'NEW' | 'PREAPPROVED'>('NEW')
+  const [preapprovedSource, setPreapprovedSource] = useState<PreapprovedSource | null>(null)
+  const [isPickerOpen, setIsPickerOpen] = useState(false)
+  const [isPreparingPicker, setIsPreparingPicker] = useState(false)
+  const [isApplyingSource, setIsApplyingSource] = useState(false)
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  const isTemplate = preapprovedSource?.mode === 'TEMPLATE'
 
   const hasClassification = state.streamYIds.length > 0 || state.streamAIds.length > 0 || state.unCodeIds.length > 0
 
@@ -297,6 +349,19 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           operationalNotes: waste.operational_notes ?? '',
         })
         setWasteDanger(waste.waste_danger_characteristic?.name ?? waste.waste_danger)
+        setWasteStatus(waste.status)
+        // Reabrir un Borrador con origen restaura la tarjeta (spec 004, T027).
+        if (waste.preapproved_source_mode) {
+          setPreapprovedSource(
+            waste.preapproved_source ?? {
+              mode: waste.preapproved_source_mode,
+              treatment_approval_id: waste.preapproved_source_approval_id ?? 0,
+              preapproved_waste: null,
+              organization: null,
+            }
+          )
+          if (waste.preapproved_source_mode === 'TEMPLATE') setDeclarationMode('PREAPPROVED')
+        }
         setPhotos(filesResult.files.WASTE_PHOTO ?? [])
         setSdsFile((filesResult.files.SDS ?? [])[0] ?? null)
         setAdditionalDocuments(filesResult.files.ADDITIONAL_DOCUMENT ?? [])
@@ -323,16 +388,18 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   // campos siguen siendo editables por el usuario a cualquier otro valor
   // del catálogo.
   useEffect(() => {
-    if (!isAuthorized || isLoadingDraft || state.wasteCategoryId != null) return
+    // Con un preaprobado de origen, un catálogo heredado inactivo queda vacío
+    // para que lo complete el usuario (spec 004, Edge Cases): no se rellena.
+    if (!isAuthorized || isLoadingDraft || isTemplate || state.wasteCategoryId != null) return
     const aprovechable = wasteCategories.find((c) => c.code === 'APROVECHABLE')
     if (aprovechable) setState({ wasteCategoryId: aprovechable.id })
-  }, [isAuthorized, isLoadingDraft, wasteCategories, state.wasteCategoryId])
+  }, [isAuthorized, isLoadingDraft, isTemplate, wasteCategories, state.wasteCategoryId])
 
   useEffect(() => {
-    if (!isAuthorized || isLoadingDraft || state.physicalStateId != null) return
+    if (!isAuthorized || isLoadingDraft || isTemplate || state.physicalStateId != null) return
     const solido = physicalStates.find((p) => p.code === 'SOLIDO')
     if (solido) setState({ physicalStateId: solido.id })
-  }, [isAuthorized, isLoadingDraft, physicalStates, state.physicalStateId])
+  }, [isAuthorized, isLoadingDraft, isTemplate, physicalStates, state.physicalStateId])
 
   // Código interno propuesto (RN-047, decisión del usuario 2026-11-03): solo
   // al CREAR y mientras el usuario no lo haya tocado. Para platform staff
@@ -351,12 +418,12 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     }
   }, [isAuthorized, isEditing, wasteId, codeWasEdited, isPlatformStaff, state.organizationId])
 
-  function buildPayload() {
+  function buildPayload(provisionalName?: string) {
     return {
       // Vacío al crear = el backend asigna el consecutivo (`Waste::booted()`).
       code: state.code.trim() || undefined,
       waste_category_id: state.wasteCategoryId ?? undefined,
-      name: state.name,
+      name: state.name.trim() ? state.name : (provisionalName ?? state.name),
       description: state.description || undefined,
       physical_state_id: state.physicalStateId ?? undefined,
       branch_id: state.branchId ?? undefined,
@@ -378,7 +445,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   // reutiliza `isSaving`, una carrera entre el auto-guardado en segundo
   // plano y el click del usuario en "Siguiente" deja el botón deshabilitado
   // justo cuando el usuario intenta avanzar).
-  async function persistCore(): Promise<number | string | null> {
+  async function persistCore(provisionalName?: string): Promise<number | string | null> {
     setSaveError(null)
     try {
       if (!wasteId) {
@@ -387,7 +454,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           return null
         }
         const { waste: created } = await createWaste({
-          ...buildPayload(),
+          ...buildPayload(provisionalName),
           organization_id: isPlatformStaff ? state.organizationId! : undefined,
         })
         setWasteId(created.id)
@@ -400,7 +467,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         setSaveError('El código interno es obligatorio.')
         return null
       }
-      await updateWaste(wasteId, buildPayload())
+      await updateWaste(wasteId, buildPayload(provisionalName))
       return wasteId
     } catch (error) {
       setSaveError(errorMessage(error, 'name'))
@@ -408,10 +475,10 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     }
   }
 
-  async function persist(): Promise<number | string | null> {
+  async function persist(provisionalName?: string): Promise<number | string | null> {
     setIsSaving(true)
     try {
-      return await persistCore()
+      return await persistCore(provisionalName)
     } finally {
       setIsSaving(false)
     }
@@ -451,6 +518,9 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   useEffect(() => {
     if (!isAuthorized || step !== 1 || preapprovedCheckedRef.current || !hasClassification) return
     if (isPlatformStaff && !state.organizationId) return
+    // FR-018: con la tarjeta "Residuo Preaprobado" no hay sugerencia pasiva, y
+    // sincronizar una clasificación TEMPLATE respondería 422 (FR-008).
+    if (isTemplate || declarationMode === 'PREAPPROVED') return
     preapprovedCheckedRef.current = true
     let cancelled = false
     ;(async () => {
@@ -468,20 +538,20 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthorized, step, hasClassification, isPlatformStaff, state.organizationId])
+  }, [isAuthorized, step, hasClassification, isPlatformStaff, state.organizationId, isTemplate, declarationMode])
 
-  // POST .../preapproved-matches/{id}/use -- SIEMPRE nace PENDING/DRAFT
-  // (nunca auto-aprobada), el mensaje de confirmación lo deja explícito
-  // para no dar a entender que la solicitud ya quedó aprobada.
+  // POST .../preapproved-matches/{id}/use (spec 004, FR-017b/FR-017c): con el
+  // residuo en Borrador solo deja elegido el tratamiento (`inherited: false`);
+  // el residuo SIGUE en Borrador (el wizard no toca su estado), así que
+  // "Enviar Declaración" sigue funcionando y la herencia de la aprobación
+  // técnica ocurre al declarar. El mensaje no dice que el Gestor confirme nada.
   async function handleUsePreapprovedMatch(matchId: number) {
     if (!wasteId) return
     setUsePreapprovedError(null)
     setIsUsingPreapprovedMatch(true)
     try {
-      await usePreapprovedTreatmentMatch(wasteId, matchId)
-      setUsePreapprovedMessage(
-        'Se creó una solicitud pre-completada con los términos del match preaprobado -- el Gestor debe confirmarla, todavía no queda aprobada.'
-      )
+      const result = await usePreapprovedTreatmentMatch(wasteId, matchId)
+      setUsePreapprovedMessage(result.inherited ? PREAPPROVED_INHERITED_MESSAGE : PREAPPROVED_CHOSEN_MESSAGE)
     } catch (error) {
       setUsePreapprovedError(errorMessage(error, 'treatment_approval_id'))
     } finally {
@@ -489,10 +559,102 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     }
   }
 
+  // Spec 004, T027 (research D7): elegir la tarjeta guarda primero el
+  // Borrador (catálogo y aplicación van con alcance de residuo) y abre el
+  // catálogo. Si el guardado falla, la tarjeta vuelve a "Residuo Nuevo".
+  async function handleChoosePreapprovedCard() {
+    setSourceError(null)
+    setDeclarationMode('PREAPPROVED')
+    setIsPreparingPicker(true)
+    try {
+      const usesProvisionalName = !state.name.trim()
+      const id = await persist(PROVISIONAL_PREAPPROVED_NAME)
+      if (!id) {
+        if (!isTemplate) setDeclarationMode('NEW')
+        return
+      }
+      // El servidor ya guardó el nombre provisional (y el listado lo muestra):
+      // el campo lo refleja para que el usuario lo vea y lo cambie, y para que
+      // un guardado posterior sin aplicar el preaprobado no envíe `name: ''`.
+      if (usesProvisionalName) setState({ name: PROVISIONAL_PREAPPROVED_NAME })
+      setIsPickerOpen(true)
+    } finally {
+      setIsPreparingPicker(false)
+    }
+  }
+
+  // Refresca el asistente desde `waste` de POST/DELETE preapproved-source.
+  // Solo los campos que el backend copia o recalcula (FR-007): sede, cantidad,
+  // código y notas siguen siendo los del usuario.
+  function applySourceWaste(waste: AdminWasteWithPreapprovedSource) {
+    const assignments = waste.waste_stream_assignments ?? []
+    setState({
+      name: waste.name,
+      description: waste.description ?? '',
+      wasteCategoryId: waste.waste_category_id,
+      physicalStateId: waste.physical_state_id,
+      measurementUnitId: waste.measurement_unit_id ?? null,
+      generationFrequencyId: waste.generation_frequency_id,
+      streamYIds: assignments.filter((a) => a.waste_stream.tipo === 'Y').map((a) => a.waste_stream_id),
+      streamAIds: assignments.filter((a) => a.waste_stream.tipo === 'A').map((a) => a.waste_stream_id),
+      unCodeIds: (waste.waste_un_codes ?? []).map((a) => a.un_code_id),
+      hazardCharacteristicIds: (waste.waste_hazard_characteristics ?? []).map((a) => a.hazard_characteristic_id),
+    })
+    setWasteDanger(waste.waste_danger_characteristic?.name ?? waste.waste_danger)
+    setPreapprovedSource(waste.preapproved_source ?? null)
+  }
+
+  async function handleApplyPreapproved(item: PreapprovedCatalogItem) {
+    if (!wasteId) return
+    setSourceError(null)
+    setIsApplyingSource(true)
+    try {
+      const { waste } = await applyPreapprovedSource(wasteId, item.treatment_approval_id)
+      applySourceWaste(waste)
+      // FR-010b: el backend ya copió la ficha del preaprobado al residuo; si el
+      // preaprobado no trae, `sds_file` es la que el residuo ya tuviera.
+      setSdsFile(waste.sds_file ?? null)
+      setIsSdsInherited(Boolean(waste.sds_file) && item.preapproved_waste.has_sds)
+      // FR-018: sin sugerencia pasiva con un preaprobado de origen.
+      setPreapprovedMatches([])
+      setUsePreapprovedMessage(null)
+      setIsPickerOpen(false)
+    } catch (error) {
+      setSourceError(errorMessage(error, 'treatment_approval_id'))
+    } finally {
+      setIsApplyingSource(false)
+    }
+  }
+
+  // FR-015: volver a "Residuo Nuevo" quita el origen en el servidor; los datos
+  // copiados se quedan, ahora editables. Sin origen aplicado, solo se cierra.
+  async function handleChooseNewCard() {
+    setSourceError(null)
+    if (!isTemplate || !wasteId) {
+      setIsPickerOpen(false)
+      setDeclarationMode('NEW')
+      return
+    }
+    setIsApplyingSource(true)
+    try {
+      const { waste } = await clearPreapprovedSource(wasteId)
+      setPreapprovedSource(waste.preapproved_source ?? null)
+      setIsSdsInherited(false)
+      setIsPickerOpen(false)
+      setDeclarationMode('NEW')
+    } catch (error) {
+      setSourceError(errorMessage(error, 'status'))
+    } finally {
+      setIsApplyingSource(false)
+    }
+  }
+
   async function handleSaveDraft() {
     const id = await persist()
     if (!id) return
-    if (step === 1) {
+    // TEMPLATE: la clasificación es la del preaprobado y el backend rechaza
+    // cambiarla con 422 (FR-008); no se reenvía.
+    if (step === 1 && !isTemplate) {
       await persistClassification(id).catch((error) => setSaveError(errorMessage(error, 'waste_stream_ids')))
     }
     setSaveMessage('Borrador guardado.')
@@ -502,7 +664,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     setSaveMessage(null)
     const id = await persist()
     if (!id) return
-    if (step === 1) {
+    if (step === 1 && !isTemplate) {
       try {
         await persistClassification(id)
       } catch (error) {
@@ -540,6 +702,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     try {
       const { file: uploaded } = await uploadFile({ file, entityType: 'WASTE', entityId: wasteId, fileCategory: 'SDS' })
       setSdsFile(uploaded)
+      setIsSdsInherited(false)
       setFilesError(null)
     } catch (error) {
       setFilesError(errorMessage(error, 'file'))
@@ -552,6 +715,20 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     try {
       const { file: uploaded } = await uploadFile({ file, entityType: 'WASTE', entityId: wasteId, fileCategory: 'ADDITIONAL_DOCUMENT' })
       setAdditionalDocuments((current) => [...current, uploaded])
+      setFilesError(null)
+    } catch (error) {
+      setFilesError(errorMessage(error, 'file'))
+    }
+  }
+
+  // FR-016d: el backend responde 422 si es la última SDS de un peligroso fuera
+  // de Borrador; en ese caso la UI ni siquiera ofrece quitarla.
+  async function handleRemoveSds() {
+    if (!sdsFile) return
+    try {
+      await deleteFile(sdsFile.id)
+      setSdsFile(null)
+      setIsSdsInherited(false)
       setFilesError(null)
     } catch (error) {
       setFilesError(errorMessage(error, 'file'))
@@ -572,7 +749,28 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     setSubmitError(null)
     setIsSubmitting(true)
     try {
-      await submitWaste(wasteId)
+      const result = await submitWaste(wasteId)
+      // FR-013: el preaprobado de origen ya no era válido; quedó Declarado sin
+      // heredar y el usuario debe leer el aviso del backend.
+      if (result.preapproved_warning) {
+        setDeclarationResult({
+          kind: 'warning',
+          message: `Residuo declarado sin heredar el tratamiento preaprobado. ${result.preapproved_warning}`,
+        })
+        return
+      }
+      // FR-011/FR-017b: heredó la aprobación técnica y quedó Clasificado.
+      const inherited = result.inherited_treatment_approval
+      if (inherited) {
+        const treatmentName = inherited.branch_treatment?.treatment?.name
+        const organizationName = inherited.organization?.legal_name
+        const source = treatmentName ? ` de ${treatmentName}${organizationName ? ` (${organizationName})` : ''}` : ''
+        setDeclarationResult({
+          kind: 'inherited',
+          message: `Residuo declarado. Heredó la aprobación técnica${source} y quedó Clasificado; falta la aprobación final.`,
+        })
+        return
+      }
       router.push(`/admin/wastes/${wasteId}`)
     } catch (error) {
       setSubmitError(errorMessage(error, 'status'))
@@ -680,9 +878,16 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">TIPO DE DECLARACIÓN</span>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="flex cursor-pointer flex-col gap-1 rounded-lg border-2 border-primary bg-primary/5 p-3">
+                  <label className={declarationCardClass(declarationMode === 'NEW')}>
                     <span className="flex items-center gap-2 text-sm font-semibold">
-                      <input type="radio" name="declarationType" checked readOnly aria-label="Residuo Nuevo" />
+                      <input
+                        type="radio"
+                        name="declarationType"
+                        checked={declarationMode === 'NEW'}
+                        disabled={isApplyingSource || isPreparingPicker}
+                        onChange={() => handleChooseNewCard()}
+                        aria-label="Residuo Nuevo"
+                      />
                       Residuo Nuevo
                     </span>
                     <span className="text-xs text-muted-foreground">Declaración desde cero</span>
@@ -697,17 +902,61 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     </span>
                     <span className="text-xs text-muted-foreground">Usar registro previo</span>
                   </label>
-                  <label
-                    className="flex cursor-not-allowed flex-col gap-1 rounded-lg border border-border p-3 opacity-60"
-                    title="Próximamente"
-                  >
+                  {/* Spec 004, FR-006: habilitada (antes "Próximamente"). */}
+                  <label className={declarationCardClass(declarationMode === 'PREAPPROVED')}>
                     <span className="flex items-center gap-2 text-sm font-semibold">
-                      <input type="radio" name="declarationType" disabled aria-label="Residuo Preaprobado" />
+                      <input
+                        type="radio"
+                        name="declarationType"
+                        checked={declarationMode === 'PREAPPROVED'}
+                        disabled={isApplyingSource || isPreparingPicker}
+                        onChange={() => handleChoosePreapprovedCard()}
+                        aria-label="Residuo Preaprobado"
+                      />
                       Residuo Preaprobado
                     </span>
                     <span className="text-xs text-muted-foreground">Tratamiento aprobado</span>
                   </label>
                 </div>
+                {isPreparingPicker && (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    Guardando el borrador…
+                  </p>
+                )}
+                {isTemplate && preapprovedSource && (
+                  <div className="flex flex-col items-start gap-2 rounded-lg border border-primary/40 bg-primary/5 p-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+                    <p>
+                      Origen: residuo preaprobado{' '}
+                      <span className="font-semibold">«{preapprovedSource.preapproved_waste?.name ?? 'preaprobado'}»</span>
+                      {preapprovedSource.organization ? ` de ${preapprovedSource.organization.legal_name}` : ''}
+                    </p>
+                    {!isPickerOpen && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isApplyingSource}
+                        onClick={() => setIsPickerOpen(true)}
+                      >
+                        Cambiar preaprobado
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {isPickerOpen && wasteId && (
+                  <PreapprovedPicker
+                    wasteId={wasteId}
+                    selectedApprovalId={preapprovedSource?.mode === 'TEMPLATE' ? preapprovedSource.treatment_approval_id : null}
+                    isApplying={isApplyingSource}
+                    onSelect={handleApplyPreapproved}
+                    onCancel={isTemplate ? () => setIsPickerOpen(false) : handleChooseNewCard}
+                  />
+                )}
+                {sourceError && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {sourceError}
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-col gap-3 border-t border-border pt-3">
@@ -863,12 +1112,20 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     CORRIENTES REGULATORIAS
                   </span>
                   <p className="-mt-2 text-xs text-muted-foreground">Al menos una corriente Y/A o un código UN.</p>
+                  {/* Spec 004, FR-008: con un preaprobado de origen la
+                      clasificación es fija (el backend también la bloquea). */}
+                  {isTemplate && (
+                    <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950/20 dark:text-amber-200" role="note">
+                      {classificationLockedMessage(preapprovedSource)}
+                    </p>
+                  )}
                   <MultiChipPicker
                     label="Corrientes Y"
                     addLabel="+ Agregar Y"
                     items={streamYItems}
                     selectedIds={state.streamYIds}
                     onChange={(ids) => setState({ streamYIds: ids })}
+                    readOnly={isTemplate}
                   />
                   <MultiChipPicker
                     label="Corrientes A"
@@ -876,6 +1133,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     items={streamAItems}
                     selectedIds={state.streamAIds}
                     onChange={(ids) => setState({ streamAIds: ids })}
+                    readOnly={isTemplate}
                   />
                   <MultiChipPicker
                     label="Códigos UN"
@@ -883,6 +1141,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     items={unCodeItems}
                     selectedIds={state.unCodeIds}
                     onChange={(ids) => setState({ unCodeIds: ids })}
+                    readOnly={isTemplate}
                   />
                   {isRespelDetected && (
                     <div className="rounded-lg border border-blue-300 bg-blue-50 p-2 text-xs text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
@@ -914,6 +1173,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                           <span className="flex items-center gap-2 text-sm">
                             <Checkbox
                               checked={checked}
+                              disabled={isTemplate}
                               onCheckedChange={(next) => {
                                 const ids = next === true
                                   ? [...state.hazardCharacteristicIds, characteristic.id]
@@ -938,28 +1198,29 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 </div>
               </div>
 
-              {preapprovedMatches.length > 0 && (
+              {!isTemplate && preapprovedMatches.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-lg border border-blue-300 bg-blue-50 p-3 dark:bg-blue-950/20">
                   <span className="text-xs font-semibold text-blue-900 dark:text-blue-200">Tratamiento Preaprobado Detectado</span>
                   {preapprovedMatches.map((match) => (
                     <div
-                      key={match.id}
+                      key={match.treatment_approval_id}
                       className="flex flex-col items-start justify-between gap-2 rounded-lg border border-blue-200 bg-background p-2 sm:flex-row sm:items-center dark:border-blue-900"
                     >
                       <div className="text-xs">
                         <p className="font-medium">
                           {match.branch_treatment.treatment.name} · {match.organization.legal_name}
                         </p>
+                        {/* Spec 004 (ajuste de seguridad): sin precio; se
+                            muestra el preaprobado de origen. */}
                         <p className="text-muted-foreground">
-                          {match.branch_treatment.branch.name}
-                          {match.unit_price != null ? ` · ${match.unit_price} ${match.currency}/${match.billing_unit}` : ''}
+                          {`${match.branch_treatment.branch.name} · ${match.preapproved_waste.name}`}
                         </p>
                       </div>
                       <Button
                         type="button"
                         size="sm"
                         disabled={isUsingPreapprovedMatch}
-                        onClick={() => handleUsePreapprovedMatch(match.id)}
+                        onClick={() => handleUsePreapprovedMatch(match.treatment_approval_id)}
                       >
                         Usar este tratamiento
                       </Button>
@@ -1128,21 +1389,50 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     : 'Formato PDF · Adjúntela si la tiene; el Gestor puede solicitarla al evaluar'}
                 </p>
                   {sdsFile ? (
-                    <div className="flex items-center justify-between rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-sm dark:bg-emerald-950/20">
-                      <span>{sdsFile.original_filename}</span>
-                      <label
-                        className="cursor-pointer text-xs font-medium text-primary hover:underline"
-                        onDragOver={(event) => event.preventDefault()}
-                        onDragEnter={(event) => event.preventDefault()}
-                        onDrop={(event) => {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          handleUploadSds(event.dataTransfer.files)
-                        }}
-                      >
-                        Reemplazar
-                        <input type="file" accept="application/pdf" className="sr-only" onChange={(event) => handleUploadSds(event.target.files)} />
-                      </label>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-sm dark:bg-emerald-950/20">
+                        <span className="min-w-0 truncate">{sdsFile.original_filename}</span>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <label
+                            className="cursor-pointer text-xs font-medium text-primary hover:underline"
+                            onDragOver={(event) => event.preventDefault()}
+                            onDragEnter={(event) => event.preventDefault()}
+                            onDrop={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              handleUploadSds(event.dataTransfer.files)
+                            }}
+                          >
+                            Reemplazar
+                            <input
+                              type="file"
+                              accept="application/pdf"
+                              className="sr-only"
+                              aria-label="Reemplazar Ficha de Seguridad"
+                              onChange={(event) => handleUploadSds(event.target.files)}
+                            />
+                          </label>
+                          {/* FR-016d: en un peligroso ya declarado solo se reemplaza. */}
+                          {!(isHazardous && wasteStatus !== 'BR') && (
+                            <button
+                              type="button"
+                              className="text-xs font-medium text-destructive hover:underline"
+                              aria-label="Quitar Ficha de Seguridad"
+                              onClick={handleRemoveSds}
+                            >
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {isSdsInherited && (
+                        <p className="text-xs text-muted-foreground">Heredada del residuo preaprobado; puede reemplazarla por la suya.</p>
+                      )}
+                      {isHazardous && wasteStatus !== 'BR' && (
+                        <p className="text-xs text-muted-foreground">
+                          En un residuo peligroso ya declarado la ficha no se puede quitar, solo reemplazar.
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <label
@@ -1233,6 +1523,21 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   {submitError}
                 </p>
               )}
+              {declarationResult && (
+                <div
+                  role={declarationResult.kind === 'warning' ? 'alert' : 'status'}
+                  className={`flex flex-col items-start gap-2 rounded-lg border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${
+                    declarationResult.kind === 'warning'
+                      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950/20 dark:text-amber-200'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-200'
+                  }`}
+                >
+                  <p>{declarationResult.message}</p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => router.push(`/admin/wastes/${wasteId}`)}>
+                    Ver residuo
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1252,7 +1557,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
               ← Anterior
             </Button>
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" disabled={isSaving} onClick={handleSaveDraft}>
+              <Button type="button" variant="outline" disabled={isSaving || declarationResult != null} onClick={handleSaveDraft}>
                 Guardar Borrador
               </Button>
               {step < TOTAL_STEPS ? (
@@ -1260,7 +1565,11 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   Siguiente →
                 </Button>
               ) : (
-                <Button type="button" disabled={!isReadyToSubmit || isSubmitting} onClick={handleSubmitDeclaration}>
+                <Button
+                  type="button"
+                  disabled={!isReadyToSubmit || isSubmitting || declarationResult != null}
+                  onClick={handleSubmitDeclaration}
+                >
                   {isSubmitting ? 'Enviando…' : '✓ Enviar Declaración'}
                 </Button>
               )}

@@ -3,6 +3,8 @@
 use App\Models\Branch;
 use App\Models\BranchTreatment;
 use App\Models\BusinessRole;
+use App\Models\File;
+use App\Models\GeneratorGestorRelationship;
 use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
@@ -477,6 +479,31 @@ test('show incluye las características de peligrosidad y la peligrosidad cachea
     expect($response->json('waste.waste_danger_characteristic.code'))->toBe($hazard->code);
 });
 
+// Spec 004, FR-016b / contracts/api.md: la SDS opcional del preaprobado.
+test('FR-016b: show incluye sds_file con la SDS activa, o null si no tiene', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $waste = makePreapprovedWaste($organization);
+    $actor = preapprovedWasteActor(['preapproved_wastes.read'], $organization->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/preapproved-wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.sds_file', null);
+
+    File::factory()->create(['entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'is_active' => false, 'original_filename' => 'vieja.pdf']);
+    $sds = File::factory()->create([
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS',
+        'file_extension' => 'pdf', 'mime_type' => 'application/pdf', 'original_filename' => 'ficha.pdf',
+    ]);
+
+    $response = $this->actingAs($actor)->getJson("/api/admin/preapproved-wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.sds_file.id', $sds->id)
+        ->assertJsonPath('waste.sds_file.original_filename', 'ficha.pdf');
+
+    expect(array_keys($response->json('waste.sds_file')))->toEqualCanonicalizing(['id', 'original_filename', 'uploaded_at'])
+        ->and($response->json('waste.sds_file.uploaded_at'))->not->toBeNull();
+});
+
 test('show devuelve 404 si el residuo NO es de tipo PREAPPROVED', function () {
     $organization = gestorOrganizationForPreapproved();
     $normalWaste = Waste::factory()->create(['organization_id' => $organization->id]);
@@ -689,7 +716,6 @@ test('update rechaza un hazard_characteristic_id inexistente o inactivo (422) si
     expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->all())->toBe([$hazard->id]);
 })->with(['inexistente', 'inactivo']);
 
-
 test('update rechaza un approval.branch_treatment_id que pertenece a OTRA organización (422)', function () {
     $organization = gestorOrganizationForPreapproved();
     $otherOrganization = gestorOrganizationForPreapproved();
@@ -769,14 +795,22 @@ test('un residuo preaprobado creado por store() SÍ aparece en preapprovedMatche
     ])->assertCreated();
 
     $generatorOrganization = Organization::factory()->create();
+    // Spec 004 (FR-001): la sugerencia solo ofrece preaprobados de Gestores
+    // con relación comercial activa; se crea para conservar el sentido.
+    GeneratorGestorRelationship::factory()->create([
+        'generator_organization_id' => $generatorOrganization->id,
+        'gestor_organization_id' => $gestorOrganization->id,
+    ]);
     $generatorWaste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
     $generatorWaste->wasteStreams()->sync([$sharedStream->id => ['organization_id' => $generatorOrganization->id]]);
 
-    $generatorActor = preapprovedWasteActor(['wastes.read'], $generatorOrganization->id);
+    // Hallazgo A1 (2026-11-04): la sugerencia exige poder editar el residuo y
+    // proyecta la forma del catálogo (`branch_treatment.id`).
+    $generatorActor = preapprovedWasteActor(['wastes.read', 'wastes.update'], $generatorOrganization->id);
 
     $response = $this->actingAs($generatorActor)
         ->getJson("/api/admin/wastes/{$generatorWaste->id}/preapproved-matches")
         ->assertOk();
 
-    expect(collect($response->json('matches'))->pluck('branch_treatment_id'))->toContain($branchTreatment->id);
+    expect(collect($response->json('matches'))->pluck('branch_treatment.id'))->toContain($branchTreatment->id);
 });

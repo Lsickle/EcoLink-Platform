@@ -58,6 +58,7 @@ export function MultiChipPicker({
   selectedIds,
   onChange,
   emptyMessage = 'No hay elementos que coincidan.',
+  readOnly = false,
 }: {
   label: string
   addLabel: string
@@ -65,8 +66,34 @@ export function MultiChipPicker({
   selectedIds: number[]
   onChange: (ids: number[]) => void
   emptyMessage?: string
+  // Spec 004, FR-008: clasificación fija (heredada de un preaprobado). Solo
+  // muestra los chips, sin quitar ni agregar.
+  readOnly?: boolean
 }) {
   const selectedItems = items.filter((item) => selectedIds.includes(item.id))
+
+  if (readOnly) {
+    return (
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-semibold text-muted-foreground">{label}</span>
+        {selectedItems.length > 0 ? (
+          <ul className="flex flex-wrap items-center gap-1.5">
+            {selectedItems.map((item) => (
+              <li
+                key={item.id}
+                title={item.sublabel}
+                className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium"
+              >
+                {item.label}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span className="text-xs text-muted-foreground">Ninguna</span>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col gap-2">

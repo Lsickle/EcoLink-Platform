@@ -6,10 +6,14 @@ use App\Models\Organization;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
+use App\Models\SecurityLog;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
+use App\Models\WasteStream;
+use App\Models\WasteStreamAssignment;
+use App\Models\WasteType;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -402,6 +406,34 @@ test('store con SDS reemplaza el anterior (queda inactivo + soft-eliminado)', fu
     expect(File::query()->where('entity_id', $waste->id)->where('file_category', 'SDS')->where('is_active', true)->count())->toBe(1);
 });
 
+// Simetría de auditoría con la copia de la SDS de un preaprobado (spec 004,
+// hallazgo B5): la SDS reemplazada queda registrada.
+test('store con SDS registra FILE_DELETED con replaced_by_file_id por la SDS reemplazada', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $actor = fileActor(['wastes.update'], $organization->id);
+
+    $firstId = $this->actingAs($actor)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file' => fakePdf('v1.pdf'),
+    ])->assertCreated()->json('file.id');
+
+    expect(SecurityLog::query()->where('event_type', 'FILE_DELETED')->exists())->toBeFalse();
+
+    $secondId = $this->actingAs($actor)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file' => fakePdf('v2.pdf'),
+    ])->assertCreated()->json('file.id');
+
+    $log = SecurityLog::query()->where('event_type', 'FILE_DELETED')->sole();
+    expect($log->user_id)->toBe($actor->id)
+        ->and($log->metadata)->toMatchArray([
+            'file_id' => $firstId,
+            'entity_type' => 'WASTE',
+            'entity_id' => $waste->id,
+            'file_category' => 'SDS',
+            'replaced_by_file_id' => $secondId,
+        ]);
+});
+
 // ---- IDOR: aislamiento por tenant en show/download/destroy ----
 
 test('show/download/destroy devuelven 403 para un actor de OTRO tenant (IDOR)', function () {
@@ -621,4 +653,167 @@ test('store rechaza (403) al actor transportador de manifest_unloads -- solo lee
     ])->assertForbidden();
 
     expect(File::query()->where('entity_id', $manifestUnload->id)->count())->toBe(0);
+});
+
+// ---- Spec 004 (US3): SDS del preaprobado y ventana de reemplazo (FR-016b..FR-016e, research D6) ----
+
+function filePreapprovedWaste(Organization $gestor): Waste
+{
+    $type = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
+
+    return Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $type->id, 'status' => Waste::STATUS_CLASSIFIED]);
+}
+
+/**
+ * Residuo del Generador peligroso (corriente Y) con una SDS activa.
+ *
+ * @return array{0: Organization, 1: Waste, 2: File}
+ */
+function fileHazardousWasteWithSds(string $status): array
+{
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => $status]);
+    WasteStreamAssignment::factory()->create([
+        'waste_id' => $waste->id,
+        'waste_stream_id' => WasteStream::factory()->create(['tipo' => 'Y'])->id,
+    ]);
+    $sds = File::factory()->create([
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS',
+        'file_extension' => 'pdf', 'mime_type' => 'application/pdf',
+    ]);
+
+    return [$organization, $waste, $sds];
+}
+
+test('FR-016b/D6: el Gestor dueño sube, ve, descarga y borra la SDS de su preaprobado con PreapprovedWastePolicy', function () {
+    $gestor = Organization::factory()->create();
+    $preapproved = filePreapprovedWaste($gestor);
+    // Sin wastes.*: el preaprobado se rige por preapproved_wastes.*.
+    $actor = fileActor(['preapproved_wastes.read', 'preapproved_wastes.manage'], $gestor->id);
+
+    $fileId = $this->actingAs($actor)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE',
+        'entity_id' => $preapproved->id,
+        'file_category' => 'SDS',
+        'file' => fakePdf('sds-preaprobado.pdf'),
+    ])->assertCreated()->json('file.id');
+
+    $this->actingAs($actor)->getJson("/api/admin/files/{$fileId}")->assertOk();
+    $this->actingAs($actor)->get("/api/admin/files/{$fileId}/download")->assertOk();
+    $this->actingAs($actor)->deleteJson("/api/admin/files/{$fileId}")->assertOk();
+
+    expect(File::withTrashed()->findOrFail($fileId)->is_active)->toBeFalse();
+});
+
+test('FR-016b/D6: otra organización, o un actor sin preapproved_wastes.*, no puede tocar la SDS de un preaprobado', function () {
+    $gestor = Organization::factory()->create();
+    $preapproved = filePreapprovedWaste($gestor);
+    $owner = fileActor(['preapproved_wastes.read', 'preapproved_wastes.manage'], $gestor->id);
+    $fileId = $this->actingAs($owner)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $preapproved->id, 'file_category' => 'SDS', 'file' => fakePdf(),
+    ])->assertCreated()->json('file.id');
+
+    $intruders = [
+        fileActor(['preapproved_wastes.read', 'preapproved_wastes.manage', 'wastes.read', 'wastes.update'], Organization::factory()->create()->id),
+        // Misma organización pero solo con wastes.*: antes pasaba por WastePolicy.
+        fileActor(['wastes.read', 'wastes.update'], $gestor->id),
+    ];
+
+    foreach ($intruders as $intruder) {
+        $this->actingAs($intruder)->postJson('/api/admin/files', [
+            'entity_type' => 'WASTE', 'entity_id' => $preapproved->id, 'file_category' => 'SDS', 'file' => fakePdf(),
+        ])->assertForbidden();
+        $this->actingAs($intruder)->getJson("/api/admin/files/{$fileId}")->assertForbidden();
+        $this->actingAs($intruder)->getJson("/api/admin/files/{$fileId}/download")->assertForbidden();
+        $this->actingAs($intruder)->deleteJson("/api/admin/files/{$fileId}")->assertForbidden();
+    }
+
+    expect(File::query()->findOrFail($fileId)->is_active)->toBeTrue()
+        ->and(File::query()->where('entity_id', $preapproved->id)->count())->toBe(1);
+});
+
+test('FR-016b/FR-016e: reemplazar la SDS del preaprobado deja la anterior inactiva y lo registra en la auditoría', function () {
+    $gestor = Organization::factory()->create();
+    $preapproved = filePreapprovedWaste($gestor);
+    $actor = fileActor(['preapproved_wastes.read', 'preapproved_wastes.manage'], $gestor->id);
+
+    $firstId = $this->actingAs($actor)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $preapproved->id, 'file_category' => 'SDS', 'file' => fakePdf('v1.pdf'),
+    ])->assertCreated()->json('file.id');
+    $secondId = $this->actingAs($actor)->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $preapproved->id, 'file_category' => 'SDS', 'file' => fakePdf('v2.pdf'),
+    ])->assertCreated()->json('file.id');
+
+    expect(File::withTrashed()->findOrFail($firstId)->is_active)->toBeFalse()
+        ->and(File::query()->findOrFail($secondId)->is_active)->toBeTrue()
+        ->and(SecurityLog::query()->where('event_type', 'FILE_UPLOADED')->where('metadata->file_id', $secondId)->exists())->toBeTrue();
+});
+
+test('FR-016c: el Generador puede reemplazar la SDS de su residuo Clasificado', function () {
+    [$organization, $waste, $previous] = fileHazardousWasteWithSds(Waste::STATUS_CLASSIFIED);
+
+    $newId = $this->actingAs(fileActor(['wastes.update'], $organization->id))->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file' => fakePdf('propia.pdf'),
+    ])->assertCreated()->json('file.id');
+
+    expect(File::withTrashed()->findOrFail($previous->id)->is_active)->toBeFalse()
+        ->and(File::query()->findOrFail($newId)->is_active)->toBeTrue()
+        ->and(SecurityLog::query()->where('event_type', 'FILE_UPLOADED')->where('metadata->file_id', $newId)->exists())->toBeTrue();
+});
+
+test('FR-016c: en Aprobado o Suspendido el Generador no puede reemplazar la SDS y el personal de EcoLink sí', function (string $status) {
+    [$organization, $waste, $previous] = fileHazardousWasteWithSds($status);
+
+    $this->actingAs(fileActor(['wastes.update'], $organization->id))->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file' => fakePdf(),
+    ])->assertForbidden();
+
+    expect($previous->fresh()->is_active)->toBeTrue();
+
+    $this->actingAs(filePlatformStaffActor(['wastes.update']))->postJson('/api/admin/files', [
+        'entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file' => fakePdf(),
+    ])->assertCreated();
+
+    expect(File::withTrashed()->findOrFail($previous->id)->is_active)->toBeFalse();
+})->with([Waste::STATUS_APPROVED, Waste::STATUS_SUSPENDED]);
+
+test('FR-016d: no se puede borrar la última SDS activa de un residuo peligroso fuera de Borrador', function (string $status) {
+    [$organization, , $sds] = fileHazardousWasteWithSds($status);
+
+    $this->actingAs(fileActor(['wastes.update'], $organization->id))
+        ->deleteJson("/api/admin/files/{$sds->id}")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('file');
+
+    expect($sds->fresh()->is_active)->toBeTrue();
+})->with([Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW, Waste::STATUS_CLASSIFIED]);
+
+test('FR-016d: en Borrador sí se puede borrar la SDS de un peligroso (submit ya la exige)', function () {
+    [$organization, , $sds] = fileHazardousWasteWithSds(Waste::STATUS_DRAFT);
+
+    $this->actingAs(fileActor(['wastes.update'], $organization->id))
+        ->deleteJson("/api/admin/files/{$sds->id}")
+        ->assertOk();
+});
+
+test('FR-016d: la guarda no aplica a residuos no peligrosos ni a la SDS opcional de un preaprobado', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_DECLARED]);
+    $sds = File::factory()->create(['entity_type' => 'WASTE', 'entity_id' => $waste->id, 'file_category' => 'SDS', 'file_extension' => 'pdf', 'mime_type' => 'application/pdf']);
+
+    $this->actingAs(fileActor(['wastes.update'], $organization->id))
+        ->deleteJson("/api/admin/files/{$sds->id}")
+        ->assertOk();
+
+    $gestor = Organization::factory()->create();
+    $preapproved = filePreapprovedWaste($gestor);
+    WasteStreamAssignment::factory()->create([
+        'waste_id' => $preapproved->id,
+        'waste_stream_id' => WasteStream::factory()->create(['tipo' => 'Y'])->id,
+    ]);
+    $preapprovedSds = File::factory()->create(['entity_type' => 'WASTE', 'entity_id' => $preapproved->id, 'file_category' => 'SDS', 'file_extension' => 'pdf', 'mime_type' => 'application/pdf']);
+
+    $this->actingAs(fileActor(['preapproved_wastes.read', 'preapproved_wastes.manage'], $gestor->id))
+        ->deleteJson("/api/admin/files/{$preapprovedSds->id}")
+        ->assertOk();
 });

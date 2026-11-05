@@ -95,6 +95,18 @@ class Waste extends Model
      */
     public const STATUSES_NOT_FORWARDABLE = [self::STATUS_DRAFT, self::STATUS_SUSPENDED];
 
+    /**
+     * Origen preaprobado (spec 004, research D1): elegido con la tarjeta
+     * "Residuo Preaprobado". La clasificación queda fija (FR-008).
+     */
+    public const PREAPPROVED_SOURCE_TEMPLATE = 'TEMPLATE';
+
+    /**
+     * Origen preaprobado (spec 004, research D1): elegido con la sugerencia
+     * pasiva. La clasificación sigue editable (FR-017b).
+     */
+    public const PREAPPROVED_SOURCE_SUGGESTION = 'SUGGESTION';
+
     /** Prefijo del código interno que propone el sistema (RN-047). */
     public const CODE_PREFIX = 'RES-';
 
@@ -195,6 +207,23 @@ class Waste extends Model
     }
 
     /**
+     * Evaluación técnica del preaprobado del que sale este residuo (spec 004,
+     * research D1, FR-014). `preapproved_source_approval_id` y
+     * `preapproved_source_mode` NO están en el Fillable: solo los escriben los
+     * endpoints dedicados, con `forceFill()`.
+     */
+    public function preapprovedSourceApproval(): BelongsTo
+    {
+        return $this->belongsTo(WasteTreatmentApproval::class, 'preapproved_source_approval_id');
+    }
+
+    /** FR-008: la clasificación de un residuo armado con la tarjeta "Residuo Preaprobado" es fija. */
+    public function isClassificationLocked(): bool
+    {
+        return $this->preapproved_source_mode === self::PREAPPROVED_SOURCE_TEMPLATE;
+    }
+
+    /**
      * esquema-bd, punto 14: waste_stream_assignments (pivote N:M residuo<->
      * corriente Y/A, CON historial) -- relación hasMany hacia el modelo
      * pivote dedicado (permite eager-load anidado `wasteStreamAssignments.wasteStream`
@@ -259,6 +288,52 @@ class Waste extends Model
     }
 
     /**
+     * Reemplazo completo de la clasificación con la forma de fila de la
+     * clasificación manual (`classification_source=MANUAL`, quién y cuándo).
+     * Compartido por `WasteController::sync*()` y `PreapprovedSourceApplier`
+     * (/code-review de la spec 004, punto 8). No valida accesibilidad: eso es
+     * de quien llama.
+     *
+     * @param  iterable<int>  $wasteStreamIds
+     */
+    public function replaceWasteStreams(iterable $wasteStreamIds, int $actorId): void
+    {
+        $this->wasteStreams()->sync(collect($wasteStreamIds)->mapWithKeys(fn ($id) => [$id => [
+            'tenant_organization_id' => $this->tenant_organization_id,
+            'organization_id' => $this->organization_id,
+            'classification_source' => 'MANUAL',
+            'classified_by' => $actorId,
+            'classified_at' => now(),
+            'created_by' => $actorId,
+        ]])->all());
+    }
+
+    /** @param  iterable<int>  $unCodeIds */
+    public function replaceUnCodes(iterable $unCodeIds, int $actorId): void
+    {
+        $this->unCodes()->sync(collect($unCodeIds)->mapWithKeys(fn ($id) => [$id => [
+            'classification_source' => 'MANUAL',
+            'classified_by' => $actorId,
+            'classified_at' => now(),
+            'created_by' => $actorId,
+        ]])->all());
+    }
+
+    /**
+     * Reemplaza las características de peligrosidad y recalcula
+     * `waste_danger` (`recalculateWasteDanger()`).
+     *
+     * @param  iterable<int>  $hazardCharacteristicIds
+     */
+    public function replaceHazardCharacteristics(iterable $hazardCharacteristicIds, int $actorId): void
+    {
+        $this->hazardCharacteristics()->sync(
+            collect($hazardCharacteristicIds)->mapWithKeys(fn ($id) => [$id => ['created_by' => $actorId]])->all()
+        );
+        $this->recalculateWasteDanger();
+    }
+
+    /**
      * Residuo PELIGROSO a efectos de exigir la ficha de seguridad al declarar
      * (decisión del usuario, 2026-11-03): al menos una corriente Y o A (los
      * dos listados de residuos peligrosos) o al menos una característica de
@@ -273,12 +348,70 @@ class Waste extends Model
     /** Tiene una ficha de seguridad (SDS) vigente: máx. 1 activa (FileController). */
     public function hasActiveSds(): bool
     {
+        return $this->activeSdsQuery()->exists();
+    }
+
+    /** La ficha de seguridad (SDS) vigente, si la hay (máx. 1 activa). */
+    public function activeSdsFile(): ?File
+    {
+        return $this->activeSdsQuery()->latest('uploaded_at')->first();
+    }
+
+    /**
+     * Resumen de la SDS vigente para las respuestas JSON (spec 004, FR-016b,
+     * contracts/api.md): sin rutas de almacenamiento ni hash.
+     *
+     * @return array{id: int, original_filename: string, uploaded_at: mixed}|null
+     */
+    public function activeSdsSummary(): ?array
+    {
+        $file = $this->activeSdsFile();
+
+        return $file === null ? null : [
+            'id' => $file->id,
+            'original_filename' => $file->original_filename,
+            'uploaded_at' => $file->uploaded_at,
+        ];
+    }
+
+    /** @return Builder<File> */
+    private function activeSdsQuery(): Builder
+    {
         return File::query()
             ->where('entity_type', 'WASTE')
             ->where('entity_id', $this->id)
             ->where('file_category', 'SDS')
-            ->where('is_active', true)
-            ->exists();
+            ->where('is_active', true);
+    }
+
+    /** Residuo de referencia de un Gestor (catálogo `waste_types.code = PREAPPROVED`). */
+    public function isPreapprovedReference(): bool
+    {
+        return $this->waste_type_id !== null
+            && $this->waste_type_id === WasteType::preapprovedTypeId();
+    }
+
+    /**
+     * Origen preaprobado para las respuestas JSON (spec 004, FR-014,
+     * contracts/api.md `GET wastes/{waste}`): de qué preaprobado y de qué
+     * Gestor salió el residuo, y en qué modo. `null` sin origen.
+     *
+     * @return array{mode: string, treatment_approval_id: int, preapproved_waste: array{id: int, name: string}|null, organization: array{id: int, legal_name: string}|null}|null
+     */
+    public function preapprovedSourceSummary(): ?array
+    {
+        if ($this->preapproved_source_approval_id === null) {
+            return null;
+        }
+
+        $approval = $this->preapprovedSourceApproval()->with(['waste:id,name', 'organization:id,legal_name'])->first();
+
+        return [
+            'mode' => $this->preapproved_source_mode,
+            'treatment_approval_id' => $this->preapproved_source_approval_id,
+            'preapproved_waste' => $approval?->waste ? ['id' => $approval->waste->id, 'name' => $approval->waste->name] : null,
+            'organization' => $approval?->organization ? ['id' => $approval->organization->id, 'legal_name' => $approval->organization->legal_name] : null,
+        ];
     }
 
     public function createdBy(): BelongsTo
@@ -326,10 +459,10 @@ class Waste extends Model
     {
         return ! in_array($this->status, self::STATUSES_NOT_FORWARDABLE, true)
             && GeneratorSubgestorRelationship::query()
-            ->where('generator_organization_id', $this->organization_id)
-            ->where('subgestor_organization_id', $actor->tenant_organization_id)
-            ->where('is_active', true)
-            ->exists();
+                ->where('generator_organization_id', $this->organization_id)
+                ->where('subgestor_organization_id', $actor->tenant_organization_id)
+                ->where('is_active', true)
+                ->exists();
     }
 
     /**
@@ -349,10 +482,10 @@ class Waste extends Model
     {
         return ! in_array($this->status, self::STATUSES_NOT_FORWARDABLE, true)
             && GeneratorGestorRelationship::query()
-            ->where('generator_organization_id', $this->organization_id)
-            ->where('gestor_organization_id', $actor->tenant_organization_id)
-            ->where('is_active', true)
-            ->exists();
+                ->where('generator_organization_id', $this->organization_id)
+                ->where('gestor_organization_id', $actor->tenant_organization_id)
+                ->where('is_active', true)
+                ->exists();
     }
 
     /**

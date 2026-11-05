@@ -13,6 +13,8 @@ import {
   ApiValidationError,
   activatePreapprovedWaste,
   deactivatePreapprovedWaste,
+  deleteFile,
+  downloadFile,
   fetchBranchTreatments,
   fetchGenerationFrequencies,
   fetchHazardCharacteristics,
@@ -23,6 +25,7 @@ import {
   fetchWasteCategories,
   fetchWasteStreams,
   updatePreapprovedWaste,
+  uploadFile,
   type AdminBranchTreatment,
   type AdminGenerationFrequency,
   type AdminHazardCharacteristic,
@@ -32,6 +35,7 @@ import {
   type AdminUnCode,
   type AdminWasteCategory,
   type AdminWasteStream,
+  type SdsFileSummary,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
@@ -39,6 +43,7 @@ import { HAZARD_RISK_LEVEL_CLASSES, HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } 
 import { MultiChipPicker } from './MultiChipPicker'
 import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { PreapprovedSdsField } from './PreapprovedSdsField'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -124,8 +129,16 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
   const [isTogglingActive, setIsTogglingActive] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
 
+  // Spec 004, T035/T036 (FR-016b): ficha de seguridad opcional. Subir,
+  // reemplazar y quitar son acciones inmediatas (no esperan "Guardar
+  // cambios"); el backend desactiva la anterior al reemplazar.
+  const [sdsFile, setSdsFile] = useState<SdsFileSummary | null>(null)
+  const [isSdsBusy, setIsSdsBusy] = useState(false)
+  const [sdsError, setSdsError] = useState<string | null>(null)
+
   function applyLoaded(loaded: AdminPreapprovedWasteDetail) {
     setWaste(loaded)
+    setSdsFile(loaded.sds_file ?? null)
     setName(loaded.name)
     setCode(loaded.code ?? '')
     setDescription(loaded.description ?? '')
@@ -248,6 +261,44 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
       setToggleError(errorMessage(error, 'waste'))
     } finally {
       setIsTogglingActive(false)
+    }
+  }
+
+  async function handleUploadSds(file: File) {
+    if (!waste) return
+    setSdsError(null)
+    setIsSdsBusy(true)
+    try {
+      const { file: uploaded } = await uploadFile({ file, entityType: 'WASTE', entityId: waste.id, fileCategory: 'SDS' })
+      setSdsFile({ id: uploaded.id, original_filename: uploaded.original_filename, uploaded_at: uploaded.uploaded_at })
+    } catch (error) {
+      setSdsError(errorMessage(error, 'file'))
+    } finally {
+      setIsSdsBusy(false)
+    }
+  }
+
+  async function handleRemoveSds() {
+    if (!sdsFile) return
+    setSdsError(null)
+    setIsSdsBusy(true)
+    try {
+      await deleteFile(sdsFile.id)
+      setSdsFile(null)
+    } catch (error) {
+      setSdsError(errorMessage(error, 'file'))
+    } finally {
+      setIsSdsBusy(false)
+    }
+  }
+
+  async function handleDownloadSds() {
+    if (!sdsFile) return
+    setSdsError(null)
+    try {
+      await downloadFile(sdsFile.id, sdsFile.original_filename)
+    } catch (error) {
+      setSdsError(errorMessage(error, 'file'))
     }
   }
 
@@ -511,6 +562,23 @@ export function PreapprovedWasteDetailScreen({ preapprovedWasteId }: { preapprov
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            <div className="flex flex-col gap-4 border-t border-border pt-4">
+              <PreapprovedSdsField
+                fileName={sdsFile?.original_filename ?? null}
+                canManage={canManage}
+                isBusy={isSdsBusy}
+                helpText={
+                  canManage
+                    ? 'Formato PDF · Máx. 10 MB. Los cambios en la ficha se guardan al instante. Los residuos que se declaren desde este preaprobado reciben una copia; los ya declarados conservan la suya.'
+                    : undefined
+                }
+                error={sdsError}
+                onSelectFile={handleUploadSds}
+                onRemove={handleRemoveSds}
+                onDownload={sdsFile ? handleDownloadSds : undefined}
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">

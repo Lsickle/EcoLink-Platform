@@ -20,6 +20,31 @@ class WasteType extends Model
     /** @use HasFactory<WasteTypeFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    /**
+     * Id memoizado del tipo `PREAPPROVED` (/code-review de la spec 004,
+     * 2026-11-04): `Waste::isPreapprovedReference()` lo consulta en cada
+     * autorización. `??=` no guarda un `null` (si el tipo todavía no existe
+     * se vuelve a consultar), y se invalida al guardar o borrar cualquier
+     * tipo. No se usa `once()`: memoizaría también el `null`.
+     */
+    private static ?int $preapprovedTypeId = null;
+
+    protected static function booted(): void
+    {
+        static::saved(fn () => static::flushPreapprovedTypeId());
+        static::deleted(fn () => static::flushPreapprovedTypeId());
+    }
+
+    public static function preapprovedTypeId(): ?int
+    {
+        return static::$preapprovedTypeId ??= static::query()->where('code', 'PREAPPROVED')->value('id');
+    }
+
+    public static function flushPreapprovedTypeId(): void
+    {
+        static::$preapprovedTypeId = null;
+    }
+
     protected function casts(): array
     {
         return [

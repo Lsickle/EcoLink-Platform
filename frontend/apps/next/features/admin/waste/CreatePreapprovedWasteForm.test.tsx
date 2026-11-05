@@ -11,6 +11,7 @@ const fetchWasteStreamsMock = vi.fn()
 const fetchUnCodesMock = vi.fn()
 const fetchBranchTreatmentsMock = vi.fn()
 const fetchHazardCharacteristicsMock = vi.fn()
+const uploadFileMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -26,6 +27,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchUnCodes: (...args: unknown[]) => fetchUnCodesMock(...args),
     fetchBranchTreatments: (...args: unknown[]) => fetchBranchTreatmentsMock(...args),
     fetchHazardCharacteristics: (...args: unknown[]) => fetchHazardCharacteristicsMock(...args),
+    uploadFile: (...args: unknown[]) => uploadFileMock(...args),
   }
 })
 
@@ -114,6 +116,7 @@ describe('CreatePreapprovedWasteForm', () => {
     fetchUnCodesMock.mockReset()
     fetchBranchTreatmentsMock.mockReset()
     fetchHazardCharacteristicsMock.mockReset()
+    uploadFileMock.mockReset()
     pushMock.mockReset()
   })
 
@@ -247,5 +250,105 @@ describe('CreatePreapprovedWasteForm', () => {
       expect(payload).not.toHaveProperty(removed)
     }
     expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
+  })
+  // Spec 004, T035 (FR-016b): ficha de seguridad del preaprobado, opcional.
+  describe('ficha de seguridad (SDS) del preaprobado (spec 004)', () => {
+    async function fillRequiredFields() {
+      render(<CreatePreapprovedWasteForm />)
+      await screen.findByLabelText('Nombre')
+      fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Aceite Preaprobado' } })
+      fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar UN' }))
+      fireEvent.click(await screen.findByRole('option', { name: /UN1993/ }))
+      fireEvent.click(screen.getByRole('combobox', { name: /tratamiento de sede/i }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Incineración Planta 1' }))
+    }
+
+    const pdf = () => new File(['%PDF'], 'sds-aceite.pdf', { type: 'application/pdf' })
+
+    test('es opcional: sin `*` y sin ficha crea el preaprobado sin subir archivos', async () => {
+      createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 55 } })
+      await fillRequiredFields()
+
+      expect(screen.getByText('Ficha de Seguridad (SDS)')).not.toHaveAttribute('data-required')
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      await vi.waitFor(() => {
+        expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
+      })
+      expect(uploadFileMock).not.toHaveBeenCalled()
+    })
+
+    test('adjunta la ficha elegida al preaprobado recién creado y luego navega al detalle', async () => {
+      createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 55 } })
+      uploadFileMock.mockResolvedValueOnce({ file: { id: 900, original_filename: 'sds-aceite.pdf' } })
+      await fillRequiredFields()
+
+      const file = pdf()
+      fireEvent.change(screen.getByLabelText('Adjuntar Ficha de Seguridad'), { target: { files: [file] } })
+      expect(screen.getByText('sds-aceite.pdf')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      await vi.waitFor(() => {
+        expect(uploadFileMock).toHaveBeenCalledWith({ file, entityType: 'WASTE', entityId: 55, fileCategory: 'SDS' })
+      })
+      await vi.waitFor(() => {
+        expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
+      })
+    })
+
+    test('permite reemplazar y quitar la ficha antes de crear', async () => {
+      createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 55 } })
+      await fillRequiredFields()
+
+      fireEvent.change(screen.getByLabelText('Adjuntar Ficha de Seguridad'), { target: { files: [pdf()] } })
+      fireEvent.change(screen.getByLabelText('Reemplazar Ficha de Seguridad'), {
+        target: { files: [new File(['%PDF'], 'otra.pdf', { type: 'application/pdf' })] },
+      })
+      expect(screen.getByText('otra.pdf')).toBeInTheDocument()
+      expect(screen.queryByText('sds-aceite.pdf')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar Ficha de Seguridad' }))
+      expect(screen.queryByText('otra.pdf')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      await vi.waitFor(() => {
+        expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
+      })
+      expect(uploadFileMock).not.toHaveBeenCalled()
+    })
+
+    test('rechaza un archivo que no es PDF o pasa de 10 MB, igual que el servidor', async () => {
+      await fillRequiredFields()
+
+      fireEvent.change(screen.getByLabelText('Adjuntar Ficha de Seguridad'), {
+        target: { files: [new File(['x'], 'foto.jpg', { type: 'image/jpeg' })] },
+      })
+      expect(screen.getByRole('alert')).toHaveTextContent('La ficha de seguridad debe ser un PDF de máximo 10 MB.')
+      expect(screen.queryByText('foto.jpg')).not.toBeInTheDocument()
+
+      const big = new File(['%PDF'], 'grande.pdf', { type: 'application/pdf' })
+      Object.defineProperty(big, 'size', { value: 10 * 1024 * 1024 + 1 })
+      fireEvent.change(screen.getByLabelText('Adjuntar Ficha de Seguridad'), { target: { files: [big] } })
+      expect(screen.queryByText('grande.pdf')).not.toBeInTheDocument()
+    })
+
+    test('si la ficha no se puede subir, avisa que el preaprobado sí se creó y no lo vuelve a crear', async () => {
+      createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 55 } })
+      uploadFileMock.mockRejectedValueOnce(new Error('No se pudo almacenar el archivo.'))
+      await fillRequiredFields()
+
+      fireEvent.change(screen.getByLabelText('Adjuntar Ficha de Seguridad'), { target: { files: [pdf()] } })
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      expect(await screen.findByText(/El residuo preaprobado se creó, pero no se pudo adjuntar la ficha de seguridad/)).toHaveTextContent(
+        'No se pudo almacenar el archivo.'
+      )
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' })).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Ir al residuo preaprobado' }))
+      expect(pushMock).toHaveBeenCalledWith('/admin/preapproved-wastes/55')
+      expect(createPreapprovedWasteMock).toHaveBeenCalledTimes(1)
+    })
   })
 })

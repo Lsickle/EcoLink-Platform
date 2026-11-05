@@ -19,6 +19,7 @@ import {
   fetchUnCodes,
   fetchWasteCategories,
   fetchWasteStreams,
+  uploadFile,
   type AdminBranchTreatment,
   type AdminGenerationFrequency,
   type AdminHazardCharacteristic,
@@ -34,6 +35,7 @@ import { MultiChipPicker } from './MultiChipPicker'
 import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { PreapprovedSdsField } from './PreapprovedSdsField'
 
 // `required` reutiliza la misma marca `*` de `<Label required>` (regla CSS
 // `[data-slot='label'][data-required]` en globals.css) para secciones cuyo
@@ -123,6 +125,12 @@ export function CreatePreapprovedWasteForm() {
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
+  // Spec 004, T035 (FR-016b): la SDS se sube al preaprobado YA creado (el
+  // archivo necesita `entity_id`). Si esa subida falla, el preaprobado ya
+  // existe: no se vuelve a crear y se ofrece ir a su detalle.
+  const [pendingSds, setPendingSds] = useState<File | null>(null)
+  const [createdId, setCreatedId] = useState<number | null>(null)
+
   // Catálogos de solo lectura -- mismo Promise.all que WasteWizard.tsx.
   useEffect(() => {
     if (!isAuthorized) return
@@ -170,6 +178,7 @@ export function CreatePreapprovedWasteForm() {
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
+    if (createdId != null) return
     setFormError(null)
 
     const errors: FieldErrors = {}
@@ -208,6 +217,20 @@ export function CreatePreapprovedWasteForm() {
           branch_treatment_id: branchTreatmentId!,
         },
       })
+      if (pendingSds) {
+        try {
+          await uploadFile({ file: pendingSds, entityType: 'WASTE', entityId: created.id, fileCategory: 'SDS' })
+        } catch (uploadError) {
+          setCreatedId(created.id)
+          const reason = uploadError instanceof ApiValidationError
+            ? uploadError.firstError('file') ?? uploadError.message
+            : uploadError instanceof Error ? uploadError.message : 'Error inesperado.'
+          setFormError(
+            `El residuo preaprobado se creó, pero no se pudo adjuntar la ficha de seguridad: ${reason} Puede adjuntarla desde su detalle.`
+          )
+          return
+        }
+      }
       router.push(`/admin/preapproved-wastes/${created.id}`)
     } catch (error) {
       if (error instanceof ApiValidationError) {
@@ -487,6 +510,15 @@ export function CreatePreapprovedWasteForm() {
             </div>
           </div>
 
+          <div className="flex flex-col gap-4 border-t border-border pt-4">
+            <PreapprovedSdsField
+              fileName={pendingSds?.name ?? null}
+              isBusy={isSubmitting || createdId != null}
+              onSelectFile={setPendingSds}
+              onRemove={() => setPendingSds(null)}
+            />
+          </div>
+
           {catalogsError && (
             <p className="text-sm text-destructive" role="alert" aria-live="polite">
               No se pudieron cargar los catálogos: {catalogsError}
@@ -503,7 +535,12 @@ export function CreatePreapprovedWasteForm() {
             <Button type="button" variant="outline" onClick={() => router.push('/admin/preapproved-wastes')}>
               Cancelar
             </Button>
-            <Button type="submit" disabled={isSubmitting}>
+            {createdId != null && (
+              <Button type="button" variant="outline" onClick={() => router.push(`/admin/preapproved-wastes/${createdId}`)}>
+                Ir al residuo preaprobado
+              </Button>
+            )}
+            <Button type="submit" disabled={isSubmitting || createdId != null}>
               {isSubmitting ? 'Creando…' : 'Crear Residuo Preaprobado'}
             </Button>
           </div>

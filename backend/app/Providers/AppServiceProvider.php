@@ -169,6 +169,14 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
         });
 
+        // Hallazgo M3 (especialista-seguridad, spec 004, 2026-11-04):
+        // `POST /admin/wastes/{waste}/preapproved-source` copia la SDS del
+        // preaprobado en cada llamada. Mismo patrón y tope que el de arriba:
+        // 10/min por usuario, criterio propio, no confirmado con negocio.
+        RateLimiter::for('preapproved-source-apply', function (Request $request) {
+            return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
+        });
+
         // Hallazgo Alto (especialista-seguridad, 2026-08-11, Carga Masiva
         // de Generadores): a diferencia de todos los endpoints sensibles de
         // arriba, `POST /admin/generators/bulk-import` no tenía ningún

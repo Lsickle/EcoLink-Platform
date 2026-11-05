@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError } from 'app/features/admin/api'
 import { WasteDetailScreen } from './WasteDetailScreen'
 
 const fetchWasteMock = vi.fn()
@@ -19,6 +20,7 @@ const createWasteTreatmentApprovalRequestMock = vi.fn()
 const usePreapprovedTreatmentMatchMock = vi.fn()
 const downloadFileMock = vi.fn()
 const fetchFileObjectUrlMock = vi.fn()
+const uploadFileMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -42,6 +44,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     usePreapprovedTreatmentMatch: (...args: unknown[]) => usePreapprovedTreatmentMatchMock(...args),
     downloadFile: (...args: unknown[]) => downloadFileMock(...args),
     fetchFileObjectUrl: (...args: unknown[]) => fetchFileObjectUrlMock(...args),
+    uploadFile: (...args: unknown[]) => uploadFileMock(...args),
   }
 })
 
@@ -78,6 +81,26 @@ vi.mock('app/provider/auth', () => ({
   useAuth: () => ({ user: currentUser, isLoading: false, refresh: vi.fn(), logout: vi.fn() }),
   useRequireAuth: () => ({ isAuthorized: true, user: currentUser, isLoading: false }),
 }))
+
+// Forma de `GET wastes/{id}/preapproved-matches` desde el ajuste de
+// seguridad de spec 004: igual a `PreapprovedCatalogItem`.
+function detailMatch(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    treatment_approval_id: 42,
+    preapproved_waste: {
+      id: 30,
+      name: 'Aceite usado tipo',
+      description: null,
+      waste_streams: [{ id: 1, code: 'Y8', tipo: 'Y' }],
+      un_codes: [],
+      hazard_characteristics: [],
+      has_sds: false,
+    },
+    organization: { id: 2, legal_name: 'EcoGestor SAS' },
+    branch_treatment: { id: 11, treatment: { id: 4, name: 'Reciclaje' }, branch: { id: 8, name: 'Planta Sur' } },
+    ...overrides,
+  }
+}
 
 function baseWaste(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -284,6 +307,7 @@ describe('WasteDetailScreen', () => {
     usePreapprovedTreatmentMatchMock.mockReset()
     downloadFileMock.mockReset()
     fetchFileObjectUrlMock.mockReset()
+    uploadFileMock.mockReset()
     pushMock.mockReset()
   })
 
@@ -503,35 +527,12 @@ describe('WasteDetailScreen', () => {
   })
 
   test('shows the "Tratamiento Preaprobado Detectado" card when there are unrequested matches, and using it calls usePreapprovedTreatmentMatch', async () => {
-    fetchWastePreapprovedMatchesMock.mockResolvedValue({
-      matches: [
-        {
-          id: 42,
-          organization_id: 2,
-          waste_id: 999,
-          branch_treatment_id: 11,
-          technical_status: 'APPROVED',
-          commercial_status: 'APPROVED',
-          unit_price: '200.00',
-          currency: 'COP',
-          billing_unit: 'KG',
-          is_active: true,
-          organization: { id: 2, legal_name: 'EcoGestor SAS' },
-          branch_treatment: {
-            id: 11,
-            operational_name: 'Horno 2',
-            branch_id: 8,
-            treatment_id: 4,
-            max_capacity: null,
-            capacity_unit: 'KG',
-            treatment: { id: 4, uuid: 'treat-4', code: 'RECY', name: 'Reciclaje' },
-            branch: { id: 8, name: 'Planta Sur' },
-          },
-        },
-      ],
-    })
+    fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [detailMatch()] })
+    // Spec 004 (contracts/api.md): fuera de Borrador el backend hereda en el
+    // momento y responde 201 `{ treatment_approval, inherited: true }`.
     usePreapprovedTreatmentMatchMock.mockResolvedValue({
-      treatment_approval: { id: 100, technical_status: 'PENDING', commercial_status: 'DRAFT' },
+      treatment_approval: { id: 100, technical_status: 'APPROVED', commercial_status: 'DRAFT' },
+      inherited: true,
     })
 
     render(<WasteDetailScreen wasteId={20} />)
@@ -540,17 +541,60 @@ describe('WasteDetailScreen', () => {
 
     expect(await screen.findByText('Tratamientos Preaprobados Detectados')).toBeInTheDocument()
     expect(screen.getByText(/Reciclaje/)).toBeInTheDocument()
+    // Ya no llegan precio ni restricciones (ajuste de seguridad de spec 004).
+    expect(screen.getByText('Planta Sur · Aceite usado tipo')).toBeInTheDocument()
+    expect(screen.queryByText(/200\.00/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Usar este tratamiento' }))
 
     await vi.waitFor(() => {
       expect(usePreapprovedTreatmentMatchMock).toHaveBeenCalledWith(20, 42)
     })
-    // Desde 2026-08-15 la copia HEREDA la aprobación técnica del Gestor: el
-    // residuo queda Clasificado y lo que falta es el visto bueno final, no
-    // la confirmación del Gestor.
-    expect(await screen.findByText(/queda Clasificado/i)).toBeInTheDocument()
-    expect(screen.getByText(/visto bueno final/i)).toBeInTheDocument()
+    // Spec 004, FR-017c / T016: la aprobación técnica quedó heredada y el
+    // residuo pasó a Clasificado; falta la aprobación final. Nunca debe decir
+    // que el Gestor tiene que confirmar la solicitud.
+    expect(
+      await screen.findByText(
+        'La aprobación técnica quedó heredada del tratamiento preaprobado y el residuo pasó a Clasificado. Falta la aprobación final para que pueda usarse en Solicitudes de Servicio.'
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Gestor debe confirmar/i)).not.toBeInTheDocument()
+  })
+
+  test('omite la sugerencia cuyo tratamiento de sede ya tiene una evaluación (branch_treatment.id)', async () => {
+    fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [detailMatch()] })
+    fetchWasteTreatmentApprovalsMock.mockResolvedValue({
+      data: [
+        {
+          id: 100,
+          organization_id: 2,
+          waste_id: 20,
+          branch_treatment_id: 11,
+          technical_status: 'APPROVED',
+          commercial_status: 'DRAFT',
+          unit_price: null,
+          currency: 'COP',
+          billing_unit: 'KG',
+          is_active: true,
+          organization: { id: 2, legal_name: 'EcoGestor SAS' },
+          branch_treatment: { id: 11, operational_name: 'Horno 2', branch_id: 8, treatment_id: 4, max_capacity: null, capacity_unit: 'KG', treatment: { id: 4, uuid: 't-4', code: 'RECY', name: 'Reciclaje' }, branch: { id: 8, name: 'Planta Sur' } },
+        },
+      ],
+      current_page: 1,
+      last_page: 1,
+      total: 1,
+      per_page: 50,
+    })
+
+    render(<WasteDetailScreen wasteId={20} />)
+    await screen.findByText('Aceite Lubricante Usado')
+    fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+    await vi.waitFor(() => {
+      expect(fetchWastePreapprovedMatchesMock).toHaveBeenCalled()
+    })
+    await screen.findAllByText(/Reciclaje/)
+    expect(screen.queryByText('Tratamientos Preaprobados Detectados')).not.toBeInTheDocument()
   })
 
   test('hides "Solicitar Evaluación" without treatment_approvals.create', async () => {
@@ -1082,6 +1126,152 @@ describe('WasteDetailScreen', () => {
       await abrirSelector()
 
       expect(await screen.findByText(/puedes elegir cualquiera/i)).toBeInTheDocument()
+    })
+  })
+  // Spec 004, T028 (FR-014, SC-005): de qué preaprobado salió el residuo.
+  describe('origen preaprobado (spec 004)', () => {
+    test('muestra el preaprobado, el Gestor y que vino de la tarjeta "Residuo Preaprobado"', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: {
+          ...baseWaste(),
+          preapproved_source_mode: 'TEMPLATE',
+          preapproved_source_approval_id: 10,
+          preapproved_source: {
+            mode: 'TEMPLATE',
+            treatment_approval_id: 10,
+            preapproved_waste: { id: 40, name: 'Aceite usado tipo' },
+            organization: { id: 2, legal_name: 'EcoGestor SAS' },
+          },
+        },
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+
+      const field = (await screen.findByText('Residuo Preaprobado de Origen')).parentElement as HTMLElement
+      expect(field).toHaveTextContent('Aceite usado tipo · EcoGestor SAS')
+      expect(field).toHaveTextContent('Declarado desde la opción "Residuo Preaprobado"')
+    })
+
+    test('indica cuando el origen vino de la sugerencia pasiva', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: {
+          ...baseWaste(),
+          preapproved_source: {
+            mode: 'SUGGESTION',
+            treatment_approval_id: 10,
+            preapproved_waste: { id: 40, name: 'Aceite usado tipo' },
+            organization: { id: 2, legal_name: 'EcoGestor SAS' },
+          },
+        },
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+
+      const field = (await screen.findByText('Residuo Preaprobado de Origen')).parentElement as HTMLElement
+      expect(field).toHaveTextContent('Tratamiento elegido desde la sugerencia "Tratamiento Preaprobado Detectado"')
+    })
+
+    test('sin origen no muestra el campo', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: { ...baseWaste(), preapproved_source: null } })
+      render(<WasteDetailScreen wasteId={20} />)
+
+      await screen.findByText('Aceite Lubricante Usado')
+      expect(screen.queryByText('Residuo Preaprobado de Origen')).not.toBeInTheDocument()
+    })
+  })
+  // Spec 004, T037b (FR-016c, decisión del usuario 2026-11-04): reemplazar la
+  // ficha después de declarar vive en el detalle, no en el asistente.
+  describe('reemplazar la ficha de seguridad desde Evidencias (spec 004, T037b)', () => {
+    const pdf = (name = 'nueva-sds.pdf') => new File(['%PDF'], name, { type: 'application/pdf' })
+
+    async function openEvidences(status = 'DEC') {
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      // Timeout amplio: con la suite completa en paralelo, 1 s por defecto no alcanza.
+      await screen.findByText('Aceite Lubricante Usado', {}, { timeout: 5000 })
+      fireEvent.click(screen.getByRole('tab', { name: 'Evidencias' }))
+      await screen.findByText('ficha-seguridad.pdf', {}, { timeout: 5000 })
+    }
+
+    test.each(['DEC', 'REV', 'CLS'])('el dueño ve «Reemplazar ficha» en %s, sin opción de quitarla', async (status) => {
+      await openEvidences(status)
+
+      expect(screen.getByLabelText('Reemplazar ficha')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Quitar/ })).not.toBeInTheDocument()
+    })
+
+    test.each(['BR', 'APR', 'SUS'])('el dueño no ve «Reemplazar ficha» en %s', async (status) => {
+      await openEvidences(status)
+
+      expect(screen.queryByLabelText('Reemplazar ficha')).not.toBeInTheDocument()
+    })
+
+    test('el personal de EcoLink sí puede reemplazarla en Aprobado', async () => {
+      currentUser = { ...currentUser!, is_platform_staff: true, tenant_organization_id: null }
+      await openEvidences('APR')
+
+      expect(screen.getByLabelText('Reemplazar ficha')).toBeInTheDocument()
+    })
+
+    test('sin wastes.update, o sin ser el dueño, no se ofrece', async () => {
+      currentUser = { ...currentUser!, permissions: currentUser!.permissions.filter((p) => p !== 'wastes.update') }
+      await openEvidences('DEC')
+      expect(screen.queryByLabelText('Reemplazar ficha')).not.toBeInTheDocument()
+    })
+
+    test('un actor de otra organización (Gestor vinculado) no lo ve', async () => {
+      currentUser = { ...currentUser!, tenant_organization_id: 99 }
+      await openEvidences('DEC')
+      expect(screen.queryByLabelText('Reemplazar ficha')).not.toBeInTheDocument()
+    })
+
+    test('sube la nueva ficha como SDS del residuo y refresca la evidencia', async () => {
+      uploadFileMock.mockResolvedValue({ file: { id: 201, original_filename: 'nueva-sds.pdf' } })
+      await openEvidences('CLS')
+      fetchWasteFilesMock.mockResolvedValue({
+        files: { SDS: [{ id: 201, original_filename: 'nueva-sds.pdf', mime_type: 'application/pdf', file_extension: 'pdf', file_category: 'SDS' }] },
+      })
+
+      const file = pdf()
+      fireEvent.change(screen.getByLabelText('Reemplazar ficha'), { target: { files: [file] } })
+
+      await vi.waitFor(() => {
+        expect(uploadFileMock).toHaveBeenCalledWith({ file, entityType: 'WASTE', entityId: 20, fileCategory: 'SDS' })
+      })
+      expect(await screen.findByText('nueva-sds.pdf')).toBeInTheDocument()
+      expect(screen.queryByText('ficha-seguridad.pdf')).not.toBeInTheDocument()
+      expect(screen.getByText('Ficha de seguridad reemplazada.')).toBeInTheDocument()
+    })
+
+    test('rechaza en el navegador un archivo que no es PDF o pasa de 10 MB', async () => {
+      await openEvidences('DEC')
+
+      fireEvent.change(screen.getByLabelText('Reemplazar ficha'), {
+        target: { files: [new File(['x'], 'foto.jpg', { type: 'image/jpeg' })] },
+      })
+      expect(screen.getByRole('alert')).toHaveTextContent('La ficha de seguridad debe ser un PDF de máximo 10 MB.')
+
+      const big = pdf('grande.pdf')
+      Object.defineProperty(big, 'size', { value: 10 * 1024 * 1024 + 1 })
+      fireEvent.change(screen.getByLabelText('Reemplazar ficha'), { target: { files: [big] } })
+      expect(uploadFileMock).not.toHaveBeenCalled()
+    })
+
+    test('muestra el mensaje del servidor si rechaza el reemplazo (403)', async () => {
+      uploadFileMock.mockRejectedValue(new Error('Este residuo ya no se puede editar.'))
+      await openEvidences('CLS')
+
+      fireEvent.change(screen.getByLabelText('Reemplazar ficha'), { target: { files: [pdf()] } })
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Este residuo ya no se puede editar.')
+      expect(screen.getByText('ficha-seguridad.pdf')).toBeInTheDocument()
+    })
+
+    test('muestra el mensaje de validación del servidor (422)', async () => {
+      uploadFileMock.mockRejectedValue(new ApiValidationError('Error de validación.', { file: ['El archivo debe ser un PDF.'] }))
+      await openEvidences('DEC')
+
+      fireEvent.change(screen.getByLabelText('Reemplazar ficha'), { target: { files: [pdf()] } })
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('El archivo debe ser un PDF.')
     })
   })
 })

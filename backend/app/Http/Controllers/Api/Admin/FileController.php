@@ -5,6 +5,9 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\File;
+use App\Models\Waste;
+use App\Policies\PreapprovedWastePolicy;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Gate;
@@ -64,7 +67,7 @@ class FileController extends Controller
     /**
      * Límite de cantidad por `file_category` -- categorías ausentes de este
      * mapa (hoy: `SDS`, que ya tiene su propio mecanismo de reemplazo, ver
-     * `replacePreviousSds()`) no tienen tope de cantidad.
+     * `File::supersedePreviousSds()`) no tienen tope de cantidad.
      *
      * @var array<string, int>
      */
@@ -157,7 +160,7 @@ class FileController extends Controller
         $entity = $modelClass::query()->find($data['entity_id']);
         abort_if($entity === null, 404, 'La entidad indicada no existe.');
 
-        Gate::authorize('update', $entity);
+        $this->authorizeEntity('update', $entity);
 
         if (array_key_exists($data['file_category'], self::CATEGORY_LIMITS)) {
             $this->assertFileCategoryLimitNotExceeded(
@@ -209,8 +212,14 @@ class FileController extends Controller
             throw $exception;
         }
 
+        // Spec 004 (simetría con la copia de la SDS de un preaprobado,
+        // hallazgo B5): la SDS reemplazada queda auditada.
         if ($data['file_category'] === 'SDS') {
-            $this->replacePreviousSds($file);
+            $file->supersedePreviousSds()->each(fn (File $previous) => $this->logSecurityEvent(
+                $request, 'FILE_DELETED', 'SUCCESS',
+                "Archivo '{$previous->original_filename}' reemplazado en {$data['entity_type']}#{$data['entity_id']}.", $actor,
+                ['file_id' => $previous->id, 'entity_type' => $data['entity_type'], 'entity_id' => $data['entity_id'], 'file_category' => 'SDS', 'replaced_by_file_id' => $file->id],
+            ));
         }
 
         $this->logSecurityEvent(
@@ -227,7 +236,7 @@ class FileController extends Controller
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
 
-        Gate::authorize('view', $entity);
+        $this->authorizeEntity('view', $entity);
 
         return response()->json(['file' => $file]);
     }
@@ -252,7 +261,7 @@ class FileController extends Controller
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
 
-        Gate::authorize('view', $entity);
+        $this->authorizeEntity('view', $entity);
 
         return Storage::disk($file->storage_provider)->download($file->storage_path, $file->original_filename);
     }
@@ -267,7 +276,8 @@ class FileController extends Controller
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
 
-        Gate::authorize('update', $entity);
+        $this->authorizeEntity('update', $entity);
+        $this->assertNotLastRequiredSds($file, $entity);
 
         $file->forceFill(['is_active' => false])->save();
         $file->delete();
@@ -279,6 +289,59 @@ class FileController extends Controller
         );
 
         return response()->json(['message' => 'Archivo eliminado.']);
+    }
+
+    /**
+     * Spec 004, research D6 (FR-016b): un residuo de tipo `PREAPPROVED` se
+     * rige por `PreapprovedWastePolicy` (`preapproved_wastes.read`/`.manage`
+     * + misma organización), no por `WastePolicy` -- esa clase no se
+     * auto-descubre para `Waste` (ver su docblock), así que se invoca
+     * explícitamente. Todo lo demás sigue por `Gate`.
+     */
+    private function authorizeEntity(string $ability, Model $entity): void
+    {
+        if ($entity instanceof Waste && $entity->isPreapprovedReference()) {
+            abort_unless((new PreapprovedWastePolicy)->{$ability}(request()->user(), $entity), 403, 'No tiene acceso a este residuo preaprobado.');
+
+            return;
+        }
+
+        Gate::authorize($ability, $entity);
+    }
+
+    /**
+     * Spec 004, FR-016d / research D6: en un residuo peligroso la SDS sigue
+     * siendo obligatoria después de declararlo, así que la última activa
+     * solo se puede REEMPLAZAR (subir otra), no quitar. En Borrador sí se
+     * puede quitar: `WasteController::submit()` ya la exige al declarar. No
+     * aplica a la SDS opcional de un preaprobado (FR-016b).
+     */
+    private function assertNotLastRequiredSds(File $file, Model $entity): void
+    {
+        if (
+            $file->file_category !== 'SDS'
+            || ! $file->is_active
+            || ! $entity instanceof Waste
+            || $entity->status === Waste::STATUS_DRAFT
+            || $entity->isPreapprovedReference()
+            || ! $entity->isHazardous()
+        ) {
+            return;
+        }
+
+        $otherActiveSds = File::query()
+            ->where('entity_type', $file->entity_type)
+            ->where('entity_id', $file->entity_id)
+            ->where('file_category', 'SDS')
+            ->where('is_active', true)
+            ->whereKeyNot($file->id)
+            ->exists();
+
+        if (! $otherActiveSds) {
+            throw ValidationException::withMessages([
+                'file' => ['La ficha de seguridad (SDS) es obligatoria en un residuo peligroso: reemplácela por otra en lugar de quitarla.'],
+            ]);
+        }
     }
 
     /**
@@ -301,25 +364,5 @@ class FileController extends Controller
                 'file' => ["Este residuo ya alcanzó el máximo de {$limit} archivos de la categoría '{$category}' permitidos."],
             ]);
         }
-    }
-
-    /**
-     * SDS: máx. 1 por residuo -- un nuevo SDS reemplaza al anterior (queda
-     * inactivo + soft-eliminado), mismo patrón "reemplazo" ya usado en otros
-     * módulos del proyecto.
-     */
-    private function replacePreviousSds(File $newFile): void
-    {
-        File::query()
-            ->where('entity_type', $newFile->entity_type)
-            ->where('entity_id', $newFile->entity_id)
-            ->where('file_category', 'SDS')
-            ->where('is_active', true)
-            ->whereKeyNot($newFile->id)
-            ->get()
-            ->each(function (File $previous) {
-                $previous->forceFill(['is_active' => false])->save();
-                $previous->delete();
-            });
     }
 }

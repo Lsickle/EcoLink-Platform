@@ -36,6 +36,9 @@ import {
   deleteRole,
   downloadFile,
   fetchFileObjectUrl,
+  fetchWastePreapprovedCatalog,
+  applyPreapprovedSource,
+  clearPreapprovedSource,
   fetchBranchType,
   fetchBranchTypes,
   fetchCountries,
@@ -1211,6 +1214,45 @@ describe('admin api client', () => {
       const [url, options] = fetchMock.mock.calls[0]!
       expect(url).toBe('http://localhost/api/admin/files/100/download')
       expect(options.credentials).toBe('include')
+    })
+  })
+  // Spec 004, T025 (contracts/api.md): tarjeta "Residuo Preaprobado".
+  describe('origen preaprobado del residuo (spec 004)', () => {
+    test('fetchWastePreapprovedCatalog GETs the catalog scoped to the waste with search/page/per_page', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ data: [], current_page: 2, last_page: 2, total: 11, per_page: 10 }))
+
+      const result = await fetchWastePreapprovedCatalog(77, { search: 'aceite', page: 2, perPage: 10 })
+
+      expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost/api/admin/wastes/77/preapproved-catalog?search=aceite&page=2&per_page=10')
+      expect(result.total).toBe(11)
+    })
+
+    test('applyPreapprovedSource POSTs the treatment_approval_id', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ waste: { id: 77, preapproved_source_mode: 'TEMPLATE' } }))
+
+      const result = await applyPreapprovedSource(77, 10)
+
+      const [url, options] = fetchMock.mock.calls[1]!
+      expect(url).toBe('http://localhost/api/admin/wastes/77/preapproved-source')
+      expect(options.method).toBe('POST')
+      expect(JSON.parse(options.body as string)).toEqual({ treatment_approval_id: 10 })
+      expect(result.waste.preapproved_source_mode).toBe('TEMPLATE')
+    })
+
+    test('clearPreapprovedSource DELETEs the source', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ waste: { id: 77, preapproved_source_mode: null } }))
+
+      await clearPreapprovedSource(77)
+
+      const [url, options] = fetchMock.mock.calls[1]!
+      expect(url).toBe('http://localhost/api/admin/wastes/77/preapproved-source')
+      expect(options.method).toBe('DELETE')
     })
   })
 })

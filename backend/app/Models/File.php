@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\FileFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -91,5 +92,30 @@ class File extends Model
         }
 
         return $modelClass::query()->find($this->entity_id);
+    }
+
+    /**
+     * SDS: máx. 1 activa por entidad -- esta (recién creada) reemplaza a las
+     * anteriores, que quedan inactivas + soft-eliminadas (la fila no se
+     * borra, FR-016e de la spec 004). Extraído de
+     * `FileController::replacePreviousSds()` para que lo reutilice la copia
+     * de la SDS de un preaprobado (`PreapprovedSourceApplier`, research D6).
+     * Devuelve las reemplazadas, para que quien llama las audite.
+     *
+     * @return Collection<int, File>
+     */
+    public function supersedePreviousSds(): Collection
+    {
+        return self::query()
+            ->where('entity_type', $this->entity_type)
+            ->where('entity_id', $this->entity_id)
+            ->where('file_category', 'SDS')
+            ->where('is_active', true)
+            ->whereKeyNot($this->id)
+            ->get()
+            ->each(function (File $previous) {
+                $previous->forceFill(['is_active' => false])->save();
+                $previous->delete();
+            });
     }
 }

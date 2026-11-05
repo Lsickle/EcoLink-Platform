@@ -3,7 +3,9 @@
 use App\Models\Branch;
 use App\Models\BranchTreatment;
 use App\Models\BusinessRole;
+use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
+use App\Models\HazardCharacteristic;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\Permission;
@@ -12,6 +14,7 @@ use App\Models\RolePermission;
 use App\Models\SecurityLog;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\Treatment;
+use App\Models\UnCode;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
@@ -30,6 +33,8 @@ use Database\Seeders\PlatformOrganizationSeeder;
 use Database\Seeders\RespelStatusSeeder;
 use Database\Seeders\RoleSeeder;
 use Database\Seeders\WorkflowSeeder;
+use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Support\Facades\Event;
 
 // "Evaluación del Gestor" (waste_treatment_approvals). Mecanismo de
 // invitación simple: el Generador (dueño del residuo) elige un
@@ -244,7 +249,7 @@ function subgestorOrganizationForRelationship(int $generatorOrganizationId): Org
         'is_active' => true,
     ]);
 
-    \App\Models\GeneratorSubgestorRelationship::query()->create([
+    GeneratorSubgestorRelationship::query()->create([
         'generator_organization_id' => $generatorOrganizationId,
         'subgestor_organization_id' => $subgestor->id,
         'authorized_at' => now(),
@@ -323,7 +328,7 @@ function gestorOrganizationForRelationship(int $generatorOrganizationId): Organi
 {
     $gestor = gestorOrganization();
 
-    \App\Models\GeneratorGestorRelationship::query()->create([
+    GeneratorGestorRelationship::query()->create([
         'generator_organization_id' => $generatorOrganizationId,
         'gestor_organization_id' => $gestor->id,
         'authorized_at' => now(),
@@ -563,9 +568,9 @@ test('el Gestor dueño de la fila recibe las corrientes/UN/características del 
     $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
     $stream = WasteStream::factory()->create();
     WasteStreamAssignment::factory()->create(['waste_id' => $waste->id, 'waste_stream_id' => $stream->id]);
-    $unCode = \App\Models\UnCode::factory()->create();
+    $unCode = UnCode::factory()->create();
     $waste->wasteUnCodes()->create(['un_code_id' => $unCode->id]);
-    $hazardCharacteristic = \App\Models\HazardCharacteristic::factory()->create();
+    $hazardCharacteristic = HazardCharacteristic::factory()->create();
     $waste->hazardCharacteristics()->sync([$hazardCharacteristic->id]);
 
     $gestor = gestorOrganization();
@@ -851,7 +856,11 @@ test('preapprovedMatches encuentra un match si comparte corriente y tiene el eje
     $preapprovedType = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
 
     $gestor = gestorOrganization();
-    $sourceWaste = Waste::factory()->create(['waste_type_id' => $preapprovedType->id]);
+    // Spec 004 (FR-001): desde 2026-11-04 solo se ofrecen preaprobados de
+    // Gestores con relación comercial activa. La relación se crea para que el
+    // test siga probando lo mismo que antes (corriente compartida + técnico).
+    linkGeneratorToGestor($generatorOrganization, $gestor);
+    $sourceWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
     WasteStreamAssignment::factory()->create(['waste_id' => $sourceWaste->id, 'waste_stream_id' => $stream->id]);
 
     $viableMatch = WasteTreatmentApproval::factory()->viable()->create([
@@ -860,23 +869,25 @@ test('preapprovedMatches encuentra un match si comparte corriente y tiene el eje
     ]);
 
     // Residuo preaprobado SIN corriente compartida -- NO debe aparecer.
-    $unrelatedWaste = Waste::factory()->create(['waste_type_id' => $preapprovedType->id]);
-    WasteTreatmentApproval::factory()->viable()->create(['waste_id' => $unrelatedWaste->id]);
+    $unrelatedWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
+    WasteTreatmentApproval::factory()->viable()->create(['organization_id' => $gestor->id, 'waste_id' => $unrelatedWaste->id]);
 
     // Comparte corriente y tiene el eje tecnico aprobado, aunque el comercial
     // siga en borrador -- SI debe aparecer.
-    $commercialDraftWaste = Waste::factory()->create(['waste_type_id' => $preapprovedType->id]);
+    $commercialDraftWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
     WasteStreamAssignment::factory()->create(['waste_id' => $commercialDraftWaste->id, 'waste_stream_id' => $stream->id]);
     $commercialDraftMatch = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
         'waste_id' => $commercialDraftWaste->id,
         'technical_status' => 'APPROVED',
         'commercial_status' => 'DRAFT',
     ]);
 
     // Comparte corriente pero SIN aprobacion tecnica -- NO debe aparecer.
-    $pendingWaste = Waste::factory()->create(['waste_type_id' => $preapprovedType->id]);
+    $pendingWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
     WasteStreamAssignment::factory()->create(['waste_id' => $pendingWaste->id, 'waste_stream_id' => $stream->id]);
     WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
         'waste_id' => $pendingWaste->id,
         'technical_status' => 'PENDING',
         'commercial_status' => 'DRAFT',
@@ -886,22 +897,30 @@ test('preapprovedMatches encuentra un match si comparte corriente y tiene el eje
 
     $response = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")->assertOk();
 
-    $matchIds = collect($response->json('matches'))->pluck('id');
+    $matchIds = collect($response->json('matches'))->pluck('treatment_approval_id');
     expect($matchIds->all())->toEqualCanonicalizing([$viableMatch->id, $commercialDraftMatch->id]);
 });
 
 // Antes la copia nacia PENDING y no heredaba nada, lo que vaciaba el sentido
 // del preaprobado: el Generador copiaba la caracterizacion pero volvia a
 // esperar la evaluacion que el Gestor YA habia resuelto (Fase 3, 2026-08-15).
-test('usePreapprovedMatch HEREDA la aprobación técnica y deja el residuo Clasificado', function () {
+//
+// Spec 004 (research D3, 2026-11-04): la herencia INMEDIATA solo aplica a un
+// residuo ya declarado (caso del detalle, DEC/REV). Antes este test usaba un
+// Borrador y esperaba CLS: era justamente el defecto 2 de research.md (saltar
+// las validaciones de la declaración). Mismo sentido, ahora desde DEC; el
+// caso BR tiene su propio test más abajo. Se crea además la relación
+// comercial activa (FR-001).
+test('usePreapprovedMatch sobre un residuo declarado HEREDA la aprobación técnica y lo deja Clasificado (Fase 3, 014a1b8)', function () {
     $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
     $stream = WasteStream::factory()->create();
     WasteStreamAssignment::factory()->create(['waste_id' => $waste->id, 'waste_stream_id' => $stream->id]);
 
     $preapprovedType = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
     $gestor = gestorOrganization();
-    $sourceWaste = Waste::factory()->create(['waste_type_id' => $preapprovedType->id]);
+    linkGeneratorToGestor($generatorOrganization, $gestor);
+    $sourceWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
     WasteStreamAssignment::factory()->create(['waste_id' => $sourceWaste->id, 'waste_stream_id' => $stream->id]);
 
     $sourceApproval = WasteTreatmentApproval::factory()->viable()->create([
@@ -917,7 +936,8 @@ test('usePreapprovedMatch HEREDA la aprobación técnica y deja el residuo Clasi
         ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$sourceApproval->id}/use")
         ->assertCreated();
 
-    $response->assertJsonPath('treatment_approval.technical_status', 'APPROVED')
+    $response->assertJsonPath('inherited', true)
+        ->assertJsonPath('treatment_approval.technical_status', 'APPROVED')
         // El eje comercial NO se hereda: se resuelve fuera de la plataforma.
         ->assertJsonPath('treatment_approval.commercial_status', 'DRAFT')
         ->assertJsonPath('treatment_approval.organization_id', $gestor->id)
@@ -940,19 +960,495 @@ test('usePreapprovedMatch HEREDA la aprobación técnica y deja el residuo Clasi
     expect($sourceApproval->fresh()->technical_status)->toBe('APPROVED');
 });
 
+// Spec 004: antes la fixture era una aprobación de un residuo cualquiera, sin
+// relación comercial; hoy eso responde 404 (FR-005, test propio más abajo).
+// Para seguir probando el rechazo por "no comparte corriente/UN", el
+// preaprobado ahora es visible (relación activa) pero no coincide.
 test('usePreapprovedMatch rechaza un approvalId que NO es un match preaprobado real para este residuo', function () {
     $generatorOrganization = Organization::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
+    WasteStreamAssignment::factory()->create(['waste_id' => $waste->id, 'waste_stream_id' => WasteStream::factory()->create()->id]);
 
-    // Aprobación viable, pero de un residuo SIN corriente compartida.
-    $unrelatedWaste = Waste::factory()->create();
-    $unrelatedApproval = WasteTreatmentApproval::factory()->viable()->create(['waste_id' => $unrelatedWaste->id]);
+    // Preaprobado visible, pero SIN corriente compartida.
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generatorOrganization, $gestor);
+    $unrelatedApproval = visiblePreapprovedApproval($gestor, WasteStream::factory()->create());
 
     $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
 
     $this->actingAs($actor)
         ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$unrelatedApproval->id}/use")
         ->assertUnprocessable();
+});
+
+// ---- Spec 004 — visibilidad de preaprobados (US1, FR-001..FR-005, FR-017) ----
+
+function linkGeneratorToGestor(Organization $generator, Organization $gestor): GeneratorGestorRelationship
+{
+    return GeneratorGestorRelationship::factory()->create([
+        'generator_organization_id' => $generator->id,
+        'gestor_organization_id' => $gestor->id,
+    ]);
+}
+
+/**
+ * Preaprobado de `$gestor` clasificado con `$stream`, con evaluación técnica
+ * APPROVED y activa sobre un tratamiento de sede del mismo Gestor.
+ */
+function visiblePreapprovedApproval(Organization $gestor, WasteStream $stream, array $approvalAttributes = []): WasteTreatmentApproval
+{
+    $preapprovedType = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
+    $sourceWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
+    WasteStreamAssignment::factory()->create(['waste_id' => $sourceWaste->id, 'waste_stream_id' => $stream->id]);
+
+    return WasteTreatmentApproval::factory()->create(array_merge([
+        'organization_id' => $gestor->id,
+        'waste_id' => $sourceWaste->id,
+        'branch_treatment_id' => BranchTreatment::factory()->create(['organization_id' => $gestor->id])->id,
+        'technical_status' => 'APPROVED',
+        'technical_approved_at' => now()->subDays(3),
+        'technical_approved_by' => User::factory()->create(['tenant_organization_id' => $gestor->id])->id,
+        'is_active' => true,
+    ], $approvalAttributes));
+}
+
+/**
+ * @return array{generator: Organization, waste: Waste, stream: WasteStream}
+ */
+function generatorWasteWithStream(string $status = Waste::STATUS_DRAFT): array
+{
+    $generator = Organization::factory()->create();
+    $stream = WasteStream::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => $status]);
+    WasteStreamAssignment::factory()->create(['waste_id' => $waste->id, 'waste_stream_id' => $stream->id]);
+
+    return ['generator' => $generator, 'waste' => $waste, 'stream' => $stream];
+}
+
+test('FR-001/FR-017: preapproved-matches solo devuelve preaprobados de Gestores con relación activa, directa o vía Subgestor', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+
+    $directGestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $directGestor);
+    $direct = visiblePreapprovedApproval($directGestor, $stream);
+
+    $subgestor = Organization::factory()->create();
+    $chainGestor = gestorOrganization();
+    GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id]);
+    SubgestorGestorRelationship::factory()->create(['subgestor_organization_id' => $subgestor->id, 'gestor_organization_id' => $chainGestor->id]);
+    $viaSubgestor = visiblePreapprovedApproval($chainGestor, $stream);
+
+    // Mismo corriente, Gestor sin relación: hoy se filtraba (la exposición que se cierra).
+    visiblePreapprovedApproval(gestorOrganization(), $stream);
+
+    // Relación existente pero revocada.
+    $revokedGestor = gestorOrganization();
+    GeneratorGestorRelationship::factory()->revoked()->create(['generator_organization_id' => $generator->id, 'gestor_organization_id' => $revokedGestor->id]);
+    visiblePreapprovedApproval($revokedGestor, $stream);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update'], $generator->id);
+
+    $response = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")->assertOk();
+
+    expect(collect($response->json('matches'))->pluck('treatment_approval_id')->all())->toEqualCanonicalizing([$direct->id, $viaSubgestor->id]);
+});
+
+test('FR-002: preapproved-matches se calcula con las relaciones del Generador dueño, aunque consulte personal de EcoLink', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $linked = gestorOrganization();
+    linkGeneratorToGestor($generator, $linked);
+    $visible = visiblePreapprovedApproval($linked, $stream);
+    visiblePreapprovedApproval(gestorOrganization(), $stream);
+
+    $staff = treatmentApprovalPlatformStaffActor(['wastes.read', 'wastes.update']);
+
+    $response = $this->actingAs($staff)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")->assertOk();
+
+    expect(collect($response->json('matches'))->pluck('treatment_approval_id')->all())->toBe([$visible->id]);
+});
+
+// Hallazgo A1 (especialista-seguridad, 2026-11-04): `view` deja pasar a los
+// Gestores/Subgestores vinculados una vez declarado el residuo. Antes este
+// test fijaba que el Gestor vinculado veía los preaprobados visibles para el
+// Generador -- incluidos los de sus competidores, con precios y notas. Ahora
+// quien no puede editar el residuo (y por tanto tampoco "usar" la sugerencia)
+// recibe `[]`, sin 403 para no romper el detalle que lo consume.
+test('A1: un Gestor o Subgestor vinculado que solo puede ver el residuo recibe [] en preapproved-matches', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_DECLARED);
+
+    $actorGestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $actorGestor);
+    visiblePreapprovedApproval($actorGestor, $stream);
+    // Competidor del actor, también vinculado al Generador.
+    $competitor = gestorOrganization();
+    linkGeneratorToGestor($generator, $competitor);
+    visiblePreapprovedApproval($competitor, $stream);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $actorGestor->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")
+        ->assertOk()
+        ->assertExactJson(['matches' => []]);
+
+    $subgestor = Organization::factory()->create();
+    GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id]);
+
+    $this->actingAs(treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $subgestor->id))
+        ->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")
+        ->assertOk()
+        ->assertExactJson(['matches' => []]);
+});
+
+test('A1: preapproved-matches proyecta la forma del catálogo, sin precios ni notas internas del Gestor', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream, [
+        'unit_price' => 98765.43,
+        'commercial_notes' => 'Nota comercial interna',
+        'technical_notes' => 'Nota técnica interna',
+        'detailed_notes' => 'Nota detallada interna',
+        'restrictions' => 'Restricción interna',
+    ]);
+
+    $response = $this->actingAs(treatmentApprovalActor(['wastes.read', 'wastes.update'], $generator->id))
+        ->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")
+        ->assertOk()
+        ->assertJsonPath('matches.0.treatment_approval_id', $source->id)
+        ->assertJsonPath('matches.0.preapproved_waste.id', $source->waste_id)
+        ->assertJsonPath('matches.0.organization.id', $gestor->id)
+        ->assertJsonPath('matches.0.branch_treatment.id', $source->branch_treatment_id)
+        ->assertJsonStructure(['matches' => [[
+            'treatment_approval_id',
+            'preapproved_waste' => ['id', 'name', 'description', 'waste_streams', 'un_codes', 'hazard_characteristics', 'has_sds'],
+            'organization' => ['id', 'legal_name'],
+            'branch_treatment' => ['id', 'treatment' => ['id', 'name'], 'branch' => ['id', 'name']],
+        ]]]);
+
+    $body = json_encode($response->json());
+    foreach (['unit_price', 'currency', 'commercial_notes', 'technical_notes', 'detailed_notes', 'restrictions', 'metadata', 'technical_approved_by', '98765', 'interna'] as $forbidden) {
+        expect($body)->not->toContain($forbidden);
+    }
+});
+
+test('FR-005: use con un preaprobado no visible responde 404 indistinguible de un id inexistente', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    // Coincide por corriente y está técnicamente aprobado, pero su Gestor no tiene relación.
+    $hidden = visiblePreapprovedApproval(gestorOrganization(), $stream);
+    $missingId = WasteTreatmentApproval::query()->max('id') + 1000;
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $hiddenResponse = $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$hidden->id}/use")
+        ->assertNotFound();
+    $missingResponse = $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$missingId}/use")
+        ->assertNotFound();
+
+    // Mismo cuerpo salvo el id pedido, que el cliente ya conoce. Se compara
+    // `message` (lo único que sale con APP_DEBUG=false); la traza de debug
+    // de los tests difiere por la línea donde se lanzó.
+    expect(str_replace((string) $hidden->id, 'ID', $hiddenResponse->json('message')))
+        ->toBe(str_replace((string) $missingId, 'ID', $missingResponse->json('message')))
+        ->and($hiddenResponse->json('exception'))->toBe($missingResponse->json('exception'));
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse()
+        ->and($waste->fresh()->preapproved_source_approval_id)->toBeNull();
+});
+
+test('FR-005: use con una evaluación inactiva o no aprobada de un Gestor visible también responde 404', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $inactive = visiblePreapprovedApproval($gestor, $stream, ['is_active' => false]);
+    $pending = visiblePreapprovedApproval($gestor, $stream, ['technical_status' => 'PENDING']);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$inactive->id}/use")->assertNotFound();
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$pending->id}/use")->assertNotFound();
+});
+
+// ---- Spec 004 — sugerencia pasiva: herencia diferida a la declaración (US4) ----
+
+test('FR-017b: use sobre un Borrador solo fija el origen SUGGESTION, sin crear evaluación ni cambiar el estado', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")
+        ->assertOk()
+        ->assertJsonPath('inherited', false)
+        ->assertJsonPath('waste.id', $waste->id)
+        ->assertJsonPath('waste.status', Waste::STATUS_DRAFT)
+        ->assertJsonPath('waste.preapproved_source_approval_id', $source->id)
+        ->assertJsonPath('waste.preapproved_source_mode', Waste::PREAPPROVED_SOURCE_SUGGESTION);
+
+    $fresh = $waste->fresh();
+    expect($fresh->status)->toBe(Waste::STATUS_DRAFT)
+        ->and($fresh->is_preapproved)->toBeFalse()
+        ->and($fresh->preapproved_by_organization_id)->toBeNull()
+        ->and($fresh->isClassificationLocked())->toBeFalse()
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse();
+
+    // FR-019 / research D8.
+    $log = SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_SOURCE_SET')->sole();
+    expect($log->metadata)->toMatchArray([
+        'waste_id' => $waste->id,
+        'mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION,
+        'source_approval_id' => $source->id,
+        'source_waste_id' => $source->waste_id,
+    ]);
+});
+
+test('use sobre un residuo En Revisión hereda en el momento y responde 201 (caso del detalle)', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_IN_REVIEW);
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")
+        ->assertCreated()
+        ->assertJsonPath('inherited', true)
+        ->assertJsonPath('treatment_approval.technical_status', 'APPROVED')
+        ->assertJsonPath('treatment_approval.branch_treatment_id', $source->branch_treatment_id);
+
+    $inherited = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole();
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED)
+        ->and($inherited->technical_approved_by)->toBe($source->technical_approved_by)
+        ->and($inherited->technical_approved_at->toIso8601String())->toBe($source->technical_approved_at->toIso8601String())
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED')->where('metadata->waste_id', $waste->id)->exists())->toBeTrue();
+});
+
+test('FR-012: use responde 422 si el residuo ya tiene una evaluación activa del mismo tratamiento de sede', function (string $status) {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream($status);
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+    WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
+        'waste_id' => $waste->id,
+        'branch_treatment_id' => $source->branch_treatment_id,
+        'is_active' => true,
+    ]);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('branch_treatment_id');
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->count())->toBe(1)
+        ->and($waste->fresh()->preapproved_source_approval_id)->toBeNull();
+})->with([Waste::STATUS_DRAFT, Waste::STATUS_DECLARED]);
+
+// FR-008/FR-018: usar una sugerencia sobre un residuo TEMPLATE lo pasaría a
+// SUGGESTION y desbloquearía su clasificación fija. El modo se fija con
+// forceFill para aislar el endpoint de la sugerencia.
+test('FR-008: use responde 422 sobre un residuo con clasificación fija (TEMPLATE) y no cambia su origen', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $template = visiblePreapprovedApproval($gestor, $stream);
+    $suggestion = visiblePreapprovedApproval($gestor, $stream);
+    $waste->forceFill(['preapproved_source_approval_id' => $template->id, 'preapproved_source_mode' => Waste::PREAPPROVED_SOURCE_TEMPLATE])->save();
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$suggestion->id}/use")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('treatment_approval_id');
+
+    expect($waste->fresh()->preapproved_source_approval_id)->toBe($template->id)
+        ->and($waste->fresh()->preapproved_source_mode)->toBe(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+});
+
+test('FR-018: preapproved-matches devuelve [] para un residuo armado desde un preaprobado (TEMPLATE)', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $template = visiblePreapprovedApproval($gestor, $stream);
+    visiblePreapprovedApproval($gestor, $stream);
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update'], $generator->id);
+
+    // Control: con SUGGESTION la sugerencia sigue apareciendo.
+    $waste->forceFill(['preapproved_source_approval_id' => $template->id, 'preapproved_source_mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION])->save();
+    $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")
+        ->assertOk()
+        ->assertJsonCount(2, 'matches');
+
+    $waste->forceFill(['preapproved_source_mode' => Waste::PREAPPROVED_SOURCE_TEMPLATE])->save();
+    $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")
+        ->assertOk()
+        ->assertExactJson(['matches' => []]);
+});
+
+// ---- Hallazgos B2/B5 de especialista-seguridad (2026-11-04) ----
+
+test('B2/FR-005: use responde con el mismo mensaje literal para no visible e inexistente, aunque el id lleve ceros a la izquierda', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $hidden = visiblePreapprovedApproval(gestorOrganization(), $stream);
+    $missingId = WasteTreatmentApproval::query()->max('id') + 1000;
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $hiddenMessage = $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/00{$hidden->id}/use")
+        ->assertNotFound()->json('message');
+    $missingMessage = $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/00{$missingId}/use")
+        ->assertNotFound()->json('message');
+
+    expect($missingMessage)->toBe('No query results for model [App\\Models\\WasteTreatmentApproval] 00'.$missingId)
+        ->and($hiddenMessage)->toBe('No query results for model [App\\Models\\WasteTreatmentApproval] 00'.$hidden->id);
+});
+
+test('B2: use con un id no numérico responde 404', function () {
+    ['generator' => $generator, 'waste' => $waste] = generatorWasteWithStream();
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/abc/use")->assertNotFound();
+    $this->actingAs($actor)->getJson('/api/admin/wastes/abc/preapproved-matches')->assertNotFound();
+});
+
+test('B5: el 404 de visibilidad de use queda auditado como WASTE_PREAPPROVED_ACCESS_DENIED y aparece en la actividad del residuo', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $hidden = visiblePreapprovedApproval(gestorOrganization(), $stream);
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create', 'audit.read'], $generator->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$hidden->id}/use")->assertNotFound();
+
+    $log = SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_ACCESS_DENIED')->sole();
+    expect($log->result)->toBe('FAILURE')
+        ->and($log->user_id)->toBe($actor->id)
+        ->and($log->metadata)->toMatchArray([
+            'waste_id' => $waste->id,
+            'organization_id' => $generator->id,
+            'treatment_approval_id' => $hidden->id,
+        ]);
+
+    $events = collect($this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/activity")->assertOk()->json('data'))->pluck('event_type');
+    expect($events)->toContain('WASTE_PREAPPROVED_ACCESS_DENIED');
+});
+
+test('B5: el log WASTE_PREAPPROVED_SOURCE_SET del camino SUGGESTION incluye la organización del residuo', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream();
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+
+    $this->actingAs(treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")
+        ->assertOk();
+
+    expect(SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_SOURCE_SET')->sole()->metadata)
+        ->toMatchArray(['organization_id' => $generator->id]);
+});
+
+// ---- /code-review (2026-11-04): un residuo PREAPPROVED solo se modifica por
+// PreapprovedWasteController. El cierre vive en WastePolicy (update y las
+// demás habilidades de escritura) para cubrir cualquier controlador. ----
+
+/**
+ * Preaprobado de un Gestor, en CLS y con corriente, más un preaprobado
+ * VISIBLE para esa misma organización (de otro Gestor vinculado) que comparte
+ * la corriente: todo lo que haría falta para "usar" una sugerencia sobre él.
+ *
+ * @return array{owner: Organization, preapproved: Waste, source: WasteTreatmentApproval}
+ */
+function preapprovedAsTarget(): array
+{
+    $owner = gestorOrganization();
+    $stream = WasteStream::factory()->create();
+    $preapprovedType = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
+    $preapproved = Waste::factory()->create(['organization_id' => $owner->id, 'waste_type_id' => $preapprovedType->id, 'status' => Waste::STATUS_CLASSIFIED]);
+    WasteStreamAssignment::factory()->create(['waste_id' => $preapproved->id, 'waste_stream_id' => $stream->id]);
+
+    $otherGestor = gestorOrganization();
+    linkGeneratorToGestor($owner, $otherGestor);
+
+    return ['owner' => $owner, 'preapproved' => $preapproved, 'source' => visiblePreapprovedApproval($otherGestor, $stream)];
+}
+
+test('WastePolicy: use y storeForWaste sobre un residuo PREAPPROVED responden 403 y no crean evaluación', function () {
+    ['owner' => $owner, 'preapproved' => $preapproved, 'source' => $source] = preapprovedAsTarget();
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $owner->id);
+    $before = WasteTreatmentApproval::query()->where('waste_id', $preapproved->id)->count();
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$preapproved->id}/preapproved-matches/{$source->id}/use")
+        ->assertForbidden();
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$preapproved->id}/treatment-approvals", ['branch_treatment_id' => $source->branch_treatment_id])
+        ->assertForbidden();
+
+    $this->actingAs($actor)
+        ->getJson("/api/admin/wastes/{$preapproved->id}/preapproved-matches")
+        ->assertOk()
+        ->assertExactJson(['matches' => []]);
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $preapproved->id)->count())->toBe($before)
+        ->and($preapproved->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+});
+
+test('storeDelegatedForWaste sobre un residuo PREAPPROVED responde 403 y no crea evaluación', function () {
+    ['preapproved' => $preapproved] = preapprovedAsTarget();
+    $branchTreatment = branchTreatmentFor(gestorOrganizationWithMode(false));
+    $actor = treatmentApprovalActor(['treatment_approvals.assign_delegated']);
+    $actor->forceFill(['tenant_organization_id' => platformOrganizationId()])->save();
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$preapproved->id}/delegated-treatment-approvals", [
+        'branch_treatment_id' => $branchTreatment->id,
+        'technical_notes' => 'Evaluado en su plataforma.',
+    ])->assertForbidden();
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $preapproved->id)->where('branch_treatment_id', $branchTreatment->id)->exists())->toBeFalse();
+});
+
+// /code-review punto 4: dos `use` simultáneos sobre un residuo ya declarado.
+// Se simula que otra petición creó la evaluación del mismo tratamiento justo
+// cuando esta abre su transacción (después del chequeo de duplicado inicial).
+test('use fuera de Borrador relee el residuo con bloqueo y vuelve a chequear el duplicado dentro de la transacción', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_DECLARED);
+    $gestor = gestorOrganization();
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id);
+
+    $createdMeanwhile = false;
+    Event::listen(TransactionBeginning::class, function () use ($waste, $source, &$createdMeanwhile) {
+        if (! $createdMeanwhile) {
+            $createdMeanwhile = true;
+            WasteTreatmentApproval::factory()->create([
+                'organization_id' => $source->organization_id,
+                'waste_id' => $waste->id,
+                'branch_treatment_id' => $source->branch_treatment_id,
+                'is_active' => true,
+            ]);
+        }
+    });
+
+    $this->actingAs($actor)
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('branch_treatment_id');
+
+    // La fila simulada nace dentro del savepoint de esta misma transacción
+    // (el evento se emite ya abierta), así que el 422 también la revierte; lo
+    // que importa es que no se creó la evaluación heredada.
+    expect($createdMeanwhile)->toBeTrue()
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->where('metadata->preapproved_match_source_id', $source->id)->exists())->toBeFalse()
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED')->exists())->toBeFalse()
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_DECLARED);
 });
 
 // ---- Exploración: GET /admin/branch-treatments/available ----
@@ -1078,7 +1574,7 @@ test('available() devuelve primero los compatibles y de últimos los que no coin
 test('available() no penaliza el eje que el tratamiento dejó abierto', function () {
     $gestor = gestorOrganization();
     $stream = WasteStream::factory()->create();
-    $unCode = \App\Models\UnCode::factory()->create();
+    $unCode = UnCode::factory()->create();
 
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
     $branchTreatment->allowedWasteStreams()->sync([$stream->id]);

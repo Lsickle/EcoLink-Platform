@@ -1,11 +1,16 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\BranchTreatment;
+use App\Models\BusinessRole;
 use App\Models\File;
 use App\Models\GenerationFrequency;
+use App\Models\GeneratorGestorRelationship;
+use App\Models\GeneratorSubgestorRelationship;
 use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
+use App\Models\OrganizationBusinessRole;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
@@ -15,12 +20,21 @@ use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
 use App\Models\WasteCategory;
+use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
+use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
 use Database\Seeders\RespelStatusSeeder;
+use Database\Seeders\RoleSeeder;
+use Database\Seeders\WasteOperationalStatusSeeder;
+use Database\Seeders\WasteTypeSeeder;
+use Database\Seeders\WorkflowSeeder;
+use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 
 // Núcleo del Módulo Residuos (declaración + clasificación). Acceso DUAL,
 // mismo patrón exacto que Sedes/Vehículos/Tratamientos por Sede -- ver
@@ -68,9 +82,9 @@ const WASTE_WORKFLOW_PERMISSIONS = ['wastes.submit', 'wastes.review', 'wastes.cl
 // `commercial_status` ya no son VARCHAR libres, resuelven su FK real
 // (`technical_status_id`/`commercial_status_id`) contra este catálogo.
 beforeEach(function () {
-    \App\Models\WasteType::query()->firstOrCreate(['code' => 'OPERATIONAL'], ['name' => 'Operacional', 'is_system' => true, 'is_active' => true]);
-    \App\Models\MeasurementUnit::query()->firstOrCreate(['code' => 'KG'], ['name' => 'Kilogramo', 'is_system' => true, 'is_active' => true]);
-    \App\Models\WasteOperationalStatus::query()->firstOrCreate(['code' => 'ACTIVE'], ['name' => 'Activo', 'is_system' => true, 'is_active' => true]);
+    WasteType::query()->firstOrCreate(['code' => 'OPERATIONAL'], ['name' => 'Operacional', 'is_system' => true, 'is_active' => true]);
+    MeasurementUnit::query()->firstOrCreate(['code' => 'KG'], ['name' => 'Kilogramo', 'is_system' => true, 'is_active' => true]);
+    WasteOperationalStatus::query()->firstOrCreate(['code' => 'ACTIVE'], ['name' => 'Activo', 'is_system' => true, 'is_active' => true]);
     $this->seed(OrganizationStatusSeeder::class);
     $this->seed(PlatformOrganizationSeeder::class);
     $this->seed(RespelStatusSeeder::class);
@@ -172,9 +186,9 @@ test('index filtra por with_viable_treatment cuando se pide, sin alterar el aisl
 // ---- store(): defaults + anti-role-smuggling ----
 
 test('store crea un residuo con los defaults correctos (waste_type OPERATIONAL, measurement_unit KG, operational_status ACTIVE, status BR)', function () {
-    $this->seed(\Database\Seeders\WasteTypeSeeder::class);
-    $this->seed(\Database\Seeders\MeasurementUnitSeeder::class);
-    $this->seed(\Database\Seeders\WasteOperationalStatusSeeder::class);
+    $this->seed(WasteTypeSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
+    $this->seed(WasteOperationalStatusSeeder::class);
 
     $organization = Organization::factory()->create();
     $actor = wasteActor(['wastes.create'], $organization->id);
@@ -423,6 +437,542 @@ test('submit acepta un residuo peligroso con su ficha de seguridad vigente, y no
         ->assertOk()->assertJsonPath('waste.status', 'DEC');
 });
 
+// ---- Spec 004: herencia del tratamiento preaprobado al declarar (US4, research D3) ----
+
+/**
+ * Residuo del Generador listo para declarar (no peligroso: solo un código UN),
+ * con un origen preaprobado ya elegido en `$mode`. El preaprobado comparte ese
+ * código UN salvo que `$sharesClassification` sea false.
+ *
+ * @return array{generator: Organization, gestor: Organization, waste: Waste, source: WasteTreatmentApproval, relationship: GeneratorGestorRelationship}
+ */
+function wasteWithPreapprovedSource(string $mode = Waste::PREAPPROVED_SOURCE_SUGGESTION, bool $sharesClassification = true, array $wasteAttributes = []): array
+{
+    $generator = Organization::factory()->create();
+    $gestor = Organization::factory()->create();
+    $relationship = GeneratorGestorRelationship::factory()->create([
+        'generator_organization_id' => $generator->id,
+        'gestor_organization_id' => $gestor->id,
+    ]);
+
+    $unCode = UnCode::factory()->create();
+    $preapprovedType = WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true]);
+    $sourceWaste = Waste::factory()->create(['organization_id' => $gestor->id, 'waste_type_id' => $preapprovedType->id]);
+    $sourceWaste->wasteUnCodes()->create(['un_code_id' => $sharesClassification ? $unCode->id : UnCode::factory()->create()->id]);
+
+    $source = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
+        'waste_id' => $sourceWaste->id,
+        'branch_treatment_id' => BranchTreatment::factory()->create(['organization_id' => $gestor->id])->id,
+        'technical_status' => 'APPROVED',
+        'technical_approved_at' => now()->subWeek(),
+        'technical_approved_by' => User::factory()->create(['tenant_organization_id' => $gestor->id])->id,
+        'restrictions' => 'Máximo 500 kg/mes',
+        'is_active' => true,
+    ]);
+
+    $waste = Waste::factory()->create(array_merge(['organization_id' => $generator->id, 'quantity' => 100], $wasteAttributes));
+    $waste->wasteUnCodes()->create(['un_code_id' => $unCode->id]);
+    $waste->forceFill(['preapproved_source_approval_id' => $source->id, 'preapproved_source_mode' => $mode])->save();
+
+    return ['generator' => $generator, 'gestor' => $gestor, 'waste' => $waste, 'source' => $source, 'relationship' => $relationship];
+}
+
+test('FR-011/FR-017b: submit con origen SUGGESTION válido hereda la aprobación técnica y deja el residuo Clasificado (Fase 3, 014a1b8)', function () {
+    ['gestor' => $gestor, 'waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource();
+    $actor = wasteActor(['wastes.submit'], $waste->organization_id);
+
+    $response = $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED)
+        ->assertJsonPath('preapproved_warning', null)
+        ->assertJsonPath('inherited_treatment_approval.technical_status', 'APPROVED')
+        ->assertJsonPath('inherited_treatment_approval.commercial_status', 'DRAFT')
+        ->assertJsonPath('inherited_treatment_approval.organization_id', $gestor->id)
+        ->assertJsonPath('inherited_treatment_approval.branch_treatment_id', $source->branch_treatment_id)
+        ->assertJsonPath('inherited_treatment_approval.restrictions', 'Máximo 500 kg/mes');
+
+    $inherited = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole();
+    expect($response->json('inherited_treatment_approval.id'))->toBe($inherited->id)
+        // Quién y cuándo salen del ORIGEN, no de quien declara (FR-011).
+        ->and($inherited->technical_approved_by)->toBe($source->technical_approved_by)
+        ->and($inherited->technical_approved_by)->not->toBe($actor->id)
+        ->and($inherited->technical_approved_at->toIso8601String())->toBe($source->technical_approved_at->toIso8601String())
+        ->and($inherited->metadata)->toMatchArray(['preapproved_match_source_id' => $source->id]);
+
+    $fresh = $waste->fresh();
+    expect($fresh->status)->toBe(Waste::STATUS_CLASSIFIED)
+        ->and($fresh->is_preapproved)->toBeTrue()
+        ->and($fresh->preapproved_by_organization_id)->toBe($gestor->id)
+        // FR-014: el origen se conserva después de declarar.
+        ->and($fresh->preapproved_source_approval_id)->toBe($source->id)
+        ->and($fresh->preapproved_source_mode)->toBe(Waste::PREAPPROVED_SOURCE_SUGGESTION);
+
+    // FR-019: la declaración y la herencia quedan registradas.
+    expect(SecurityLog::query()->where('event_type', 'WASTE_SUBMITTED')->where('metadata->waste_id', $waste->id)->exists())->toBeTrue();
+    $log = SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_INHERITED')->sole();
+    expect($log->user_id)->toBe($actor->id)
+        ->and($log->metadata)->toMatchArray([
+            'waste_id' => $waste->id,
+            'waste_treatment_approval_id' => $inherited->id,
+            'source_waste_treatment_approval_id' => $source->id,
+            'source_waste_id' => $source->waste_id,
+            'mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION,
+        ]);
+});
+
+test('FR-011: submit con origen nunca deja el residuo Aprobado', function (string $mode) {
+    ['waste' => $waste] = wasteWithPreapprovedSource($mode);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")->assertOk();
+
+    expect($waste->fresh()->status)->not->toBe(Waste::STATUS_APPROVED)
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+})->with([Waste::PREAPPROVED_SOURCE_SUGGESTION, Waste::PREAPPROVED_SOURCE_TEMPLATE]);
+
+test('FR-002: submit hereda según las relaciones del Generador dueño aunque declare personal de EcoLink', function () {
+    ['waste' => $waste] = wasteWithPreapprovedSource();
+
+    $this->actingAs(wastePlatformStaffActor(['wastes.submit']))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+});
+
+test('US4 2c: si fallan las validaciones de la declaración no se hereda nada y el residuo sigue en Borrador', function () {
+    ['waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource(wasteAttributes: ['quantity' => null]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('quantity');
+
+    $fresh = $waste->fresh();
+    expect($fresh->status)->toBe(Waste::STATUS_DRAFT)
+        ->and($fresh->is_preapproved)->toBeFalse()
+        ->and($fresh->preapproved_source_approval_id)->toBe($source->id)
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse()
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_INHERITED')->exists())->toBeFalse();
+});
+
+test('FR-013: si el origen ya no es visible se declara sin heredar, se limpia el origen y se avisa', function () {
+    ['waste' => $waste, 'relationship' => $relationship] = wasteWithPreapprovedSource();
+    $relationship->forceFill(['is_active' => false])->save();
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('waste.preapproved_source_approval_id', null)
+        ->assertJsonPath('inherited_treatment_approval', null)
+        ->assertJsonPath('preapproved_warning', 'El tratamiento preaprobado ya no está disponible. El residuo se declaró sin la solicitud automática.');
+
+    expect($waste->fresh()->preapproved_source_mode)->toBeNull()
+        ->and($waste->fresh()->is_preapproved)->toBeFalse()
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse();
+
+    $log = SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED')->sole();
+    expect($log->metadata)->toMatchArray(['waste_id' => $waste->id, 'reason' => 'NOT_VISIBLE']);
+});
+
+test('FR-013: si el preaprobado de origen se inactivó se declara sin heredar', function () {
+    ['waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource();
+    $source->waste->forceFill(['is_active' => false])->save();
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null);
+
+    expect(SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED')->sole()->metadata)
+        ->toMatchArray(['reason' => 'NOT_VISIBLE']);
+});
+
+test('US4 2d / FR-017b: con origen SUGGESTION que ya no comparte corriente ni código UN se declara sin heredar y se avisa', function () {
+    ['waste' => $waste] = wasteWithPreapprovedSource(sharesClassification: false);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null)
+        ->assertJsonPath('preapproved_warning', 'El residuo ya no comparte corrientes Y/A ni códigos UN con el preaprobado. Se declaró sin heredar su tratamiento.');
+
+    expect($waste->fresh()->preapproved_source_approval_id)->toBeNull()
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED')->sole()->metadata)
+        ->toMatchArray(['reason' => 'NO_CLASSIFICATION_MATCH']);
+});
+
+// Spec 004, research D3/D4: con TEMPLATE la clasificación es la del origen
+// (copiada y fija por POST preapproved-source), así que no se exige la
+// coincidencia parcial de SUGGESTION. Aquí el modo se fija con forceFill para
+// aislar submit().
+test('submit con origen TEMPLATE y la misma clasificación que el preaprobado hereda', function () {
+    ['waste' => $waste] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED)
+        ->assertJsonPath('preapproved_warning', null)
+        ->assertJsonPath('inherited_treatment_approval.technical_status', 'APPROVED');
+
+    expect(SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_INHERITED')->sole()->metadata)
+        ->toMatchArray(['mode' => Waste::PREAPPROVED_SOURCE_TEMPLATE, 'waste_organization_id' => $waste->organization_id]);
+});
+
+// Hallazgo M1 (especialista-seguridad, 2026-11-04). Antes este caso (TEMPLATE
+// con clasificación distinta de la del preaprobado) heredaba igual: si el
+// Gestor cambiaba la clasificación del preaprobado después de que el
+// Generador lo eligiera, el residuo heredaba la aprobación técnica con la
+// clasificación vieja. Ahora exige identidad exacta (FR-013 como mecanismo).
+test('M1: submit con TEMPLATE cuya clasificación ya no es la del preaprobado actual se declara sin heredar y avisa', function () {
+    ['waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+    // El Gestor agrega después una característica de peligrosidad al preaprobado.
+    $source->waste->hazardCharacteristics()->sync([HazardCharacteristic::factory()->create()->id => ['created_by' => null]]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null)
+        ->assertJsonPath('preapproved_warning', 'El residuo preaprobado cambió después de elegirlo. El residuo se declaró sin heredar su tratamiento; vuelve a elegirlo si quieres la clasificación actualizada.');
+
+    expect($waste->fresh()->preapproved_source_approval_id)->toBeNull()
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse()
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED')->sole()->metadata)
+        ->toMatchArray(['reason' => 'SOURCE_CHANGED']);
+});
+
+test('M1: con TEMPLATE también se detecta un cambio de corrientes o de códigos UN del preaprobado', function (string $axis) {
+    ['waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+
+    if ($axis === 'streams') {
+        $source->waste->wasteStreams()->sync([WasteStream::factory()->create()->id => ['organization_id' => $source->organization_id]]);
+    } else {
+        $source->waste->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+    }
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null);
+})->with(['streams', 'uns']);
+
+test('FR-012: submit no crea una evaluación duplicada si ya hay una activa del mismo tratamiento de sede', function () {
+    ['waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource();
+    WasteTreatmentApproval::factory()->create([
+        'organization_id' => $source->organization_id,
+        'waste_id' => $waste->id,
+        'branch_treatment_id' => $source->branch_treatment_id,
+        'is_active' => true,
+    ]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null)
+        ->assertJsonPath('preapproved_warning', 'El residuo ya tiene una solicitud de evaluación para ese tratamiento preaprobado. No se creó otra.');
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->count())->toBe(1)
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_PREAPPROVED_INHERITANCE_SKIPPED')->sole()->metadata)
+        ->toMatchArray(['reason' => 'DUPLICATE_APPROVAL']);
+});
+
+test('submit sin origen preaprobado responde con inherited_treatment_approval y preapproved_warning en null', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 100]);
+    $waste->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DECLARED)
+        ->assertJsonPath('inherited_treatment_approval', null)
+        ->assertJsonPath('preapproved_warning', null);
+});
+
+// /code-review punto 9: el id del tipo PREAPPROVED se memoiza, sin guardar un
+// `null` (el tipo puede crearse después de la primera consulta).
+test('isPreapprovedReference memoiza el tipo PREAPPROVED y reconoce uno creado después de consultar', function () {
+    $ordinary = Waste::factory()->create();
+    expect($ordinary->isPreapprovedReference())->toBeFalse();
+
+    $preapproved = Waste::factory()->create(['waste_type_id' => wastePreapprovedTypeId()]);
+    expect($preapproved->isPreapprovedReference())->toBeTrue();
+
+    DB::enableQueryLog();
+    $preapproved->isPreapprovedReference();
+    $ordinary->isPreapprovedReference();
+    $typeQueries = collect(DB::getQueryLog())->filter(fn ($query) => str_contains($query['query'], 'waste_types'));
+    DB::disableQueryLog();
+
+    expect($typeQueries)->toHaveCount(0);
+});
+
+// ---- Hallazgo M2(a), especialista-seguridad (2026-11-04): el tipo PREAPPROVED
+// solo nace en PreapprovedWasteController::store() ----
+
+function wastePreapprovedTypeId(): int
+{
+    return WasteType::query()->firstOrCreate(['code' => 'PREAPPROVED'], ['name' => 'Preaprobado', 'is_system' => true, 'is_active' => true])->id;
+}
+
+test('M2a: store rechaza waste_type_id PREAPPROVED', function () {
+    $organization = Organization::factory()->create();
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $organization->id))
+        ->postJson('/api/admin/wastes', ['name' => 'Intento', 'waste_type_id' => wastePreapprovedTypeId()])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_type_id');
+
+    expect(Waste::query()->where('name', 'Intento')->exists())->toBeFalse();
+});
+
+test('M2a: update no convierte un residuo ordinario en PREAPPROVED', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $originalTypeId = $waste->waste_type_id;
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $organization->id))
+        ->putJson("/api/admin/wastes/{$waste->id}", ['waste_type_id' => wastePreapprovedTypeId()])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_type_id');
+
+    expect($waste->fresh()->waste_type_id)->toBe($originalTypeId);
+});
+
+// Antes este test esperaba 422 en `waste_type_id` y luego 404; desde el cierre
+// en WastePolicy (/code-review, 2026-11-04) es 403.
+test('M2a: update no cambia el tipo de un residuo PREAPPROVED', function () {
+    $organization = Organization::factory()->create();
+    $preapproved = Waste::factory()->create(['organization_id' => $organization->id, 'waste_type_id' => wastePreapprovedTypeId(), 'status' => Waste::STATUS_CLASSIFIED]);
+    $operational = WasteType::query()->where('code', 'OPERATIONAL')->firstOrFail();
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $organization->id))
+        ->putJson("/api/admin/wastes/{$preapproved->id}", ['waste_type_id' => $operational->id])
+        ->assertForbidden();
+
+    expect($preapproved->fresh()->waste_type_id)->toBe(wastePreapprovedTypeId());
+});
+
+// Bypass reportado (2026-11-04): un residuo PREAPPROVED solo se modifica por
+// PreapprovedWasteController, con PreapprovedWastePolicy. Primero respondía
+// 404 (guarda en WasteController); desde /code-review el cierre vive en
+// WastePolicy, que deniega toda escritura sobre un preaprobado: 403, igual
+// que para cualquier otro residuo que el actor no puede escribir.
+function wasteWriteEndpoints(): array
+{
+    return [
+        'update' => ['put', '', ['name' => 'Renombrado por WasteController']],
+        'activate' => ['post', '/activate', []],
+        'deactivate' => ['post', '/deactivate', []],
+        'submit' => ['post', '/submit', []],
+        'start-review' => ['post', '/start-review', []],
+        'classify' => ['post', '/classify', []],
+        'reject' => ['post', '/reject', ['reason' => 'x']],
+        'waste-streams' => ['put', '/waste-streams', ['waste_stream_ids' => []]],
+        'un-codes' => ['put', '/un-codes', ['un_code_ids' => []]],
+        'hazard-characteristics' => ['put', '/hazard-characteristics', ['hazard_characteristic_ids' => []]],
+    ];
+}
+
+test('las escrituras de WasteController sobre un residuo PREAPPROVED responden 403 y no lo modifican', function (string $method, string $suffix, array $payload) {
+    $organization = Organization::factory()->create();
+    $preapproved = Waste::factory()->create([
+        'organization_id' => $organization->id,
+        'waste_type_id' => wastePreapprovedTypeId(),
+        'status' => Waste::STATUS_CLASSIFIED,
+        'name' => 'Preaprobado original',
+    ]);
+    $preapproved->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+    $before = $preapproved->fresh()->only(['name', 'status', 'is_active', 'updated_at']);
+    $actor = wasteActor([...WASTE_ALL_PERMISSIONS, ...WASTE_WORKFLOW_PERMISSIONS], $organization->id);
+
+    $this->actingAs($actor)->json(strtoupper($method), "/api/admin/wastes/{$preapproved->id}{$suffix}", $payload)->assertForbidden();
+
+    expect($preapproved->fresh()->only(['name', 'status', 'is_active', 'updated_at']))->toEqual($before)
+        ->and($preapproved->wasteUnCodes()->count())->toBe(1);
+})->with(wasteWriteEndpoints());
+
+test('suspend/reactivate de WasteController sobre un residuo PREAPPROVED responden 403', function (string $status, string $path) {
+    $preapproved = Waste::factory()->create(['waste_type_id' => wastePreapprovedTypeId(), 'status' => $status]);
+
+    $this->actingAs(wastePlatformStaffActor(['wastes.suspend']))
+        ->postJson("/api/admin/wastes/{$preapproved->id}/{$path}", ['reason' => 'x'])
+        ->assertForbidden();
+
+    expect($preapproved->fresh()->status)->toBe($status);
+})->with([[Waste::STATUS_APPROVED, 'suspend'], [Waste::STATUS_SUSPENDED, 'reactivate']]);
+
+test('sin permiso de escritura sobre un residuo PREAPPROVED la respuesta sigue siendo 403 (sin oráculo de tipo)', function () {
+    $organization = Organization::factory()->create();
+    $preapproved = Waste::factory()->create(['organization_id' => $organization->id, 'waste_type_id' => wastePreapprovedTypeId(), 'status' => Waste::STATUS_CLASSIFIED]);
+    $ordinary = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_CLASSIFIED]);
+    $actor = wasteActor(['wastes.read'], $organization->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/wastes/{$preapproved->id}", ['name' => 'x'])->assertForbidden();
+    $this->actingAs($actor)->putJson("/api/admin/wastes/{$ordinary->id}", ['name' => 'x'])->assertForbidden();
+});
+
+test('la lectura de WasteController sobre un residuo PREAPPROVED no cambia', function () {
+    $organization = Organization::factory()->create();
+    $preapproved = Waste::factory()->create(['organization_id' => $organization->id, 'waste_type_id' => wastePreapprovedTypeId(), 'status' => Waste::STATUS_CLASSIFIED]);
+
+    $this->actingAs(wasteActor(['wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes/{$preapproved->id}")
+        ->assertOk();
+});
+
+test('M2a: update sigue aceptando otro tipo no PREAPPROVED en un residuo ordinario', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $operational = WasteType::query()->where('code', 'OPERATIONAL')->firstOrFail();
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $organization->id))
+        ->putJson("/api/admin/wastes/{$waste->id}", ['waste_type_id' => $operational->id])
+        ->assertOk();
+
+    expect($waste->fresh()->waste_type_id)->toBe($operational->id);
+});
+
+// ---- Spec 004 (US2): clasificación fija con origen TEMPLATE (FR-008, research D5) ----
+
+/**
+ * Las tres rutas de clasificación con el payload válido de cada una.
+ *
+ * @return array<string, array{0: string, 1: string, 2: Closure(): array<int, int>}>
+ */
+function wasteClassificationEndpoints(): array
+{
+    return [
+        'corrientes' => ['waste-streams', 'waste_stream_ids', fn () => [WasteStream::factory()->create()->id]],
+        'códigos UN' => ['un-codes', 'un_code_ids', fn () => [UnCode::factory()->create()->id]],
+        'peligrosidad' => ['hazard-characteristics', 'hazard_characteristic_ids', fn () => [HazardCharacteristic::factory()->create()->id]],
+    ];
+}
+
+test('FR-008/D5: los sync de clasificación responden 422 con origen TEMPLATE, en Borrador y en Clasificado', function (string $status, string $path, string $field, Closure $ids) {
+    ['waste' => $waste] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE, wasteAttributes: ['status' => $status]);
+    $before = $waste->wasteUnCodes()->pluck('un_code_id')->all();
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $waste->organization_id))
+        ->putJson("/api/admin/wastes/{$waste->id}/{$path}", [$field => $ids()])
+        ->assertUnprocessable()
+        ->assertJsonPath("errors.{$field}.0", 'La clasificación viene de un residuo preaprobado y no se puede modificar.');
+
+    expect($waste->wasteUnCodes()->pluck('un_code_id')->all())->toBe($before)
+        ->and($waste->wasteStreamAssignments()->exists())->toBeFalse()
+        ->and($waste->wasteHazardCharacteristics()->exists())->toBeFalse();
+})->with([Waste::STATUS_DRAFT, Waste::STATUS_CLASSIFIED])->with(wasteClassificationEndpoints());
+
+test('FR-008/D5: el personal de EcoLink tampoco puede cambiar una clasificación TEMPLATE, ni en Aprobado', function (string $path, string $field, Closure $ids) {
+    ['waste' => $waste] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE, wasteAttributes: ['status' => Waste::STATUS_APPROVED]);
+
+    $this->actingAs(wastePlatformStaffActor(WASTE_ALL_PERMISSIONS))
+        ->putJson("/api/admin/wastes/{$waste->id}/{$path}", [$field => $ids()])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors($field);
+})->with(wasteClassificationEndpoints());
+
+test('FR-008: sin permiso de edición el bloqueo no cambia la respuesta (sigue siendo 403)', function () {
+    ['waste' => $waste] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+
+    $this->actingAs(wasteActor(['wastes.read'], $waste->organization_id))
+        ->putJson("/api/admin/wastes/{$waste->id}/un-codes", ['un_code_ids' => []])
+        ->assertForbidden();
+});
+
+test('FR-017b: con origen SUGGESTION la clasificación sigue editable', function (string $path, string $field, Closure $ids) {
+    ['waste' => $waste] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_SUGGESTION);
+
+    $this->actingAs(wasteActor(WASTE_ALL_PERMISSIONS, $waste->organization_id))
+        ->putJson("/api/admin/wastes/{$waste->id}/{$path}", [$field => $ids()])
+        ->assertOk();
+})->with(wasteClassificationEndpoints());
+
+test('FR-014: GET wastes/{id} incluye preapproved_source y lo conserva después de declarar', function () {
+    ['waste' => $waste, 'source' => $source, 'gestor' => $gestor] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE);
+    $actor = wasteActor(['wastes.read', 'wastes.submit'], $waste->organization_id);
+
+    $expected = [
+        'mode' => Waste::PREAPPROVED_SOURCE_TEMPLATE,
+        'treatment_approval_id' => $source->id,
+        'preapproved_waste' => ['id' => $source->waste_id, 'name' => $source->waste->name],
+        'organization' => ['id' => $gestor->id, 'legal_name' => $gestor->legal_name],
+    ];
+
+    $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.preapproved_source', $expected);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+
+    $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.preapproved_source', $expected);
+});
+
+// /code-review punto 5: mismo criterio que A1. Un Gestor vinculado ve el
+// residuo declarado (WastePolicy::view) pero no de qué preaprobado ni de qué
+// Gestor (posible competidor) salió.
+test('FR-014: preapproved_source es null para un Gestor vinculado que solo puede ver el residuo', function () {
+    ['waste' => $waste, 'generator' => $generator] = wasteWithPreapprovedSource(Waste::PREAPPROVED_SOURCE_TEMPLATE, wasteAttributes: ['status' => Waste::STATUS_CLASSIFIED]);
+    $linkedGestor = Organization::factory()->create();
+    GeneratorGestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'gestor_organization_id' => $linkedGestor->id]);
+
+    $this->actingAs(wasteActor(['wastes.read', 'wastes.update'], $linkedGestor->id))
+        ->getJson("/api/admin/wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.id', $waste->id)
+        ->assertJsonPath('waste.preapproved_source', null);
+
+    $this->actingAs(wastePlatformStaffActor(['wastes.read']))
+        ->getJson("/api/admin/wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.preapproved_source.treatment_approval_id', $waste->preapproved_source_approval_id);
+});
+
+test('FR-014: GET wastes/{id} devuelve preapproved_source null sin origen', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+
+    $this->actingAs(wasteActor(['wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes/{$waste->id}")
+        ->assertOk()
+        ->assertJsonPath('waste.preapproved_source', null);
+});
+
+// Hallazgo B1 (especialista-seguridad, 2026-11-04): dos `submit` simultáneos.
+// Se simula que otra petición declaró el residuo justo cuando esta abre su
+// transacción (después de sus validaciones con la instancia en memoria).
+test('B1: submit relee el residuo con bloqueo dentro de la transacción y rechaza si ya no está en Borrador', function () {
+    ['waste' => $waste] = wasteWithPreapprovedSource();
+    $actor = wasteActor(['wastes.submit'], $waste->organization_id);
+
+    $declaredMeanwhile = false;
+    Event::listen(TransactionBeginning::class, function () use ($waste, &$declaredMeanwhile) {
+        if (! $declaredMeanwhile) {
+            $declaredMeanwhile = true;
+            DB::table('wastes')->where('id', $waste->id)->update(['status' => Waste::STATUS_DECLARED]);
+        }
+    });
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('status');
+
+    expect($declaredMeanwhile)->toBeTrue()
+        ->and(SecurityLog::query()->where('event_type', 'WASTE_SUBMITTED')->exists())->toBeFalse()
+        ->and(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse();
+});
+
 test('submit rechaza si el residuo NO está en Borrador', function () {
     $organization = Organization::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'DEC']);
@@ -437,13 +987,13 @@ test('submit rechaza si el residuo NO está en Borrador', function () {
 // ---- business_role: SIN restricción -- cualquier rol de negocio declara y clasifica ----
 
 test('una organización SUBGESTOR (transporta pero no trata residuos) declara y clasifica un residuo igual que cualquier otra', function () {
-    $this->seed(\Database\Seeders\WasteTypeSeeder::class);
-    $this->seed(\Database\Seeders\MeasurementUnitSeeder::class);
-    $this->seed(\Database\Seeders\WasteOperationalStatusSeeder::class);
+    $this->seed(WasteTypeSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
+    $this->seed(WasteOperationalStatusSeeder::class);
 
     $organization = Organization::factory()->create();
-    $subgestor = \App\Models\BusinessRole::factory()->create(['can_transport_waste' => true, 'can_treat_waste' => false]);
-    \App\Models\OrganizationBusinessRole::query()->create([
+    $subgestor = BusinessRole::factory()->create(['can_transport_waste' => true, 'can_treat_waste' => false]);
+    OrganizationBusinessRole::query()->create([
         'organization_id' => $organization->id,
         'business_role_id' => $subgestor->id,
         'assigned_at' => now(),
@@ -457,7 +1007,7 @@ test('una organización SUBGESTOR (transporta pero no trata residuos) declara y 
         'quantity' => 50,
         'generation_date' => now()->toDateString(),
         'waste_category_id' => WasteCategory::factory()->create()->id,
-        'generation_frequency_id' => \App\Models\GenerationFrequency::factory()->create()->id,
+        'generation_frequency_id' => GenerationFrequency::factory()->create()->id,
     ])->assertCreated();
 
     $waste = Waste::query()->findOrFail($response->json('waste.id'));
@@ -479,16 +1029,16 @@ test('una organización SUBGESTOR (transporta pero no trata residuos) declara y 
 });
 
 test('una organización COMERCIALIZADOR (sin ningún flag de capacidad) también puede declarar un residuo', function () {
-    $this->seed(\Database\Seeders\WasteTypeSeeder::class);
-    $this->seed(\Database\Seeders\MeasurementUnitSeeder::class);
-    $this->seed(\Database\Seeders\WasteOperationalStatusSeeder::class);
+    $this->seed(WasteTypeSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
+    $this->seed(WasteOperationalStatusSeeder::class);
 
     $organization = Organization::factory()->create();
-    $comercializador = \App\Models\BusinessRole::factory()->create([
+    $comercializador = BusinessRole::factory()->create([
         'can_generate_waste' => false, 'can_transport_waste' => false,
         'can_treat_waste' => false, 'can_approve_treatments' => false, 'can_issue_manifests' => false,
     ]);
-    \App\Models\OrganizationBusinessRole::query()->create([
+    OrganizationBusinessRole::query()->create([
         'organization_id' => $organization->id,
         'business_role_id' => $comercializador->id,
         'assigned_at' => now(),
@@ -506,15 +1056,15 @@ test('una organización COMERCIALIZADOR (sin ningún flag de capacidad) también
 
 function wasteSubgestorRelationship(int $generatorOrganizationId, int $subgestorOrganizationId): void
 {
-    $subgestorBusinessRole = \App\Models\BusinessRole::factory()->create(['can_transport_waste' => true]);
-    \App\Models\OrganizationBusinessRole::query()->create([
+    $subgestorBusinessRole = BusinessRole::factory()->create(['can_transport_waste' => true]);
+    OrganizationBusinessRole::query()->create([
         'organization_id' => $subgestorOrganizationId,
         'business_role_id' => $subgestorBusinessRole->id,
         'assigned_at' => now(),
         'is_active' => true,
     ]);
 
-    \App\Models\GeneratorSubgestorRelationship::query()->create([
+    GeneratorSubgestorRelationship::query()->create([
         'generator_organization_id' => $generatorOrganizationId,
         'subgestor_organization_id' => $subgestorOrganizationId,
         'authorized_at' => now(),
@@ -599,7 +1149,7 @@ test('index() NO incluye residuos de un Generador cuya relación con el Subgesto
     $generatorOrganization = Organization::factory()->create();
     $subgestorOrganization = Organization::factory()->create();
     wasteSubgestorRelationship($generatorOrganization->id, $subgestorOrganization->id);
-    \App\Models\GeneratorSubgestorRelationship::query()
+    GeneratorSubgestorRelationship::query()
         ->where('generator_organization_id', $generatorOrganization->id)
         ->update(['is_active' => false]);
 
@@ -618,15 +1168,15 @@ test('index() NO incluye residuos de un Generador cuya relación con el Subgesto
 
 function wasteGestorRelationship(int $generatorOrganizationId, int $gestorOrganizationId): void
 {
-    $gestorBusinessRole = \App\Models\BusinessRole::factory()->create(['can_treat_waste' => true]);
-    \App\Models\OrganizationBusinessRole::query()->create([
+    $gestorBusinessRole = BusinessRole::factory()->create(['can_treat_waste' => true]);
+    OrganizationBusinessRole::query()->create([
         'organization_id' => $gestorOrganizationId,
         'business_role_id' => $gestorBusinessRole->id,
         'assigned_at' => now(),
         'is_active' => true,
     ]);
 
-    \App\Models\GeneratorGestorRelationship::query()->create([
+    GeneratorGestorRelationship::query()->create([
         'generator_organization_id' => $generatorOrganizationId,
         'gestor_organization_id' => $gestorOrganizationId,
         'authorized_at' => now(),
@@ -711,7 +1261,7 @@ test('index() NO incluye residuos de un Generador cuya relación con el Gestor f
     $generatorOrganization = Organization::factory()->create();
     $gestorOrganization = Organization::factory()->create();
     wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
-    \App\Models\GeneratorGestorRelationship::query()
+    GeneratorGestorRelationship::query()
         ->where('generator_organization_id', $generatorOrganization->id)
         ->update(['is_active' => false]);
 
@@ -728,7 +1278,7 @@ test('index() con pending_evaluation=1 excluye residuos que YA tienen un tratami
     $wasteWithTreatment = Waste::factory()->create(['organization_id' => $organization->id, 'name' => 'Residuo con tratamiento viable']);
     Waste::factory()->create(['organization_id' => $organization->id, 'name' => 'Residuo pendiente']);
 
-    \App\Models\WasteTreatmentApproval::factory()->create([
+    WasteTreatmentApproval::factory()->create([
         'waste_id' => $wasteWithTreatment->id,
         'technical_status' => 'APPROVED',
         'commercial_status' => 'APPROVED',
@@ -922,9 +1472,9 @@ test('workflow: submit/startReview/classify/reject NO requieren wastes.update, s
 // Generador. El endpoint de declaración dejó de aceptarlas.
 
 test('store ignora las características especiales enviadas por el Generador', function () {
-    $this->seed(\Database\Seeders\WasteTypeSeeder::class);
-    $this->seed(\Database\Seeders\MeasurementUnitSeeder::class);
-    $this->seed(\Database\Seeders\WasteOperationalStatusSeeder::class);
+    $this->seed(WasteTypeSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
+    $this->seed(WasteOperationalStatusSeeder::class);
 
     $organization = Organization::factory()->create();
     $actor = wasteActor(['wastes.create'], $organization->id);
@@ -1170,9 +1720,9 @@ test('activity incluye los eventos de EVALUACIÓN del residuo, no solo los de de
     // autoriza por ROL (`workflow_transition_roles`), no por permiso -- de ahí
     // el seed y el rol ADMINISTRADOR, misma equivalencia que documenta
     // `treatmentApprovalActor()` en WasteTreatmentApprovalControllerTest.
-    $this->seed(\Database\Seeders\RoleSeeder::class);
+    $this->seed(RoleSeeder::class);
     $this->seed(RespelStatusSeeder::class);
-    $this->seed(\Database\Seeders\WorkflowSeeder::class);
+    $this->seed(WorkflowSeeder::class);
 
     $organization = Organization::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $organization->id]);
@@ -1440,7 +1990,7 @@ test('index() cuenta los residuos por estado del flujo y los pendientes de evalu
     Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_APPROVED]);
     Waste::factory()->count(4)->create(['organization_id' => $otherOrganization->id, 'status' => Waste::STATUS_DECLARED]);
 
-    \App\Models\WasteTreatmentApproval::factory()->create([
+    WasteTreatmentApproval::factory()->create([
         'waste_id' => $evaluated->id,
         'technical_status' => 'APPROVED',
         'commercial_status' => 'APPROVED',
