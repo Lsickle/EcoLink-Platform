@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { BranchDetailScreen } from './BranchDetailScreen'
 
@@ -16,6 +16,9 @@ const fetchBranchContactsMock = vi.fn()
 const fetchBranchActivityMock = vi.fn()
 const fetchBranchLocationsMock = vi.fn()
 const fetchBranchTreatmentsMock = vi.fn()
+const fetchBranchWastesMock = vi.fn()
+const excludeBranchWasteMock = vi.fn()
+const includeBranchWasteMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('next/navigation', () => ({
@@ -40,6 +43,9 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchBranchActivity: (...args: unknown[]) => fetchBranchActivityMock(...args),
     fetchBranchLocations: (...args: unknown[]) => fetchBranchLocationsMock(...args),
     fetchBranchTreatments: (...args: unknown[]) => fetchBranchTreatmentsMock(...args),
+    fetchBranchWastes: (...args: unknown[]) => fetchBranchWastesMock(...args),
+    excludeBranchWaste: (...args: unknown[]) => excludeBranchWasteMock(...args),
+    includeBranchWaste: (...args: unknown[]) => includeBranchWasteMock(...args),
   }
 })
 
@@ -132,6 +138,9 @@ describe('BranchDetailScreen', () => {
     fetchBranchContactsMock.mockReset()
     fetchBranchActivityMock.mockReset()
     fetchBranchLocationsMock.mockReset()
+    fetchBranchWastesMock.mockReset()
+    excludeBranchWasteMock.mockReset()
+    includeBranchWasteMock.mockReset()
     useRequireAuthMock.mockClear()
   })
 
@@ -519,6 +528,162 @@ describe('BranchDetailScreen', () => {
       fireEvent.click(await screen.findByRole('button', { name: '+ Nuevo Tratamiento' }))
 
       expect(pushMock).toHaveBeenCalledWith('/admin/branch-treatments/new?organizationId=1&branchId=10')
+    })
+  })
+
+  // Spec 005 "Residuos por sede mediante exclusiones" (FR-006, FR-007, FR-008).
+  // Un residuo aplica en todas las sedes salvo exclusión explícita (FR-001).
+  describe('pestaña Residuos', () => {
+    function branchWaste(overrides: Partial<Record<string, unknown>> = {}) {
+      return {
+        id: 12,
+        code: 'RES-0012',
+        name: 'Aceite usado',
+        status: 'APR',
+        waste_category: { id: 1, name: 'Industrial' },
+        is_excluded: false,
+        excluded_at: null,
+        excluded_by: null,
+        ...overrides,
+      }
+    }
+
+    function wastesPage(data: unknown[], canManage = true, meta = { current_page: 1, last_page: 1, total: data.length }) {
+      return { data, can_manage: canManage, meta }
+    }
+
+    async function openWastesTab() {
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+      fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: 'Residuos' }))
+    }
+
+    test('carga perezosa: no pide los residuos hasta abrir la pestaña', async () => {
+      fetchBranchWastesMock.mockResolvedValue(wastesPage([]))
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(fetchBranchWastesMock).not.toHaveBeenCalled()
+
+      fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: 'Residuos' }))
+      await act(async () => {})
+      expect(fetchBranchWastesMock).toHaveBeenCalledWith(10, expect.objectContaining({ page: 1, perPage: 15 }))
+    })
+
+    test('muestra cada residuo con su estado Aplica/Excluido en la sede', async () => {
+      fetchBranchWastesMock.mockResolvedValue(
+        wastesPage([
+          branchWaste(),
+          branchWaste({
+            id: 13,
+            code: 'RES-0013',
+            name: 'Baterías',
+            is_excluded: true,
+            excluded_at: '2026-11-05T15:00:00Z',
+            excluded_by: { id: 3, username: 'admin' },
+          }),
+        ])
+      )
+      await openWastesTab()
+
+      const aceite = (await screen.findByText('Aceite usado')).closest('tr') as HTMLElement
+      expect(within(aceite).getByText('RES-0012')).toBeInTheDocument()
+      expect(within(aceite).getByText('Industrial')).toBeInTheDocument()
+      expect(within(aceite).getByText('Aplica')).toBeInTheDocument()
+
+      const baterias = screen.getByText('Baterías').closest('tr') as HTMLElement
+      expect(within(baterias).getByText('Excluido')).toBeInTheDocument()
+      expect(within(baterias).getByText(/admin/)).toBeInTheDocument()
+    })
+
+    test('dice que no hay residuos en vez de dejar la tabla vacía', async () => {
+      fetchBranchWastesMock.mockResolvedValue(wastesPage([]))
+      await openWastesTab()
+
+      expect(await screen.findByText('La organización no tiene residuos registrados.')).toBeInTheDocument()
+    })
+
+    test('busca por nombre o código', async () => {
+      fetchBranchWastesMock.mockResolvedValue(wastesPage([branchWaste()]))
+      await openWastesTab()
+      await screen.findByText('Aceite usado')
+
+      fireEvent.change(screen.getByRole('textbox', { name: 'Buscar residuos de la sede' }), {
+        target: { value: 'RES-0012' },
+      })
+
+      await waitFor(() =>
+        expect(fetchBranchWastesMock).toHaveBeenLastCalledWith(10, expect.objectContaining({ search: 'RES-0012', page: 1 }))
+      )
+    })
+
+    test('pagina con Anterior/Siguiente', async () => {
+      fetchBranchWastesMock.mockResolvedValue(
+        wastesPage([branchWaste()], true, { current_page: 1, last_page: 2, total: 16 })
+      )
+      await openWastesTab()
+      await screen.findByText('Aceite usado')
+
+      expect(screen.getByText('Página 1 de 2')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }))
+      await act(async () => {})
+
+      expect(fetchBranchWastesMock).toHaveBeenLastCalledWith(10, expect.objectContaining({ page: 2 }))
+    })
+
+    test('Excluir llama al cliente y refresca la fila', async () => {
+      fetchBranchWastesMock.mockResolvedValueOnce(wastesPage([branchWaste()]))
+      fetchBranchWastesMock.mockResolvedValue(
+        wastesPage([
+          branchWaste({ is_excluded: true, excluded_at: '2026-11-05T15:00:00Z', excluded_by: { id: 3, username: 'admin' } }),
+        ])
+      )
+      excludeBranchWasteMock.mockResolvedValue({ is_excluded: true })
+      await openWastesTab()
+
+      const row = (await screen.findByText('Aceite usado')).closest('tr') as HTMLElement
+      fireEvent.click(within(row).getByRole('button', { name: 'Excluir Aceite usado de la sede' }))
+
+      expect(excludeBranchWasteMock).toHaveBeenCalledWith(10, 12)
+      expect(await screen.findByText('Excluido')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Incluir Aceite usado en la sede' })).toBeInTheDocument()
+    })
+
+    test('Incluir llama al cliente y refresca la fila', async () => {
+      fetchBranchWastesMock.mockResolvedValueOnce(wastesPage([branchWaste({ is_excluded: true })]))
+      fetchBranchWastesMock.mockResolvedValue(wastesPage([branchWaste()]))
+      includeBranchWasteMock.mockResolvedValue({ is_excluded: false })
+      await openWastesTab()
+
+      const row = (await screen.findByText('Aceite usado')).closest('tr') as HTMLElement
+      fireEvent.click(within(row).getByRole('button', { name: 'Incluir Aceite usado en la sede' }))
+
+      expect(includeBranchWasteMock).toHaveBeenCalledWith(10, 12)
+      expect(await screen.findByText('Aplica')).toBeInTheDocument()
+    })
+
+    test('muestra el error del backend si excluir falla', async () => {
+      fetchBranchWastesMock.mockResolvedValue(wastesPage([branchWaste()]))
+      excludeBranchWasteMock.mockRejectedValue(new Error('No autorizado.'))
+      await openWastesTab()
+
+      const row = (await screen.findByText('Aceite usado')).closest('tr') as HTMLElement
+      fireEvent.click(within(row).getByRole('button', { name: 'Excluir Aceite usado de la sede' }))
+
+      expect(await screen.findByText('No autorizado.')).toBeInTheDocument()
+      expect(within(row).getByText('Aplica')).toBeInTheDocument()
+    })
+
+    // FR-008: ver sin poder modificar.
+    test('sin can_manage no hay botones Excluir/Incluir', async () => {
+      fetchBranchWastesMock.mockResolvedValue(
+        wastesPage([branchWaste(), branchWaste({ id: 13, name: 'Baterías', is_excluded: true })], false)
+      )
+      await openWastesTab()
+      await screen.findByText('Aceite usado')
+
+      expect(screen.queryByRole('button', { name: /^Excluir / })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Incluir / })).not.toBeInTheDocument()
     })
   })
 })

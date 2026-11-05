@@ -122,6 +122,17 @@ class Branch extends Model
     }
 
     /**
+     * Spec 005 (FR-001): residuos de la organización que NO se generan en
+     * esta sede. La ausencia de fila = el residuo aplica aquí.
+     */
+    public function excludedWastes(): BelongsToMany
+    {
+        return $this->belongsToMany(Waste::class, 'branch_waste_exclusions')
+            ->withPivot(['id', 'organization_id', 'created_by'])
+            ->withTimestamps();
+    }
+
+    /**
      * Eje de aislamiento tenant-vs-platform-staff (mismo criterio y misma
      * firma que `Role::isAccessibleBy()`/`Organization::hasCapability()`
      * doc): una sede SIEMPRE pertenece a una organización concreta, sin el

@@ -15,7 +15,6 @@ import {
   applyPreapprovedSource,
   clearPreapprovedSource,
   createWaste,
-  fetchBranches,
   fetchGenerationFrequencies,
   fetchHazardCharacteristics,
   fetchMeasurementUnits,
@@ -35,7 +34,6 @@ import {
   uploadFile,
   usePreapprovedTreatmentMatch,
   deleteFile,
-  type AdminBranch,
   type AdminFile,
   type AdminGenerationFrequency,
   type AdminHazardCharacteristic,
@@ -113,7 +111,6 @@ type WizardState = {
   streamAIds: number[]
   unCodeIds: number[]
   hazardCharacteristicIds: number[]
-  branchId: number | null
   quantity: string
   measurementUnitId: number | null
   generationFrequencyId: number | null
@@ -133,7 +130,6 @@ const initialState: WizardState = {
   streamAIds: [],
   unCodeIds: [],
   hazardCharacteristicIds: [],
-  branchId: null,
   quantity: '',
   measurementUnitId: null,
   generationFrequencyId: null,
@@ -188,18 +184,23 @@ function ChecklistList({ items }: { items: ChecklistItem[] }) {
 //      selector real de Categoría de Residuo (`waste_category_id`). El
 //      banner "RESPEL detectado" pasa a ser dinámico según si ya hay
 //      alguna corriente Y/A o código UN asignado.
-//   3. Organización + Sede Generadora se ubican juntas al inicio del Paso 1
-//      (Organización solo para platform staff, Sede siempre visible) --
+//   3. Organización se ubica al inicio del Paso 1 (solo platform staff) --
 //      Organización NUNCA sale del Paso 1: el wizard exige elegirla antes
 //      de poder avanzar (gate en `persistCore()`), así que moverla a otro
 //      paso la dejaría pidiéndose a sí misma en un paso al que no se podría
 //      llegar sin ella.
 //   4. El viejo Paso 5 (solo un resumen de lo ya ingresado) desaparece como
-//      paso de navegación: su grid de resumen (Categoría/Sede/Frecuencia)
+//      paso de navegación: su grid de resumen (Categoría/Frecuencia)
 //      se integró al panel lateral "Resumen de Declaración" (ya visible en
 //      todos los pasos), y su checklist "VALIDACIÓN FINAL" + el texto legal
 //      exacto (Decreto 1076 de 2015) migraron al final del nuevo Paso 3
 //      (Evidencias y Documentos), justo antes de la botonera.
+//
+//   5. Spec 005 (FR-015/FR-016, 2026-11-05): ya no se pide "Sede Generadora".
+//      El residuo es de la organización y aplica en TODAS sus sedes salvo
+//      exclusión explícita desde el detalle de la sede (pestaña Residuos).
+//      `wastes.branch_id` queda obsoleta para residuos de Generador (R4): ni
+//      se muestra ni se envía, aunque un borrador viejo la tenga guardada.
 //
 // Funciona tanto para crear un residuo nuevo (sin `wasteId`) como para
 // retomar un Borrador existente (`wasteId` -- navegación
@@ -236,7 +237,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   const [wasteStreamsA, setWasteStreamsA] = useState<AdminWasteStream[]>([])
   const [unCodes, setUnCodes] = useState<AdminUnCode[]>([])
   const [hazardCharacteristics, setHazardCharacteristics] = useState<AdminHazardCharacteristic[]>([])
-  const [branches, setBranches] = useState<AdminBranch[]>([])
   const [measurementUnits, setMeasurementUnits] = useState<AdminMeasurementUnit[]>([])
   const [generationFrequencies, setGenerationFrequencies] = useState<AdminGenerationFrequency[]>([])
 
@@ -307,20 +307,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     ]).catch(() => {})
   }, [isAuthorized])
 
-  // Sedes de la organización -- para tenant users, `fetchBranches()` ya
-  // acota por su propia organización server-side (acceso dual); para
-  // platform staff, se filtra por la organización elegida en el Paso 1.
-  useEffect(() => {
-    if (!isAuthorized) return
-    if (isPlatformStaff && !state.organizationId) {
-      setBranches([])
-      return
-    }
-    fetchBranches({ perPage: 100, organizationId: isPlatformStaff ? state.organizationId! : undefined })
-      .then((result) => setBranches(result.data))
-      .catch(() => setBranches([]))
-  }, [isAuthorized, isPlatformStaff, state.organizationId])
-
   // Retomar un Borrador existente.
   useEffect(() => {
     if (!isAuthorized || !initialWasteId) return
@@ -341,7 +327,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           streamAIds: waste.waste_stream_assignments.filter((a) => a.waste_stream.tipo === 'A').map((a) => a.waste_stream_id),
           unCodeIds: waste.waste_un_codes.map((a) => a.un_code_id),
           hazardCharacteristicIds: waste.waste_hazard_characteristics.map((a) => a.hazard_characteristic_id),
-          branchId: waste.branch_id,
           quantity: waste.quantity != null ? String(waste.quantity) : '',
           measurementUnitId: waste.measurement_unit_id,
           generationFrequencyId: waste.generation_frequency_id,
@@ -426,7 +411,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       name: state.name.trim() ? state.name : (provisionalName ?? state.name),
       description: state.description || undefined,
       physical_state_id: state.physicalStateId ?? undefined,
-      branch_id: state.branchId ?? undefined,
       quantity: state.quantity ? Number(state.quantity) : undefined,
       measurement_unit_id: state.measurementUnitId ?? undefined,
       generation_frequency_id: state.generationFrequencyId ?? undefined,
@@ -584,7 +568,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
   }
 
   // Refresca el asistente desde `waste` de POST/DELETE preapproved-source.
-  // Solo los campos que el backend copia o recalcula (FR-007): sede, cantidad,
+  // Solo los campos que el backend copia o recalcula (FR-007): cantidad,
   // código y notas siguen siendo los del usuario.
   function applySourceWaste(waste: AdminWasteWithPreapprovedSource) {
     const assignments = waste.waste_stream_assignments ?? []
@@ -792,7 +776,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       { label: 'Residuo identificado y clasificado', complete: state.name.trim().length > 0 && state.wasteCategoryId != null },
       { label: 'Corrientes regulatorias asignadas (Y/A/UN)', complete: hasClassification },
       { label: 'Cantidad y unidad declaradas', complete: state.quantity.trim().length > 0 && state.measurementUnitId != null },
-      { label: 'Sede generadora confirmada', complete: state.branchId != null },
       { label: 'Frecuencia de generación registrada', complete: state.generationFrequencyId != null },
       // Fotografías: siempre opcionales al declarar (decisión del usuario,
       // 2026-11-05) -- no entran en la validación final.
@@ -814,10 +797,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         { label: 'Descripción técnica', complete: state.description.trim().length > 0 },
         { label: 'Categoría de Residuo', complete: state.wasteCategoryId != null },
         { label: 'Estado físico', complete: state.physicalStateId != null },
-        // Sede generadora se completa en este mismo paso (ver fusión de
-        // Organización+Sede al inicio del Paso 1) -- el item se mueve aquí
-        // desde el viejo checklist del Paso 3.
-        { label: 'Sede generadora', complete: state.branchId != null },
         { label: 'Corrientes/UN asignados', complete: hasClassification },
         { label: 'Características de Peligrosidad', complete: state.hazardCharacteristicIds.length > 0 },
       ]
@@ -994,31 +973,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     )}
                   </>
                 )}
-                {/* Sede Generadora -- se movió aquí (pedido explícito de UX,
-                    2026-09-28), justo después de Organización: para platform
-                    staff la carga de sedes ya depende de `state.organizationId`
-                    (ver efecto correspondiente, sin cambios); para el resto de
-                    organizaciones (tenant), Sede queda sola en este lugar,
-                    precargada con las sedes de su propia organización. */}
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="branchId" required>Sede Generadora</Label>
-                  <Select
-                    items={branches.map((b) => ({ value: String(b.id), label: b.name }))}
-                    value={state.branchId !== null ? String(state.branchId) : null}
-                    onValueChange={(value) => setState({ branchId: value !== null ? Number(value) : null })}
-                  >
-                    <SelectTrigger id="branchId" aria-required="true">
-                      <SelectValue placeholder="Selecciona una sede" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {branches.map((branch) => (
-                        <SelectItem key={branch.id} value={String(branch.id)}>
-                          {branch.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     {/* RN-047: al crear, vacío = el backend asigna el consecutivo;
@@ -1244,8 +1198,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
 
           {step === 2 && (
             <div className="flex flex-col gap-4">
-              {/* Sede Generadora se movió al Paso 1 (junto a Organización,
-                  pedido explícito de UX, 2026-09-28) -- ya no vive aquí. */}
               <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="generationFrequencyId" required>Frecuencia de Generación</Label>
@@ -1501,7 +1453,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   ser un paso de navegación aparte -- era solo un resumen de
                   información ya ingresada, que obligaba a un click adicional
                   sin aportar nada nuevo salvo esta checklist y el texto legal.
-                  Su grid de resumen (Categoría/Sede/Frecuencia) se integró al
+                  Su grid de resumen (Categoría/Frecuencia) se integró al
                   panel lateral "Resumen de Declaración" (ya visible en todos
                   los pasos); los badges de corrientes y el conteo de
                   "Documentos y Tratamiento" se descartaron sin pérdida real
@@ -1623,10 +1575,6 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
             <div className="flex justify-between">
               <span className="text-muted-foreground">Categoría</span>
               <span className="font-medium">{wasteCategories.find((c) => c.id === state.wasteCategoryId)?.name ?? '—'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Sede</span>
-              <span className="font-medium">{branches.find((b) => b.id === state.branchId)?.name ?? '—'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Frecuencia</span>

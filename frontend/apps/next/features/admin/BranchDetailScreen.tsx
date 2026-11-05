@@ -54,6 +54,7 @@ import {
   type BranchSection,
 } from './BranchFormSections'
 import { BranchLocationsPanel } from './BranchLocationsPanel'
+import { BranchWastesPanel } from './BranchWastesPanel'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
@@ -150,7 +151,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   const [isTogglingActive, setIsTogglingActive] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
 
-  const [activeTab, setActiveTab] = useState<'usuarios' | 'contactos' | 'muelles' | 'tratamientos' | 'auditoria'>(
+  const [activeTab, setActiveTab] = useState<'usuarios' | 'contactos' | 'muelles' | 'tratamientos' | 'residuos' | 'auditoria'>(
     'usuarios'
   )
 
@@ -661,6 +662,8 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   <TabsTrigger value="contactos">Contactos</TabsTrigger>
                   {canManageBranchLocations && <TabsTrigger value="muelles">Muelles</TabsTrigger>}
                   {canReadBranchTreatments && <TabsTrigger value="tratamientos">Tratamientos</TabsTrigger>}
+                  {/* Spec 005: residuos de la organización con su estado en esta sede. */}
+                  <TabsTrigger value="residuos">Residuos</TabsTrigger>
                   <TabsTrigger value="auditoria">Actividad</TabsTrigger>
                 </TabsList>
 
@@ -789,6 +792,10 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                     )}
                   </TabsContent>
                 )}
+
+                <TabsContent value="residuos" className="pt-4">
+                  <BranchWastesPanel branchId={branch.id} />
+                </TabsContent>
 
                 <TabsContent value="auditoria" className="flex flex-col gap-3 pt-4">
                   {activityError && (

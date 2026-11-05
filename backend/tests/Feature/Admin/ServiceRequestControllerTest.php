@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\BranchWasteExclusion;
 use App\Models\BusinessRole;
 use App\Models\CancellationReason;
 use App\Models\CarteraStatus;
@@ -1868,4 +1869,128 @@ test('el correo de envío concuerda el número de residuos', function () {
 
     expect((new ServiceRequestSubmittedNotification($serviceRequest, 'Industrias S.A.S.', 3))->toMail($destinatario)->introLines[0])
         ->toContain('con 3 residuos.');
+});
+
+// ---- Spec 005 (US2): residuos excluidos de la Sede Solicitante ----
+//
+// RN-056 ("Toda solicitud deberá pertenecer a una sucursal"): la Sede
+// Solicitante decide qué residuos se pueden pedir. La validación vive en el
+// mismo bucle anti-IDOR de los ítems (D-S06).
+
+function srExcludeWasteFromBranch(Branch $branch, Waste $waste): void
+{
+    BranchWasteExclusion::factory()->create([
+        'organization_id' => $branch->organization_id,
+        'branch_id' => $branch->id,
+        'waste_id' => $waste->id,
+    ]);
+}
+
+test('spec 005 FR-011: eligible-wastes con branch_id omite los residuos excluidos de esa sede', function () {
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    [$excluded] = srViableItemFixture($generator, $gestor);
+    [$applies] = srViableItemFixture($generator, $gestor);
+    $branchA = Branch::factory()->create(['organization_id' => $generator->id]);
+    $branchB = Branch::factory()->create(['organization_id' => $generator->id]);
+    srExcludeWasteFromBranch($branchA, $excluded);
+    $actor = srActor(['service_requests.read'], $generator->id);
+    $url = "/api/admin/service-requests/eligible-wastes?counterparty_organization_id={$gestor->id}";
+
+    $ids = fn (string $query) => collect($this->actingAs($actor)->getJson($url.$query)->assertOk()->json('wastes'))
+        ->pluck('waste.id')->sort()->values()->all();
+
+    expect($ids("&branch_id={$branchA->id}"))->toBe([$applies->id])
+        ->and($ids("&branch_id={$branchB->id}"))->toBe(collect([$excluded->id, $applies->id])->sort()->values()->all())
+        // Sin branch_id: comportamiento anterior (research R5).
+        ->and($ids(''))->toBe(collect([$excluded->id, $applies->id])->sort()->values()->all());
+});
+
+test('spec 005 FR-011: eligible-wastes rechaza un branch_id de otra organización (422)', function () {
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    srViableItemFixture($generator, $gestor);
+    $foreignBranch = Branch::factory()->create();
+
+    $this->actingAs(srActor(['service_requests.read'], $generator->id))
+        ->getJson("/api/admin/service-requests/eligible-wastes?counterparty_organization_id={$gestor->id}&branch_id={$foreignBranch->id}")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('branch_id');
+});
+
+test('spec 005 FR-012 (RN-056, D-S06): store rechaza un ítem cuyo residuo está excluido de la sede, nombrando residuo y sede', function () {
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    [$okWaste, $okApproval] = srViableItemFixture($generator, $gestor);
+    [$waste, $approval] = srViableItemFixture($generator, $gestor);
+    $waste->forceFill(['name' => 'Aceite usado'])->save();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id, 'name' => 'Planta Norte']);
+    srExcludeWasteFromBranch($branch, $waste);
+
+    $response = $this->actingAs(srActor(['service_requests.create'], $generator->id))->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $gestor->id,
+        'items' => [srItemPayload($okWaste, $okApproval), srItemPayload($waste, $approval)],
+    ])->assertUnprocessable()->assertJsonValidationErrors('items.1.waste_id');
+
+    expect($response->json('errors')['items.1.waste_id'][0])->toContain('Aceite usado')->toContain('Planta Norte')
+        ->and(WasteServiceRequest::query()->count())->toBe(0);
+});
+
+test('spec 005 FR-013 (RN-056): update que cambia branch_id a una sede donde un ítem está excluido -> 422 y no cambia la sede', function () {
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    [$waste, $approval] = srViableItemFixture($generator, $gestor);
+    $branchA = Branch::factory()->create(['organization_id' => $generator->id]);
+    $branchC = Branch::factory()->create(['organization_id' => $generator->id]);
+    srExcludeWasteFromBranch($branchC, $waste);
+    $actor = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
+
+    $id = $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branchA->id,
+        'counterparty_organization_id' => $gestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertCreated()->json('service_request.id');
+
+    $this->actingAs($actor)->putJson("/api/admin/service-requests/{$id}", ['branch_id' => $branchC->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('items.0.waste_id');
+
+    expect(WasteServiceRequest::query()->find($id)->branch_id)->toBe($branchA->id);
+
+    // Otros campos de cabecera sin cambio de sede siguen editándose.
+    $this->actingAs($actor)->putJson("/api/admin/service-requests/{$id}", ['observations' => 'Recoger en bodega'])->assertOk();
+});
+
+test('spec 005 FR-012 (RN-056, D-S06): submit rechaza un borrador cuyo residuo se excluyó de la sede después de guardarlo', function () {
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    [$waste, $approval] = srViableItemFixture($generator, $gestor);
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $actor = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
+
+    $id = $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $gestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertCreated()->json('service_request.id');
+
+    srExcludeWasteFromBranch($branch, $waste);
+
+    $this->actingAs($actor)->postJson("/api/admin/service-requests/{$id}/submit")
+        ->assertUnprocessable()->assertJsonValidationErrors('items.0.waste_id');
+
+    expect(WasteServiceRequest::query()->find($id)->serviceStatus->code)->toBe('DRAFT');
+});
+
+test('spec 005 FR-014: una solicitud que ya salió de borrador no se afecta si el residuo se excluye después', function () {
+    [$serviceRequest, $subgestor] = srDelegatedSubmittedRequest();
+    $item = $serviceRequest->items()->firstOrFail();
+    srExcludeWasteFromBranch($serviceRequest->branch, $item->waste);
+
+    $this->actingAs(srActor(['service_requests.evaluate'], $subgestor->id))
+        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->assertOk();
+
+    expect($serviceRequest->items()->count())->toBe(1)
+        ->and($item->fresh()->itemStatus->code)->toBe('ACCEPTED');
 });

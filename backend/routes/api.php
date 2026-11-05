@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\BranchController;
+use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BranchLocationController;
 use App\Http\Controllers\Api\Admin\BranchTreatmentController;
 use App\Http\Controllers\Api\Admin\BranchTypeController;
@@ -334,6 +335,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('branches/{branch}/users', [BranchController::class, 'users'])->name('branches.users');
         Route::get('branches/{branch}/contacts', [BranchController::class, 'contacts'])->name('branches.contacts');
         Route::get('branches/{branch}/activity', [BranchController::class, 'activity'])->name('branches.activity');
+        // Spec 005 (US1): pestaña Residuos de la sede -- exclusiones sede<->residuo.
+        Route::get('branches/{branch}/wastes', [BranchWasteController::class, 'index'])->name('branches.wastes.index');
+        Route::post('branches/{branch}/wastes/{waste}/exclusion', [BranchWasteController::class, 'exclude'])->name('branches.wastes.exclude');
+        Route::delete('branches/{branch}/wastes/{waste}/exclusion', [BranchWasteController::class, 'include'])->name('branches.wastes.include');
 
         // CRUD de Vehículos vs. CU-051.1/.2/.3/.4 -- acceso DUAL, mismo
         // patrón exacto que Sedes (platform staff gestiona todos, un admin

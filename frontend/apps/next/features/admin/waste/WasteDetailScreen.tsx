@@ -963,8 +963,9 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                 )}
               </div>
               <p className="text-sm text-muted-foreground">
+                {/* Sin sede (spec 005, FR-015): el residuo aplica en todas las
+                    sedes de la organización salvo exclusión. */}
                 {waste.code ?? '—'} · {waste.organization.legal_name}
-                {waste.branch ? ` · ${waste.branch.name}` : ''}
               </p>
             </div>
           </div>

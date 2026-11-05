@@ -52,12 +52,16 @@ class WasteBulkImportTemplate
 
     /**
      * Columnas con `*` rojo (decisión 2 del usuario, 2026-11-03): los datos
-     * que exige la declaración (`WasteController::submit()`) más la sede.
-     * Corrientes Y/A y códigos UN llevan `*` porque la fila exige al menos uno
-     * de los dos; su nota lo aclara.
+     * que exige la declaración (`WasteController::submit()`). Corrientes Y/A y
+     * códigos UN llevan `*` porque la fila exige al menos uno de los dos; su
+     * nota lo aclara.
+     *
+     * Spec 005 (FR-017, modifica FR-003 de la spec 003): `sede` dejó de ser
+     * obligatoria. Vacía = el residuo aplica en todas las sedes; con sede =
+     * solo en esa (exclusiones para las demás, `WasteBulkImportService`).
      */
     public const REQUIRED_COLUMNS = [
-        'nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion',
+        'nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion',
         'codigos_corrientes', 'codigos_un',
     ];
 
@@ -72,7 +76,8 @@ class WasteBulkImportTemplate
 
     private const NOTES = [
         'nombre' => "Nombre del residuo, máximo 255 caracteres.\n\nCada fila crea un residuo en Borrador.",
-        'sede' => "Elige de la lista la sede donde se genera el residuo.\n\nSolo aparecen las sedes activas de la organización para la que se descargó esta plantilla. Si la lista está vacía, primero crea una sede para esa organización y vuelve a descargar la plantilla.",
+        // Spec 005 (FR-017): explica el efecto de dejarla vacía o diligenciarla.
+        'sede' => "Opcional. Déjala vacía para que el residuo aplique en todas las sedes de la organización.\n\nSi eliges una sede de la lista, el residuo aplica solo en esa sede: queda excluido de las demás sedes activas.\n\nSolo aparecen las sedes activas de la organización para la que se descargó esta plantilla.",
         'categoria_residuo' => 'Elige de la lista la categoría del residuo.',
         'cantidad' => "Cantidad generada, en la unidad de medida de la fila.\n\nNúmero mayor o igual a 0; usa punto para los decimales (12.5).",
         'unidad_medida' => 'Elige de la lista la unidad en la que se expresa la cantidad.',
@@ -91,7 +96,7 @@ class WasteBulkImportTemplate
      * Listas desplegables: columna => [hoja de catálogo, rango con nombre, ayuda].
      */
     private const LISTS = [
-        'sede' => ['Sedes', 'LISTA_SEDES', 'Elige una sede de la organización.'],
+        'sede' => ['Sedes', 'LISTA_SEDES', 'Opcional: vacía = todas las sedes; con una sede = solo esa sede.'],
         'categoria_residuo' => ['Categorias', 'LISTA_CATEGORIAS', 'Elige la categoría del residuo.'],
         'estado_fisico' => ['EstadosFisicos', 'LISTA_ESTADOS_FISICOS', 'Opcional: elige el estado físico.'],
         'unidad_medida' => ['Unidades', 'LISTA_UNIDADES', 'Elige la unidad de medida.'],

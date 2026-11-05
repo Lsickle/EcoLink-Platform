@@ -1783,6 +1783,29 @@ export type AdminBranchTreatment = {
   treatment?: { id: number; code: string; name: string }
 }
 
+// Spec 005 "Residuos por sede mediante exclusiones" (FR-006/FR-008):
+// GET /api/admin/branches/{branch}/wastes -- residuos de Generador de la
+// organización de la sede con su estado en ESA sede. Un residuo aplica en
+// todas las sedes salvo exclusión explícita (FR-001). `can_manage` = el actor
+// tiene `branches.update` sobre la sede (FR-007); OJO: la paginación viene en
+// `meta`, no plana como `Paginated<T>` (ver contracts/api.md de la spec).
+export type AdminBranchWaste = {
+  id: number
+  code: string | null
+  name: string
+  status: string
+  waste_category: { id: number; name: string } | null
+  is_excluded: boolean
+  excluded_at: string | null
+  excluded_by: { id: number; username: string } | null
+}
+
+export type BranchWastesResponse = {
+  data: AdminBranchWaste[]
+  can_manage: boolean
+  meta: { current_page: number; last_page: number; total: number }
+}
+
 // GET /api/admin/branch-treatments/{id} -- ver
 // BranchTreatmentController::show(). A diferencia de `AdminBranchTreatment`
 // (fila de index()), aquí TODAS las relaciones vienen SIEMPRE
@@ -2006,7 +2029,8 @@ export type AdminWasteDetail = Omit<
   'organization' | 'branch' | 'waste_category' | 'created_by' | 'updated_by'
 > & {
   organization: { id: number; legal_name: string }
-  branch: { id: number; name: string } | null
+  // Obsoleta para residuos de Generador (spec 005, FR-022): el backend ya no la envía.
+  branch?: { id: number; name: string } | null
   waste_category: AdminWasteCategory | null
   waste_type: AdminWasteType
   physical_state: AdminPhysicalState | null

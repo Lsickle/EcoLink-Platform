@@ -166,6 +166,11 @@ export function WasteBulkImportScreen() {
         columna. Cada residuo queda en Borrador, con los datos que pide la declaración; las fotos y la ficha de
         seguridad se suben después desde el residuo.
       </p>
+      {/* Spec 005 (FR-017/FR-018/FR-019): sede opcional por fila. */}
+      <p className="text-sm text-muted-foreground">
+        La sede es opcional: vacía, el residuo aplica en todas las sedes; con sede, solo en esa sede (queda excluido
+        de las demás sedes activas, y puede ajustarse después desde la pestaña Residuos de cada sede).
+      </p>
 
       <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
         {isPlatformStaff && (
@@ -301,7 +306,7 @@ export function WasteBulkImportScreen() {
                     <TableRow key={waste.id}>
                       <TableCell>{waste.name}</TableCell>
                       <TableCell>{waste.code ?? '—'}</TableCell>
-                      <TableCell>{waste.branch_name ?? '—'}</TableCell>
+                      <TableCell>{waste.branch_name ?? 'Todas las sedes'}</TableCell>
                       <TableCell>{waste.waste_danger_name ?? waste.waste_danger ?? '—'}</TableCell>
                     </TableRow>
                   ))}

@@ -320,6 +320,16 @@ describe('WasteDetailScreen', () => {
     expect(screen.queryByText('TOX')).not.toBeInTheDocument()
   })
 
+  // Spec 005 (FR-015, R4): el residuo es de la organización y aplica en todas
+  // sus sedes salvo exclusión; la sede vieja guardada en `wastes.branch_id` se
+  // ignora, así que el encabezado ya no la muestra.
+  test('el encabezado muestra código y organización, pero no la sede del residuo', async () => {
+    render(<WasteDetailScreen wasteId={20} />)
+
+    await screen.findByText('Aceite Lubricante Usado')
+    expect(screen.queryByText(/Sede Principal/)).not.toBeInTheDocument()
+  })
+
   test('shows "Enviar a Revisión" when status=DEC and actor has wastes.review', async () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')

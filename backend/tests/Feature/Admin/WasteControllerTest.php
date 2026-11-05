@@ -245,17 +245,66 @@ test('store ignora waste_danger/status enviados por el cliente', function () {
         ->assertJsonPath('waste.status', 'BR');
 });
 
-test('branch_id que no pertenece a la organización es rechazado', function () {
+// Spec 005 (FR-022, research R4): `wastes.branch_id` queda obsoleta para
+// residuos de Generador. Reemplaza al test anterior "branch_id que no
+// pertenece a la organización es rechazado": el campo ya no se valida porque
+// se ignora, así que una sede ajena tampoco llega a guardarse.
+test('spec 005 FR-022: store ignora branch_id, propio o ajeno, y no lo guarda', function () {
     $organization = Organization::factory()->create();
-    $otherOrganization = Organization::factory()->create();
-    $foreignBranch = Branch::factory()->create(['organization_id' => $otherOrganization->id]);
+    $ownBranch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $foreignBranch = Branch::factory()->create();
 
     $actor = wasteActor(['wastes.create'], $organization->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/wastes', [
-        'name' => 'Residuo Con Sede Ajena',
-        'branch_id' => $foreignBranch->id,
-    ])->assertUnprocessable()->assertJsonValidationErrors('branch_id');
+    foreach ([$ownBranch, $foreignBranch] as $branch) {
+        $id = $this->actingAs($actor)->postJson('/api/admin/wastes', [
+            'name' => "Residuo con sede {$branch->id}",
+            'branch_id' => $branch->id,
+        ])->assertCreated()->json('waste.id');
+
+        expect(Waste::query()->find($id)->branch_id)->toBeNull();
+    }
+});
+
+test('spec 005 FR-022: update ignora branch_id y no lo guarda', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+
+    $this->actingAs(wasteActor(['wastes.update'], $organization->id))->putJson("/api/admin/wastes/{$waste->id}", [
+        'name' => 'Nombre nuevo',
+        'branch_id' => $branch->id,
+    ])->assertOk()->assertJsonPath('waste.name', 'Nombre nuevo');
+
+    expect($waste->fresh()->branch_id)->toBeNull();
+});
+
+test('spec 005 FR-022: index y show ya no devuelven la sede vieja del residuo', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $actor = wasteActor(['wastes.read'], $organization->id);
+
+    $index = $this->actingAs($actor)->getJson('/api/admin/wastes')->assertOk();
+    expect($index->json('data.0'))->not->toHaveKey('branch');
+
+    $show = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}")->assertOk();
+    expect($show->json('waste'))->not->toHaveKey('branch');
+});
+
+test('spec 005 FR-022: index ya no filtra por branch_id', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    // Dato viejo: un residuo con sede guardada antes de la spec 005 (se ignora).
+    $withOldBranch = Waste::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $withoutBranch = Waste::factory()->create(['organization_id' => $organization->id]);
+
+    $ids = $this->actingAs(wasteActor(['wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes?branch_id={$branch->id}")
+        ->assertOk()
+        ->json('data.*.id');
+
+    expect(collect($ids)->sort()->values()->all())->toBe(collect([$withOldBranch->id, $withoutBranch->id])->sort()->values()->all());
 });
 
 // ---- update(): organization_id no editable ----
@@ -519,6 +568,44 @@ test('FR-011/FR-017b: submit con origen SUGGESTION válido hereda la aprobación
             'source_waste_id' => $source->waste_id,
             'mode' => Waste::PREAPPROVED_SOURCE_SUGGESTION,
         ]);
+});
+
+// Spec 005 (US3, FR-016): un residuo se declara sin sede y aplica en todas
+// las sedes de su organización (ninguna exclusión).
+test('spec 005 FR-016: submit declara sin sede y el residuo aplica en todas las sedes de la organización', function () {
+    $organization = Organization::factory()->create();
+    $branches = Branch::factory()->count(2)->create(['organization_id' => $organization->id]);
+    $waste = Waste::factory()->create([
+        'organization_id' => $organization->id,
+        'branch_id' => null,
+        'quantity' => 100,
+        'generation_date' => now()->toDateString(),
+    ]);
+    $waste->wasteUnCodes()->create(['un_code_id' => UnCode::factory()->create()->id]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', 'DEC');
+
+    expect($waste->fresh()->branch_id)->toBeNull();
+    foreach ($branches as $branch) {
+        expect(Waste::query()->appliesToBranch($branch->id)->whereKey($waste->id)->exists())->toBeTrue();
+    }
+});
+
+test('spec 005 FR-016 (spec 004 US3-3): el residuo declarado a partir de un preaprobado también aplica en todas las sedes', function () {
+    ['generator' => $generator, 'waste' => $waste] = wasteWithPreapprovedSource();
+    $branches = Branch::factory()->count(2)->create(['organization_id' => $generator->id]);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $generator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+
+    foreach ($branches as $branch) {
+        expect(Waste::query()->appliesToBranch($branch->id)->whereKey($waste->id)->exists())->toBeTrue();
+    }
 });
 
 test('FR-011: submit con origen nunca deja el residuo Aprobado', function (string $mode) {

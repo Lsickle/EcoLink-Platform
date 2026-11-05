@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError } from 'app/features/admin/api'
 import { ServiceRequestWizard } from './ServiceRequestWizard'
 
 const fetchBranchesMock = vi.fn()
@@ -11,6 +12,7 @@ const fetchEligibleWastesForCounterpartyMock = vi.fn()
 const createServiceRequestMock = vi.fn()
 const updateServiceRequestMock = vi.fn()
 const submitServiceRequestMock = vi.fn()
+const searchOrganizationsMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -26,6 +28,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     createServiceRequest: (...args: unknown[]) => createServiceRequestMock(...args),
     updateServiceRequest: (...args: unknown[]) => updateServiceRequestMock(...args),
     submitServiceRequest: (...args: unknown[]) => submitServiceRequestMock(...args),
+    searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
   }
 })
 
@@ -377,5 +380,199 @@ describe('ServiceRequestWizard', () => {
       'aria-disabled',
       'true'
     )
+  })
+
+  // Spec 005 "Residuos por sede mediante exclusiones" (FR-011, FR-012, FR-013).
+  // Los residuos elegibles se piden con la Sede Solicitante: el backend omite
+  // los excluidos de esa sede. Sin sede, comportamiento anterior.
+  describe('residuos por sede (spec 005)', () => {
+    beforeEach(() => {
+      fetchBranchesMock.mockResolvedValue({
+        ...emptyPage,
+        data: [
+          { id: 3, uuid: 'br-3', name: 'Sede Principal', organization_id: 1 },
+          { id: 4, uuid: 'br-4', name: 'Sede Norte', organization_id: 1 },
+        ],
+      })
+      // El residuo 20 está excluido de la Sede Norte (4).
+      fetchEligibleWastesForCounterpartyMock.mockImplementation(
+        async (_counterpartyId: number, params: { branchId?: number } = {}) => ({
+          wastes: params.branchId === 4 ? [] : [eligibleWaste()],
+        })
+      )
+    })
+
+    async function chooseBranch(name: string) {
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText('Sede Solicitante'))
+      })
+      const option = await screen.findByRole('option', { name })
+      await act(async () => {
+        fireEvent.pointerDown(option)
+        fireEvent.click(option)
+      })
+    }
+
+    test('pide los residuos elegibles con la sede elegida', async () => {
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      await chooseBranch('Sede Principal')
+      await goToStep2()
+
+      await vi.waitFor(() =>
+        expect(fetchEligibleWastesForCounterpartyMock).toHaveBeenCalledWith(3, expect.objectContaining({ branchId: 3 }))
+      )
+      expect(await screen.findByText('Aceite Lubricante Usado')).toBeInTheDocument()
+    })
+
+    test('al cambiar la sede recarga y marca los ítems que no aplican; bloquea guardar y enviar hasta quitarlos', async () => {
+      render(<ServiceRequestWizard />)
+      await goToStep2()
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      await screen.findByText(/RESIDUOS SELECCIONADOS · 1 seleccionado/)
+
+      // Vuelve al Paso 1 y elige una sede donde el residuo está excluido.
+      fireEvent.click(screen.getByRole('button', { name: /Anterior/ }))
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      await chooseBranch('Sede Norte')
+
+      await vi.waitFor(() =>
+        expect(fetchEligibleWastesForCounterpartyMock).toHaveBeenCalledWith(3, expect.objectContaining({ branchId: 4 }))
+      )
+      const alert = await screen.findByText(/no aplica\(n\) en la sede «Sede Norte»/)
+      expect(alert).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Quitar Aceite Lubricante Usado de la solicitud' })).toBeInTheDocument()
+
+      // Guardar queda bloqueado antes de llegar al backend.
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+      expect(await screen.findByText(/Quite los residuos que no aplican en la sede/)).toBeInTheDocument()
+      expect(createServiceRequestMock).not.toHaveBeenCalled()
+
+      // Enviar queda deshabilitado y la lista de verificación lo explica.
+      for (let i = 0; i < 5; i++) {
+        fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      }
+      await screen.findByRole('heading', { name: 'Paso 6 de 6 — Confirmación y Envío' })
+      expect(screen.getAllByText('Residuos aplican en la sede').length).toBeGreaterThan(0)
+      expect(screen.getByRole('button', { name: /Enviar Solicitud/ })).toBeDisabled()
+
+      // Al quitarlo, desaparece el aviso.
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar Aceite Lubricante Usado de la solicitud' }))
+      expect(screen.queryByText(/no aplica\(n\) en la sede/)).not.toBeInTheDocument()
+    })
+
+    test('muestra el 422 de items.{i}.waste_id que devuelve el backend', async () => {
+      createServiceRequestMock.mockRejectedValue(
+        new ApiValidationError('Los datos proporcionados no son válidos.', {
+          'items.0.waste_id': ['El residuo «Aceite Lubricante Usado» está excluido de la sede «Sede Principal».'],
+        })
+      )
+
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      await chooseBranch('Sede Principal')
+      await goToStep2()
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+
+      expect(
+        await screen.findByText('El residuo «Aceite Lubricante Usado» está excluido de la sede «Sede Principal».')
+      ).toBeInTheDocument()
+    })
+
+    // Revisión de código (spec 005): mientras la lista de la sede actual no
+    // esté cargada con éxito, la verificación "Residuos aplican en la sede"
+    // NO se da por cumplida -- ni cargando ni con error.
+    async function addItemThenChooseNorte() {
+      render(<ServiceRequestWizard />)
+      await goToStep2()
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      await screen.findByText(/RESIDUOS SELECCIONADOS · 1 seleccionado/)
+      fireEvent.click(screen.getByRole('button', { name: /Anterior/ }))
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      await chooseBranch('Sede Norte')
+    }
+
+    async function expectSaveAndSubmitBlocked(saveMessage: RegExp) {
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+      expect(await screen.findByText(saveMessage)).toBeInTheDocument()
+      expect(createServiceRequestMock).not.toHaveBeenCalled()
+
+      for (let i = 0; i < 5; i++) {
+        fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      }
+      await screen.findByRole('heading', { name: 'Paso 6 de 6 — Confirmación y Envío' })
+      for (const label of screen.getAllByText('Residuos aplican en la sede')) {
+        expect(label.closest('li')).toHaveTextContent('○')
+      }
+      expect(screen.getByRole('button', { name: /Enviar Solicitud/ })).toBeDisabled()
+    }
+
+    test('mientras carga la lista de la sede nueva, bloquea guardar y enviar', async () => {
+      fetchEligibleWastesForCounterpartyMock.mockImplementation(
+        (_counterpartyId: number, params: { branchId?: number } = {}) =>
+          params.branchId === 4 ? new Promise(() => {}) : Promise.resolve({ wastes: [eligibleWaste()] })
+      )
+      await addItemThenChooseNorte()
+
+      expect(await screen.findByText(/Cargando residuos de la sede/)).toBeInTheDocument()
+      await expectSaveAndSubmitBlocked(/espere a que termine la verificación de la sede/i)
+    })
+
+    test('si falla la carga de la sede nueva, muestra el error y bloquea guardar y enviar', async () => {
+      fetchEligibleWastesForCounterpartyMock.mockImplementation(
+        (_counterpartyId: number, params: { branchId?: number } = {}) =>
+          params.branchId === 4
+            ? Promise.reject(new Error('Error del servidor.'))
+            : Promise.resolve({ wastes: [eligibleWaste()] })
+      )
+      await addItemThenChooseNorte()
+
+      expect(await screen.findByText(/No se pudo verificar qué residuos aplican en la sede: Error del servidor\./)).toBeInTheDocument()
+      await expectSaveAndSubmitBlocked(/No se puede guardar sin verificar los residuos de la sede/)
+    })
+
+    // Revisión de código (spec 005): la sede elegida es de la organización
+    // anterior; mandarla con la nueva hacía que eligible-wastes respondiera 422.
+    test('platform staff: cambiar de organización limpia la sede, el destinatario y los residuos', async () => {
+      currentUser = {
+        id: 1,
+        is_platform_staff: true,
+        permissions: ['service_requests.create', 'service_requests.update'],
+        tenant_organization_id: 1,
+      }
+      searchOrganizationsMock.mockResolvedValue({
+        ...emptyPage,
+        data: [
+          { id: 1, legal_name: 'Hospital Uno', tax_id: '800-1' },
+          { id: 2, legal_name: 'Hospital Dos', tax_id: '800-2' },
+        ],
+      })
+
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      fireEvent.focus(screen.getByLabelText('Organización'))
+      fireEvent.click(await screen.findByRole('button', { name: /Hospital Uno/ }))
+      await chooseBranch('Sede Principal')
+      await goToStep2()
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      await screen.findByText(/RESIDUOS SELECCIONADOS · 1 seleccionado/)
+
+      fireEvent.click(screen.getByRole('button', { name: /Anterior/ }))
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      fireEvent.click(screen.getByRole('button', { name: 'Quitar' }))
+      fireEvent.focus(screen.getByLabelText('Organización'))
+      fireEvent.click(await screen.findByRole('button', { name: /Hospital Dos/ }))
+
+      expect(screen.getByLabelText('Sede Solicitante')).toHaveTextContent('Selecciona una sede')
+
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 6 — Selección de Residuos' })
+      expect(screen.getByText(/RESIDUOS SELECCIONADOS · 0 seleccionado/)).toBeInTheDocument()
+      expect(fetchEligibleWastesForCounterpartyMock).not.toHaveBeenCalledWith(
+        3,
+        expect.objectContaining({ organizationId: 2, branchId: 3 })
+      )
+    })
   })
 })

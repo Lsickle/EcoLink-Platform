@@ -37,7 +37,12 @@ class BranchController extends Controller
 {
     use LogsSecurityEvents;
 
-    private const BRANCH_EVENTS = ['BRANCH_CREATED', 'BRANCH_UPDATED', 'BRANCH_ACTIVATED', 'BRANCH_DEACTIVATED', 'BRANCH_SET_PRIMARY'];
+    private const BRANCH_EVENTS = [
+        'BRANCH_CREATED', 'BRANCH_UPDATED', 'BRANCH_ACTIVATED', 'BRANCH_DEACTIVATED', 'BRANCH_SET_PRIMARY',
+        // Spec 005 (FR-010): exclusiones de residuos desde la pestaña
+        // Residuos (BranchWasteController), con `metadata.branch_id`.
+        'BRANCH_WASTE_EXCLUDED', 'BRANCH_WASTE_INCLUDED',
+    ];
 
     /**
      * `organization_id` como filtro SOLO tiene efecto para platform staff --

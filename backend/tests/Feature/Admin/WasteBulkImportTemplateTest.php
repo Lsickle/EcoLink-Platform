@@ -180,9 +180,11 @@ test('la hoja activa es Residuos, con las 14 columnas en el orden de data-model'
         ->and($spreadsheet->getActiveSheet()->getTitle())->toBe('Residuos');
 });
 
-test('los 8 encabezados obligatorios llevan un asterisco rojo y los opcionales no', function () {
+// Spec 005 (FR-017, modifica FR-003 de la spec 003): `sede` deja de ser
+// obligatoria, así que ya no lleva `*` rojo (antes eran 8 obligatorios).
+test('spec 005 FR-017: los 7 encabezados obligatorios llevan un asterisco rojo y los opcionales, incluida sede, no', function () {
     $capture = wbtDownload($this, wbtActor())->getSheetByName(WasteBulkImportTemplate::CAPTURE_SHEET);
-    $required = ['nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion', 'codigos_corrientes', 'codigos_un'];
+    $required = ['nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion', 'codigos_corrientes', 'codigos_un'];
 
     expect(WasteBulkImportTemplate::REQUIRED_COLUMNS)->toBe($required);
 
@@ -212,8 +214,11 @@ test('cada encabezado trae su nota; corrientes y códigos UN explican que basta 
         expect($note($header))->toContain('basta con', ';');
     }
 
-    // Edge case de la spec: una organización sin sedes activas.
-    expect($note('sede'))->toContain('crea una sede');
+    // Spec 005 (FR-017): la nota de sede explica el efecto de dejarla vacía
+    // o diligenciarla. Reemplaza la aserción anterior ("crea una sede"): con
+    // la sede opcional, una organización sin sedes activas ya no queda
+    // bloqueada.
+    expect($note('sede'))->toContain('Opcional', 'vacía', 'todas las sedes', 'solo en esa sede');
 });
 
 test('las hojas de catálogo van VERY HIDDEN, con solo los valores activos y no borrados, ordenados', function () {

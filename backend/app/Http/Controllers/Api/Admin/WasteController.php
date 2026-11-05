@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
-use App\Models\Branch;
 use App\Models\File;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
@@ -84,7 +83,9 @@ class WasteController extends Controller
 
         $search = $request->input('search');
         $organizationId = $request->input('organization_id');
-        $branchId = $request->input('branch_id');
+        // Spec 005 (FR-022, research R4): sin filtro `branch_id`. Un residuo
+        // de Generador ya no tiene sede: aplica en todas salvo exclusión
+        // (`branch_waste_exclusions`), y el filtro no tenía consumidor.
         $wasteCategoryId = $request->input('waste_category_id');
         $status = $request->input('status');
         $operationalStatusId = $request->input('operational_status_id');
@@ -104,7 +105,6 @@ class WasteController extends Controller
                         ->orWhere('code', 'ILIKE', "%{$search}%");
                 });
             })
-            ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
             ->when($wasteCategoryId, fn ($query) => $query->where('waste_category_id', $wasteCategoryId))
             ->when($status, fn ($query) => $query->where('status', $status))
             ->when($operationalStatusId, fn ($query) => $query->where('operational_status_id', $operationalStatusId))
@@ -125,7 +125,8 @@ class WasteController extends Controller
             // si nadie lo hubiera evaluado. Se consulta aparte, con el filtro
             // de estado `APR` (decision del usuario, 2026-08-18).
             ->when($pendingEvaluation, fn ($query) => $this->applyPendingEvaluation($query))
-            ->with(['organization:id,legal_name', 'branch:id,name', 'wasteCategory:id,code,name', 'wasteDangerCharacteristic:code,name'])
+            // Spec 005 (FR-022): sin `branch:id,name`; la sede del residuo ya no se muestra.
+            ->with(['organization:id,legal_name', 'wasteCategory:id,code,name', 'wasteDangerCharacteristic:code,name'])
             ->orderBy($sort, $direction)
             ->paginate($request->integer('per_page', 15));
 
@@ -142,7 +143,7 @@ class WasteController extends Controller
 
         $waste->load([
             'organization:id,legal_name',
-            'branch:id,name',
+            // Spec 005 (FR-022): sin `branch:id,name` (ver index()).
             'wasteCategory',
             'wasteType',
             'physicalState',
@@ -242,10 +243,6 @@ class WasteController extends Controller
         $data = $request->validate($rules);
         $data['organization_id'] = $organizationId;
 
-        if (! empty($data['branch_id'])) {
-            $this->assertBranchBelongsToOrganization($data['branch_id'], $organizationId);
-        }
-
         // Defaults a nivel de aplicación (esquema-bd: FK NOT NULL sin
         // default de esquema posible) -- OPERATIONAL/KG/ACTIVE.
         $data['waste_type_id'] ??= $this->defaultCatalogId(WasteType::class, 'OPERATIONAL');
@@ -293,10 +290,6 @@ class WasteController extends Controller
         $rules = $this->validationRules(sometimes: true);
         $data = $request->validate($rules);
         unset($data['organization_id'], $data['preapproved_by_organization_id']);
-
-        if (array_key_exists('branch_id', $data) && $data['branch_id'] !== null) {
-            $this->assertBranchBelongsToOrganization($data['branch_id'], $waste->organization_id);
-        }
 
         // El estado operativo (is_active) se gestiona vía
         // activate()/deactivate(); el workflow de declaración (status) vía
@@ -912,7 +905,11 @@ class WasteController extends Controller
         $required = $sometimes ? 'sometimes' : 'required';
 
         return [
-            'branch_id' => ['sometimes', 'nullable', 'integer', 'exists:branches,id'],
+            // Spec 005 (FR-015/FR-022, research R4): `branch_id` ya no se
+            // acepta. Fuera de las reglas, si llega se ignora y no se guarda;
+            // la columna se conserva sin uso para residuos de Generador (su
+            // eliminación queda como deuda). `PreapprovedWasteController` la
+            // sigue validando a propósito (fuera de alcance).
             'waste_category_id' => ['sometimes', 'nullable', 'integer', 'exists:waste_categories,id'],
             // RN-047: al crear, vacío = el modelo asigna el consecutivo
             // (`Waste::booted()`); al editar, si viene, no puede quedar vacío.
@@ -946,20 +943,6 @@ class WasteController extends Controller
             'internal_reference' => ['sometimes', 'nullable', 'string', 'max:100'],
             'operational_notes' => ['sometimes', 'nullable', 'string'],
         ];
-    }
-
-    /**
-     * Mismo helper conceptual que `VehicleController::assertBranchBelongsToOrganization()`.
-     */
-    private function assertBranchBelongsToOrganization(int $branchId, ?int $organizationId): void
-    {
-        $branch = Branch::withTrashed()->find($branchId);
-
-        if ($branch && (int) $branch->organization_id !== (int) $organizationId) {
-            throw ValidationException::withMessages([
-                'branch_id' => ['La sede indicada no pertenece a la organización del residuo.'],
-            ]);
-        }
     }
 
     /**

@@ -172,7 +172,8 @@ describe('WasteWizard', () => {
 
     expect(screen.getByText('Nombre del Residuo', { selector: 'label' })).toHaveAttribute('data-required')
     expect(screen.getByLabelText('Nombre del Residuo')).toHaveAttribute('aria-required', 'true')
-    expect(screen.getByText('Sede Generadora', { selector: 'label' })).toHaveAttribute('data-required')
+    // Spec 005 (FR-015): el asistente ya no pide "Sede Generadora".
+    expect(screen.queryByText('Sede Generadora')).not.toBeInTheDocument()
     expect(screen.getByText('Categoría de Residuo', { selector: 'label' })).toHaveAttribute('data-required')
     expect(screen.getByText('CORRIENTES REGULATORIAS')).toHaveAttribute('data-required')
     expect(screen.getByText('Descripción Técnica', { selector: 'label' })).not.toHaveAttribute('data-required')
@@ -765,26 +766,86 @@ describe('WasteWizard', () => {
     expect(screen.getByLabelText('Organización')).toBeInTheDocument()
   })
 
-  // Sede se mueve al Paso 1, justo después de Organización (decisión
-  // explícita del usuario -- ver plan de este lote): Organización nunca sale
-  // del Paso 1 porque el wizard exige elegirla antes de poder avanzar
-  // (gate en `persistCore()`).
-  test('Paso 1 (platform staff): Sede Generadora aparece inmediatamente después de Organización', async () => {
+  // Organización nunca sale del Paso 1 porque el wizard exige elegirla antes
+  // de poder avanzar (gate en `persistCore()`). Spec 005 (FR-015): la "Sede
+  // Generadora" que la acompañaba se quitó; el residuo es de la organización y
+  // aplica en todas sus sedes salvo exclusión desde el detalle de la sede.
+  test('Paso 1 (platform staff): Organización sigue al inicio y ya no hay Sede Generadora', async () => {
     currentUser = { id: 1, is_platform_staff: true, permissions: ['wastes.create', 'wastes.update'] }
     const { container } = render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
     expect(screen.getByLabelText('Organización')).toBeInTheDocument()
-    expect(screen.getByLabelText('Sede Generadora')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Sede Generadora')).not.toBeInTheDocument()
 
     const html = container.innerHTML
     const organizacionIndex = html.indexOf('Organización')
-    const sedeIndex = html.indexOf('Sede Generadora')
     const codigoInternoIndex = html.indexOf('Código Interno')
 
     expect(organizacionIndex).toBeGreaterThan(-1)
-    expect(sedeIndex).toBeGreaterThan(organizacionIndex)
-    expect(codigoInternoIndex).toBeGreaterThan(sedeIndex)
+    expect(codigoInternoIndex).toBeGreaterThan(organizacionIndex)
+  })
+
+  // Spec 005 (FR-015, FR-016): se declara sin sede, para toda la organización.
+  describe('sin Sede Generadora (spec 005)', () => {
+    test('no pide sedes, no manda branch_id y no la lista en la validación del paso', async () => {
+      createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      expect(fetchBranchesMock).not.toHaveBeenCalled()
+      expect(screen.queryByText(/Sede generadora/i)).not.toBeInTheDocument()
+
+      fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+
+      const [payload] = createWasteMock.mock.calls[0]
+      expect(payload).not.toHaveProperty('branch_id')
+    })
+
+    test('al retomar un borrador con sede guardada, no la reenvía ni la muestra', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: {
+          id: 77,
+          organization_id: 1,
+          branch_id: 3,
+          waste_category_id: 1,
+          code: 'RES-0077',
+          name: 'Aceite Lubricante Usado',
+          description: null,
+          status: 'BR',
+          physical_state_id: null,
+          measurement_unit_id: null,
+          generation_frequency_id: null,
+          quantity: null,
+          internal_reference: null,
+          operational_notes: null,
+          organization: { id: 1, legal_name: 'Hospital San José' },
+          branch: { id: 3, name: 'Sede Principal' },
+          waste_stream_assignments: [],
+          waste_un_codes: [],
+          waste_hazard_characteristics: [],
+        },
+      })
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      updateWasteMock.mockResolvedValue({ waste: { id: 77 } })
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite Lubricante Usado')
+
+      expect(screen.queryByText('Sede Principal')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+
+      expect(screen.queryByText(/Sede generadora/i)).not.toBeInTheDocument()
+      await vi.waitFor(() => expect(updateWasteMock).toHaveBeenCalled())
+      for (const [, payload] of updateWasteMock.mock.calls) {
+        expect(payload).not.toHaveProperty('branch_id')
+      }
+    })
   })
 
   // La organización de un residuo es INMUTABLE tras declararlo: el update
@@ -912,19 +973,16 @@ describe('WasteWizard', () => {
     expect(submitIndex).toBeGreaterThan(legalIndex)
   })
 
-  // El grid de resumen del viejo Paso 5 (Categoría/Sede/Frecuencia) se
-  // integra al panel lateral "Resumen de Declaración", visible en todos los
-  // pasos.
-  test('Panel lateral: muestra Categoría/Sede/Frecuencia una vez llenados', async () => {
+  // El grid de resumen del viejo Paso 5 (Categoría/Frecuencia) se integra al
+  // panel lateral "Resumen de Declaración", visible en todos los pasos. Spec
+  // 005 (FR-015): la Sede ya no aparece.
+  test('Panel lateral: muestra Categoría/Frecuencia una vez llenados, sin Sede', async () => {
     createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
     render(<WasteWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Categoría de Residuo' }))
     fireEvent.click(await screen.findByRole('option', { name: 'Industrial' }))
-
-    fireEvent.click(screen.getByRole('combobox', { name: 'Sede Generadora' }))
-    fireEvent.click(await screen.findByRole('option', { name: 'Sede Principal' }))
 
     fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
@@ -936,8 +994,7 @@ describe('WasteWizard', () => {
     const panel = screen.getByText('INFORMACIÓN DEL RESIDUO').closest('div') as HTMLElement
     expect(panel).toHaveTextContent('Categoría')
     expect(panel).toHaveTextContent('Industrial')
-    expect(panel).toHaveTextContent('Sede')
-    expect(panel).toHaveTextContent('Sede Principal')
+    expect(panel).not.toHaveTextContent('Sede')
     expect(panel).toHaveTextContent('Frecuencia')
     expect(panel).toHaveTextContent('Mensual')
   })

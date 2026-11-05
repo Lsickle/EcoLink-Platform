@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { WasteBulkImportScreen } from './WasteBulkImportScreen'
@@ -104,6 +104,35 @@ describe('WasteBulkImportScreen', () => {
     // Los residuos de la carga quedan en Borrador, no declarados (spec 003, FR-015).
     expect(await screen.findByText(/residuo\(s\) creado\(s\) en Borrador/)).toBeInTheDocument()
     expect(screen.getByText('Residuo de Prueba')).toBeInTheDocument()
+  })
+
+  // Spec 005 (FR-017/FR-018/FR-019): la sede es opcional. Sin sede, el residuo
+  // aplica en todas las sedes; con sede, solo en esa.
+  test('la columna Sede dice "Todas las sedes" cuando la fila no trae sede, y el nombre cuando sí', async () => {
+    importWastesBulkMock.mockResolvedValue(
+      bulkImportResult({
+        wastes: [
+          { id: 9, name: 'Residuo de Prueba', code: null, branch_name: null, waste_danger: null, waste_danger_name: null },
+          { id: 10, name: 'Residuo de Planta', code: null, branch_name: 'Planta Norte', waste_danger: null, waste_danger_name: null },
+        ],
+      }),
+    )
+    render(<WasteBulkImportScreen />)
+
+    await uploadAndImport()
+
+    const general = (await screen.findByText('Residuo de Prueba')).closest('tr') as HTMLElement
+    expect(within(general).getByText('Todas las sedes')).toBeInTheDocument()
+    const planta = screen.getByText('Residuo de Planta').closest('tr') as HTMLElement
+    expect(within(planta).getByText('Planta Norte')).toBeInTheDocument()
+  })
+
+  test('el texto de ayuda explica que la sede es opcional', async () => {
+    render(<WasteBulkImportScreen />)
+
+    expect(
+      await screen.findByText(/sede es opcional: vacía, el residuo aplica en todas las sedes; con sede, solo en esa sede/i)
+    ).toBeInTheDocument()
   })
 
   test('la columna Peligrosidad muestra el nombre completo de la característica, no el código corto', async () => {

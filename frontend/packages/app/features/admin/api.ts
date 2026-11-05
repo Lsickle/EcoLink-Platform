@@ -4,6 +4,8 @@ import type {
   AdminBranchDetail,
   AdminBranchTreatment,
   AdminBranchTreatmentDetail,
+  AdminBranchWaste,
+  BranchWastesResponse,
   AdminBranchType,
   AdminBusinessRole,
   AdminCancellationReason,
@@ -1720,6 +1722,35 @@ export async function fetchBranchActivity(
   return apiFetch(`/api/admin/branches/${branchId}/activity${query}`)
 }
 
+// Tab "Residuos" (spec 005, FR-006/FR-007). `excluded` filtra por estado en la
+// sede (opcional). POST/DELETE son idempotentes en el backend.
+export async function fetchBranchWastes(
+  branchId: number | string,
+  params: { page?: number; perPage?: number; search?: string; excluded?: boolean } = {}
+): Promise<BranchWastesResponse> {
+  const query = buildQuery({
+    page: params.page,
+    per_page: params.perPage,
+    search: params.search,
+    excluded: params.excluded === undefined ? undefined : String(params.excluded),
+  })
+  return apiFetch(`/api/admin/branches/${branchId}/wastes${query}`)
+}
+
+export async function excludeBranchWaste(
+  branchId: number | string,
+  wasteId: number | string
+): Promise<{ is_excluded: boolean }> {
+  return apiFetch(`/api/admin/branches/${branchId}/wastes/${wasteId}/exclusion`, { method: 'POST' })
+}
+
+export async function includeBranchWaste(
+  branchId: number | string,
+  wasteId: number | string
+): Promise<{ is_excluded: boolean }> {
+  return apiFetch(`/api/admin/branches/${branchId}/wastes/${wasteId}/exclusion`, { method: 'DELETE' })
+}
+
 // ---- Vehículos (/api/admin/vehicles) ---------------------------------------
 // CRUD de Vehículos (RN-VEH-001 a RN-VEH-008, CU-051.1/.2/.3/.4) -- mismo
 // patrón EXACTO que fetchBranches()/fetchBranch()/etc. (acceso DUAL, ver
@@ -2029,7 +2060,8 @@ export async function fetchWastes(
     perPage?: number
     search?: string
     organizationId?: number | string
-    branchId?: number | string
+    // Sin `branchId` (spec 005, R4): el backend quitó el filtro `branch_id`
+    // de `GET /api/admin/wastes`; el residuo aplica en todas las sedes.
     wasteCategoryId?: number | string
     status?: WasteStatus
     operationalStatusId?: number | string
@@ -2044,7 +2076,6 @@ export async function fetchWastes(
     per_page: params.perPage,
     search: params.search,
     organization_id: params.organizationId,
-    branch_id: params.branchId,
     waste_category_id: params.wasteCategoryId,
     status: params.status,
     operational_status_id: params.operationalStatusId,
@@ -2715,11 +2746,14 @@ export async function fetchServiceRequestCounterparties(
 // asistente pedía las evaluaciones RESIDUO POR RESIDUO.
 export async function fetchEligibleWastesForCounterparty(
   counterpartyOrganizationId: number,
-  params: { organizationId?: number | string } = {}
+  // `branchId` (spec 005, FR-011): con sede, el backend omite los residuos
+  // excluidos de esa sede. Sin sede, comportamiento anterior.
+  params: { organizationId?: number | string; branchId?: number | string } = {}
 ): Promise<{ wastes: EligibleWasteForCounterparty[] }> {
   const query = buildQuery({
     counterparty_organization_id: counterpartyOrganizationId,
     organization_id: params.organizationId,
+    branch_id: params.branchId,
   })
 
   return apiFetch(`/api/admin/service-requests/eligible-wastes${query}`)

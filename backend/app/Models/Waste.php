@@ -435,6 +435,40 @@ class Waste extends Model
     }
 
     /**
+     * Spec 005 (FR-001): sedes de la organización donde este residuo NO se
+     * genera. Reemplaza a `branch_id`, obsoleta para residuos de Generador
+     * (FR-022, research R4).
+     */
+    public function excludedBranches(): BelongsToMany
+    {
+        return $this->belongsToMany(Branch::class, 'branch_waste_exclusions')
+            ->withPivot(['id', 'organization_id', 'created_by'])
+            ->withTimestamps();
+    }
+
+    /**
+     * Spec 005 (FR-001): residuos que aplican en la sede, es decir, sin
+     * exclusión en ella. Lo usan la pestaña Residuos de la sede y los
+     * residuos elegibles de una solicitud de servicio (FR-011).
+     *
+     * Consulta `branch_waste_exclusions` DIRECTAMENTE y no la relación
+     * `excludedBranches()`: la relación aplicaría el scope `SoftDeletes` de
+     * `Branch` y una sede borrada dejaría de excluir aquí, mientras que la
+     * validación de ítems de `ServiceRequestController` (que también lee la
+     * tabla directa) sí lo rechazaría (revisión de código, spec 005).
+     *
+     * @param  Builder<Waste>  $query
+     */
+    public function scopeAppliesToBranch(Builder $query, int $branchId): Builder
+    {
+        return $query->whereNotExists(fn ($exclusions) => $exclusions
+            ->selectRaw('1')
+            ->from('branch_waste_exclusions')
+            ->whereColumn('branch_waste_exclusions.waste_id', 'wastes.id')
+            ->where('branch_waste_exclusions.branch_id', $branchId));
+    }
+
+    /**
      * Eje de aislamiento tenant-vs-platform-staff -- mismo criterio y misma
      * firma que `Branch::isAccessibleBy()`/`Vehicle::isAccessibleBy()`.
      */

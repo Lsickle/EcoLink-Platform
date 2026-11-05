@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Models\Branch;
+use App\Models\BranchWasteExclusion;
 use App\Models\GenerationFrequency;
 use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
@@ -16,6 +18,7 @@ use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteType;
 use App\Services\Spreadsheets\SafeXlsxReader;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
@@ -38,13 +41,20 @@ use Throwable;
  * - lee SOLO la plantilla .xlsx (`WasteBulkImportTemplate`) con el lector
  *   seguro compartido con la carga de Generadores (`SafeXlsxReader`,
  *   research R1); el CSV anterior deja de aceptarse;
- * - cada fila exige los datos de la declaración (`WasteController::submit()`)
- *   más la sede: nombre, sede, categoría, cantidad, unidad, frecuencia y al
- *   menos una corriente Y/A o un código UN (decisión 2, research R6). La
- *   unidad ya NO cae en KG por defecto;
+ * - cada fila exige los datos de la declaración (`WasteController::submit()`):
+ *   nombre, categoría, cantidad, unidad, frecuencia y al menos una corriente
+ *   Y/A o un código UN (decisión 2, research R6). La unidad ya NO cae en KG
+ *   por defecto;
  * - sede, categoría, estado físico, unidad y frecuencia se resuelven por
  *   NOMBRE, sin mayúsculas ni tildes, solo entre valores activos (decisión 3,
  *   research R4); peligrosidad, corrientes Y/A y códigos UN siguen por código.
+ *
+ * Spec 005 (FR-017 a FR-020; modifica FR-003 y FR-011 de la spec 003): la
+ * sede es OPCIONAL. Sin sede, el residuo aplica en todas las sedes de la
+ * organización. Con sede, aplica solo en esa: dentro de la misma transacción
+ * de la fila se crean exclusiones (`branch_waste_exclusions`) para las demás
+ * sedes ACTIVAS en ese momento. `wastes.branch_id` ya no se escribe (FR-022,
+ * research R4).
  *
  * La ficha de seguridad ya NO se deriva aquí (2026-08-13): antes, si la fila
  * traía alguna característica de peligrosidad se forzaba `requires_sds=true`
@@ -55,6 +65,8 @@ use Throwable;
  */
 class WasteBulkImportService
 {
+    use LogsSecurityEvents;
+
     /**
      * Mismo tope que la carga de Generadores (hallazgo #4,
      * especialista-seguridad, 2026-11-03: la carga es síncrona y con 10.000
@@ -68,9 +80,10 @@ class WasteBulkImportService
     /**
      * Obligatorias simples, en el orden en que se nombran en el error
      * (data-model.md, regla 2). Corrientes Y/A y códigos UN se validan aparte:
-     * basta con una de las dos (regla 3).
+     * basta con una de las dos (regla 3). `sede` salió de aquí con la spec 005
+     * (FR-018).
      */
-    private const REQUIRED_COLUMNS = ['nombre', 'sede', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion'];
+    private const REQUIRED_COLUMNS = ['nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion'];
 
     /**
      * Varios códigos en una celda (`codigos_caracteristicas_peligrosidad`/
@@ -98,6 +111,15 @@ class WasteBulkImportService
     private array $catalogIndex = [];
 
     /**
+     * Sedes activas de la organización para la que se carga, por id, leídas
+     * UNA vez por carga (igual que `catalogIndex`): `resolveBranch()` y las
+     * exclusiones de cada fila las reutilizan sin volver a consultar.
+     *
+     * @var Collection<int, Branch>|null
+     */
+    private ?Collection $activeBranches = null;
+
+    /**
      * `$onWasteCreated` corre DENTRO de la transacción de cada fila (hallazgo
      * #4 de la carga de Generadores, 2026-11-03, aplicado aquí por la spec
      * 003, research R7): el controller registra ahí `WASTE_CREATED`, así que
@@ -117,12 +139,14 @@ class WasteBulkImportService
         foreach ($rows as $rowEntry) {
             try {
                 $wastes[] = DB::transaction(function () use ($rowEntry, $actingOrganization, $actor, $onWasteCreated) {
-                    $waste = $this->processRow($rowEntry['data'], $actingOrganization, $actor);
+                    [$waste, $branchName] = $this->processRow($rowEntry['data'], $actingOrganization, $actor);
                     $summary = [
                         'id' => $waste->id,
                         'name' => $waste->name,
                         'code' => $waste->code,
-                        'branch_name' => $waste->branch?->name,
+                        // Spec 005: la sede indicada en la fila, o `null` si
+                        // aplica en todas (el frontend muestra "Todas las sedes").
+                        'branch_name' => $branchName,
                         'waste_danger' => $waste->waste_danger,
                         'waste_danger_name' => $waste->wasteDangerCharacteristic?->name,
                     ];
@@ -216,9 +240,11 @@ class WasteBulkImportService
 
     /**
      * @param  array<string, string|null>  $rowData
+     * @return array{0: Waste, 1: string|null} el residuo y el nombre de la sede de la fila
      */
-    private function processRow(array $rowData, Organization $actingOrganization, User $actor): Waste
+    private function processRow(array $rowData, Organization $actingOrganization, User $actor): array
     {
+        $branch = $this->resolveBranch($rowData['sede'] ?? null, $actingOrganization);
         $data = $this->resolveAttributes($rowData, $actingOrganization, $actor);
         $hazardCharacteristicIds = $this->resolveCodes($rowData['codigos_caracteristicas_peligrosidad'] ?? null, HazardCharacteristic::class, 'codigos_caracteristicas_peligrosidad');
         $wasteStreamIds = $this->resolveWasteStreamIds($rowData['codigos_corrientes'] ?? null, $actingOrganization->id);
@@ -257,7 +283,69 @@ class WasteBulkImportService
             $waste->recalculateWasteDanger();
         }
 
-        return $waste->fresh(['branch', 'wasteDangerCharacteristic:code,name']);
+        if ($branch !== null) {
+            $this->excludeFromOtherActiveBranches($waste, $branch, $actingOrganization, $actor);
+        }
+
+        return [$waste->fresh(['wasteDangerCharacteristic:code,name']), $branch?->name];
+    }
+
+    /**
+     * Spec 005 (FR-019): la fila con sede deja el residuo aplicando solo en
+     * ella, excluyéndolo de las demás sedes ACTIVAS de la organización en este
+     * momento. Corre dentro de la transacción de la fila: si la fila falla
+     * después, no quedan exclusiones. Las sedes inactivas o creadas después no
+     * reciben exclusión (FR-003).
+     *
+     * T028 M1 (FR-010): cada exclusión deja su `BRANCH_WASTE_EXCLUDED` con
+     * `metadata.branch_id` escalar, así aparece en la auditoría de la sede
+     * excluida (`BranchController::activity()`) igual que las de la pestaña
+     * Residuos, con `source = BULK_IMPORT` para distinguir el origen. Mismo
+     * patrón que `PreapprovedTreatmentInheritanceService`: el servicio usa
+     * `LogsSecurityEvents` con la petición en curso.
+     *
+     * Revisión de código: las sedes salen de la caché de la carga y tanto las
+     * exclusiones como sus eventos se escriben con un INSERT de varias filas
+     * cada uno, dentro de la transacción de la fila (1000 filas ya rondan los
+     * 4-5 minutos).
+     */
+    private function excludeFromOtherActiveBranches(Waste $waste, Branch $branch, Organization $actingOrganization, User $actor): void
+    {
+        $otherBranches = $this->activeBranches($actingOrganization)->except($branch->id);
+
+        if ($otherBranches->isEmpty()) {
+            return;
+        }
+
+        $now = now();
+
+        BranchWasteExclusion::query()->insert($otherBranches->map(fn (Branch $other) => [
+            'uuid' => (string) Str::uuid(),
+            'tenant_organization_id' => $waste->organization_id,
+            'organization_id' => $waste->organization_id,
+            'branch_id' => $other->id,
+            'waste_id' => $waste->id,
+            'created_by' => $actor->id,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ])->values()->all());
+
+        $this->logSecurityEventsInBatch(request(), 'BRANCH_WASTE_EXCLUDED', 'SUCCESS', $actor, $otherBranches->map(fn (Branch $other) => [
+            'description' => "Residuo '{$waste->name}' excluido de la sucursal '{$other->name}' por carga masiva (solo aplica en '{$branch->name}').",
+            'metadata' => ['branch_id' => $other->id, 'waste_id' => $waste->id, 'organization_id' => $waste->organization_id, 'source' => 'BULK_IMPORT'],
+        ])->values()->all());
+    }
+
+    /**
+     * @return Collection<int, Branch>
+     */
+    private function activeBranches(Organization $actingOrganization): Collection
+    {
+        return $this->activeBranches ??= Branch::query()
+            ->where('organization_id', $actingOrganization->id)
+            ->where('is_active', true)
+            ->get(['id', 'name'])
+            ->keyBy('id');
     }
 
     /**
@@ -278,7 +366,6 @@ class WasteBulkImportService
             'description' => $this->nullableTrim($rowData['descripcion'] ?? null),
             'internal_reference' => $this->nullableTrim($rowData['referencia_interna'] ?? null),
             'operational_notes' => $this->nullableTrim($rowData['observaciones_operativas'] ?? null),
-            'branch_id' => $this->resolveBranchId($rowData['sede'], $actingOrganization),
             'waste_category_id' => $this->resolveNamedCatalogId($rowData, 'categoria_residuo'),
             'physical_state_id' => $this->resolveNamedCatalogId($rowData, 'estado_fisico'),
             'measurement_unit_id' => $this->resolveNamedCatalogId($rowData, 'unidad_medida'),
@@ -304,16 +391,21 @@ class WasteBulkImportService
 
     /**
      * Sede por nombre, SOLO entre las sedes activas (no borradas) de la
-     * organización para la que se carga (FR-013): una sede de otra
-     * organización no se reconoce, aunque la plantilla se haya descargado
-     * para ella (edge case de la spec).
+     * organización para la que se carga (FR-013 de la spec 003): una sede de
+     * otra organización no se reconoce, aunque la plantilla se haya
+     * descargado para ella (edge case de la spec). Spec 005 (FR-018/FR-020):
+     * vacía = `null` (aplica en todas las sedes); una sede indicada que no
+     * existe, está inactiva o es ambigua sigue rechazando la fila.
      */
-    private function resolveBranchId(?string $rawName, Organization $actingOrganization): int
+    private function resolveBranch(?string $rawName, Organization $actingOrganization): ?Branch
     {
-        $name = trim((string) $rawName);
-        $index = $this->catalogIndex['sede'] ??= $this->indexByName(
-            Branch::query()->where('organization_id', $actingOrganization->id)->where('is_active', true)->get(['id', 'name']),
-        );
+        $name = $this->nullableTrim($rawName);
+
+        if ($name === null) {
+            return null;
+        }
+
+        $index = $this->catalogIndex['sede'] ??= $this->indexByName($this->activeBranches($actingOrganization));
         $ids = $index[$this->normalizeName($name)] ?? [];
 
         if ($ids === []) {
@@ -324,7 +416,7 @@ class WasteBulkImportService
             throw ValidationException::withMessages(['sede' => ["'{$name}' es ambiguo en sede: hay más de una sede activa con ese nombre en esta organización."]]);
         }
 
-        return $ids[0];
+        return $this->activeBranches($actingOrganization)->get($ids[0]);
     }
 
     /**

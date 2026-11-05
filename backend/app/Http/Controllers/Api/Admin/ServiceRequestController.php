@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Models\BranchWasteExclusion;
 use App\Models\CancellationReason;
 use App\Models\Organization;
 use App\Models\OrganizationCarteraStatus;
@@ -19,6 +20,7 @@ use App\Policies\ServiceRequestPolicy;
 use App\Services\CommercialCounterpartyService;
 use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -254,6 +256,11 @@ class ServiceRequestController extends Controller
      * misma regla que aplica `store()` al validar, y duplicarla en el frontend
      * garantizaría que las dos se separen. De paso retira el N+1 de red que
      * hacía el asistente (una petición de evaluaciones POR RESIDUO).
+     *
+     * Spec 005 (FR-011, RN-056): con `branch_id` (la Sede Solicitante) se
+     * omiten los residuos excluidos de esa sede. Es opcional para no romper
+     * las llamadas hechas antes de elegir la sede (research R5); la sede debe
+     * ser de la organización generadora.
      */
     public function eligibleWastes(Request $request)
     {
@@ -263,11 +270,18 @@ class ServiceRequestController extends Controller
         $data = $request->validate([
             'counterparty_organization_id' => ['required', 'integer', 'exists:organizations,id'],
             'organization_id' => ['sometimes', 'integer', 'exists:organizations,id'],
+            'branch_id' => ['sometimes', 'integer', 'exists:branches,id'],
         ]);
 
         $organizationId = $actor->isPlatformStaff()
             ? ($data['organization_id'] ?? 0)
             : $actor->tenant_organization_id;
+
+        $branchId = isset($data['branch_id']) ? (int) $data['branch_id'] : null;
+
+        if ($branchId !== null) {
+            $this->assertBranchBelongsToOrganization($branchId, $organizationId);
+        }
 
         $counterpartyId = (int) $data['counterparty_organization_id'];
         $service = new CommercialCounterpartyService;
@@ -276,7 +290,8 @@ class ServiceRequestController extends Controller
             ->where('is_active', true)
             ->whereHas('waste', fn ($query) => $query
                 ->where('organization_id', $organizationId)
-                ->where('status', Waste::STATUS_APPROVED))
+                ->where('status', Waste::STATUS_APPROVED)
+                ->when($branchId !== null, fn ($query) => $query->appliesToBranch($branchId)))
             ->with([
                 'waste:id,name,code,organization_id,waste_category_id',
                 'waste.wasteCategory:id,name',
@@ -354,6 +369,14 @@ class ServiceRequestController extends Controller
         $this->assertActiveCommercialRelationship($organizationId, $counterpartyOrganizationId);
 
         $resolvedItems = $this->resolveAndValidateItems($items, $organizationId);
+
+        // Spec 005 (FR-012, RN-056): ningún ítem con un residuo excluido de la
+        // Sede Solicitante. Junto al bucle anti-IDOR de D-S06, en una sola
+        // consulta para todos los ítems.
+        $this->assertWastesApplyToBranch(
+            (int) $data['branch_id'],
+            collect($resolvedItems)->map(fn (array $resolved) => $resolved['waste'])->all(),
+        );
 
         // Un solo destinatario por solicitud: todos los ítems deben resolver a
         // la MISMA contraparte y al MISMO Gestor detrás. Sin esto se podrían
@@ -447,6 +470,14 @@ class ServiceRequestController extends Controller
 
         if (array_key_exists('branch_id', $data) && $data['branch_id'] !== null) {
             $this->assertBranchBelongsToOrganization($data['branch_id'], $serviceRequest->organization_id);
+
+            // Spec 005 (FR-013, RN-056): al cambiar la Sede Solicitante, todos
+            // los ítems guardados deben aplicar en la sede nueva. `update()`
+            // solo edita la cabecera, así que el conjunto resultante son los
+            // ítems ya guardados.
+            if ((int) $data['branch_id'] !== (int) $serviceRequest->branch_id) {
+                $this->assertWastesApplyToBranch((int) $data['branch_id'], $this->savedItemWastes($serviceRequest->items()->get()));
+            }
         }
 
         $serviceRequest->fill($data);
@@ -503,6 +534,11 @@ class ServiceRequestController extends Controller
                 $missing["items.{$index}.measurement_unit_id"] = ['La unidad de medida es obligatoria antes de enviar la solicitud.'];
             }
         }
+
+        // Spec 005 (FR-012 "al enviar", RN-056): un residuo pudo excluirse de
+        // la sede después de guardar el borrador. Se suma a los faltantes de
+        // D-S06/D-S07 para responder todo en un solo 422.
+        $missing += $this->branchExclusionErrors((int) $serviceRequest->branch_id, $this->savedItemWastes($items));
 
         if ($missing !== []) {
             throw ValidationException::withMessages($missing);
@@ -855,7 +891,77 @@ class ServiceRequestController extends Controller
     }
 
     /**
-     * Mismo helper conceptual que `WasteController::assertBranchBelongsToOrganization()`.
+     * Spec 005 (FR-012/FR-013, RN-056, D-S06): 422 si algún residuo está
+     * excluido de la sede.
+     *
+     * @param  array<int, Waste>  $wastesByIndex  índice del ítem => residuo
+     */
+    private function assertWastesApplyToBranch(int $branchId, array $wastesByIndex): void
+    {
+        $errors = $this->branchExclusionErrors($branchId, $wastesByIndex);
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
+     * Una sola consulta a `branch_waste_exclusions` por solicitud, no una por
+     * ítem (plan, Performance Goals). Devuelve un error `items.{i}.waste_id`
+     * por cada ítem cuyo residuo está excluido, nombrando residuo y sede.
+     *
+     * @param  array<int, Waste>  $wastesByIndex  índice del ítem => residuo
+     * @return array<string, list<string>>
+     */
+    private function branchExclusionErrors(int $branchId, array $wastesByIndex): array
+    {
+        if ($wastesByIndex === []) {
+            return [];
+        }
+
+        $excludedWasteIds = BranchWasteExclusion::query()
+            ->where('branch_id', $branchId)
+            ->whereIn('waste_id', collect($wastesByIndex)->pluck('id')->unique()->values()->all())
+            ->pluck('waste_id')
+            ->all();
+
+        if ($excludedWasteIds === []) {
+            return [];
+        }
+
+        $branchName = Branch::withTrashed()->find($branchId)?->name;
+        $errors = [];
+
+        foreach ($wastesByIndex as $index => $waste) {
+            if (in_array($waste->id, $excludedWasteIds, true)) {
+                $errors["items.{$index}.waste_id"] = ["El residuo «{$waste->name}» está excluido de la sede «{$branchName}»."];
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Residuos de los ítems guardados, con el mismo índice que usa `submit()`
+     * para sus errores. Si el residuo ya no existe se usa el snapshot del
+     * ítem para el nombre.
+     *
+     * @param  Collection<int, WasteServiceRequestItem>  $items
+     * @return array<int, Waste>
+     */
+    private function savedItemWastes(Collection $items): array
+    {
+        $items->loadMissing('waste:id,name');
+
+        return $items->values()
+            ->map(fn (WasteServiceRequestItem $item) => $item->waste
+                ?? (new Waste)->forceFill(['id' => $item->waste_id, 'name' => $item->waste_name_snapshot]))
+            ->all();
+    }
+
+    /**
+     * La sede debe ser de la organización de la solicitud (RN-056). Mismo
+     * criterio que `VehicleController::assertBranchBelongsToOrganization()`.
      */
     private function assertBranchBelongsToOrganization(int $branchId, ?int $organizationId): void
     {

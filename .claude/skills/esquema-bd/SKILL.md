@@ -353,6 +353,34 @@ CREATE TABLE branch_treatments (
   -- FK created_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
   -- FK updated_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
 
+-- branch_waste_exclusions: Residuos de la organización que NO se generan en una sede (NUEVO spec 005, 2026-11-05)
+--   Modelo por exclusión: la AUSENCIA de fila (branch_id, waste_id) = el residuo aplica en esa sede (FR-001).
+--   Una sede nueva no tiene filas, así que recibe todos los residuos de la organización (FR-003).
+--   Sede y residuo deben ser de la misma organización (FR-004, validado en aplicación).
+--   Solo residuos de Generador: wastes.is_template = false y waste_type distinto de PREAPPROVED
+--   (preaprobado del catálogo del Gestor). OJO: NO filtrar por wastes.is_preapproved -- la herencia
+--   de la spec 004 lo pone en true sobre residuos del Generador declarados desde un preaprobado.
+--   Sin estados ni soft delete: volver a incluir borra la fila; el historial queda en security_logs
+--   (eventos BRANCH_WASTE_EXCLUDED / BRANCH_WASTE_INCLUDED, metadata.branch_id + metadata.waste_id; FR-010).
+CREATE TABLE branch_waste_exclusions (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NULL,   -- = organization_id (convención de las tablas por tenant)
+  organization_id BIGINT NOT NULL,      -- organización dueña de la sede y del residuo
+  branch_id BIGINT NOT NULL,
+  waste_id BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by BIGINT NULL                -- quién excluyó (FR-002)
+);
+  -- UNIQUE (branch_id, waste_id)
+  -- INDEX (waste_id)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK branch_id -> branches.id  ON DELETE CASCADE
+  -- FK waste_id -> wastes.id  ON DELETE CASCADE
+  -- FK created_by -> users.id  ON DELETE SET NULL
+
 -- branches: Sedes operativas de organizaciones
 CREATE TABLE branches (
   id BIGINT PK AUTOINCREMENT,
@@ -2019,7 +2047,7 @@ CREATE TABLE wastes (
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
   tenant_organization_id BIGINT NULL,
   organization_id BIGINT NOT NULL,
-  branch_id BIGINT NULL,
+  branch_id BIGINT NULL, -- OBSOLETA para residuos de Generador (spec 005, FR-022, 2026-11-05): no se escribe ni se lee; un residuo aplica en todas las sedes salvo exclusión en branch_waste_exclusions. Se conserva por el catálogo de preaprobados; su eliminación queda como deuda (R4)
   waste_stream_id BIGINT NOT NULL,
   code VARCHAR(50) NULL UNIQUE,
   name VARCHAR(255) NOT NULL,

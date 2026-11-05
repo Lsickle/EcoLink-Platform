@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -80,9 +80,16 @@ const SITE_ACCESS_OPTIONS = [
   { value: 'DIFFICULT', label: 'Difícil — Requiere permisos especiales' },
 ]
 
+// El 422 por ítem (`items.{i}.waste_id`, spec 005 FR-012: "El residuo «X» está
+// excluido de la sede «Y».") trae el mensaje útil; el `message` genérico no.
+function itemWasteError(error: ApiValidationError): string | undefined {
+  const key = Object.keys(error.errors).find((field) => /^items\.\d+\.waste_id$/.test(field))
+  return key ? error.firstError(key) : undefined
+}
+
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
-    return error.firstError(key) ?? error.message
+    return error.firstError(key) ?? itemWasteError(error) ?? error.message
   }
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
@@ -144,12 +151,15 @@ type EligibleApproval = EligibleWasteForCounterparty['approvals'][number]
 
 async function loadEligibleWastes(
   counterpartyOrganizationId: number,
-  organizationId?: number | string
+  organizationId?: number | string,
+  branchId?: number
 ): Promise<EligibleWaste[]> {
   // Una sola petición: antes se pedían TODOS los residuos `APR` y luego sus
   // evaluaciones RESIDUO POR RESIDUO (N+1 de red). Ahora el backend devuelve
   // solo los atribuibles a la contraparte elegida en el paso 1.
-  const { wastes } = await fetchEligibleWastesForCounterparty(counterpartyOrganizationId, { organizationId })
+  // Spec 005 (FR-011): con Sede Solicitante, el backend omite los residuos
+  // excluidos de esa sede. Sin sede elegida todavía se piden sin filtro.
+  const { wastes } = await fetchEligibleWastesForCounterparty(counterpartyOrganizationId, { organizationId, branchId })
 
   return wastes
 }
@@ -263,8 +273,22 @@ export function ServiceRequestWizard() {
   const [counterparties, setCounterparties] = useState<ServiceRequestCounterparty[]>([])
   const [isLoadingCounterparties, setIsLoadingCounterparties] = useState(false)
 
-  const [eligibleWastes, setEligibleWastes] = useState<EligibleWaste[]>([])
-  const [isLoadingWastes, setIsLoadingWastes] = useState(false)
+  // Residuos elegibles y el estado de SU petición en un solo objeto: `key` es
+  // para qué (organización, destinatario, sede) se pidió, así los ítems solo se
+  // verifican contra la lista de la sede ACTUAL. Lista, carga y error cambian
+  // juntos en un único setState (revisión de código, spec 005).
+  const [eligible, setEligible] = useState<{
+    key: string | null
+    status: 'idle' | 'loading' | 'loaded' | 'error'
+    wastes: EligibleWaste[]
+    error: string | null
+  }>({ key: null, status: 'idle', wastes: [], error: null })
+  // Última clave cargada CON ÉXITO: evita repetir la petición al moverse entre
+  // pasos. Es un ref, no estado, para que fijarla no vuelva a disparar el efecto.
+  const eligibleLoadedKeyRef = useRef<string | null>(null)
+  const [eligibleRetry, setEligibleRetry] = useState(0)
+  const eligibleWastes = eligible.wastes
+  const isLoadingWastes = eligible.status === 'loading'
   const [wastesSearch, setWastesSearch] = useState('')
 
   const [isSaving, setIsSaving] = useState(false)
@@ -328,25 +352,96 @@ export function ServiceRequestWizard() {
 
   // Residuos elegibles (ver AVISO completo en `loadEligibleWastes()` arriba)
   // -- se cargan al entrar al Paso 2, mientras la solicitud no se haya
-  // creado todavía.
+  // creado todavía. Spec 005 (FR-013): también se recargan al cambiar la Sede
+  // Solicitante si ya hay ítems agregados, aunque el usuario esté en otro
+  // paso, para marcar ANTES de guardar los que no aplican en la nueva sede.
+  const hasItems = items.length > 0
+  const eligibleOrganizationId = isPlatformStaff ? state.organizationId : null
+  const eligibleKey =
+    state.counterpartyId === null ? null : `${eligibleOrganizationId ?? ''}|${state.counterpartyId}|${state.branchId ?? ''}`
   useEffect(() => {
-    if (!isAuthorized || step !== 2 || itemsLocked) return
+    if (!isAuthorized || itemsLocked) return
+    if (step !== 2 && !hasItems) return
     if (isPlatformStaff && !state.organizationId) return
     // Sin destinatario no hay qué ofrecer: el paso 1 lo exige antes de avanzar.
-    if (state.counterpartyId === null) return
+    if (state.counterpartyId === null || eligibleKey === null) return
+    if (eligibleKey === eligibleLoadedKeyRef.current) return
+    // `cancelled` solo descarta respuestas de una petición ya reemplazada: la
+    // nueva petición fija su propio estado `loading`, así que el indicador de
+    // carga nunca queda colgado de una petición vieja.
     let cancelled = false
-    setIsLoadingWastes(true)
-    loadEligibleWastes(state.counterpartyId, isPlatformStaff ? state.organizationId! : undefined)
-      .then((result) => {
-        if (!cancelled) setEligibleWastes(result)
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingWastes(false)
-      })
+    setEligible((current) => ({ ...current, key: eligibleKey, status: 'loading', error: null }))
+    loadEligibleWastes(
+      state.counterpartyId,
+      isPlatformStaff ? state.organizationId! : undefined,
+      state.branchId ?? undefined
+    ).then(
+      (result) => {
+        if (cancelled) return
+        eligibleLoadedKeyRef.current = eligibleKey
+        setEligible({ key: eligibleKey, status: 'loaded', wastes: result, error: null })
+      },
+      (error) => {
+        if (cancelled) return
+        setEligible({
+          key: eligibleKey,
+          status: 'error',
+          wastes: [],
+          error: error instanceof Error ? error.message : 'Error inesperado.',
+        })
+      }
+    )
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, step, itemsLocked, isPlatformStaff, state.organizationId, state.counterpartyId])
+  }, [
+    isAuthorized,
+    step,
+    hasItems,
+    itemsLocked,
+    isPlatformStaff,
+    state.organizationId,
+    state.counterpartyId,
+    state.branchId,
+    eligibleKey,
+    eligibleRetry,
+  ])
+
+  // Verificación "Residuos aplican en la sede" (spec 005, FR-013): ítems ya
+  // agregados cuyo residuo está excluido de la Sede Solicitante actual. Solo
+  // se da por cumplida con la lista de ESA sede cargada con éxito: cargando o
+  // con error queda pendiente y bloquea guardar y enviar. El backend vuelve a
+  // validar al guardar y al enviar (FR-012).
+  const branchCheck = useMemo((): {
+    status: 'ok' | 'loading' | 'error'
+    notApplicable: ItemState[]
+  } => {
+    if (itemsLocked || items.length === 0 || state.branchId === null || eligibleKey === null) {
+      return { status: 'ok', notApplicable: [] }
+    }
+    if (eligible.key !== eligibleKey || eligible.status === 'loading' || eligible.status === 'idle') {
+      return { status: 'loading', notApplicable: [] }
+    }
+    if (eligible.status === 'error') return { status: 'error', notApplicable: [] }
+    const eligibleIds = new Set(eligible.wastes.map((entry) => entry.waste.id))
+    return { status: 'ok', notApplicable: items.filter((item) => !eligibleIds.has(item.wasteId)) }
+  }, [itemsLocked, items, state.branchId, eligibleKey, eligible])
+  const itemsNotApplicable = branchCheck.notApplicable
+  const branchCheckComplete = branchCheck.status === 'ok' && itemsNotApplicable.length === 0
+  const notApplicableIds = new Set(itemsNotApplicable.map((item) => item.wasteId))
+
+  // Platform staff: la sede y el destinatario son de la organización elegida;
+  // al cambiarla dejan de valer, y con ellos los residuos ya agregados (antes
+  // se mandaba la sede vieja con la organización nueva y eligible-wastes
+  // respondía 422 -- revisión de código, spec 005).
+  function changeOrganization(organizationId: number | null, organizationLabel: string | null) {
+    if (organizationId === state.organizationId) {
+      setState({ organizationLabel })
+      return
+    }
+    setItems([])
+    setState({ organizationId, organizationLabel, branchId: null, counterpartyId: null })
+  }
 
   function toggleWasteSelected(entry: EligibleWaste, checked: boolean) {
     if (itemsLocked) return
@@ -464,6 +559,20 @@ export function ServiceRequestWizard() {
           setSaveError('Debe seleccionar el destinatario de la solicitud (Paso 1) antes de guardar.')
           return null
         }
+        if (branchCheck.status === 'loading') {
+          setSaveError('Espere a que termine la verificación de la sede: se están cargando sus residuos.')
+          return null
+        }
+        if (branchCheck.status === 'error') {
+          setSaveError(
+            'No se puede guardar sin verificar los residuos de la sede: use "Reintentar" en el aviso de arriba.'
+          )
+          return null
+        }
+        if (itemsNotApplicable.length > 0) {
+          setSaveError('Quite los residuos que no aplican en la sede solicitante antes de guardar.')
+          return null
+        }
         const { service_request: created } = await createServiceRequest({
           ...buildHeaderPayload(),
           branch_id: state.branchId,
@@ -529,8 +638,10 @@ export function ServiceRequestWizard() {
       { label: 'Al menos un residuo seleccionado', complete: items.length > 0 },
       { label: 'Todos los ítems con tratamiento asignado', complete: items.length > 0 && itemsWithApproval.length === items.length },
       { label: 'Todos los ítems con cantidad y unidad', complete: items.length > 0 && itemsFullyReady },
+      // Spec 005 (FR-013): no se envía con residuos excluidos de la sede.
+      { label: 'Residuos aplican en la sede', complete: branchCheckComplete },
     ],
-    [state.branchId, items, itemsWithApproval.length, itemsFullyReady]
+    [state.counterpartyId, state.branchId, items, itemsWithApproval.length, itemsFullyReady, branchCheckComplete]
   )
 
   const isReadyToSubmit = finalChecklist.every((item) => item.complete)
@@ -548,13 +659,14 @@ export function ServiceRequestWizard() {
       return [
         { label: 'Residuos seleccionados', complete: items.length > 0 },
         { label: 'Tratamiento por ítem', complete: items.length > 0 && itemsWithApproval.length === items.length },
+        { label: 'Residuos aplican en la sede', complete: branchCheckComplete },
       ]
     }
     if (step === 3) {
       return [{ label: 'Dimensiones de carga', complete: calculatedVolume != null }]
     }
     return finalChecklist
-  }, [step, state, items, itemsWithApproval.length, calculatedVolume, finalChecklist])
+  }, [step, state, items, itemsWithApproval.length, branchCheckComplete, calculatedVolume, finalChecklist])
 
   if (!isAuthorized) {
     return (
@@ -590,8 +702,8 @@ export function ServiceRequestWizard() {
                   capability="can_generate_waste"
                   selectedId={state.organizationId}
                   selectedLabel={state.organizationLabel}
-                  onSelect={(result) => setState({ organizationId: result.id, organizationLabel: result.legal_name })}
-                  onClear={() => setState({ organizationId: null, organizationLabel: null })}
+                  onSelect={(result) => changeOrganization(result.id, result.legal_name)}
+                  onClear={() => changeOrganization(null, null)}
                 />
               )}
 
@@ -817,9 +929,19 @@ export function ServiceRequestWizard() {
                 </span>
                 {items.length === 0 && <p className="text-sm text-muted-foreground">Sin residuos seleccionados todavía.</p>}
                 {items.map((item) => (
-                  <div key={item.key} className="flex flex-col gap-2 rounded-lg border border-border p-3">
+                  <div
+                    key={item.key}
+                    className={`flex flex-col gap-2 rounded-lg border p-3 ${
+                      notApplicableIds.has(item.wasteId) ? 'border-destructive' : 'border-border'
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="font-medium">{item.wasteName}</span>
+                      <span className="flex flex-wrap items-center gap-2 font-medium">
+                        {item.wasteName}
+                        {notApplicableIds.has(item.wasteId) && (
+                          <Badge variant="destructive">No aplica en la sede</Badge>
+                        )}
+                      </span>
                       {!itemsLocked && (
                         <button
                           type="button"
@@ -1251,6 +1373,53 @@ export function ServiceRequestWizard() {
                   {submitError}
                 </p>
               )}
+            </div>
+          )}
+
+          {branchCheck.status === 'loading' && (
+            <p className="text-sm text-muted-foreground" role="status">
+              Cargando residuos de la sede «{branches.find((b) => b.id === state.branchId)?.name ?? 'seleccionada'}» para
+              verificar los ítems agregados…
+            </p>
+          )}
+          {branchCheck.status === 'error' && (
+            <div
+              className="flex items-center justify-between gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-sm"
+              role="alert"
+            >
+              <span className="text-destructive">
+                No se pudo verificar qué residuos aplican en la sede: {eligible.error}
+              </span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setEligibleRetry((current) => current + 1)}>
+                Reintentar
+              </Button>
+            </div>
+          )}
+          {itemsNotApplicable.length > 0 && (
+            <div
+              className="flex flex-col gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-sm"
+              role="alert"
+            >
+              <p className="text-destructive">
+                {itemsNotApplicable.length} residuo(s) agregado(s) no aplica(n) en la sede «
+                {branches.find((b) => b.id === state.branchId)?.name ?? 'seleccionada'}». Quítelos o cambie la sede
+                para poder guardar y enviar la solicitud.
+              </p>
+              <ul className="flex flex-col gap-1">
+                {itemsNotApplicable.map((item) => (
+                  <li key={item.key} className="flex items-center justify-between gap-2">
+                    <span>{item.wasteName}</span>
+                    <button
+                      type="button"
+                      aria-label={`Quitar ${item.wasteName} de la solicitud`}
+                      className="text-xs text-destructive hover:underline"
+                      onClick={() => removeItem(item.wasteId)}
+                    >
+                      ✕ Quitar
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

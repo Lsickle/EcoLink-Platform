@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\BranchWasteExclusion;
 use App\Models\BusinessRole;
 use App\Models\GenerationFrequency;
 use App\Models\GeneratorGestorRelationship;
@@ -312,7 +313,11 @@ test('una fila completa crea el residuo en Borrador con sede, categoría, cantid
 
     $waste = Waste::query()->where('name', 'Residuo Completo')->firstOrFail();
     expect($waste->status)->toBe(Waste::STATUS_DRAFT)
-        ->and($waste->branch_id)->toBe($branch->id)
+        // Spec 005 (FR-022): la sede ya no se guarda en `wastes.branch_id`;
+        // con una sola sede activa no hay otras de las que excluirlo.
+        ->and($waste->branch_id)->toBeNull()
+        ->and(BranchWasteExclusion::query()->where('waste_id', $waste->id)->exists())->toBeFalse()
+        ->and(Waste::query()->appliesToBranch($branch->id)->whereKey($waste->id)->exists())->toBeTrue()
         ->and($waste->waste_category_id)->toBe($category->id)
         ->and((float) $waste->quantity)->toBe(12.5)
         ->and($waste->measurement_unit_id)->toBe($unit->id)
@@ -340,7 +345,8 @@ test('una fila sin campos obligatorios se rechaza nombrando los que faltan, sin 
     expect($response->json('created'))->toBe(1)
         ->and($response->json('errors'))->toBe([
             ['row' => 3, 'message' => 'Fila 3: faltan categoria_residuo, cantidad.'],
-            ['row' => 4, 'message' => 'Fila 4: faltan nombre, sede, unidad_medida, frecuencia_generacion.'],
+            // Spec 005 (FR-018): `sede` ya no es obligatoria.
+            ['row' => 4, 'message' => 'Fila 4: faltan nombre, unidad_medida, frecuencia_generacion.'],
         ]);
 });
 
@@ -505,6 +511,148 @@ test('una sede de otra organización, inactiva o borrada no se reconoce', functi
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("No existe una sede activa 'Sede Ajena' en esta organización.");
 })->with(['otra organización', 'inactiva', 'borrada']);
+
+// ---- Spec 005 (US4): sede opcional (modifica FR-003 y FR-011 de la spec 003) ----
+
+/**
+ * Organización con las sedes activas A, B y C y una inactiva D.
+ *
+ * @return array{organization: Organization, a: Branch, b: Branch, c: Branch, inactive: Branch}
+ */
+function wbiOrganizationWithBranches(): array
+{
+    $organization = Organization::factory()->create();
+    $branch = fn (string $name, bool $active = true) => Branch::factory()->create([
+        'organization_id' => $organization->id, 'name' => $name,
+        'is_active' => $active, 'status' => $active ? 'ACTIVE' : 'INACTIVE',
+    ]);
+
+    return [
+        'organization' => $organization,
+        'a' => $branch('Sede A'),
+        'b' => $branch('Sede B'),
+        'c' => $branch('Sede C'),
+        'inactive' => $branch('Sede D', false),
+    ];
+}
+
+test('spec 005 FR-018: una fila sin sede se acepta, aplica en todas las sedes y no crea exclusiones', function () {
+    ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Sede', 'sede' => null]))->assertOk();
+
+    $response->assertJsonPath('created', 1)->assertJsonPath('errors', [])
+        ->assertJsonPath('wastes.0.branch_name', null);
+
+    $waste = Waste::query()->where('name', 'Sin Sede')->firstOrFail();
+    expect($waste->branch_id)->toBeNull()
+        ->and(BranchWasteExclusion::query()->count())->toBe(0);
+    foreach ([$a, $b, $c] as $branch) {
+        expect(Waste::query()->appliesToBranch($branch->id)->whereKey($waste->id)->exists())->toBeTrue();
+    }
+});
+
+test('spec 005 FR-019: una fila con sede crea exclusiones para las demás sedes ACTIVAS y no para la inactiva', function () {
+    ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c, 'inactive' => $inactive] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->assertOk()
+        ->assertJsonPath('created', 1)
+        ->assertJsonPath('wastes.0.branch_name', 'Sede A');
+
+    $waste = Waste::query()->where('name', 'Solo En A')->firstOrFail();
+    $exclusions = BranchWasteExclusion::query()->where('waste_id', $waste->id)->get();
+
+    expect($waste->branch_id)->toBeNull()
+        ->and($exclusions->pluck('branch_id')->sort()->values()->all())->toBe(collect([$b->id, $c->id])->sort()->values()->all())
+        ->and($exclusions->pluck('created_by')->unique()->all())->toBe([$actor->id])
+        ->and($exclusions->pluck('organization_id')->unique()->all())->toBe([$organization->id])
+        ->and(Waste::query()->appliesToBranch($a->id)->whereKey($waste->id)->exists())->toBeTrue()
+        // FR-003: la sede inactiva no recibe exclusión; si se reactiva, aplica.
+        ->and(Waste::query()->appliesToBranch($inactive->id)->whereKey($waste->id)->exists())->toBeTrue();
+});
+
+test('spec 005 FR-020: una sede inexistente o inactiva sigue rechazando la fila sin dejar exclusiones', function (string $sede) {
+    ['organization' => $organization] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Rechazada', 'sede' => $sede]))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors.0.message'))->toBe("No existe una sede activa '{$sede}' en esta organización.")
+        ->and(BranchWasteExclusion::query()->count())->toBe(0);
+})->with(['No Existe', 'Sede D']);
+
+test('spec 005 FR-019: si la fila falla después de crear las exclusiones, no queda ninguna (misma transacción)', function () {
+    ['organization' => $organization] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+    // La auditoría corre dentro de la transacción de la fila, después de
+    // crear el residuo y sus exclusiones (hallazgo #4).
+    SecurityLog::creating(function (SecurityLog $log) {
+        if ($log->event_type === 'WASTE_CREATED' && str_contains($log->description ?? '', 'Falla En A')) {
+            throw new RuntimeException('auditoría caída');
+        }
+    });
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and(Waste::query()->where('name', 'Falla En A')->exists())->toBeFalse()
+        ->and(BranchWasteExclusion::query()->count())->toBe(0);
+});
+
+// T028 M1 (FR-010): las exclusiones que crea la carga quedan en la auditoría
+// de cada sede excluida, igual que las de la pestaña Residuos.
+test('T028 M1: una fila con sede A deja un BRANCH_WASTE_EXCLUDED por cada sede excluida, visible en su actividad', function () {
+    ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->assertOk()->assertJsonPath('created', 1);
+
+    $waste = Waste::query()->where('name', 'Solo En A')->firstOrFail();
+    $logs = SecurityLog::query()->where('event_type', 'BRANCH_WASTE_EXCLUDED')->get();
+
+    expect($logs)->toHaveCount(2)
+        ->and($logs->map(fn ($log) => $log->metadata['branch_id'])->sort()->values()->all())->toBe(collect([$b->id, $c->id])->sort()->values()->all())
+        ->and($logs->map(fn ($log) => $log->metadata['waste_id'])->unique()->all())->toBe([$waste->id])
+        ->and($logs->map(fn ($log) => $log->metadata['source'])->unique()->all())->toBe(['BULK_IMPORT'])
+        ->and($logs->pluck('user_id')->unique()->all())->toBe([$actor->id]);
+
+    $auditor = wbiActor(['audit.read'], $organization->id);
+    foreach ([$b, $c] as $branch) {
+        expect($this->actingAs($auditor)->getJson("/api/admin/branches/{$branch->id}/activity")->assertOk()->json('data.*.event_type'))
+            ->toBe(['BRANCH_WASTE_EXCLUDED']);
+    }
+    expect($this->actingAs($auditor)->getJson("/api/admin/branches/{$a->id}/activity")->assertOk()->json('data'))->toBe([]);
+});
+
+test('T028 M1: una fila fallida no deja eventos BRANCH_WASTE_EXCLUDED', function () {
+    ['organization' => $organization] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+    SecurityLog::creating(function (SecurityLog $log) {
+        if ($log->event_type === 'WASTE_CREATED' && str_contains($log->description ?? '', 'Falla En A')) {
+            throw new RuntimeException('auditoría caída');
+        }
+    });
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->assertOk()->assertJsonPath('created', 0);
+
+    expect(SecurityLog::query()->where('event_type', 'BRANCH_WASTE_EXCLUDED')->count())->toBe(0)
+        ->and(BranchWasteExclusion::query()->count())->toBe(0);
+});
+
+// Revisión de código: las columnas obligatorias que faltan se reportan antes
+// que una sede mal escrita.
+test('revisión de código: una fila sin nombre y con la sede mal escrita reporta primero los faltantes', function () {
+    ['organization' => $organization] = wbiOrganizationWithBranches();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => null, 'sede' => 'Sede Inexistente']))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: faltan nombre.']]);
+});
 
 test('el estado físico es opcional', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
