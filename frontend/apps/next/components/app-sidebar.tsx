@@ -153,6 +153,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <NavMain
             items={visiblePlatformItems}
             label="Plataforma"
+            colorVar="--sidebar-group-plataforma"
             isOpen={openSection === "PLATAFORMA"}
             onOpenChange={(open) => setOpenSection(open ? "PLATAFORMA" : null)}
           />
