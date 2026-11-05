@@ -794,13 +794,14 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       { label: 'Cantidad y unidad declaradas', complete: state.quantity.trim().length > 0 && state.measurementUnitId != null },
       { label: 'Sede generadora confirmada', complete: state.branchId != null },
       { label: 'Frecuencia de generación registrada', complete: state.generationFrequencyId != null },
-      { label: 'Fotografías adjuntas', complete: photos.length > 0 },
+      // Fotografías: siempre opcionales al declarar (decisión del usuario,
+      // 2026-11-05) -- no entran en la validación final.
       // Solo para residuos peligrosos (2026-11-03). Para los demás sigue siendo
       // opcional al declarar; el Gestor puede pedirla al evaluar
       // (`waste_treatment_approvals.requires_sds`, decisión del 2026-08-13).
       ...(isHazardous ? [{ label: 'Ficha de seguridad SDS (residuo peligroso)', complete: sdsFile != null }] : []),
     ],
-    [state, hasClassification, photos.length, isHazardous, sdsFile]
+    [state, hasClassification, isHazardous, sdsFile]
   )
 
   const isReadyToSubmit = finalChecklist.every((item) => item.complete)
@@ -828,7 +829,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       ]
     }
     return [
-      { label: 'Fotografías (mín. 1)', complete: photos.length > 0 },
+      { label: 'Fotografías (opcional)', complete: photos.length > 0 },
       // Obligatoria solo para residuos peligrosos (2026-11-03); si no, se marca
       // si ya se adjuntó, pero no bloquea el envío.
       {
@@ -1323,11 +1324,10 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                 <span
                   className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"
                   data-slot="label"
-                  data-required
                 >
                   FOTOGRAFÍAS DEL RESIDUO
                 </span>
-                <p className="text-xs text-muted-foreground">Mínimo 1 foto, máximo {MAX_PHOTOS}</p>
+                <p className="text-xs text-muted-foreground">Opcional, máximo {MAX_PHOTOS}</p>
                 <label
                   className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-blue-300 bg-blue-50/40 p-4 text-center dark:bg-blue-950/10"
                   onDragOver={(event) => event.preventDefault()}

@@ -193,7 +193,7 @@ describe('WasteWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
     await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
-    expect(screen.getByText('FOTOGRAFÍAS DEL RESIDUO')).toHaveAttribute('data-required')
+    expect(screen.getByText('FOTOGRAFÍAS DEL RESIDUO')).not.toHaveAttribute('data-required')
     expect(screen.getByText('FICHA DE SEGURIDAD (SDS)')).not.toHaveAttribute('data-required')
   })
 
@@ -540,6 +540,24 @@ describe('WasteWizard', () => {
       await vi.waitFor(() => {
         expect(pushMock).toHaveBeenCalledWith('/admin/wastes/77')
       })
+    })
+
+    // Fotografías siempre opcionales al declarar (decisión del usuario,
+    // 2026-11-05): un borrador completo sin ninguna foto se puede declarar.
+    test('sin fotografías adjuntas, Enviar Declaración queda habilitado', async () => {
+      fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [] })
+      fetchWasteFilesMock.mockResolvedValue({ files: { SDS: [file(2, 'SDS')] } })
+
+      render(<WasteWizard wasteId={77} />)
+      await screen.findByDisplayValue('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+
+      expect(screen.getByText('FOTOGRAFÍAS DEL RESIDUO')).not.toHaveAttribute('data-required')
+      expect(screen.getByText('Fotografías (opcional)')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeEnabled()
     })
   })
 
