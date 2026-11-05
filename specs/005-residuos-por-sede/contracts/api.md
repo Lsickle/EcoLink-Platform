@@ -8,7 +8,7 @@ Prefijo real del proyecto: `/api/admin`. Autenticación por Sanctum, como el res
 
 Pestaña Residuos (FR-006, FR-008).
 
-- **Auth**: `branches.read` + `Branch::isAccessibleBy()` (personal de EcoLink: cualquier sede).
+- **Auth**: `branches.read` + `wastes.read` (decisión del usuario 2026-11-05) + `Branch::isAccessibleBy()` (personal de EcoLink: cualquier sede).
 - **Query**: `search?` (nombre o código), `excluded?` (`true`/`false`, filtro opcional), `page?`, `per_page?` (por defecto 15).
 - **200**:
   ```json
@@ -43,6 +43,26 @@ Vuelve a incluir el residuo. Idempotente.
 - **Auth**: igual que POST.
 - **200**: `{ "is_excluded": false }`.
 - **Efecto**: registra `BRANCH_WASTE_INCLUDED` (solo cuando borra una fila).
+
+### `GET /api/admin/wastes/{waste}/branches` (US6, 2026-11-05)
+
+Pestaña Sucursales del detalle del residuo (FR-023, FR-024).
+
+- **Auth**: ver el residuo (`WastePolicy::view`) + `branches.read` + ser de la organización del residuo o personal de EcoLink. Un Gestor o Subgestor que ve el residuo por su relación comercial recibe 403: las sedes del Generador son configuración interna (decisión 2026-11-05, hallazgo del backend en US6).
+- **422** si el residuo no es de Generador (referencia del catálogo del Gestor o plantilla).
+- **Sin paginación** (una organización tiene decenas de sedes, no miles). Lista todas las sedes no borradas de la organización del residuo, activas e inactivas, ordenadas por nombre.
+- **200**:
+  ```json
+  {
+    "data": [
+      { "id": 1, "name": "Sede Bogotá", "code": "IMMETAL_BOGOTA", "is_active": true, "is_primary": true,
+        "is_excluded": false, "excluded_at": null, "excluded_by": null }
+    ],
+    "can_manage": true
+  }
+  ```
+  `can_manage` = el actor puede actualizar las sedes de esa organización (`branches.update` + `isAccessibleBy`, misma regla que `exclude`/`include`).
+- Excluir e incluir reutilizan `POST`/`DELETE /api/admin/branches/{branch}/wastes/{waste}/exclusion`, sin cambios.
 
 ## Modificados
 

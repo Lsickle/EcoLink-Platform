@@ -82,7 +82,8 @@ export function PermissionCriticalLegend() {
   )
 }
 
-function InfoTooltip({ label, children }: { label: string; children: ReactNode }) {
+// Exportado para reutilizar el mismo "?" en otras pantallas (spec 005, US6).
+export function InfoTooltip({ label, children }: { label: string; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger

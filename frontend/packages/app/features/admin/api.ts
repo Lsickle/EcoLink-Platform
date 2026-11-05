@@ -5,6 +5,7 @@ import type {
   AdminBranchTreatment,
   AdminBranchTreatmentDetail,
   AdminBranchWaste,
+  WasteBranchesResponse,
   BranchWastesResponse,
   AdminBranchType,
   AdminBusinessRole,
@@ -1735,6 +1736,13 @@ export async function fetchBranchWastes(
     excluded: params.excluded === undefined ? undefined : String(params.excluded),
   })
   return apiFetch(`/api/admin/branches/${branchId}/wastes${query}`)
+}
+
+// Pestaña "Sucursales" del detalle del residuo (spec 005, US6): el espejo de
+// fetchBranchWastes(). Excluir/incluir reutiliza excludeBranchWaste()/
+// includeBranchWaste(). 422 si el residuo no es de Generador.
+export async function fetchWasteBranches(wasteId: number | string): Promise<WasteBranchesResponse> {
+  return apiFetch(`/api/admin/wastes/${wasteId}/branches`)
 }
 
 export async function excludeBranchWaste(

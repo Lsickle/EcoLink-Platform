@@ -106,6 +106,25 @@ Cuando la organización crea una sede nueva, todos sus residuos aplican ahí aut
 
 ---
 
+### User Story 6 - Gestionar las sucursales desde el detalle del residuo (Priority: P2)
+
+Agregada el 2026-11-05, a pedido del usuario. En el detalle de un residuo de Generador hay una pestaña **Sucursales** con todas las sedes de la organización y el estado del residuo en cada una (Aplica/Excluido). Es la vista inversa de la pestaña Residuos de la sede. Quien puede administrar sedes excluye o vuelve a incluir el residuo en cada sucursal. Junto al título de la pestaña, un ícono "?" explica cómo funciona: al declararse, el residuo queda habilitado en todas las sedes, y se pueden excluir las sedes donde no se genera.
+
+**Why this priority**: Quien está revisando un residuo necesita ver y ajustar dónde aplica sin recorrer sede por sede.
+
+**Independent Test**: En el detalle de un residuo de una organización con 3 sedes, excluirlo de una y comprobar que la pestaña Residuos de esa sede lo muestra Excluido.
+
+**Acceptance Scenarios**:
+
+1. **Given** un residuo de Generador, **When** se abre la pestaña Sucursales, **Then** se listan todas las sedes de su organización con Aplica/Excluido.
+2. **Given** un usuario con `branches.update`, **When** excluye el residuo de una sede desde esta pestaña, **Then** queda Excluido en esa sede (mismo efecto y auditoría que desde la sede).
+3. **Given** un usuario sin `branches.update`, **When** abre la pestaña, **Then** ve los estados sin botones.
+4. **Given** un usuario sin `branches.read`, **When** abre el detalle del residuo, **Then** no ve la pestaña.
+5. **Given** un residuo preaprobado del catálogo del Gestor o una plantilla, **When** se abre su detalle, **Then** no hay pestaña Sucursales.
+6. **Given** la pestaña, **When** el usuario pasa el cursor o hace foco en el ícono "?", **Then** ve la explicación del funcionamiento.
+
+---
+
 ### Edge Cases
 
 - **Residuo excluido de todas las sedes**: se permite. La pestaña Residuos de cada sede lo muestra como Excluido, y el residuo no se puede pedir en ninguna solicitud hasta que se vuelva a incluir en alguna sede.
@@ -132,7 +151,7 @@ Cuando la organización crea una sede nueva, todos sus residuos aplican ahí aut
 
 - **FR-006**: El detalle de la sede MUST tener una pestaña **Residuos** que liste todos los residuos de la organización, cada uno con su estado en esa sede (Aplica/Excluido), con búsqueda por nombre o código.
 - **FR-007**: Los usuarios que administran la organización y el personal de EcoLink MUST poder excluir un residuo de la sede y volver a incluirlo.
-- **FR-008**: Los demás usuarios con acceso al detalle de la sede MUST ver la pestaña sin poder modificarla.
+- **FR-008**: Los demás usuarios con acceso al detalle de la sede y permiso para consultar residuos (`wastes.read`, decisión del usuario 2026-11-05) MUST ver la pestaña sin poder modificarla; sin ese permiso, la pestaña no aparece.
 - **FR-009**: El sistema MUST rechazar cualquier intento de excluir o incluir un residuo en una sede de otra organización, salvo para el personal de EcoLink.
 - **FR-010**: Cada exclusión e inclusión MUST quedar registrada en la auditoría de la sede.
 
@@ -160,6 +179,12 @@ Cuando la organización crea una sede nueva, todos sus residuos aplican ahí aut
 - **FR-021**: Los residuos que ya existen sin sede guardada MUST aplicar en todas las sedes de su organización.
 - **FR-022**: Los residuos que ya existen con una sede guardada MUST aplicar en todas las sedes de su organización; la sede guardada se ignora y no genera exclusiones (usuario, 2026-11-05).
 
+**Detalle del residuo** (US6, 2026-11-05)
+
+- **FR-023**: El detalle de un residuo de Generador MUST tener una pestaña **Sucursales** con todas las sedes de su organización y el estado del residuo en cada una, visible para usuarios de la organización del residuo con `branches.read` y para el personal de EcoLink; nunca para la contraparte comercial (Gestor/Subgestor) que puede ver el residuo (decisión 2026-11-05).
+- **FR-024**: Desde esa pestaña, quien tiene `branches.update` sobre las sedes de la organización (y el personal de EcoLink) MUST poder excluir e incluir el residuo, con la misma validación y auditoría que FR-007 a FR-010.
+- **FR-025**: La pestaña MUST mostrar un ícono de ayuda "?" que explique que el residuo queda habilitado en todas las sedes al declararse y que se pueden excluir las sedes donde no se genera.
+
 ### Key Entities *(include if feature involves data)*
 
 - **Exclusión de residuo en sede**: indica que un residuo de la organización no se genera en una de sus sedes. Relaciona una sede y un residuo de la misma organización, con quién la registró y cuándo. Su ausencia significa que el residuo aplica en esa sede.
@@ -183,7 +208,7 @@ Cuando la organización crea una sede nueva, todos sus residuos aplican ahí aut
 - La pestaña Residuos muestra los residuos del Generador (no los preaprobados publicados por un Gestor), en cualquier estado.
 - El campo "Sede Generadora" del residuo deja de capturarse y de usarse; el plan decide si el dato se elimina del modelo o solo queda sin uso.
 - La carga masiva excluye solo las sedes **activas** en el momento de la carga; una sede inactiva no recibe exclusión y, por FR-003, si se reactiva, el residuo aplica en ella.
-- El catálogo de residuos y el detalle del residuo no cambian en esta spec. Mostrar en el detalle del residuo las sedes donde aplica queda como mejora posterior.
+- El catálogo de residuos no cambia en esta spec. El detalle del residuo gana la pestaña Sucursales (US6, agregada el 2026-11-05).
 - La app móvil no está en alcance.
 
 ## Clarifications

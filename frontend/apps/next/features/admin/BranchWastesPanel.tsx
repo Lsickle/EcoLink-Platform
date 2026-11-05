@@ -39,7 +39,6 @@ export function BranchWastesPanel({ branchId }: { branchId: number | string }) {
   const [page, setPage] = useState(1)
   const [lastPage, setLastPage] = useState(1)
   const [total, setTotal] = useState(0)
-  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -74,7 +73,7 @@ export function BranchWastesPanel({ branchId }: { branchId: number | string }) {
     return () => {
       cancelled = true
     }
-  }, [branchId, page, search, reloadKey])
+  }, [branchId, page, search])
 
   async function toggleExclusion(waste: AdminBranchWaste) {
     setActionError(null)
@@ -86,8 +85,15 @@ export function BranchWastesPanel({ branchId }: { branchId: number | string }) {
         await excludeBranchWaste(branchId, waste.id)
       }
       // Se vuelve a pedir la página: trae quién/cuándo excluyó desde el
-      // backend en vez de inventarlo en el cliente.
-      setReloadKey((current) => current + 1)
+      // backend en vez de inventarlo en el cliente. Se espera aquí, y no con
+      // un efecto aparte, para que la fila siga en "Guardando…" hasta que
+      // llega la página nueva (pedido del usuario, 2026-11-05).
+      const result = await fetchBranchWastes(branchId, { page, perPage: PER_PAGE, search: search || undefined })
+      setWastes(result.data)
+      setCanManage(result.can_manage)
+      setLastPage(Math.max(result.meta.last_page, 1))
+      setTotal(result.meta.total)
+      setLoadError(null)
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Error inesperado.')
     } finally {

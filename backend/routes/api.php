@@ -339,6 +339,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('branches/{branch}/wastes', [BranchWasteController::class, 'index'])->name('branches.wastes.index');
         Route::post('branches/{branch}/wastes/{waste}/exclusion', [BranchWasteController::class, 'exclude'])->name('branches.wastes.exclude');
         Route::delete('branches/{branch}/wastes/{waste}/exclusion', [BranchWasteController::class, 'include'])->name('branches.wastes.include');
+        // Spec 005 (US6): pestaña Sucursales del detalle del residuo.
+        Route::get('wastes/{waste}/branches', [BranchWasteController::class, 'wasteBranches'])->name('wastes.branches');
 
         // CRUD de Vehículos vs. CU-051.1/.2/.3/.4 -- acceso DUAL, mismo
         // patrón exacto que Sedes (platform staff gestiona todos, un admin

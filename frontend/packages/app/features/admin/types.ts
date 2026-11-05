@@ -1806,6 +1806,26 @@ export type BranchWastesResponse = {
   meta: { current_page: number; last_page: number; total: number }
 }
 
+// Spec 005, US6 (FR-023/FR-024): GET /api/admin/wastes/{waste}/branches --
+// todas las sedes (activas e inactivas, por nombre) de la organización de un
+// residuo de Generador con el estado del residuo en cada una. SIN paginación.
+// `can_manage` = branches.update sobre las sedes de esa organización.
+export type AdminWasteBranch = {
+  id: number
+  name: string
+  code: string | null
+  is_active: boolean
+  is_primary: boolean
+  is_excluded: boolean
+  excluded_at: string | null
+  excluded_by: { id: number; username: string } | null
+}
+
+export type WasteBranchesResponse = {
+  data: AdminWasteBranch[]
+  can_manage: boolean
+}
+
 // GET /api/admin/branch-treatments/{id} -- ver
 // BranchTreatmentController::show(). A diferencia de `AdminBranchTreatment`
 // (fila de index()), aquí TODAS las relaciones vienen SIEMPRE

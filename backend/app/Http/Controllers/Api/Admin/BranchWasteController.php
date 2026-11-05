@@ -42,6 +42,9 @@ class BranchWasteController extends Controller
     public function index(Request $request, Branch $branch): JsonResponse
     {
         Gate::authorize('view', $branch);
+        // Decisión del usuario 2026-11-05 (T028 B3): listar residuos exige
+        // también `wastes.read`; `branches.read` solo no basta.
+        abort_unless($request->user()->hasPermission('wastes.read'), 403, 'No tiene permiso para consultar residuos.');
 
         // T028 B1: un `search[]=x` no debe llegar al ILIKE como arreglo (500).
         $filters = $request->validate([
@@ -100,6 +103,76 @@ class BranchWasteController extends Controller
                 'per_page' => $wastes->perPage(),
                 'total' => $wastes->total(),
             ],
+        ]);
+    }
+
+    /**
+     * Pestaña "Sucursales" del detalle del residuo (spec 005, US6, FR-023/
+     * FR-024; contracts/api.md `GET /wastes/{waste}/branches`): todas las
+     * sedes no borradas de la organización del residuo, activas e inactivas,
+     * por nombre, con el estado del residuo en cada una. Sin paginación (una
+     * organización tiene decenas de sedes). Excluir e incluir siguen en
+     * `exclude()`/`include()`.
+     *
+     * Autorización: la de ver el residuo (`WastePolicy::view`) más
+     * `branches.read` y, por decisión del 2026-11-05, ser la organización
+     * dueña del residuo o personal de EcoLink (`Waste::isAccessibleBy()`): la
+     * contraparte vinculada no ve las sedes del Generador. `can_manage` aplica la misma
+     * regla que `exclude()`/`include()` (`branches.update` + acceso a las
+     * sedes de esa organización).
+     */
+    public function wasteBranches(Request $request, Waste $waste): JsonResponse
+    {
+        Gate::authorize('view', $waste);
+        $actor = $request->user();
+        abort_unless($actor->hasPermission('branches.read'), 403, 'No tiene permiso para consultar sucursales.');
+        // Decisión 2026-11-05: las sedes del Generador son configuración
+        // interna y no se exponen a la contraparte. `WastePolicy::view` deja
+        // ver el residuo a un Gestor/Subgestor vinculado; esta pestaña queda
+        // solo para la organización dueña y el personal de EcoLink.
+        abort_unless($waste->isAccessibleBy($actor), 403, 'Solo la organización dueña del residuo puede consultar sus sucursales.');
+
+        // FR-004: solo residuos de Generador (mismo criterio que la pestaña Residuos).
+        if (! $this->generatorWastesOf($waste->organization_id)->whereKey($waste->id)->exists()) {
+            throw ValidationException::withMessages([
+                'waste' => ['Las sucursales solo aplican a residuos de Generador, no a preaprobados de referencia ni a plantillas.'],
+            ]);
+        }
+
+        $branches = Branch::query()
+            ->where('branches.organization_id', $waste->organization_id)
+            ->leftJoin('branch_waste_exclusions as exclusion', function ($join) use ($waste) {
+                $join->on('exclusion.branch_id', '=', 'branches.id')->where('exclusion.waste_id', $waste->id);
+            })
+            ->leftJoin('users as excluder', 'excluder.id', '=', 'exclusion.created_by')
+            ->select([
+                'branches.id', 'branches.name', 'branches.code', 'branches.is_active', 'branches.is_primary',
+                'exclusion.id as exclusion_id', 'exclusion.created_at as excluded_at',
+                'excluder.id as excluded_by_id', 'excluder.username as excluded_by_username',
+            ])
+            ->orderBy('branches.name')
+            ->orderBy('branches.id')
+            ->get();
+
+        // `isAccessibleBy()` de una sede solo depende de su organización, así
+        // que vale lo mismo para todas las sedes de la lista.
+        $canManage = $actor->hasPermission('branches.update')
+            && ($actor->isPlatformStaff() || $waste->organization_id === $actor->tenant_organization_id);
+
+        return response()->json([
+            'data' => $branches->map(fn (Branch $branch) => [
+                'id' => $branch->id,
+                'name' => $branch->name,
+                'code' => $branch->code,
+                'is_active' => $branch->is_active,
+                'is_primary' => $branch->is_primary,
+                'is_excluded' => $branch->exclusion_id !== null,
+                'excluded_at' => $branch->excluded_at !== null ? Carbon::parse($branch->excluded_at)->toJSON() : null,
+                'excluded_by' => $branch->excluded_by_id !== null
+                    ? ['id' => $branch->excluded_by_id, 'username' => $branch->excluded_by_username]
+                    : null,
+            ])->values(),
+            'can_manage' => $canManage,
         ]);
     }
 

@@ -103,6 +103,9 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   // administra Muelles.
   const canManageBranchLocations = Boolean(user?.permissions?.includes('branch_locations.read'))
   const canReadBranchTreatments = Boolean(user?.permissions?.includes('branch_treatments.read'))
+  // Spec 005 (decisión 2026-11-05, T028 B3): la pestaña Residuos exige también
+  // `wastes.read`, la misma regla que aplica el backend.
+  const canReadBranchWastes = Boolean(user?.permissions?.includes('wastes.read'))
   const canCreateBranchTreatments = Boolean(user?.permissions?.includes('branch_treatments.create'))
   const [branch, setBranch] = useState<AdminBranchDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -663,7 +666,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   {canManageBranchLocations && <TabsTrigger value="muelles">Muelles</TabsTrigger>}
                   {canReadBranchTreatments && <TabsTrigger value="tratamientos">Tratamientos</TabsTrigger>}
                   {/* Spec 005: residuos de la organización con su estado en esta sede. */}
-                  <TabsTrigger value="residuos">Residuos</TabsTrigger>
+                  {canReadBranchWastes && <TabsTrigger value="residuos">Residuos</TabsTrigger>}
                   <TabsTrigger value="auditoria">Actividad</TabsTrigger>
                 </TabsList>
 
@@ -793,9 +796,11 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                   </TabsContent>
                 )}
 
-                <TabsContent value="residuos" className="pt-4">
-                  <BranchWastesPanel branchId={branch.id} />
-                </TabsContent>
+                {canReadBranchWastes && (
+                  <TabsContent value="residuos" className="pt-4">
+                    <BranchWastesPanel branchId={branch.id} />
+                  </TabsContent>
+                )}
 
                 <TabsContent value="auditoria" className="flex flex-col gap-3 pt-4">
                   {activityError && (

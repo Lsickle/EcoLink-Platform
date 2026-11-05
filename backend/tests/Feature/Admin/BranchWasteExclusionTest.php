@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\GeneratorGestorRelationship;
 use App\Models\BranchType;
 use App\Models\BranchWasteExclusion;
 use App\Models\Municipality;
@@ -137,7 +138,7 @@ test('spec 005 FR-006: la pestaña lista solo los residuos de Generador de la or
     Waste::factory()->create(['organization_id' => $organization->id, 'name' => 'Plantilla', 'is_template' => true]);
     Waste::factory()->create(['name' => 'Ajeno']);
 
-    $admin = bweActor(['branches.read', 'branches.update'], $organization->id);
+    $admin = bweActor(['branches.read', 'branches.update', 'wastes.read'], $organization->id);
     $admin->forceFill(['username' => 'admin.sede'])->save();
 
     $this->actingAs($admin)->postJson("/api/admin/branches/{$branch->id}/wastes/{$r1->id}/exclusion")->assertCreated();
@@ -177,7 +178,7 @@ test('spec 005 FR-006: la pestaña busca por nombre o código, filtra por exclud
     Waste::factory()->create(['organization_id' => $organization->id, 'name' => 'Cartón', 'code' => 'RES-0200']);
     bweExclude($branch, $bateria);
 
-    $actor = bweActor(['branches.read'], $organization->id);
+    $actor = bweActor(['branches.read', 'wastes.read'], $organization->id);
     $url = "/api/admin/branches/{$branch->id}/wastes";
 
     expect($this->actingAs($actor)->getJson("{$url}?search=aceite")->json('data.*.id'))->toBe([$aceite->id])
@@ -197,10 +198,25 @@ test('spec 005 FR-008: sin branches.update ve la pestaña con can_manage = false
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     Waste::factory()->create(['organization_id' => $organization->id]);
 
-    $this->actingAs(bweActor(['branches.read'], $organization->id))
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
         ->getJson("/api/admin/branches/{$branch->id}/wastes")
         ->assertOk()
         ->assertJsonPath('can_manage', false);
+});
+
+// Decisión del usuario (2026-11-05, hallazgo B3 de T028): ver la pestaña
+// exige también `wastes.read`, para que un rol con solo `branches.read` no
+// vea el catálogo de residuos de la organización (incluidos borradores).
+test('spec 005 FR-008: ver la pestaña Residuos exige branches.read y wastes.read', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+
+    $this->actingAs(bweActor(['branches.read', 'branches.update'], $organization->id))
+        ->getJson("/api/admin/branches/{$branch->id}/wastes")->assertForbidden();
+    $this->actingAs(bweActor(['wastes.read'], $organization->id))
+        ->getJson("/api/admin/branches/{$branch->id}/wastes")->assertForbidden();
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
+        ->getJson("/api/admin/branches/{$branch->id}/wastes")->assertOk();
 });
 
 test('spec 005 FR-006: 403 sin branches.read o con una sede de otra organización', function () {
@@ -209,7 +225,7 @@ test('spec 005 FR-006: 403 sin branches.read o con una sede de otra organizació
     $foreignBranch = Branch::factory()->create();
 
     $this->actingAs(bweActor([], $organization->id))->getJson("/api/admin/branches/{$branch->id}/wastes")->assertForbidden();
-    $this->actingAs(bweActor(['branches.read', 'branches.update'], $organization->id))
+    $this->actingAs(bweActor(['branches.read', 'branches.update', 'wastes.read'], $organization->id))
         ->getJson("/api/admin/branches/{$foreignBranch->id}/wastes")->assertForbidden();
 });
 
@@ -217,7 +233,7 @@ test('spec 005 FR-007: el personal de EcoLink ve la pestaña de la sede de cualq
     $branch = Branch::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $branch->organization_id]);
 
-    $this->actingAs(bwePlatformStaffActor(['branches.read', 'branches.update']))
+    $this->actingAs(bwePlatformStaffActor(['branches.read', 'branches.update', 'wastes.read']))
         ->getJson("/api/admin/branches/{$branch->id}/wastes")
         ->assertOk()
         ->assertJsonPath('data.0.id', $waste->id)
@@ -230,7 +246,7 @@ test('spec 005 FR-007/FR-002: excluir es idempotente (201 y luego 200) y guarda 
     $organization = Organization::factory()->create();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $waste = Waste::factory()->create(['organization_id' => $organization->id]);
-    $admin = bweActor(['branches.read', 'branches.update'], $organization->id);
+    $admin = bweActor(['branches.read', 'branches.update', 'wastes.read'], $organization->id);
     $url = "/api/admin/branches/{$branch->id}/wastes/{$waste->id}/exclusion";
 
     $this->actingAs($admin)->postJson($url)->assertCreated()->assertExactJson(['is_excluded' => true]);
@@ -261,7 +277,7 @@ test('spec 005 FR-008: sin branches.update no se puede excluir ni incluir (403)'
     $organization = Organization::factory()->create();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $waste = Waste::factory()->create(['organization_id' => $organization->id]);
-    $reader = bweActor(['branches.read'], $organization->id);
+    $reader = bweActor(['branches.read', 'wastes.read'], $organization->id);
     $url = "/api/admin/branches/{$branch->id}/wastes/{$waste->id}/exclusion";
 
     $this->actingAs($reader)->postJson($url)->assertForbidden();
@@ -272,7 +288,7 @@ test('spec 005 FR-008: sin branches.update no se puede excluir ni incluir (403)'
 test('spec 005 FR-009: un administrador de otra organización no puede excluir ni incluir en una sede ajena (403)', function () {
     $branch = Branch::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $branch->organization_id]);
-    $foreignAdmin = bweActor(['branches.read', 'branches.update'], Organization::factory()->create()->id);
+    $foreignAdmin = bweActor(['branches.read', 'branches.update', 'wastes.read'], Organization::factory()->create()->id);
     $url = "/api/admin/branches/{$branch->id}/wastes/{$waste->id}/exclusion";
 
     $this->actingAs($foreignAdmin)->postJson($url)->assertForbidden();
@@ -395,7 +411,7 @@ test('spec 005 FR-003 (US5): una sede creada por la API recibe todos los residuo
     bweExclude($branchB, $r2);
 
     $municipality = Municipality::factory()->create();
-    $actor = bweActor(['branches.create', 'branches.read', 'service_requests.read'], $generator->id);
+    $actor = bweActor(['branches.create', 'branches.read', 'service_requests.read', 'wastes.read'], $generator->id);
 
     $newBranchId = $this->actingAs($actor)->postJson('/api/admin/branches', [
         'branch_type_id' => BranchType::factory()->create()->id,
@@ -436,7 +452,7 @@ test('spec 005 (caso límite): una sede inactivada y reactivada conserva sus exc
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $waste = Waste::factory()->create(['organization_id' => $organization->id]);
     bweExclude($branch, $waste);
-    $actor = bweActor(['branches.read', 'branches.update', 'branches.activate', 'branches.deactivate'], $organization->id);
+    $actor = bweActor(['branches.read', 'branches.update', 'branches.activate', 'branches.deactivate', 'wastes.read'], $organization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/branches/{$branch->id}/deactivate")->assertOk();
     $this->actingAs($actor)->postJson("/api/admin/branches/{$branch->id}/activate")->assertOk();
@@ -489,7 +505,7 @@ test('T028 M3: per_page de la pestaña Residuos queda acotado entre 1 y 100', fu
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     Waste::factory()->create(['organization_id' => $organization->id]);
 
-    $this->actingAs(bweActor(['branches.read'], $organization->id))
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
         ->getJson("/api/admin/branches/{$branch->id}/wastes?per_page={$requested}")
         ->assertOk()
         ->assertJsonPath('meta.per_page', $expected);
@@ -502,7 +518,7 @@ test('T028 B1: search y excluded con un tipo inválido responden 422 y no 500', 
     $organization = Organization::factory()->create();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
 
-    $this->actingAs(bweActor(['branches.read'], $organization->id))
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
         ->getJson("/api/admin/branches/{$branch->id}/wastes?{$query}")
         ->assertUnprocessable()
         ->assertJsonValidationErrors($field);
@@ -530,4 +546,110 @@ test('revisión de código: appliesToBranch respeta la exclusión de una sede bo
     expect(Waste::query()->appliesToBranch($branch->id)->whereKey($excluded->id)->exists())->toBeFalse()
         ->and(Waste::query()->appliesToBranch($branch->id)->whereKey($applies->id)->exists())->toBeTrue()
         ->and(bweEligibleWasteIds($this, bweActor(['service_requests.read'], $generator->id), $gestor, $branch))->toBe([$applies->id]);
+});
+
+// ---- US6 (T034): GET /wastes/{waste}/branches -- pestaña Sucursales del residuo ----
+
+test('spec 005 FR-023 (US6): lista todas las sedes no borradas de la organización del residuo, activas e inactivas, por nombre, con su estado', function () {
+    $organization = Organization::factory()->create();
+    $bogota = Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'Sede Bogotá', 'code' => 'BOG']);
+    $cali = Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'Sede Cali', 'is_active' => false, 'status' => 'INACTIVE']);
+    $armenia = Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'Sede Armenia']);
+    Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'Sede Borrada'])->delete();
+    Branch::factory()->create(['name' => 'Sede Ajena']);
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+
+    $admin = bweActor(['branches.read', 'branches.update', 'wastes.read'], $organization->id);
+    $admin->forceFill(['username' => 'admin.residuo'])->save();
+    $this->actingAs($admin)->postJson("/api/admin/branches/{$bogota->id}/wastes/{$waste->id}/exclusion")->assertCreated();
+
+    $response = $this->actingAs($admin)->getJson("/api/admin/wastes/{$waste->id}/branches")->assertOk();
+
+    expect($response->json('data.*.name'))->toBe(['Sede Armenia', 'Sede Bogotá', 'Sede Cali'])
+        ->and($response->json('can_manage'))->toBeTrue()
+        ->and($response->json())->not->toHaveKey('meta');
+
+    $response->assertJsonPath('data.0.id', $armenia->id)
+        ->assertJsonPath('data.0.is_excluded', false)
+        ->assertJsonPath('data.0.excluded_at', null)
+        ->assertJsonPath('data.0.excluded_by', null)
+        ->assertJsonPath('data.1.id', $bogota->id)
+        ->assertJsonPath('data.1.code', 'BOG')
+        ->assertJsonPath('data.1.is_active', true)
+        ->assertJsonPath('data.1.is_excluded', true)
+        ->assertJsonPath('data.1.excluded_by.id', $admin->id)
+        ->assertJsonPath('data.1.excluded_by.username', 'admin.residuo')
+        ->assertJsonPath('data.2.id', $cali->id)
+        ->assertJsonPath('data.2.is_active', false)
+        ->assertJsonPath('data.2.is_excluded', false);
+
+    expect($response->json('data.1.excluded_at'))->not->toBeNull()
+        ->and($response->json('data.0'))->toHaveKey('is_primary');
+});
+
+test('spec 005 FR-024 (US6): sin branches.update la pestaña Sucursales llega con can_manage = false', function () {
+    $organization = Organization::factory()->create();
+    Branch::factory()->create(['organization_id' => $organization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes/{$waste->id}/branches")
+        ->assertOk()
+        ->assertJsonPath('can_manage', false);
+});
+
+test('spec 005 FR-023 (US6): 403 sin branches.read, sin wastes.read o con un residuo de otra organización', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $foreignWaste = Waste::factory()->create();
+
+    $this->actingAs(bweActor(['wastes.read'], $organization->id))->getJson("/api/admin/wastes/{$waste->id}/branches")->assertForbidden();
+    $this->actingAs(bweActor(['branches.read'], $organization->id))->getJson("/api/admin/wastes/{$waste->id}/branches")->assertForbidden();
+    $this->actingAs(bweActor(['branches.read', 'branches.update', 'wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes/{$foreignWaste->id}/branches")->assertForbidden();
+});
+
+test('spec 005 FR-023/FR-024 (US6): el personal de EcoLink ve las sedes del residuo de cualquier organización y puede gestionarlas', function () {
+    $branch = Branch::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $branch->organization_id]);
+
+    $this->actingAs(bwePlatformStaffActor(['branches.read', 'branches.update', 'wastes.read']))
+        ->getJson("/api/admin/wastes/{$waste->id}/branches")
+        ->assertOk()
+        ->assertJsonPath('data.0.id', $branch->id)
+        ->assertJsonPath('can_manage', true);
+});
+
+test('spec 005 FR-023 (US6): 422 con el preaprobado de referencia del Gestor o una plantilla', function (string $kind) {
+    $organization = Organization::factory()->create();
+    Branch::factory()->create(['organization_id' => $organization->id]);
+    $waste = match ($kind) {
+        'preaprobado' => Waste::factory()->create(['organization_id' => $organization->id, 'waste_type_id' => bwePreapprovedType()->id]),
+        'plantilla' => Waste::factory()->create(['organization_id' => $organization->id, 'is_template' => true]),
+    };
+
+    $this->actingAs(bweActor(['branches.read', 'wastes.read'], $organization->id))
+        ->getJson("/api/admin/wastes/{$waste->id}/branches")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste');
+})->with(['preaprobado', 'plantilla']);
+
+// Decisión 2026-11-05: las sedes del Generador son configuración interna y no
+// se exponen a la contraparte, aunque `WastePolicy::view` le deje ver el residuo.
+test('spec 005 FR-023 (US6): un Gestor con relación activa que puede ver el residuo declarado NO ve sus sucursales (403)', function () {
+    $generator = Organization::factory()->create();
+    $gestor = Organization::factory()->create();
+    GeneratorGestorRelationship::factory()->create([
+        'generator_organization_id' => $generator->id,
+        'gestor_organization_id' => $gestor->id,
+    ]);
+    Branch::factory()->create(['organization_id' => $generator->id]);
+    $waste = Waste::factory()->create(['organization_id' => $generator->id]);
+    $waste->forceFill(['status' => Waste::STATUS_DECLARED])->save();
+    $gestorUser = bweActor(['wastes.read', 'branches.read'], $gestor->id);
+
+    // Precondición: la política del residuo sí le deja verlo.
+    $this->actingAs($gestorUser)->getJson("/api/admin/wastes/{$waste->id}")->assertOk();
+
+    $this->actingAs($gestorUser)->getJson("/api/admin/wastes/{$waste->id}/branches")->assertForbidden();
 });

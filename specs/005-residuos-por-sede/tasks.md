@@ -140,11 +140,22 @@
 
 - [X] T028 Revisión de seguridad con `especialista-seguridad` sobre `BranchWasteController`, la validación de ítems y el `branch_id` de `eligible-wastes` (IDOR de sede/residuo, aislamiento multi-tenant, personal de EcoLink); aplicar los hallazgos críticos o altos (constitución, principio V).
 - [X] T029 [P] Correr `qa-test-runner`: Pest filtrado de los 5 archivos de test tocados + `composer test` completo una vez al final, Vitest de las 3 pantallas y `npx tsc --noEmit -p .` en `frontend/apps/next`.
-- [ ] T030 [P] Registrar en Linear (team EcoLink, `lote:residuos-*`) la deuda "eliminar `wastes.branch_id` para residuos de Generador" (R4).
+- [X] T030 [P] Registrar en Linear (team EcoLink, `lote:residuos-*`) la deuda "eliminar `wastes.branch_id` para residuos de Generador" (R4). Registrado: ECO-416; tope de per_page transversal: ECO-417.
 - [X] T031 Validación manual en navegador con los escenarios de `specs/005-residuos-por-sede/quickstart.md` (incluido que los Select de sede cargan opciones).
 - [X] T032 `/code-review` del diff y commits con Conventional Commits: `feat(residuos): ... (spec 005)`.
 
 ---
+
+## Phase 9: User Story 6 - Sucursales desde el detalle del residuo (Priority: P2, agregada 2026-11-05)
+
+**Goal**: pestaña Sucursales en el detalle del residuo para ver y gestionar exclusiones (FR-023 a FR-025).
+
+**Independent Test**: excluir el residuo de una sede desde su detalle y verlo Excluido en la pestaña Residuos de esa sede.
+
+- [X] T034 [US6] Tests que fallan en `backend/tests/Feature/Admin/BranchWasteExclusionTest.php` para `GET /api/admin/wastes/{waste}/branches` según contracts/api.md: todas las sedes de la organización con `is_excluded`/`excluded_at`/`excluded_by`, `can_manage`, 403 sin `branches.read` o sin acceso al residuo, personal de EcoLink ve cualquiera, 422 con preaprobado de referencia o plantilla.
+- [X] T035 [US6] Implementar el endpoint (acción nueva en `backend/app/Http/Controllers/Api/Admin/BranchWasteController.php` o controlador hermano) y su ruta en `backend/routes/api.php`. T034 en verde.
+- [X] T036 [P] [US6] Tests que fallan en `frontend/apps/next/features/admin/waste/WasteDetailScreen.test.tsx` y en un test nuevo del panel: pestaña Sucursales visible solo con `branches.read` y solo para residuos de Generador, carga perezosa, estados Aplica/Excluido, botones según `can_manage`, ícono "?" con la explicación (FR-025).
+- [X] T037 [US6] Cliente `fetchWasteBranches` en `frontend/packages/app/features/admin/api.ts` y `types.ts`; panel `frontend/apps/next/features/admin/waste/WasteBranchesPanel.tsx`, reutilizando `excludeBranchWaste`/`includeBranchWaste`; pestaña en `WasteDetailScreen.tsx`. T036 en verde.
 
 ## Dependencies & Execution Order
 

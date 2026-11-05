@@ -558,6 +558,29 @@ describe('BranchDetailScreen', () => {
       fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: 'Residuos' }))
     }
 
+    // Decisión del usuario 2026-11-05 (T028 B3): la pestaña exige también
+    // `wastes.read`, igual que el backend.
+    beforeEach(() => {
+      useRequireAuthMock.mockImplementation(() => ({
+        user: { id: 1, permissions: ['branches.read', 'wastes.read'] },
+        isLoading: false,
+        isAuthorized: true,
+      }))
+    })
+
+    test('no aparece sin wastes.read', async () => {
+      useRequireAuthMock.mockImplementation(() => ({
+        user: { id: 1, permissions: ['branches.read'] },
+        isLoading: false,
+        isAuthorized: true,
+      }))
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+
+      expect(screen.queryByRole('tab', { name: 'Residuos' })).not.toBeInTheDocument()
+      expect(fetchBranchWastesMock).not.toHaveBeenCalled()
+    })
+
     test('carga perezosa: no pide los residuos hasta abrir la pestaña', async () => {
       fetchBranchWastesMock.mockResolvedValue(wastesPage([]))
       render(<BranchDetailScreen branchId={10} />)
@@ -647,6 +670,31 @@ describe('BranchDetailScreen', () => {
       expect(excludeBranchWasteMock).toHaveBeenCalledWith(10, 12)
       expect(await screen.findByText('Excluido')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Incluir Aceite usado en la sede' })).toBeInTheDocument()
+    })
+
+    // Pedido del usuario (2026-11-05): la fila sigue en "Guardando…" hasta que
+    // llega la página nueva.
+    test('la fila sigue en Guardando… y deshabilitada hasta que llega la página nueva', async () => {
+      let resolveReload: (value: unknown) => void = () => {}
+      fetchBranchWastesMock.mockResolvedValueOnce(wastesPage([branchWaste()]))
+      fetchBranchWastesMock.mockImplementationOnce(() => new Promise((resolve) => { resolveReload = resolve }))
+      excludeBranchWasteMock.mockResolvedValue({ is_excluded: true })
+      await openWastesTab()
+
+      const row = (await screen.findByText('Aceite usado')).closest('tr') as HTMLElement
+      fireEvent.click(within(row).getByRole('button', { name: 'Excluir Aceite usado de la sede' }))
+
+      await vi.waitFor(() => expect(fetchBranchWastesMock).toHaveBeenCalledTimes(2))
+      const pending = within(row).getByRole('button', { name: 'Excluir Aceite usado de la sede' })
+      expect(pending).toHaveTextContent('Guardando…')
+      expect(pending).toBeDisabled()
+
+      resolveReload(
+        wastesPage([branchWaste({ is_excluded: true, excluded_at: '2026-11-05T15:00:00Z', excluded_by: { id: 3, username: 'admin' } })])
+      )
+
+      expect(await screen.findByText('Excluido')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Incluir Aceite usado en la sede' })).toBeEnabled()
     })
 
     test('Incluir llama al cliente y refresca la fila', async () => {

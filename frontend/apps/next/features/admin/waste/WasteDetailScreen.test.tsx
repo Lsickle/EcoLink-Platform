@@ -21,6 +21,7 @@ const usePreapprovedTreatmentMatchMock = vi.fn()
 const downloadFileMock = vi.fn()
 const fetchFileObjectUrlMock = vi.fn()
 const uploadFileMock = vi.fn()
+const fetchWasteBranchesMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -45,6 +46,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     downloadFile: (...args: unknown[]) => downloadFileMock(...args),
     fetchFileObjectUrl: (...args: unknown[]) => fetchFileObjectUrlMock(...args),
     uploadFile: (...args: unknown[]) => uploadFileMock(...args),
+    fetchWasteBranches: (...args: unknown[]) => fetchWasteBranchesMock(...args),
   }
 })
 
@@ -308,6 +310,7 @@ describe('WasteDetailScreen', () => {
     downloadFileMock.mockReset()
     fetchFileObjectUrlMock.mockReset()
     uploadFileMock.mockReset()
+    fetchWasteBranchesMock.mockReset()
     pushMock.mockReset()
   })
 
@@ -1282,6 +1285,104 @@ describe('WasteDetailScreen', () => {
       fireEvent.change(screen.getByLabelText('Reemplazar ficha'), { target: { files: [pdf()] } })
 
       expect(await screen.findByRole('alert')).toHaveTextContent('El archivo debe ser un PDF.')
+    })
+  })
+  // Spec 005, US6 (FR-023): pestaña Sucursales, solo con `branches.read` y solo
+  // para residuos de Generador (ni plantillas ni la referencia del catálogo del
+  // Gestor, tipo PREAPPROVED). Un residuo declarado desde un preaprobado
+  // (`is_preapproved`, spec 004) sigue siendo del Generador.
+  describe('pestaña Sucursales (spec 005, US6)', () => {
+    const withBranchesRead = () => {
+      currentUser = {
+        id: 1,
+        is_platform_staff: false,
+        tenant_organization_id: 1,
+        permissions: ['wastes.read', 'branches.read'],
+      }
+    }
+    const preapprovedType = { id: 9, uuid: 'wt-9', code: 'PREAPPROVED', name: 'Preaprobado', description: null, is_system: true, is_active: true, created_at: '', updated_at: '' }
+
+    test('no aparece sin branches.read', async () => {
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('tab', { name: 'Sucursales' })).not.toBeInTheDocument()
+    })
+
+    // Decisión de seguridad (2026-11-05): el backend solo deja ver las
+    // sucursales al dueño del residuo y al personal de EcoLink; un Gestor o
+    // Subgestor que ve el residuo por relación comercial recibe 403.
+    test('no aparece para un usuario de otra organización aunque tenga branches.read', async () => {
+      currentUser = {
+        id: 2,
+        is_platform_staff: false,
+        tenant_organization_id: 3,
+        permissions: ['wastes.read', 'branches.read'],
+      }
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('tab', { name: 'Sucursales' })).not.toBeInTheDocument()
+    })
+
+    test('aparece para el personal de EcoLink aunque no sea de la organización', async () => {
+      currentUser = {
+        id: 2,
+        is_platform_staff: true,
+        tenant_organization_id: null,
+        permissions: ['wastes.read', 'branches.read'],
+      }
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByRole('tab', { name: 'Sucursales' })).toBeInTheDocument()
+    })
+
+    test('no aparece en una plantilla', async () => {
+      withBranchesRead()
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ is_template: true }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('tab', { name: 'Sucursales' })).not.toBeInTheDocument()
+    })
+
+    test('no aparece en la referencia del catálogo del Gestor (tipo PREAPPROVED)', async () => {
+      withBranchesRead()
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ waste_type_id: 9, waste_type: preapprovedType }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('tab', { name: 'Sucursales' })).not.toBeInTheDocument()
+    })
+
+    test('sí aparece en un residuo del Generador declarado desde un preaprobado', async () => {
+      withBranchesRead()
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ is_preapproved: true }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByRole('tab', { name: 'Sucursales' })).toBeInTheDocument()
+    })
+
+    test('carga perezosa: pide las sucursales solo al abrir la pestaña', async () => {
+      withBranchesRead()
+      fetchWasteBranchesMock.mockResolvedValue({
+        data: [
+          { id: 1, name: 'Sede Bogotá', code: 'IMMETAL_BOGOTA', is_active: true, is_primary: true, is_excluded: false, excluded_at: null, excluded_by: null },
+        ],
+        can_manage: false,
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(fetchWasteBranchesMock).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Sucursales' }))
+
+      expect(await screen.findByText('Sede Bogotá')).toBeInTheDocument()
+      expect(fetchWasteBranchesMock).toHaveBeenCalledWith(20)
+      expect(screen.getByText('Aplica')).toBeInTheDocument()
     })
   })
 })

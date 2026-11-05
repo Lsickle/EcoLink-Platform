@@ -61,6 +61,7 @@ import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { WasteStatusBadge } from './WasteStatusBadge'
 import { SDS_INVALID_FILE_MESSAGE, isValidSdsFile } from './PreapprovedSdsField'
 import { PREAPPROVED_CHOSEN_MESSAGE, PREAPPROVED_INHERITED_MESSAGE } from './preapprovedMessages'
+import { WasteBranchesPanel } from './WasteBranchesPanel'
 
 const FILE_CATEGORY_LABELS: Record<string, string> = {
   WASTE_PHOTO: 'Fotografías',
@@ -587,7 +588,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  const [activeTab, setActiveTab] = useState<'general' | 'evidencias' | 'tratamientos' | 'auditoria'>('general')
+  const [activeTab, setActiveTab] = useState<'general' | 'evidencias' | 'tratamientos' | 'sucursales' | 'auditoria'>('general')
 
   const [transitionError, setTransitionError] = useState<string | null>(null)
   const [isTransitioning, setIsTransitioning] = useState(false)
@@ -895,6 +896,19 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   // Generador cliente. Cuál acción de evaluación puede tomar ese actor (si
   // alguna) lo determina `treatmentApprovalMode`, no `canEditWaste`.
   const isOwner = waste.organization_id === user?.tenant_organization_id
+  // Pestaña "Sucursales" (spec 005, US6, FR-023): con `branches.read` y solo
+  // en residuos de Generador -- ni plantillas ni la referencia del catálogo
+  // del Gestor (tipo PREAPPROVED, mismo criterio que
+  // `Waste::isPreapprovedReference()`). Un residuo declarado desde un
+  // preaprobado (`is_preapproved`, spec 004) sigue siendo del Generador.
+  // Decisión de seguridad (2026-11-05): solo el DUEÑO del residuo y el personal
+  // de EcoLink; un Gestor/Subgestor que lo ve por relación comercial recibiría
+  // 403 del backend, así que la pestaña ni se ofrece.
+  const canSeeWasteBranches =
+    permissions.includes('branches.read') &&
+    !waste.is_template &&
+    waste.waste_type?.code !== 'PREAPPROVED' &&
+    (isPlatformStaff || isOwner)
   const canEditWaste = isOwner || isPlatformStaff
   // 'owner' (dueño/platform staff), 'forward' (Subgestor reenviando a un
   // Gestor externo), 'offer' (Gestor con relación comercial activa
@@ -1083,6 +1097,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
               <TabsTrigger value="general">General</TabsTrigger>
               <TabsTrigger value="evidencias">Evidencias</TabsTrigger>
               <TabsTrigger value="tratamientos">Tratamientos</TabsTrigger>
+              {canSeeWasteBranches && <TabsTrigger value="sucursales">Sucursales</TabsTrigger>}
               <TabsTrigger value="auditoria">Actividad</TabsTrigger>
             </TabsList>
 
@@ -1397,6 +1412,12 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                 </>
               )}
             </TabsContent>
+
+            {canSeeWasteBranches && (
+              <TabsContent value="sucursales" className="pt-4">
+                <WasteBranchesPanel wasteId={waste.id} />
+              </TabsContent>
+            )}
 
             <TabsContent value="auditoria" className="flex flex-col gap-3 pt-4">
               {activityError && (
