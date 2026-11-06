@@ -53,7 +53,13 @@ function SectionHeading({ children, required }: { children: React.ReactNode; req
   )
 }
 
-type FieldErrors = Partial<Record<'name' | 'branchTreatmentId' | 'classification', string>>
+type FieldErrors = Partial<Record<'name' | 'branchTreatmentId' | 'classification' | 'hazardCharacteristics', string>>
+
+// Mismos textos que el backend (regla de clasificación del 2026-11-05).
+const CLASSIFICATION_REQUIRED_MESSAGE =
+  'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.'
+const HAZARD_REQUIRED_MESSAGE =
+  'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).'
 
 // Formulario de creación de un "Residuo Preaprobado" (`wastes.waste_type_id=
 // PREAPPROVED`, RN-191, ver docblock completo de `PreapprovedWasteController`).
@@ -69,9 +75,14 @@ type FieldErrors = Partial<Record<'name' | 'branchTreatmentId' | 'classification
 // otro actor el backend fuerza su propia organización server-side.
 //
 // Clasificación -- mismos 3 `MultiChipPicker` EXACTOS que WasteWizard.tsx
-// (Corrientes Y, Corrientes A, Códigos UN), el backend exige al menos una
-// corriente O un código UN (422 en `waste_stream_ids` si ambos vienen
-// vacíos) -- se replica esa validación en cliente antes de enviar.
+// (Corrientes Y, Corrientes A, Códigos UN). Regla del 2026-11-05 (corrige
+// RN-041/D-R01 para residuos NO peligrosos y aplica RN-044), la misma que la
+// declaración y que el backend, que se replica en cliente antes de enviar:
+//   R1: con característica de peligrosidad => al menos una corriente Y/A o UN
+//       (422 en `waste_stream_ids`).
+//   R2 (RN-044): con corriente Y/A => al menos una característica
+//       (422 en `hazard_characteristic_ids`).
+//   Sin ninguna de las dos, la clasificación es opcional.
 //
 // `branch_treatment_id` -- `<Select>` simple (no combobox de búsqueda, un
 // Gestor típico tiene pocos `branch_treatments` propios) SCOPED a la
@@ -176,6 +187,10 @@ export function CreatePreapprovedWasteForm() {
     }
   }, [isAuthorized, isPlatformStaff, organizationId])
 
+  const hasStreamYA = streamYIds.length > 0 || streamAIds.length > 0
+  const hasClassification = hasStreamYA || unCodeIds.length > 0
+  const hasHazardCharacteristics = hazardCharacteristicIds.length > 0
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (createdId != null) return
@@ -184,8 +199,11 @@ export function CreatePreapprovedWasteForm() {
     const errors: FieldErrors = {}
     if (!name.trim()) errors.name = 'El nombre es obligatorio.'
     if (!branchTreatmentId) errors.branchTreatmentId = 'Selecciona el tratamiento de sede.'
-    if (streamYIds.length === 0 && streamAIds.length === 0 && unCodeIds.length === 0) {
-      errors.classification = 'Asigna al menos una corriente Y/A o un código UN.'
+    if (hasHazardCharacteristics && !hasClassification) {
+      errors.classification = CLASSIFICATION_REQUIRED_MESSAGE
+    }
+    if (hasStreamYA && !hasHazardCharacteristics) {
+      errors.hazardCharacteristics = HAZARD_REQUIRED_MESSAGE
     }
 
     if (Object.keys(errors).length > 0) {
@@ -238,6 +256,7 @@ export function CreatePreapprovedWasteForm() {
           error.firstError('name') ??
             error.firstError('organization_id') ??
             error.firstError('waste_stream_ids') ??
+            error.firstError('hazard_characteristic_ids') ??
             error.firstError('approval.branch_treatment_id') ??
             error.message
         )
@@ -413,8 +432,11 @@ export function CreatePreapprovedWasteForm() {
           </div>
 
           <div className="flex flex-col gap-4 border-t border-border pt-4">
-            <SectionHeading required>Clasificación</SectionHeading>
-            <p className="-mt-2 text-xs text-muted-foreground">Obligatorio: al menos una corriente Y/A o un código UN.</p>
+            <SectionHeading required={hasHazardCharacteristics}>Clasificación</SectionHeading>
+            <p className="-mt-2 text-xs text-muted-foreground">
+              Obligatoria solo si marca una característica de peligrosidad: al menos una corriente Y/A o un código UN.
+              Un residuo no peligroso puede quedar sin corrientes.
+            </p>
             <MultiChipPicker
               label="Corrientes Y"
               addLabel="+ Agregar Y"
@@ -444,13 +466,20 @@ export function CreatePreapprovedWasteForm() {
 
             {/* Características de Peligrosidad -- misma presentación que el
                 asistente de declaración (WasteWizard.tsx): casillas con el
-                nivel de riesgo y `HazardRiskLevelInfo`. Opcionales, fuera del
-                requisito de grupo de arriba (decisión del usuario 2026-11-03). */}
+                nivel de riesgo y `HazardRiskLevelInfo`. Obligatoria al menos
+                una solo con corriente Y/A (RN-044, regla del 2026-11-05). */}
             <div className="flex flex-col gap-3">
-              <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <span
+                className="flex items-center gap-1.5 text-sm font-semibold text-foreground"
+                data-slot={hasStreamYA ? 'label' : undefined}
+                data-required={hasStreamYA || undefined}
+              >
                 Características de Peligrosidad
                 <HazardRiskLevelInfo />
               </span>
+              <p className="-mt-2 text-xs text-muted-foreground">
+                Obligatoria al menos una si asigna una corriente Y/A (RN-044).
+              </p>
               <div className="flex flex-col gap-2">
                 {hazardCharacteristics.map((characteristic) => {
                   const checked = hazardCharacteristicIds.includes(characteristic.id)
@@ -475,6 +504,11 @@ export function CreatePreapprovedWasteForm() {
                   )
                 })}
               </div>
+              {fieldErrors.hazardCharacteristics && (
+                <p className="text-xs text-destructive" role="alert">
+                  {fieldErrors.hazardCharacteristics}
+                </p>
+              )}
             </div>
           </div>
 

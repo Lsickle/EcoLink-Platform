@@ -222,14 +222,16 @@ class PreapprovedWasteController extends Controller
         $wasteStreamIds = $data['waste_stream_ids'] ?? [];
         $unCodeIds = $data['un_code_ids'] ?? [];
 
-        if ($wasteStreamIds === [] && $unCodeIds === []) {
-            throw ValidationException::withMessages([
-                'waste_stream_ids' => ['El residuo preaprobado debe tener al menos una corriente Y/A o un código UN asignado.'],
-            ]);
-        }
-
         $this->assertWasteStreamsAccessibleBy($wasteStreamIds, $actor);
         $this->assertUnCodesAccessibleBy($unCodeIds, $actor);
+
+        // RN-041 / D-R01 (corrección del usuario, 2026-11-05) y RN-044: misma
+        // regla que `WasteController::submit()`, porque el formulario de
+        // preaprobados se alinea con la declaración (decisión del usuario,
+        // 2026-11-03). Va después del control de acceso a corrientes y
+        // códigos UN para que una corriente ajena siga respondiendo por
+        // `waste_stream_ids` (anti-IDOR).
+        $this->assertClassificationMatchesHazard($wasteStreamIds, $unCodeIds, $data['hazard_characteristic_ids'] ?? []);
 
         $preapprovedWasteTypeId = $this->preapprovedWasteTypeId();
 
@@ -369,61 +371,79 @@ class PreapprovedWasteController extends Controller
             $this->assertBranchBelongsToOrganization($data['branch_id'], $waste->organization_id);
         }
 
-        $wasteData = collect($data)->except(['approval', 'waste_stream_ids', 'un_code_ids', 'hazard_characteristic_ids'])->all();
-
-        $waste->fill($wasteData);
-        $waste->updated_by = $actor->id;
-        $waste->save();
-
-        if (array_key_exists('waste_stream_ids', $data)) {
-            $this->assertWasteStreamsAccessibleBy($data['waste_stream_ids'], $actor);
-
-            $syncData = collect($data['waste_stream_ids'])->mapWithKeys(fn ($id) => [$id => [
-                'tenant_organization_id' => $waste->tenant_organization_id,
-                'organization_id' => $waste->organization_id,
-                'classification_source' => 'MANUAL',
-                'classified_by' => $actor->id,
-                'classified_at' => now(),
-                'created_by' => $actor->id,
-            ]])->all();
-
-            $waste->wasteStreams()->sync($syncData);
+        // RN-041 / D-R01 (corrección 2026-11-05) y RN-044 al editar: el
+        // preaprobado no tiene paso de declarar, así que la regla vale aquí.
+        // Se evalúa ANTES de escribir, sobre el estado RESULTANTE (lo que
+        // llega en el payload y, para los ejes que no llegan, lo guardado), y
+        // solo si la edición toca alguno de los tres ejes.
+        if (array_key_exists('waste_stream_ids', $data) || array_key_exists('un_code_ids', $data) || array_key_exists('hazard_characteristic_ids', $data)) {
+            $this->assertClassificationMatchesHazard(
+                $data['waste_stream_ids'] ?? $waste->wasteStreamAssignments()->pluck('waste_stream_id')->all(),
+                $data['un_code_ids'] ?? $waste->wasteUnCodes()->pluck('un_code_id')->all(),
+                $data['hazard_characteristic_ids'] ?? $waste->wasteHazardCharacteristics()->pluck('hazard_characteristic_id')->all(),
+            );
         }
 
-        if (array_key_exists('un_code_ids', $data)) {
-            $this->assertUnCodesAccessibleBy($data['un_code_ids'], $actor);
+        // Una sola transacción: los controles que siguen corriendo entre
+        // escrituras (acceso a corrientes/códigos UN, tratamiento de la misma
+        // organización) tampoco dejan la edición a medias si responden 422.
+        DB::transaction(function () use ($waste, $data, $actor) {
+            $wasteData = collect($data)->except(['approval', 'waste_stream_ids', 'un_code_ids', 'hazard_characteristic_ids'])->all();
 
-            $syncData = collect($data['un_code_ids'])->mapWithKeys(fn ($id) => [$id => [
-                'classification_source' => 'MANUAL',
-                'classified_by' => $actor->id,
-                'classified_at' => now(),
-                'created_by' => $actor->id,
-            ]])->all();
+            $waste->fill($wasteData);
+            $waste->updated_by = $actor->id;
+            $waste->save();
 
-            $waste->unCodes()->sync($syncData);
-        }
+            if (array_key_exists('waste_stream_ids', $data)) {
+                $this->assertWasteStreamsAccessibleBy($data['waste_stream_ids'], $actor);
 
-        // Presente = reemplaza el conjunto completo (incluido `[]`, que lo
-        // vacía); ausente = no se toca.
-        if (array_key_exists('hazard_characteristic_ids', $data)) {
-            $this->syncHazardCharacteristics($waste, $data['hazard_characteristic_ids'], $actor->id);
-        }
+                $syncData = collect($data['waste_stream_ids'])->mapWithKeys(fn ($id) => [$id => [
+                    'tenant_organization_id' => $waste->tenant_organization_id,
+                    'organization_id' => $waste->organization_id,
+                    'classification_source' => 'MANUAL',
+                    'classified_by' => $actor->id,
+                    'classified_at' => now(),
+                    'created_by' => $actor->id,
+                ]])->all();
 
-        if (array_key_exists('approval', $data)) {
-            $approval = $this->primaryApprovalFor($waste);
-
-            if ($approval) {
-                if (array_key_exists('branch_treatment_id', $data['approval'])) {
-                    $branchTreatment = BranchTreatment::query()->findOrFail($data['approval']['branch_treatment_id']);
-                    $this->assertBranchTreatmentBelongsToOrganization($branchTreatment, $waste->organization_id);
-                }
-
-                // Decisión del usuario (2026-11-03): la edición solo cambia
-                // el tratamiento de sede; los términos ya no se aceptan.
-                $approval->fill(collect($data['approval'])->only(['branch_treatment_id'])->all());
-                $approval->save();
+                $waste->wasteStreams()->sync($syncData);
             }
-        }
+
+            if (array_key_exists('un_code_ids', $data)) {
+                $this->assertUnCodesAccessibleBy($data['un_code_ids'], $actor);
+
+                $syncData = collect($data['un_code_ids'])->mapWithKeys(fn ($id) => [$id => [
+                    'classification_source' => 'MANUAL',
+                    'classified_by' => $actor->id,
+                    'classified_at' => now(),
+                    'created_by' => $actor->id,
+                ]])->all();
+
+                $waste->unCodes()->sync($syncData);
+            }
+
+            // Presente = reemplaza el conjunto completo (incluido `[]`, que lo
+            // vacía); ausente = no se toca.
+            if (array_key_exists('hazard_characteristic_ids', $data)) {
+                $this->syncHazardCharacteristics($waste, $data['hazard_characteristic_ids'], $actor->id);
+            }
+
+            if (array_key_exists('approval', $data)) {
+                $approval = $this->primaryApprovalFor($waste);
+
+                if ($approval) {
+                    if (array_key_exists('branch_treatment_id', $data['approval'])) {
+                        $branchTreatment = BranchTreatment::query()->findOrFail($data['approval']['branch_treatment_id']);
+                        $this->assertBranchTreatmentBelongsToOrganization($branchTreatment, $waste->organization_id);
+                    }
+
+                    // Decisión del usuario (2026-11-03): la edición solo cambia
+                    // el tratamiento de sede; los términos ya no se aceptan.
+                    $approval->fill(collect($data['approval'])->only(['branch_treatment_id'])->all());
+                    $approval->save();
+                }
+            }
+        });
 
         $this->logSecurityEvent(
             $request, 'PREAPPROVED_WASTE_UPDATED', 'SUCCESS',
@@ -485,6 +505,33 @@ class PreapprovedWasteController extends Controller
         );
 
         return response()->json(['waste' => $waste->fresh()]);
+    }
+
+    /**
+     * RN-041 / D-R01 (corrección 2026-11-05) y RN-044 -- ver
+     * `WasteController::submit()`. R1: con característica de peligrosidad,
+     * al menos una corriente Y/A o un código UN. R2: con corriente Y/A, al
+     * menos una característica. Sin ninguna de las dos, todo es opcional.
+     *
+     * @param  array<int, int>  $wasteStreamIds
+     * @param  array<int, int>  $unCodeIds
+     * @param  array<int, int>  $hazardCharacteristicIds
+     */
+    private function assertClassificationMatchesHazard(array $wasteStreamIds, array $unCodeIds, array $hazardCharacteristicIds): void
+    {
+        $errors = [];
+
+        if ($hazardCharacteristicIds !== [] && $wasteStreamIds === [] && $unCodeIds === []) {
+            $errors['waste_stream_ids'] = ['Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.'];
+        }
+
+        if ($wasteStreamIds !== [] && $hazardCharacteristicIds === []) {
+            $errors['hazard_characteristic_ids'] = ['Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).'];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     private function preapprovedWasteTypeId(): ?int

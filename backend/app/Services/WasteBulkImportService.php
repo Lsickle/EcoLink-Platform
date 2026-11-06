@@ -42,9 +42,10 @@ use Throwable;
  *   seguro compartido con la carga de Generadores (`SafeXlsxReader`,
  *   research R1); el CSV anterior deja de aceptarse;
  * - cada fila exige los datos de la declaración (`WasteController::submit()`):
- *   nombre, categoría, cantidad, unidad, frecuencia y al menos una corriente
- *   Y/A o un código UN (decisión 2, research R6). La unidad ya NO cae en KG
- *   por defecto;
+ *   nombre, categoría, cantidad, unidad y frecuencia (decisión 2, research
+ *   R6). La unidad ya NO cae en KG por defecto. Corrientes Y/A, códigos UN y
+ *   características siguen RN-041/D-R01 (corrección 2026-11-05) y RN-044:
+ *   ver `classificationErrors()`;
  * - sede, categoría, estado físico, unidad y frecuencia se resuelven por
  *   NOMBRE, sin mayúsculas ni tildes, solo entre valores activos (decisión 3,
  *   research R4); peligrosidad, corrientes Y/A y códigos UN siguen por código.
@@ -221,8 +222,15 @@ class WasteBulkImportService
                 continue;
             }
 
-            if ($this->nullableTrim($data['codigos_corrientes'] ?? null) === null && $this->nullableTrim($data['codigos_un'] ?? null) === null) {
-                $errors[] = ['row' => $rowNumber, 'message' => "Fila {$rowNumber}: se requiere al menos una corriente Y/A (codigos_corrientes) o un código UN (codigos_un)."];
+            // RN-041 / D-R01 (corrección del usuario, 2026-11-05) y RN-044,
+            // misma regla que `WasteController::submit()`. Modifica FR-003 y
+            // FR-011 de la spec 003, que exigían siempre una corriente Y/A o
+            // un código UN: las corrientes Y/A son todas RESPEL y un residuo
+            // no peligroso no tenía ninguna aplicable.
+            $classificationErrors = $this->classificationErrors($data);
+
+            if ($classificationErrors !== []) {
+                $errors[] = ['row' => $rowNumber, 'message' => "Fila {$rowNumber}: ".implode(' ', $classificationErrors)];
 
                 continue;
             }
@@ -236,6 +244,33 @@ class WasteBulkImportService
         }
 
         return [$rows, $errors];
+    }
+
+    /**
+     * R1: con característica de peligrosidad, al menos una corriente Y/A o un
+     * código UN. R2 (RN-044): con corriente Y/A, al menos una característica.
+     * Se evalúa sobre las celdas, antes de resolver los códigos contra los
+     * catálogos (eso sigue en `processRow()`).
+     *
+     * @param  array<string, string|null>  $data
+     * @return list<string>
+     */
+    private function classificationErrors(array $data): array
+    {
+        $hasWasteStreams = $this->nullableTrim($data['codigos_corrientes'] ?? null) !== null;
+        $hasUnCodes = $this->nullableTrim($data['codigos_un'] ?? null) !== null;
+        $hasHazardCharacteristics = $this->nullableTrim($data['codigos_caracteristicas_peligrosidad'] ?? null) !== null;
+        $errors = [];
+
+        if ($hasHazardCharacteristics && ! $hasWasteStreams && ! $hasUnCodes) {
+            $errors[] = 'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.';
+        }
+
+        if ($hasWasteStreams && ! $hasHazardCharacteristics) {
+            $errors[] = 'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).';
+        }
+
+        return $errors;
     }
 
     /**

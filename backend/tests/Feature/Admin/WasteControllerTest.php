@@ -365,7 +365,12 @@ function wasteAttachSds(Waste $waste, bool $isActive = true): void
     ]);
 }
 
-test('submit rechaza sin al menos una corriente Y/A o código UN asignado', function () {
+// RN-041 / D-R01, corregida por el usuario el 2026-11-05 para los residuos
+// no peligrosos, y RN-044. Reemplaza al test anterior "submit rechaza sin al
+// menos una corriente Y/A o código UN asignado": las corrientes Y/A son todas
+// RESPEL, así que un residuo no peligroso no tiene ninguna aplicable y con la
+// regla vieja no se podía declarar.
+test('RN-041/D-R01 (corrección 2026-11-05): submit declara un residuo no peligroso sin corrientes, sin códigos UN y sin características', function () {
     $organization = Organization::factory()->create();
     $waste = Waste::factory()->create([
         'organization_id' => $organization->id,
@@ -373,11 +378,41 @@ test('submit rechaza sin al menos una corriente Y/A o código UN asignado', func
         'generation_date' => now()->toDateString(),
     ]);
 
-    $actor = wasteActor(['wastes.submit'], $organization->id);
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertOk()
+        ->assertJsonPath('waste.status', 'DEC');
+});
 
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
+test('RN-041/D-R01 R1: submit rechaza un residuo con característica de peligrosidad y sin corriente Y/A ni código UN', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 10]);
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
+    wasteAttachSds($waste);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertUnprocessable()
-        ->assertJsonValidationErrors('waste_stream_ids');
+        ->assertJsonValidationErrors(['waste_stream_ids' => 'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.']);
+
+    expect($waste->fresh()->status)->toBe('BR');
+});
+
+test('RN-044 R2: submit rechaza un residuo con corriente Y/A y sin características de peligrosidad', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'quantity' => 10]);
+    $waste->wasteStreamAssignments()->create([
+        'tenant_organization_id' => $waste->tenant_organization_id,
+        'organization_id' => $waste->organization_id,
+        'waste_stream_id' => WasteStream::factory()->create()->id,
+    ]);
+    wasteAttachSds($waste);
+
+    $this->actingAs(wasteActor(['wastes.submit'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/submit")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['hazard_characteristic_ids' => 'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).'])
+        ->assertJsonMissingValidationErrors('waste_stream_ids');
 
     expect($waste->fresh()->status)->toBe('BR');
 });
@@ -413,6 +448,8 @@ test('submit transiciona BR->DEC cuando el residuo está completo', function () 
         'organization_id' => $waste->organization_id,
         'waste_stream_id' => WasteStream::factory()->create()->id,
     ]);
+    // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
     wasteAttachSds($waste); // corriente Y/A = peligroso: exige SDS al declarar
 
     $actor = wasteActor(['wastes.submit'], $organization->id);
@@ -451,6 +488,8 @@ test('submit rechaza un residuo con corriente Y/A sin ficha de seguridad', funct
         'organization_id' => $waste->organization_id,
         'waste_stream_id' => WasteStream::factory()->create(['tipo' => 'A'])->id,
     ]);
+    // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
 
     $this->actingAs(wasteActor(['wastes.submit'], $organization->id))->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertUnprocessable()
@@ -1105,6 +1144,8 @@ test('una organización SUBGESTOR (transporta pero no trata residuos) declara y 
         'organization_id' => $waste->organization_id,
         'waste_stream_id' => WasteStream::factory()->create()->id,
     ]);
+    // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+    $waste->hazardCharacteristics()->attach(HazardCharacteristic::factory()->create()->id);
     wasteAttachSds($waste); // corriente Y/A = peligroso: exige SDS al declarar
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")

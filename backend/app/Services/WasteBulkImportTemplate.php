@@ -52,9 +52,11 @@ class WasteBulkImportTemplate
 
     /**
      * Columnas con `*` rojo (decisión 2 del usuario, 2026-11-03): los datos
-     * que exige la declaración (`WasteController::submit()`). Corrientes Y/A y
-     * códigos UN llevan `*` porque la fila exige al menos uno de los dos; su
-     * nota lo aclara.
+     * que exige la declaración (`WasteController::submit()`).
+     *
+     * RN-041 / D-R01 (corrección del usuario, 2026-11-05) y RN-044 (modifica
+     * FR-003 de la spec 003): corrientes Y/A y códigos UN dejaron de llevar
+     * `*`. Solo son obligatorios según la peligrosidad; su nota lo explica.
      *
      * Spec 005 (FR-017, modifica FR-003 de la spec 003): `sede` dejó de ser
      * obligatoria. Vacía = el residuo aplica en todas las sedes; con sede =
@@ -62,7 +64,6 @@ class WasteBulkImportTemplate
      */
     public const REQUIRED_COLUMNS = [
         'nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion',
-        'codigos_corrientes', 'codigos_un',
     ];
 
     /** Mismo tope que la carga (`WasteBulkImportService::MAX_ROWS`) + encabezado. */
@@ -82,8 +83,9 @@ class WasteBulkImportTemplate
         'cantidad' => "Cantidad generada, en la unidad de medida de la fila.\n\nNúmero mayor o igual a 0; usa punto para los decimales (12.5).",
         'unidad_medida' => 'Elige de la lista la unidad en la que se expresa la cantidad.',
         'frecuencia_generacion' => 'Elige de la lista cada cuánto se genera el residuo.',
-        'codigos_corrientes' => "Códigos de las corrientes Y/A del residuo (por ejemplo Y1 o A1010).\n\nVarios códigos se separan con punto y coma: Y1;Y2.\n\nLa fila necesita al menos una de las dos columnas: basta con diligenciar esta o la de códigos UN.",
-        'codigos_un' => "Códigos UN del residuo (por ejemplo UN1230).\n\nVarios códigos se separan con punto y coma: UN1230;UN1993.\n\nLa fila necesita al menos una de las dos columnas: basta con diligenciar esta o la de corrientes Y/A.",
+        // RN-041 / D-R01 (corrección 2026-11-05) y RN-044.
+        'codigos_corrientes' => "Opcional para residuos no peligrosos. Códigos de las corrientes Y/A del residuo (por ejemplo Y1 o A1010).\n\nVarios códigos se separan con punto y coma: Y1;Y2.\n\nSi diligencias una corriente Y/A, el residuo es peligroso y la fila necesita al menos una característica de peligrosidad (RN-044). Si la fila tiene una característica de peligrosidad, necesita esta columna o la de códigos UN.",
+        'codigos_un' => "Opcional. Códigos UN del residuo (por ejemplo UN1230).\n\nVarios códigos se separan con punto y coma: UN1230;UN1993.\n\nSi la fila tiene una característica de peligrosidad, necesita esta columna o la de corrientes Y/A.",
         'estado_fisico' => 'Opcional. Elige de la lista el estado físico del residuo.',
         'codigos_caracteristicas_peligrosidad' => "Opcional. Códigos de las características de peligrosidad del residuo.\n\nVarios códigos se separan con punto y coma: COR;TOX.",
         'codigo_residuo' => "Opcional. Código del residuo; no puede repetirse dentro de la organización.\n\nSi lo dejas vacío, el sistema asigna uno.",

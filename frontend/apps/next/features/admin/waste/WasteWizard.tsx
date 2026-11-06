@@ -67,9 +67,13 @@ const PROVISIONAL_PREAPPROVED_NAME = 'Residuo desde preaprobado'
 
 type SdsFileRef = { id: number; original_filename: string }
 
-function errorMessage(error: unknown, key: string): string {
+function errorMessage(error: unknown, key: string, ...fallbackKeys: string[]): string {
   if (error instanceof ApiValidationError) {
-    return error.firstError(key) ?? error.message
+    for (const field of [key, ...fallbackKeys]) {
+      const message = error.firstError(field)
+      if (message) return message
+    }
+    return error.message
   }
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
@@ -639,7 +643,9 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
     // TEMPLATE: la clasificación es la del preaprobado y el backend rechaza
     // cambiarla con 422 (FR-008); no se reenvía.
     if (step === 1 && !isTemplate) {
-      await persistClassification(id).catch((error) => setSaveError(errorMessage(error, 'waste_stream_ids')))
+      await persistClassification(id).catch((error) =>
+        setSaveError(errorMessage(error, 'waste_stream_ids', 'hazard_characteristic_ids'))
+      )
     }
     setSaveMessage('Borrador guardado.')
   }
@@ -652,7 +658,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       try {
         await persistClassification(id)
       } catch (error) {
-        setSaveError(errorMessage(error, 'waste_stream_ids'))
+        setSaveError(errorMessage(error, 'waste_stream_ids', 'hazard_characteristic_ids'))
         return
       }
     }
@@ -757,24 +763,41 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
       }
       router.push(`/admin/wastes/${wasteId}`)
     } catch (error) {
-      setSubmitError(errorMessage(error, 'status'))
+      setSubmitError(errorMessage(error, 'status', 'waste_stream_ids', 'hazard_characteristic_ids'))
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  const isRespelDetected = hasClassification
-
   // Residuo PELIGROSO: corriente Y/A o característica de peligrosidad. Exige la
   // ficha de seguridad para declarar (decisión del usuario, 2026-11-03; mismo
   // criterio que `Waste::isHazardous()` en el backend, que también la exige).
-  const isHazardous =
-    state.streamYIds.length > 0 || state.streamAIds.length > 0 || state.hazardCharacteristicIds.length > 0
+  const hasStreamYA = state.streamYIds.length > 0 || state.streamAIds.length > 0
+  const hasHazardCharacteristics = state.hazardCharacteristicIds.length > 0
+  const isHazardous = hasStreamYA || hasHazardCharacteristics
+  // RESPEL = peligroso. Un código UN solo, sin característica ni corriente
+  // Y/A, ya no lo marca (regla del 2026-11-05).
+  const isRespelDetected = isHazardous
+
+  // Clasificación condicional (decisión del usuario, 2026-11-05: corrige
+  // RN-041/D-R01 para residuos NO peligrosos y aplica RN-044). Misma regla en
+  // el backend:
+  //   R1: con característica de peligrosidad => al menos una corriente Y/A o UN.
+  //   R2 (RN-044): con corriente Y/A => al menos una característica.
+  //   Sin ninguna de las dos, la clasificación es opcional.
+  const classificationChecklist: ChecklistItem[] = [
+    ...(hasHazardCharacteristics
+      ? [{ label: 'Corrientes Y/A o UN (residuo con peligrosidad)', complete: hasClassification }]
+      : []),
+    ...(hasStreamYA
+      ? [{ label: 'Características de peligrosidad (residuo con corriente Y/A)', complete: hasHazardCharacteristics }]
+      : []),
+  ]
 
   const finalChecklist: ChecklistItem[] = useMemo(
     () => [
       { label: 'Residuo identificado y clasificado', complete: state.name.trim().length > 0 && state.wasteCategoryId != null },
-      { label: 'Corrientes regulatorias asignadas (Y/A/UN)', complete: hasClassification },
+      ...classificationChecklist,
       { label: 'Cantidad y unidad declaradas', complete: state.quantity.trim().length > 0 && state.measurementUnitId != null },
       { label: 'Frecuencia de generación registrada', complete: state.generationFrequencyId != null },
       // Fotografías: siempre opcionales al declarar (decisión del usuario,
@@ -797,8 +820,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         { label: 'Descripción técnica', complete: state.description.trim().length > 0 },
         { label: 'Categoría de Residuo', complete: state.wasteCategoryId != null },
         { label: 'Estado físico', complete: state.physicalStateId != null },
-        { label: 'Corrientes/UN asignados', complete: hasClassification },
-        { label: 'Características de Peligrosidad', complete: state.hazardCharacteristicIds.length > 0 },
+        ...classificationChecklist,
       ]
     }
     if (step === 2) {
@@ -1057,16 +1079,20 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                   usa el resto del proyecto (ver CreateOrganizationForm.tsx). */}
               <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 lg:grid-cols-2 lg:gap-6">
                 <div className="flex flex-col gap-3">
-                  {/* Requisito de GRUPO para enviar: al menos una corriente Y/A o un
-                      código UN -- misma marca `*` que `<Label required>`. */}
+                  {/* Requisito de GRUPO condicional (regla del 2026-11-05, R1):
+                      con característica de peligrosidad, al menos una corriente
+                      Y/A o un código UN -- misma marca `*` que `<Label required>`. */}
                   <span
                     className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"
                     data-slot="label"
-                    data-required
+                    data-required={hasHazardCharacteristics || undefined}
                   >
                     CORRIENTES REGULATORIAS
                   </span>
-                  <p className="-mt-2 text-xs text-muted-foreground">Al menos una corriente Y/A o un código UN.</p>
+                  <p className="-mt-2 text-xs text-muted-foreground">
+                    Obligatorias solo si marca una característica de peligrosidad: al menos una corriente Y/A o un
+                    código UN. Un residuo no peligroso puede quedar sin corrientes.
+                  </p>
                   {/* Spec 004, FR-008: con un preaprobado de origen la
                       clasificación es fija (el backend también la bloquea). */}
                   {isTemplate && (
@@ -1115,10 +1141,19 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                     TreatmentApprovalDetailScreen. */}
 
                 <div className="flex flex-col gap-3">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  {/* RN-044 (R2): con corriente Y/A el residuo es peligroso y
+                      exige al menos una característica. */}
+                  <span
+                    className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"
+                    data-slot="label"
+                    data-required={hasStreamYA || undefined}
+                  >
                     CARACTERÍSTICAS DE PELIGROSIDAD
                     <HazardRiskLevelInfo />
                   </span>
+                  <p className="-mt-2 text-xs text-muted-foreground">
+                    Obligatoria al menos una si asigna una corriente Y/A (RN-044).
+                  </p>
                   <div className="flex flex-col gap-2">
                     {hazardCharacteristics.map((characteristic) => {
                       const checked = state.hazardCharacteristicIds.includes(characteristic.id)
@@ -1589,7 +1624,10 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
           {isRespelDetected && (
             <div className="rounded-lg border border-blue-300 bg-blue-50 p-3 text-xs text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
               <p className="font-semibold">💡 Residuo RESPEL</p>
-              <p>Requiere corrientes Y/A/UN obligatorias y documentos técnicos para cumplimiento normativo.</p>
+              <p>
+                Requiere al menos una corriente Y/A o un código UN, al menos una característica de peligrosidad y la
+                ficha de seguridad (SDS) para cumplimiento normativo.
+              </p>
             </div>
           )}
         </CardContent>

@@ -134,8 +134,9 @@ describe('CreatePreapprovedWasteForm', () => {
     expect(screen.getByText('Nombre', { selector: 'label' })).toHaveAttribute('data-required')
     expect(screen.getByLabelText('Nombre')).toHaveAttribute('aria-required', 'true')
     expect(screen.getByText('Tratamiento de Sede', { selector: 'label' })).toHaveAttribute('data-required')
-    // Requisito de grupo: al menos una corriente Y/A o un código UN.
-    expect(screen.getByRole('heading', { name: 'Clasificación' })).toHaveAttribute('data-required')
+    // Regla del 2026-11-05 (RN-041/D-R01 corregida, RN-044): sin peligrosidad
+    // ni corriente Y/A, la clasificación es opcional -- sin `*` fijo.
+    expect(screen.getByRole('heading', { name: 'Clasificación' })).not.toHaveAttribute('data-required')
     expect(screen.getByText('Código', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText('Descripción', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText(/Unidad de Medida/, { selector: 'label' })).toHaveTextContent('Unidad de Medida (por defecto KG)')
@@ -152,15 +153,67 @@ describe('CreatePreapprovedWasteForm', () => {
     expect(createPreapprovedWasteMock).not.toHaveBeenCalled()
   })
 
-  test('shows a validation error when no classification (waste stream / UN code) is assigned', async () => {
-    render(<CreatePreapprovedWasteForm />)
-    await screen.findByLabelText('Nombre')
+  // Regla de clasificación del 2026-11-05, alineada con la declaración:
+  //   R1: con característica de peligrosidad => al menos una corriente Y/A o UN.
+  //   R2 (RN-044): con corriente Y/A => al menos una característica.
+  //   Sin ninguna de las dos, la clasificación es opcional.
+  describe('clasificación condicional (RN-041 corregida, RN-044)', () => {
+    const R1_MESSAGE = 'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.'
+    const R2_MESSAGE =
+      'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).'
 
-    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Aceite Preaprobado' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+    beforeEach(() => {
+      fetchWasteStreamsMock.mockImplementation((params: { tipo?: 'Y' | 'A' } = {}) =>
+        Promise.resolve(
+          params.tipo === 'Y'
+            ? { ...emptyPage, data: [{ id: 1, uuid: 'ws-1', code: 'Y8', name: 'Aceites minerales', tipo: 'Y', is_active: true }] }
+            : emptyPage
+        )
+      )
+    })
 
-    expect(await screen.findByText('Asigna al menos una corriente Y/A o un código UN.')).toBeInTheDocument()
-    expect(createPreapprovedWasteMock).not.toHaveBeenCalled()
+    async function fillNameAndTreatment() {
+      render(<CreatePreapprovedWasteForm />)
+      await screen.findByLabelText('Nombre')
+      fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Cartón Preaprobado' } })
+      fireEvent.click(screen.getByRole('combobox', { name: /tratamiento de sede/i }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Incineración Planta 1' }))
+    }
+
+    test('un residuo no peligroso se crea sin corrientes ni códigos UN', async () => {
+      createPreapprovedWasteMock.mockResolvedValueOnce({ waste: { id: 56 } })
+      await fillNameAndTreatment()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      await vi.waitFor(() => expect(createPreapprovedWasteMock).toHaveBeenCalled())
+      const payload = createPreapprovedWasteMock.mock.calls[0]![0]
+      expect(payload.waste_stream_ids).toEqual([])
+      expect(payload.un_code_ids).toEqual([])
+    })
+
+    test('R1: con característica de peligrosidad exige corriente Y/A o UN', async () => {
+      await fillNameAndTreatment()
+      fireEvent.click(await screen.findByRole('checkbox', { name: /Inflamable/ }))
+
+      expect(screen.getByRole('heading', { name: 'Clasificación' })).toHaveAttribute('data-required')
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      expect(await screen.findByText(R1_MESSAGE)).toBeInTheDocument()
+      expect(createPreapprovedWasteMock).not.toHaveBeenCalled()
+    })
+
+    test('R2 (RN-044): con corriente Y exige una característica de peligrosidad', async () => {
+      await fillNameAndTreatment()
+      fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
+      fireEvent.click(await screen.findByRole('option', { name: /Y8/ }))
+
+      expect(screen.getByText(/Características de Peligrosidad/i)).toHaveAttribute('data-required')
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Residuo Preaprobado' }))
+
+      expect(await screen.findByText(R2_MESSAGE)).toBeInTheDocument()
+      expect(createPreapprovedWasteMock).not.toHaveBeenCalled()
+    })
   })
 
   test('for a platform-staff actor, shows the organization selector and requires it', async () => {

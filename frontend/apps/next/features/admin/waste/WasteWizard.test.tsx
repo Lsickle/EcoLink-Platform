@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { WasteWizard } from './WasteWizard'
@@ -175,7 +175,10 @@ describe('WasteWizard', () => {
     // Spec 005 (FR-015): el asistente ya no pide "Sede Generadora".
     expect(screen.queryByText('Sede Generadora')).not.toBeInTheDocument()
     expect(screen.getByText('Categoría de Residuo', { selector: 'label' })).toHaveAttribute('data-required')
-    expect(screen.getByText('CORRIENTES REGULATORIAS')).toHaveAttribute('data-required')
+    // Regla 2026-11-05 (RN-041/D-R01 corregida, RN-044): sin peligrosidad ni
+    // corriente Y/A, la clasificación es opcional -- sin `*` fijo.
+    expect(screen.getByText('CORRIENTES REGULATORIAS')).not.toHaveAttribute('data-required')
+    expect(screen.getByText('CARACTERÍSTICAS DE PELIGROSIDAD')).not.toHaveAttribute('data-required')
     expect(screen.getByText('Descripción Técnica', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText('Estado Físico', { selector: 'label' })).not.toHaveAttribute('data-required')
     // Al crear, el código vacío lo asigna el backend (RN-047): sin `*` hasta guardar.
@@ -431,7 +434,9 @@ describe('WasteWizard', () => {
         operational_status: catalogItem({ id: 1, uuid: 'os-1', code: 'ACTIVE', name: 'Activo' }),
         waste_stream_assignments: [{ id: 1, waste_stream_id: 1, waste_stream: { id: 1, code: 'Y8', name: 'Aceites minerales', tipo: 'Y' } }],
         waste_un_codes: [],
-        waste_hazard_characteristics: [],
+        // RN-044 (regla del 2026-11-05): con corriente Y8 el residuo debe tener
+        // al menos una característica de peligrosidad para poder declararse.
+        waste_hazard_characteristics: [{ id: 1, hazard_characteristic_id: 2, hazard_characteristic: { id: 2, code: 'TOXICO', name: 'Tóxico' } }],
         created_by: { id: 1, username: 'admin' },
         updated_by: { id: 1, username: 'admin' },
       }
@@ -1544,6 +1549,115 @@ describe('WasteWizard', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Quitar Ficha de Seguridad' }))
       expect(await screen.findByLabelText('Adjuntar Ficha de Seguridad')).toBeInTheDocument()
       expect(screen.queryByText('sds-aceite.pdf')).not.toBeInTheDocument()
+    })
+  })
+  // Regla de clasificación decidida por el usuario el 2026-11-05: corrige
+  // RN-041/D-R01 para residuos NO peligrosos y aplica RN-044.
+  //   R1: con característica de peligrosidad => al menos una corriente Y/A o un UN.
+  //   R2 (RN-044): con corriente Y/A => al menos una característica de peligrosidad.
+  //   Sin ninguna de las dos, todo opcional (un UN solo se permite).
+  describe('clasificación condicional (RN-041 corregida, RN-044)', () => {
+    const R1_LABEL = 'Corrientes Y/A o UN (residuo con peligrosidad)'
+    const R2_LABEL = 'Características de peligrosidad (residuo con corriente Y/A)'
+
+    function stepPanel() {
+      return screen.getByText('VALIDACIÓN DEL PASO ACTUAL').parentElement as HTMLElement
+    }
+
+    test('sin peligrosidad ni corriente Y/A no exige clasificación', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      expect(screen.getByText(/Obligatorias solo si marca una característica de peligrosidad/)).toBeInTheDocument()
+      expect(within(stepPanel()).queryByText(R1_LABEL)).not.toBeInTheDocument()
+      expect(within(stepPanel()).queryByText(R2_LABEL)).not.toBeInTheDocument()
+      expect(screen.queryByText('Corrientes/UN asignados')).not.toBeInTheDocument()
+    })
+
+    test('R1: al marcar una característica de peligrosidad, las corrientes pasan a ser obligatorias', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      fireEvent.click(await screen.findByRole('checkbox', { name: /Tóxico/ }))
+
+      expect(screen.getByText('CORRIENTES REGULATORIAS')).toHaveAttribute('data-required')
+      expect(screen.getByText('CARACTERÍSTICAS DE PELIGROSIDAD')).not.toHaveAttribute('data-required')
+      expect(within(stepPanel()).getByText(R1_LABEL).closest('li')).toHaveTextContent('○')
+
+      fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar UN' }))
+      fireEvent.click(await screen.findByRole('option', { name: /UN3082/ }))
+
+      expect(within(stepPanel()).getByText(R1_LABEL).closest('li')).toHaveTextContent('✓')
+    })
+
+    test('R2 (RN-044): al agregar una corriente Y, la característica de peligrosidad pasa a ser obligatoria', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
+      fireEvent.click(await screen.findByRole('option', { name: /Y8/ }))
+
+      expect(screen.getByText('CARACTERÍSTICAS DE PELIGROSIDAD')).toHaveAttribute('data-required')
+      expect(within(stepPanel()).getByText(R2_LABEL).closest('li')).toHaveTextContent('○')
+
+      fireEvent.click(await screen.findByRole('checkbox', { name: /Tóxico/ }))
+
+      expect(within(stepPanel()).getByText(R2_LABEL).closest('li')).toHaveTextContent('✓')
+      // Con característica, R1 también aplica y ya la cumple la corriente Y.
+      expect(within(stepPanel()).getByText(R1_LABEL).closest('li')).toHaveTextContent('✓')
+    })
+
+    test('un código UN solo, sin características, no exige nada más ni marca el residuo como RESPEL', async () => {
+      render(<WasteWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+
+      fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar UN' }))
+      fireEvent.click(await screen.findByRole('option', { name: /UN3082/ }))
+
+      expect(screen.getByText('CARACTERÍSTICAS DE PELIGROSIDAD')).not.toHaveAttribute('data-required')
+      expect(within(stepPanel()).queryByText(R2_LABEL)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Residuo RESPEL detectado/)).not.toBeInTheDocument()
+    })
+
+    test('un residuo no peligroso (sin corrientes ni características) se puede declarar', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: {
+          id: 78,
+          organization_id: 1,
+          branch_id: null,
+          waste_category_id: 1,
+          code: 'RES-0078',
+          name: 'Cartón limpio',
+          description: 'Cajas de embalaje',
+          status: 'BR',
+          waste_danger: null,
+          waste_type_id: 1,
+          physical_state_id: 1,
+          measurement_unit_id: 1,
+          generation_frequency_id: 1,
+          quantity: '10',
+          internal_reference: null,
+          operational_notes: null,
+          is_active: true,
+          organization: { id: 1, legal_name: 'Hospital San José' },
+          waste_stream_assignments: [],
+          waste_un_codes: [],
+          waste_hazard_characteristics: [],
+        },
+      })
+      fetchWasteFilesMock.mockResolvedValue({ files: {} })
+      updateWasteMock.mockResolvedValue({ waste: { id: 78 } })
+      syncWasteWasteStreamsMock.mockResolvedValue({ waste: { id: 78, waste_hazard_characteristics: [], waste_danger: null } })
+      render(<WasteWizard wasteId={78} />)
+      await screen.findByDisplayValue('Cartón limpio')
+
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 3 — Información de Generación' })
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 3 de 3 — Evidencias y Documentos' })
+
+      expect(screen.queryByText(/Corrientes regulatorias asignadas/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Enviar Declaración/ })).toBeEnabled()
     })
   })
 })

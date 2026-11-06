@@ -13,6 +13,7 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
 use App\Models\SecurityLog;
+use App\Models\UnCode;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
@@ -229,6 +230,8 @@ test('store rechaza con 422 si la organización NO tiene business_role GESTOR (c
     $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Residuo preaprobado de prueba',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertUnprocessable();
 
@@ -246,6 +249,8 @@ test('store crea el residuo preaprobado Y su WasteTreatmentApproval auto-aprobad
     $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Aceites usados aptos para coprocesamiento',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertCreated();
 
@@ -283,6 +288,8 @@ test('store fuerza organization_id del actor para un admin de tenant, ignorando 
         'organization_id' => $otherOrganization->id,
         'name' => 'Residuo preaprobado',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertCreated();
 
@@ -300,6 +307,8 @@ test('store con platform staff exige organization_id explícito (422 si falta)',
     $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Residuo preaprobado',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertUnprocessable()->assertJsonValidationErrors('organization_id');
 });
@@ -316,23 +325,54 @@ test('store rechaza un branch_treatment_id que pertenece a OTRA organización (4
     $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Residuo preaprobado',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $foreignBranchTreatment->id],
     ])->assertUnprocessable();
 
     $response->assertJsonValidationErrors('approval.branch_treatment_id');
 });
 
-test('store rechaza si no se envía NINGUNA corriente Y/A ni código UN (422)', function () {
+// RN-041/D-R01 (corrección 2026-11-05) y RN-044: el preaprobado se alinea con
+// la declaración (decisión del usuario, 2026-11-03). Reemplaza al test
+// anterior "store rechaza si no se envía NINGUNA corriente Y/A ni código UN".
+test('RN-041/D-R01 (corrección 2026-11-05): store acepta un preaprobado no peligroso sin corrientes, sin códigos UN y sin características', function () {
     $organization = gestorOrganizationForPreapproved();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
 
-    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
-
-    $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
-        'name' => 'Residuo preaprobado',
+    $this->actingAs(preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id))->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Cartón limpio',
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
-    ])->assertUnprocessable()->assertJsonValidationErrors('waste_stream_ids');
+    ])->assertCreated();
+});
+
+test('RN-041/D-R01 R1: store rechaza un preaprobado con característica de peligrosidad y sin corriente ni código UN', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+
+    $this->actingAs(preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id))->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Peligroso sin corriente',
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
+    ])->assertUnprocessable()->assertJsonValidationErrors(['waste_stream_ids' => 'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.']);
+
+    expect(Waste::query()->where('name', 'Peligroso sin corriente')->exists())->toBeFalse();
+});
+
+test('RN-044 R2: store rechaza un preaprobado con corriente Y/A y sin características de peligrosidad', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+
+    $this->actingAs(preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id))->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Corriente sin peligrosidad',
+        'waste_stream_ids' => [WasteStream::factory()->create()->id],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
+    ])->assertUnprocessable()->assertJsonValidationErrors(['hazard_characteristic_ids' => 'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).']);
+
+    expect(Waste::query()->where('name', 'Corriente sin peligrosidad')->exists())->toBeFalse();
 });
 
 test('store rechaza un waste_stream_id privado de OTRO tenant (IDOR)', function () {
@@ -367,6 +407,8 @@ test('store ignora los campos retirados del residuo y de la aprobación: quedan 
     $response = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Residuo preaprobado',
         'waste_stream_ids' => [$wasteStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'average_weight' => 120,
         'requires_special_transport' => true,
         'requires_special_ppe' => true,
@@ -581,6 +623,8 @@ test('update permite editar la clasificación (corrientes Y/A) y el tratamiento 
     $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
         'name' => 'Nombre actualizado',
         'waste_stream_ids' => [$newStream->id],
+        // RN-044 (regla del 2026-11-05, también al editar): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $newBranchTreatment->id],
     ])->assertOk()->assertJsonPath('waste.name', 'Nombre actualizado');
 
@@ -652,6 +696,9 @@ test('update reemplaza hazard_characteristic_ids completos, recalcula waste_dang
     $new = HazardCharacteristic::factory()->create(['risk_level' => 5]);
     $waste->hazardCharacteristics()->sync([$old->id => ['created_by' => $actor->id], $keep->id => ['created_by' => $actor->id]]);
     $waste->recalculateWasteDanger();
+    // RN-041/D-R01 R1 (regla del 2026-11-05, también al editar): con
+    // características, el residuo necesita una corriente Y/A o un código UN.
+    $waste->unCodes()->sync([UnCode::factory()->create()->id]);
     expect($waste->fresh()->waste_danger)->toBe($old->code);
 
     $response = $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
@@ -715,6 +762,52 @@ test('update rechaza un hazard_characteristic_id inexistente o inactivo (422) si
 
     expect($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->all())->toBe([$hazard->id]);
 })->with(['inexistente', 'inactivo']);
+
+// RN-041/D-R01 (corrección 2026-11-05) y RN-044 al EDITAR: el preaprobado no
+// tiene paso de declarar, así que la regla se evalúa sobre el estado
+// resultante (lo guardado + los ejes que llegan en el payload) y un 422 no
+// deja cambios a medias.
+test('RN-044 R2: update que quita las características dejando una corriente Y/A responde 422 y no guarda nada', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+    $stream = WasteStream::factory()->create();
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->wasteStreams()->sync([$stream->id => ['organization_id' => $waste->organization_id]]);
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+    $nameBefore = $waste->name;
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'name' => 'No debe guardarse',
+        'hazard_characteristic_ids' => [],
+    ])->assertUnprocessable()->assertJsonValidationErrors(['hazard_characteristic_ids' => 'Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).']);
+
+    expect($waste->fresh()->name)->toBe($nameBefore)
+        ->and($waste->hazardCharacteristics()->pluck('hazard_characteristics.id')->all())->toBe([$hazard->id]);
+});
+
+test('RN-041/D-R01 R1: update que agrega una característica sin corrientes ni códigos UN responde 422 y no guarda nada', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
+    ])->assertUnprocessable()->assertJsonValidationErrors(['waste_stream_ids' => 'Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.']);
+
+    expect($waste->hazardCharacteristics()->count())->toBe(0);
+});
+
+test('RN-041/RN-044: update válido que agrega una corriente Y/A junto a su característica pasa, combinando con lo guardado', function () {
+    ['waste' => $waste, 'actor' => $actor] = preapprovedWasteForUpdate();
+    $hazard = HazardCharacteristic::factory()->create();
+    $waste->hazardCharacteristics()->sync([$hazard->id => ['created_by' => $actor->id]]);
+    $waste->unCodes()->sync([UnCode::factory()->create()->id]);
+    $stream = WasteStream::factory()->create();
+
+    // Solo llega el eje de corrientes: las características guardadas cumplen R2.
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$waste->id}", [
+        'waste_stream_ids' => [$stream->id],
+    ])->assertOk();
+
+    expect($waste->wasteStreams()->pluck('waste_streams.id')->all())->toBe([$stream->id]);
+});
 
 test('update rechaza un approval.branch_treatment_id que pertenece a OTRA organización (422)', function () {
     $organization = gestorOrganizationForPreapproved();
@@ -791,6 +884,8 @@ test('un residuo preaprobado creado por store() SÍ aparece en preapprovedMatche
     $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
         'name' => 'Residuo preaprobado de referencia',
         'waste_stream_ids' => [$sharedStream->id],
+        // RN-044 (regla del 2026-11-05): una corriente Y/A exige característica.
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
         'approval' => ['branch_treatment_id' => $branchTreatment->id],
     ])->assertCreated();
 

@@ -120,10 +120,15 @@ const WBI_COLUMNS = WasteBulkImportTemplate::COLUMNS;
 /**
  * Fila COMPLETA por defecto (los datos de la declaración, decisión 2 del
  * usuario): sobreescribir un valor lo cambia, pasar `null` lo deja vacío.
+ *
+ * RN-044 (regla del 2026-11-05): una corriente Y/A exige al menos una
+ * característica de peligrosidad, así que la fila por defecto, que trae Y8,
+ * también trae TOX.
  */
 const WBI_DEFAULT_ROW = [
     'nombre' => 'Residuo', 'sede' => 'Planta Norte', 'categoria_residuo' => 'Industrial', 'cantidad' => '10',
     'unidad_medida' => 'Kilogramo', 'frecuencia_generacion' => 'Mensual', 'codigos_corrientes' => 'Y8',
+    'codigos_caracteristicas_peligrosidad' => 'TOX',
 ];
 
 function wbiRow(array $values = []): string
@@ -160,6 +165,7 @@ beforeEach(function () {
     WasteCategory::factory()->create(['code' => 'INDUSTRIAL', 'name' => 'Industrial']);
     GenerationFrequency::factory()->create(['code' => 'MONTHLY', 'name' => 'Mensual']);
     WasteStream::factory()->create(['code' => 'Y8']);
+    HazardCharacteristic::factory()->create(['code' => 'TOX']);
 });
 
 // ---- Autoservicio ----
@@ -360,7 +366,10 @@ test('la unidad de medida ya no cae en KG por defecto: es obligatoria', function
         ->and($response->json('errors.0.message'))->toBe('Fila 2: faltan unidad_medida.');
 });
 
-test('una fila sin corrientes Y/A ni códigos UN se rechaza pidiendo al menos uno', function () {
+// RN-041/D-R01 (corrección 2026-11-05): antes toda fila sin corriente ni
+// código UN se rechazaba. Ahora solo se rechaza si es peligrosa (la fila por
+// defecto trae la característica TOX).
+test('RN-041/D-R01 R1: una fila peligrosa sin corrientes Y/A ni códigos UN se rechaza pidiendo al menos uno', function () {
     $organization = wbiOrganization();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
@@ -368,7 +377,7 @@ test('una fila sin corrientes Y/A ni códigos UN se rechaza pidiendo al menos un
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([
-            ['row' => 2, 'message' => 'Fila 2: se requiere al menos una corriente Y/A (codigos_corrientes) o un código UN (codigos_un).'],
+            ['row' => 2, 'message' => 'Fila 2: Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.'],
         ]);
 });
 
@@ -652,6 +661,36 @@ test('revisión de código: una fila sin nombre y con la sede mal escrita report
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: faltan nombre.']]);
+});
+
+// RN-041/D-R01 (corrección 2026-11-05) y RN-044 en la carga masiva. Modifica
+// FR-003 y FR-011 de la spec 003: corrientes Y/A y códigos UN dejan de ser
+// obligatorios por fila.
+test('RN-041/D-R01 (corrección 2026-11-05): una fila no peligrosa sin corrientes, sin códigos UN y sin características se acepta', function () {
+    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'No Peligroso', 'codigos_corrientes' => null, 'codigos_un' => null, 'codigos_caracteristicas_peligrosidad' => null]))
+        ->assertOk()
+        ->assertJsonPath('created', 1)
+        ->assertJsonPath('errors', []);
+});
+
+test('RN-041/D-R01 R1: una fila con característica de peligrosidad y sin corriente ni código UN se rechaza', function () {
+    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Peligroso Sin Corriente', 'codigos_corrientes' => null, 'codigos_un' => null, 'codigos_caracteristicas_peligrosidad' => 'TOX']))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.']]);
+});
+
+test('RN-044 R2: una fila con corriente Y/A y sin características de peligrosidad se rechaza', function () {
+    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
+
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Corriente Sin Peligrosidad', 'codigos_corrientes' => 'Y8', 'codigos_caracteristicas_peligrosidad' => null]))->assertOk();
+
+    expect($response->json('created'))->toBe(0)
+        ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).']]);
 });
 
 test('el estado físico es opcional', function () {

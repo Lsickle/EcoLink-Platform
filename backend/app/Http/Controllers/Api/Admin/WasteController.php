@@ -381,12 +381,29 @@ class WasteController extends Controller
             throw ValidationException::withMessages($missing);
         }
 
-        $hasClassification = $waste->wasteStreamAssignments()->exists() || $waste->wasteUnCodes()->exists();
+        // RN-041 / D-R01, corregida por el usuario el 2026-11-05, y RN-044.
+        // Antes se exigía SIEMPRE al menos una corriente Y/A o un código UN,
+        // pero las corrientes Y/A son todas RESPEL: un residuo no peligroso no
+        // tenía ninguna aplicable y no se podía declarar. Ahora:
+        //   R1: con característica de peligrosidad -> al menos una corriente
+        //       Y/A o un código UN.
+        //   R2 (RN-044): con corriente Y/A -> al menos una característica.
+        // Sin características ni corrientes, todo es opcional (un código UN
+        // solo, sin características, también vale).
+        $hasWasteStreams = $waste->wasteStreamAssignments()->exists();
+        $hasHazardCharacteristics = $waste->wasteHazardCharacteristics()->exists();
+        $classificationErrors = [];
 
-        if (! $hasClassification) {
-            throw ValidationException::withMessages([
-                'waste_stream_ids' => ['El residuo debe tener al menos una corriente Y/A o un código UN asignado antes de declararlo.'],
-            ]);
+        if ($hasHazardCharacteristics && ! $hasWasteStreams && ! $waste->wasteUnCodes()->exists()) {
+            $classificationErrors['waste_stream_ids'] = ['Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.'];
+        }
+
+        if ($hasWasteStreams && ! $hasHazardCharacteristics) {
+            $classificationErrors['hazard_characteristic_ids'] = ['Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).'];
+        }
+
+        if ($classificationErrors !== []) {
+            throw ValidationException::withMessages($classificationErrors);
         }
 
         // Ficha de seguridad obligatoria para declarar un residuo peligroso

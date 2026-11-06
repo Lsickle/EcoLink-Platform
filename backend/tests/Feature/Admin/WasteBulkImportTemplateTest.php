@@ -182,9 +182,11 @@ test('la hoja activa es Residuos, con las 14 columnas en el orden de data-model'
 
 // Spec 005 (FR-017, modifica FR-003 de la spec 003): `sede` deja de ser
 // obligatoria, así que ya no lleva `*` rojo (antes eran 8 obligatorios).
-test('spec 005 FR-017: los 7 encabezados obligatorios llevan un asterisco rojo y los opcionales, incluida sede, no', function () {
+// RN-041/D-R01 (corrección 2026-11-05): corrientes Y/A y códigos UN también
+// pierden el `*` rojo (modifica FR-003 de la spec 003).
+test('spec 005 FR-017 y RN-041/D-R01: los 5 encabezados obligatorios llevan un asterisco rojo y los opcionales, incluidos sede, corrientes y códigos UN, no', function () {
     $capture = wbtDownload($this, wbtActor())->getSheetByName(WasteBulkImportTemplate::CAPTURE_SHEET);
-    $required = ['nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion', 'codigos_corrientes', 'codigos_un'];
+    $required = ['nombre', 'categoria_residuo', 'cantidad', 'unidad_medida', 'frecuencia_generacion'];
 
     expect(WasteBulkImportTemplate::REQUIRED_COLUMNS)->toBe($required);
 
@@ -202,7 +204,7 @@ test('spec 005 FR-017: los 7 encabezados obligatorios llevan un asterisco rojo y
     }
 });
 
-test('cada encabezado trae su nota; corrientes y códigos UN explican que basta con una y que se separan con punto y coma', function () {
+test('RN-041/RN-044: cada encabezado trae su nota; corrientes y códigos UN explican la regla de peligrosidad y que se separan con punto y coma', function () {
     $capture = wbtDownload($this, wbtActor())->getSheetByName(WasteBulkImportTemplate::CAPTURE_SHEET);
     $note = fn (string $header) => $capture->getComment(wbtColumnLetter($capture, $header).'1')->getText()->getPlainText();
 
@@ -211,8 +213,9 @@ test('cada encabezado trae su nota; corrientes y códigos UN explican que basta 
     }
 
     foreach (['codigos_corrientes', 'codigos_un'] as $header) {
-        expect($note($header))->toContain('basta con', ';');
+        expect($note($header))->toContain('Opcional', 'característica de peligrosidad', ';');
     }
+    expect($note('codigos_corrientes'))->toContain('RN-044');
 
     // Spec 005 (FR-017): la nota de sede explica el efecto de dejarla vacía
     // o diligenciarla. Reemplaza la aserción anterior ("crea una sede"): con
