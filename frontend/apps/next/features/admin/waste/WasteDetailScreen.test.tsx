@@ -647,6 +647,27 @@ describe('WasteDetailScreen', () => {
     })
   })
 
+  // Spec 006, US8: sugerencia de un Gestor alcanzado solo vía Subgestor.
+  test('sugerencia enmascarada (branch null): muestra el Subgestor y el preaprobado sin sede', async () => {
+    fetchWastePreapprovedMatchesMock.mockResolvedValue({
+      matches: [
+        detailMatch({
+          organization: { id: 9, legal_name: 'LogVerde SAS' },
+          branch_treatment: { id: 11, treatment: { id: 4, name: 'Reciclaje' }, branch: null },
+        }),
+      ],
+    })
+
+    render(<WasteDetailScreen wasteId={20} />)
+    await screen.findByText('Aceite Lubricante Usado')
+    fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+    expect(await screen.findByText('Reciclaje · LogVerde SAS')).toBeInTheDocument()
+    const origin = screen.getByText('Aceite usado tipo')
+    expect(origin).toHaveTextContent(/^Aceite usado tipo$/)
+    expect(origin.parentElement).not.toHaveTextContent(/null|undefined|Planta Sur/)
+  })
+
   test('shows the "Tratamiento Preaprobado Detectado" card when there are unrequested matches, and using it calls usePreapprovedTreatmentMatch', async () => {
     fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [detailMatch()] })
     // Spec 004 (contracts/api.md): fuera de Borrador el backend hereda en el
@@ -1202,6 +1223,26 @@ describe('WasteDetailScreen', () => {
       const field = (await screen.findByText('Residuo Preaprobado de Origen')).parentElement as HTMLElement
       expect(field).toHaveTextContent('Aceite usado tipo · EcoGestor SAS')
       expect(field).toHaveTextContent('Declarado desde la opción "Residuo Preaprobado"')
+    })
+
+    // Spec 006, US8: con Gestor alcanzado vía Subgestor, `organization` llega
+    // como el Subgestor; se muestra tal cual.
+    test('muestra la organización que llegue en el origen (Subgestor enmascarado)', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: {
+          ...baseWaste(),
+          preapproved_source: {
+            mode: 'TEMPLATE',
+            treatment_approval_id: 10,
+            preapproved_waste: { id: 40, name: 'Aceite usado tipo' },
+            organization: { id: 9, legal_name: 'LogVerde SAS' },
+          },
+        },
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+
+      const field = (await screen.findByText('Residuo Preaprobado de Origen')).parentElement as HTMLElement
+      expect(field).toHaveTextContent('Aceite usado tipo · LogVerde SAS')
     })
 
     test('indica cuando el origen vino de la sugerencia pasiva', async () => {

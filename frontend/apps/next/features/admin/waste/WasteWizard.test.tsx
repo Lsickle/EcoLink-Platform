@@ -343,6 +343,31 @@ describe('WasteWizard', () => {
     expect(screen.getByText(/Reciclaje/)).toBeInTheDocument()
   })
 
+  // Spec 006, US8: sugerencia de un Gestor alcanzado solo vía Subgestor.
+  test('Paso 1: sugerencia enmascarada (branch null) muestra el Subgestor y el preaprobado sin sede', async () => {
+    createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
+    syncWasteWasteStreamsMock.mockResolvedValue({ waste: { id: 50, waste_hazard_characteristics: [], waste_danger: null } })
+    fetchWastePreapprovedMatchesMock.mockResolvedValue({
+      matches: [
+        preapprovedMatch({
+          organization: { id: 9, legal_name: 'LogVerde SAS' },
+          branch_treatment: { id: 11, treatment: { id: 4, name: 'Reciclaje' }, branch: null },
+        }),
+      ],
+    })
+
+    render(<WasteWizard />)
+    await screen.findByRole('heading', { name: 'Paso 1 de 3 — Identificación y Caracterización' })
+    fireEvent.change(screen.getByLabelText('Nombre del Residuo'), { target: { value: 'Aceite Lubricante Usado' } })
+    fireEvent.click(screen.getByRole('combobox', { name: '+ Agregar Y' }))
+    fireEvent.click(await screen.findByRole('option', { name: /Y8/ }))
+
+    expect(await screen.findByText('Reciclaje · LogVerde SAS')).toBeInTheDocument()
+    const origin = screen.getByText('Aceite usado tipo')
+    expect(origin).toHaveTextContent(/^Aceite usado tipo$/)
+    expect(origin.parentElement).not.toHaveTextContent(/null|undefined|Planta Sur/)
+  })
+
   test('Paso 1: no muestra la tarjeta cuando no hay tratamientos preaprobados', async () => {
     createWasteMock.mockResolvedValue({ waste: { id: 50, name: 'Aceite Lubricante Usado' } })
     render(<WasteWizard />)

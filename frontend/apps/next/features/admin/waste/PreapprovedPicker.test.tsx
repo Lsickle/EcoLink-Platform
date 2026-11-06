@@ -70,6 +70,21 @@ describe('PreapprovedPicker', () => {
     expect(within(second).getByText('Sin ficha de seguridad')).toBeInTheDocument()
   })
 
+  // Spec 006, US8: Gestor alcanzado solo vía Subgestor. El backend enmascara:
+  // `organization` = el Subgestor y `branch_treatment.branch` = null.
+  test('con la sede enmascarada muestra solo el tratamiento y el Subgestor como organización', async () => {
+    const masked = catalogItem({ gestor: 'LogVerde SAS' })
+    fetchWastePreapprovedCatalogMock.mockResolvedValue(
+      page([{ ...masked, branch_treatment: { ...masked.branch_treatment, branch: null } }])
+    )
+    render(<PreapprovedPicker wasteId={77} onSelect={vi.fn()} />)
+
+    const item = (await screen.findByText('Aceite usado')).closest('li') as HTMLElement
+    expect(within(item).getByText('LogVerde SAS')).toBeInTheDocument()
+    expect(within(item).getByText('Incineración')).toBeInTheDocument()
+    expect(item).not.toHaveTextContent(/null|undefined|Planta Norte|Incineración ·/)
+  })
+
   test('al elegir un preaprobado entrega la fila completa al asistente', async () => {
     const onSelect = vi.fn()
     fetchWastePreapprovedCatalogMock.mockResolvedValue(page([catalogItem()]))

@@ -1350,7 +1350,8 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                                 precio ni restricciones; se muestra el
                                 preaprobado de origen. */}
                             <p className="text-xs text-muted-foreground">
-                              {`${match.branch_treatment.branch.name} · ${match.preapproved_waste.name}`}
+                              {/* Spec 006, US8: sede null si el Gestor solo se alcanza vía Subgestor. */}
+                          {[match.branch_treatment.branch?.name, match.preapproved_waste.name].filter(Boolean).join(' · ')}
                             </p>
                           </div>
                           {/* Solo el lado dueño/staff recibe sugerencias

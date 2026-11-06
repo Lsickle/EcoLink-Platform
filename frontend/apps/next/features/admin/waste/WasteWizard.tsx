@@ -1204,7 +1204,8 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
                         {/* Spec 004 (ajuste de seguridad): sin precio; se
                             muestra el preaprobado de origen. */}
                         <p className="text-muted-foreground">
-                          {`${match.branch_treatment.branch.name} · ${match.preapproved_waste.name}`}
+                          {/* Spec 006, US8: sede null si el Gestor solo se alcanza vía Subgestor. */}
+                          {[match.branch_treatment.branch?.name, match.preapproved_waste.name].filter(Boolean).join(' · ')}
                         </p>
                       </div>
                       <Button

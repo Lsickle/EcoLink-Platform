@@ -61,7 +61,8 @@ class WastePreapprovedSourceController extends Controller
         // Proyección explícita (D7, hallazgo A1): sin precios, notas internas,
         // restricciones ni archivos del Gestor -- solo `has_sds`.
         return response()->json([
-            'data' => $presenter->present($approvals->getCollection()),
+            // Spec 006 US8 (T029c): el Generador ve al Subgestor, no al Gestor.
+            'data' => $presenter->present($approvals->getCollection(), PreapprovedCatalogPresenter::generatorViewerOrganizationId($request->user(), $waste)),
             'current_page' => $approvals->currentPage(),
             'last_page' => $approvals->lastPage(),
             'total' => $approvals->total(),
@@ -106,7 +107,7 @@ class WastePreapprovedSourceController extends Controller
 
         $applier->apply($waste, $source, $request->user());
 
-        return response()->json(['waste' => $this->wastePayload($waste)]);
+        return response()->json(['waste' => $this->wastePayload($waste, $request)]);
     }
 
     public function destroy(Request $request, Waste $waste, PreapprovedSourceApplier $applier): JsonResponse
@@ -118,7 +119,7 @@ class WastePreapprovedSourceController extends Controller
 
         // `removed_classification`: corrientes/UN privados del Gestor que se
         // retiraron al quitar el origen (/code-review punto 1).
-        return response()->json(['waste' => $this->wastePayload($waste), 'removed_classification' => $removed]);
+        return response()->json(['waste' => $this->wastePayload($waste, $request), 'removed_classification' => $removed]);
     }
 
     private function assertDraft(Waste $waste): void
@@ -131,7 +132,7 @@ class WastePreapprovedSourceController extends Controller
     }
 
     /** Residuo con clasificación, SDS y origen (contracts/api.md, POST/DELETE). */
-    private function wastePayload(Waste $waste): Waste
+    private function wastePayload(Waste $waste, Request $request): Waste
     {
         $fresh = $waste->fresh([
             'wasteCategory',
@@ -144,7 +145,7 @@ class WastePreapprovedSourceController extends Controller
             'wasteDangerCharacteristic:code,name',
         ]);
 
-        $fresh->setAttribute('preapproved_source', $fresh->preapprovedSourceSummary());
+        $fresh->setAttribute('preapproved_source', $fresh->preapprovedSourceSummary($request->user()));
         $fresh->setAttribute('sds_file', $fresh->activeSdsSummary());
 
         return $fresh;

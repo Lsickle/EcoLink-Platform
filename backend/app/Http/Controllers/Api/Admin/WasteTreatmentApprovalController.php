@@ -1048,7 +1048,8 @@ class WasteTreatmentApprovalController extends Controller
 
         // Misma proyección explícita que el catálogo (hallazgo A1): antes se
         // devolvía la evaluación completa, con precios y notas del Gestor.
-        return response()->json(['matches' => $presenter->present($matches)]);
+        // Spec 006 US8 (T029c): el Generador ve al Subgestor, no al Gestor.
+        return response()->json(['matches' => $presenter->present($matches, PreapprovedCatalogPresenter::generatorViewerOrganizationId($request->user(), $waste))]);
     }
 
     /**

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\PreapprovedCatalogPresenter;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\WasteFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -142,6 +143,15 @@ class Waste extends Model
 
         return self::CODE_PREFIX.str_pad((string) ((int) $highest + 1), 4, '0', STR_PAD_LEFT);
     }
+
+    /**
+     * Spec 006 US8 (T029c): `preapproved_by_organization_id` es el id del
+     * Gestor del preaprobado heredado. Se oculta en TODA serialización del
+     * residuo (deny-by-default): ninguna pantalla lo usa y el origen visible
+     * ya viaja enmascarado en `preapproved_source`. Se sigue leyendo en el
+     * servidor como atributo normal.
+     */
+    protected $hidden = ['preapproved_by_organization_id'];
 
     protected function casts(): array
     {
@@ -398,13 +408,34 @@ class Waste extends Model
      *
      * @return array{mode: string, treatment_approval_id: int, preapproved_waste: array{id: int, name: string}|null, organization: array{id: int, legal_name: string}|null}|null
      */
-    public function preapprovedSourceSummary(): ?array
+    public function preapprovedSourceSummary(?User $viewer = null): ?array
     {
         if ($this->preapproved_source_approval_id === null) {
             return null;
         }
 
         $approval = $this->preapprovedSourceApproval()->with(['waste:id,name', 'organization:id,legal_name'])->first();
+
+        // Spec 006 US8 (T029c): el Generador dueño que llega al Gestor solo a
+        // través de un Subgestor ve al Subgestor. EcoLink, el Subgestor y el
+        // Gestor siguen viendo al Gestor.
+        $generatorId = $viewer !== null && $approval !== null
+            ? PreapprovedCatalogPresenter::generatorViewerOrganizationId($viewer, $this)
+            : null;
+
+        if ($generatorId !== null) {
+            $intermediary = app(PreapprovedCatalogPresenter::class)
+                ->visibleIntermediariesFor($generatorId, collect([(int) $approval->organization_id]))[(int) $approval->organization_id] ?? null;
+
+            if ($intermediary !== null) {
+                return [
+                    'mode' => $this->preapproved_source_mode,
+                    'treatment_approval_id' => $this->preapproved_source_approval_id,
+                    'preapproved_waste' => $approval->waste ? ['id' => $approval->waste->id, 'name' => $approval->waste->name] : null,
+                    'organization' => $intermediary,
+                ];
+            }
+        }
 
         return [
             'mode' => $this->preapproved_source_mode,

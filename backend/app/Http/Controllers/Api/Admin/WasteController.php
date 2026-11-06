@@ -252,7 +252,7 @@ class WasteController extends Controller
         // dueño o EcoLink (/code-review punto 5, mismo criterio que A1): un
         // Gestor/Subgestor vinculado ve el residuo pero no de qué Gestor
         // -- posible competidor -- ni de qué preaprobado salió.
-        $waste->preapproved_source = $waste->isAccessibleBy($actor) ? $waste->preapprovedSourceSummary() : null;
+        $waste->preapproved_source = $waste->isAccessibleBy($actor) ? $waste->preapprovedSourceSummary($actor) : null;
 
         return response()->json(['waste' => $waste]);
     }

@@ -2206,11 +2206,14 @@ export type PreapprovedCatalogItem = {
     hazard_characteristics: { id: number; code: string; name: string }[]
     has_sds: boolean
   }
+  // Spec 006, US8: si el Gestor solo es alcanzable vía un Subgestor, el
+  // backend enmascara para el Generador: `organization` es el Subgestor y
+  // `branch_treatment.branch` llega `null` (el `treatment` se conserva).
   organization: { id: number; legal_name: string }
   branch_treatment: {
     id: number
     treatment: { id: number; name: string }
-    branch: { id: number; name: string }
+    branch: { id: number; name: string } | null
   }
 }
 

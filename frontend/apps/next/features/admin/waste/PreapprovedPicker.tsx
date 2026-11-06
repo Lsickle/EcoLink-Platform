@@ -134,7 +134,8 @@ export function PreapprovedPicker({
                   <p className="text-muted-foreground">
                     Tratamiento:{' '}
                     <span className="font-medium text-foreground">
-                      {`${item.branch_treatment.treatment.name} · ${item.branch_treatment.branch.name}`}
+                      {/* Spec 006, US8: con Gestor alcanzado vía Subgestor la sede llega null. */}
+                      {[item.branch_treatment.treatment.name, item.branch_treatment.branch?.name].filter(Boolean).join(' · ')}
                     </span>
                   </p>
                   <p className={waste.has_sds ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'}>

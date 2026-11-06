@@ -4,6 +4,7 @@ use App\Models\BranchTreatment;
 use App\Models\File;
 use App\Models\GenerationFrequency;
 use App\Models\GeneratorGestorRelationship;
+use App\Models\GeneratorSubgestorRelationship;
 use App\Models\HazardCharacteristic;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
@@ -12,6 +13,7 @@ use App\Models\PhysicalState;
 use App\Models\Role;
 use App\Models\RolePermission;
 use App\Models\SecurityLog;
+use App\Models\SubgestorGestorRelationship;
 use App\Models\UnCode;
 use App\Models\User;
 use App\Models\UserRole;
@@ -866,4 +868,111 @@ test('FR-015: quitar el origen sin catálogos privados no retira nada', function
         ->assertJsonPath('removed_classification.un_code_ids', []);
 
     expect(wpsClassification($waste->fresh()))->toBe($before);
+});
+
+// ---- Spec 006 US8 (T029c): el Generador nunca ve con qué Gestores trabaja su Subgestor ----
+
+/**
+ * Generador que llega al Gestor del preaprobado SOLO a través de un Subgestor.
+ *
+ * @return array{generator: Organization, subgestor: Organization, gestor: Organization, waste: Waste, source: WasteTreatmentApproval, actor: User}
+ */
+function wpsScenarioThroughSubgestor(array $draftAttributes = []): array
+{
+    $generator = Organization::factory()->create();
+    $subgestor = Organization::factory()->create(['legal_name' => 'Subgestor Visible S.A.S.']);
+    $gestor = Organization::factory()->create(['legal_name' => 'Gestor Oculto S.A.S.']);
+    GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id, 'is_active' => true]);
+    SubgestorGestorRelationship::factory()->create(['subgestor_organization_id' => $subgestor->id, 'gestor_organization_id' => $gestor->id, 'is_active' => true]);
+
+    $waste = Waste::factory()->create(array_merge([
+        'organization_id' => $generator->id,
+        'status' => Waste::STATUS_DRAFT,
+        'name' => 'Borrador provisional',
+    ], $draftAttributes));
+
+    $source = wpsPreapproved($gestor);
+    $source->branchTreatment->branch->forceFill(['name' => 'Sede Oculta del Gestor'])->save();
+
+    return [
+        'generator' => $generator,
+        'subgestor' => $subgestor,
+        'gestor' => $gestor,
+        'waste' => $waste,
+        'source' => $source,
+        'actor' => wpsActor([...WPS_APPLY_PERMISSIONS, 'wastes.submit'], $generator->id),
+    ];
+}
+
+function wpsExpectNoGestor(mixed $payload, Organization $gestor): void
+{
+    expect(json_encode($payload))->not->toContain('Gestor Oculto S.A.S.')
+        ->not->toContain('Sede Oculta del Gestor')
+        ->not->toContain('"preapproved_by_organization_id"');
+}
+
+test('T029c: en el catálogo, el Generador que llega vía Subgestor ve al Subgestor y no la sede del Gestor', function () {
+    ['subgestor' => $subgestor, 'gestor' => $gestor, 'waste' => $waste, 'source' => $source, 'actor' => $actor] = wpsScenarioThroughSubgestor();
+
+    $item = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-catalog")->assertOk()->json('data.0');
+
+    expect($item['treatment_approval_id'])->toBe($source->id)
+        ->and($item['organization'])->toBe(['id' => $subgestor->id, 'legal_name' => 'Subgestor Visible S.A.S.'])
+        ->and($item['branch_treatment']['branch'])->toBeNull()
+        ->and($item['branch_treatment']['treatment']['id'])->toBe($source->branchTreatment->treatment_id);
+    wpsExpectNoGestor($item, $gestor);
+});
+
+test('T029c: en la sugerencia pasiva (preapproved-matches) el Generador vía Subgestor no ve al Gestor', function () {
+    ['subgestor' => $subgestor, 'gestor' => $gestor, 'source' => $source, 'generator' => $generator] = wpsScenarioThroughSubgestor();
+    $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_DECLARED]);
+    $waste->wasteStreams()->sync([$source->waste->wasteStreams()->first()->id => ['tenant_organization_id' => $waste->tenant_organization_id, 'organization_id' => $generator->id]]);
+
+    $matches = $this->actingAs(wpsActor(WPS_APPLY_PERMISSIONS, $generator->id))
+        ->getJson("/api/admin/wastes/{$waste->id}/preapproved-matches")->assertOk()->json('matches');
+
+    expect($matches)->toHaveCount(1)
+        ->and($matches[0]['organization']['id'])->toBe($subgestor->id)
+        ->and($matches[0]['branch_treatment']['branch'])->toBeNull();
+    wpsExpectNoGestor($matches, $gestor);
+});
+
+test('T029c: en preapproved_source y en el residuo, el Generador vía Subgestor ve al Subgestor y no recibe preapproved_by_organization_id', function () {
+    ['subgestor' => $subgestor, 'gestor' => $gestor, 'waste' => $waste, 'source' => $source, 'actor' => $actor] = wpsScenarioThroughSubgestor();
+
+    $applied = $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-source", ['treatment_approval_id' => $source->id])
+        ->assertOk()->json('waste');
+    expect($applied['preapproved_source']['organization'])->toBe(['id' => $subgestor->id, 'legal_name' => 'Subgestor Visible S.A.S.']);
+    wpsExpectNoGestor($applied, $gestor);
+
+    $waste->forceFill(['preapproved_by_organization_id' => $gestor->id, 'is_preapproved' => true])->save();
+
+    $shown = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->json('waste');
+    expect($shown['preapproved_source']['organization']['id'])->toBe($subgestor->id);
+    wpsExpectNoGestor($shown, $gestor);
+
+    $listed = $this->actingAs($actor)->getJson('/api/admin/wastes')->assertOk()->json('data');
+    wpsExpectNoGestor($listed, $gestor);
+});
+
+test('T029c: con vínculo directo Generador-Gestor el Generador sigue viendo al Gestor y su sede', function () {
+    ['gestor' => $gestor, 'waste' => $waste, 'actor' => $actor] = wpsScenario();
+
+    $item = $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/preapproved-catalog")->assertOk()->json('data.0');
+
+    expect($item['organization']['id'])->toBe($gestor->id)
+        ->and($item['branch_treatment']['branch'])->not->toBeNull();
+});
+
+test('T029c: el personal de EcoLink declarando a nombre del Generador ve al Gestor', function () {
+    ['gestor' => $gestor, 'waste' => $waste, 'source' => $source] = wpsScenarioThroughSubgestor();
+    $staff = wpsActor(WPS_APPLY_PERMISSIONS, Organization::query()->where('is_platform_tenant', true)->value('id'));
+
+    $item = $this->actingAs($staff)->getJson("/api/admin/wastes/{$waste->id}/preapproved-catalog")->assertOk()->json('data.0');
+    expect($item['organization']['id'])->toBe($gestor->id)
+        ->and($item['branch_treatment']['branch']['name'])->toBe('Sede Oculta del Gestor');
+
+    $applied = $this->actingAs($staff)->postJson("/api/admin/wastes/{$waste->id}/preapproved-source", ['treatment_approval_id' => $source->id])
+        ->assertOk()->json('waste');
+    expect($applied['preapproved_source']['organization']['id'])->toBe($gestor->id);
 });
