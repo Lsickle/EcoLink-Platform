@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -21,7 +22,8 @@ use Illuminate\Notifications\Notification;
  */
 class ServiceRequestDecidedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    // Revisión de seguridad T031 (B3): nombres escritos por otra organización.
+    use EscapesMarkdown, Queueable;
 
     public function __construct(
         private readonly WasteServiceRequest $serviceRequest,
@@ -50,7 +52,7 @@ class ServiceRequestDecidedNotification extends Notification implements ShouldQu
         $message = (new MailMessage)
             ->subject("Su solicitud {$this->serviceRequest->request_code} fue {$participio}")
             ->greeting('Hola,')
-            ->line("\"{$this->counterpartyName}\" {$verbo} la solicitud de servicio {$this->serviceRequest->request_code}.");
+            ->line('"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} la solicitud de servicio {$this->serviceRequest->request_code}.");
 
         if ($this->approved) {
             return $message->line('El siguiente paso es la programación de la recolección.');

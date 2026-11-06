@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -26,7 +27,8 @@ use Illuminate\Notifications\Notification;
  */
 class ServiceRequestSubmittedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    // Revisión de seguridad T031 (B3): nombres escritos por otra organización.
+    use EscapesMarkdown, Queueable;
 
     public function __construct(
         private readonly WasteServiceRequest $serviceRequest,
@@ -49,7 +51,7 @@ class ServiceRequestSubmittedNotification extends Notification implements Should
         return (new MailMessage)
             ->subject("Nueva solicitud de servicio: {$this->serviceRequest->request_code}")
             ->greeting('Hola,')
-            ->line("\"{$this->generatorName}\" le envió la solicitud de servicio {$this->serviceRequest->request_code}, con {$residuos}.")
+            ->line('"'.$this->escapeMarkdown($this->generatorName)."\" le envió la solicitud de servicio {$this->serviceRequest->request_code}, con {$residuos}.")
             ->line('Queda a la espera de su evaluación: cada residuo se acepta o se rechaza por separado.')
             ->line('Entre a EcoLink para revisarla.');
     }

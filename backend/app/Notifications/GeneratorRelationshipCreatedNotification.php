@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Organization;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -21,7 +22,8 @@ use Illuminate\Notifications\Notification;
  */
 class GeneratorRelationshipCreatedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    // Revisión de seguridad T031 (B3): nombres escritos por otra organización.
+    use EscapesMarkdown, Queueable;
 
     public function __construct(
         private readonly Organization $linkingOrganization,
@@ -41,7 +43,7 @@ class GeneratorRelationshipCreatedNotification extends Notification implements S
         return (new MailMessage)
             ->subject("Nuevo vínculo comercial en EcoLink: {$this->linkingOrganization->legal_name}")
             ->greeting('Hola,')
-            ->line("La organización \"{$this->linkingOrganization->legal_name}\" se registró como su {$this->linkingRoleLabel} en EcoLink.")
+            ->line('La organización "'.$this->escapeMarkdown($this->linkingOrganization->legal_name)."\" se registró como su {$this->linkingRoleLabel} en EcoLink.")
             ->line('Esto le da acceso de lectura a los residuos que su organización declare, para evaluarlos u ofrecer tratamiento sobre ellos según corresponda.')
             ->line('Si no reconoce esta relación comercial, contacte a soporte de EcoLink.');
     }
