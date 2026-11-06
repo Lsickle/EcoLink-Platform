@@ -16,12 +16,13 @@ vi.mock('@/features/admin/SubgestorGestorRelationshipsListScreen', () => ({
 
 import AdminSubgestorGestorRelationshipsPage, { metadata } from './page'
 
-// Spec 006, FR-016: "Gestores Vinculados" pasa a "Gestores Externos Vinculados".
-describe('página de Gestores Externos Vinculados', () => {
+// Spec 007, FR-019: "Gestores Externos Vinculados" (spec 006) pasa a
+// "Gestores/Subgestores Vinculados" -- lista completa del personal de EcoLink.
+describe('página de Gestores/Subgestores Vinculados', () => {
   test('usa el título nuevo en la metadata y en el encabezado', () => {
     render(<AdminSubgestorGestorRelationshipsPage />)
 
-    expect(metadata.title).toBe('Gestores Externos Vinculados')
-    expect(setPageTitleMock).toHaveBeenCalledWith('Gestores Externos Vinculados')
+    expect(metadata.title).toBe('Gestores/Subgestores Vinculados')
+    expect(setPageTitleMock).toHaveBeenCalledWith('Gestores/Subgestores Vinculados')
   })
 })

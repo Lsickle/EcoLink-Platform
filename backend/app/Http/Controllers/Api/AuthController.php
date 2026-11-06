@@ -190,6 +190,14 @@ class AuthController extends Controller
     public function me(Request $request)
     {
         $user = $request->user()->load('person', 'organization', 'roles');
+        // Spec 007, hallazgo M1 (especialista-seguridad, T027): los datos de
+        // organización que gobiernan el menú salen del TENANT del usuario --
+        // la misma organización que usan las políticas y el endpoint
+        // linked-organizations --, no de `organization_id`. Se consulta sin
+        // fijar la relación para no agregar `tenant_organization` al
+        // `toArray()` serializado abajo.
+        $tenantOrganization = $user->tenantOrganization()->first();
+        $primaryBusinessRole = $tenantOrganization?->primaryBusinessRole();
 
         return response()->json([
             'user' => $user->toArray() + [
@@ -202,14 +210,18 @@ class AuthController extends Controller
                 // organización en el formulario, así que sin esto no tendría
                 // de dónde sacarlo. Array vacío si el usuario no tiene
                 // organización asociada.
-                'organization_business_roles' => $user->organization?->activeBusinessRoleCodes() ?? [],
+                'organization_business_roles' => $tenantOrganization?->activeBusinessRoleCodes() ?? [],
                 // Tipo de negocio PRIMARIO de la organización (2026-09-28):
                 // el frontend lo combina con el rol de sistema del usuario en
                 // la UI (ej. "Administrador - Generador"). `null` si no hay
                 // organización o si esta no tiene ningún business_role activo
                 // (caso staff de la organización plataforma). Ver
                 // Organization::primaryBusinessRole().
-                'organization_primary_business_role' => $user->organization?->primaryBusinessRole()?->name,
+                'organization_primary_business_role' => $primaryBusinessRole?->name,
+                // Spec 007 (FR-006): el CÓDIGO del tipo primario, para que el
+                // menú ordene las entradas de vínculos sin depender del
+                // nombre (editable). `null` en los mismos casos que el nombre.
+                'organization_primary_business_role_code' => $primaryBusinessRole?->code,
                 // Módulos de sidebar habilitados para la organización del
                 // actor (2026-09-28): el frontend los usa para decidir qué
                 // de los 7 grupos temáticos del sidebar mostrarle -- un
@@ -217,7 +229,7 @@ class AuthController extends Controller
                 // habilitado. Array vacío si el usuario no tiene
                 // organización asociada. Ver
                 // Organization::enabledSidebarModuleCodes().
-                'organization_enabled_sidebar_modules' => $user->organization?->enabledSidebarModuleCodes() ?? [],
+                'organization_enabled_sidebar_modules' => $tenantOrganization?->enabledSidebarModuleCodes() ?? [],
             ],
         ]);
     }

@@ -14,6 +14,7 @@
 // "Inicio" y "Plataforma" quedan FUERA de este mecanismo de 2 capas (ver
 // `navHomeItems`/`navPlatformItems` al final) -- comportamiento sin cambios.
 import type * as React from "react"
+import { LINKED_ORGANIZATIONS_URLS, type SidebarAudience } from "@/config/sidebar-visibility"
 import {
   AlertTriangleIcon,
   BuildingIcon,
@@ -74,6 +75,12 @@ export type SidebarNavItem = {
   permission?: string | string[]
   // Ver `iconColorVar` en nav-main.tsx.
   iconColorVar?: string
+  // Spec 007 (research R4) -- ver config/sidebar-visibility.ts. 'staff':
+  // solo personal de EcoLink; 'tenant': solo organizaciones no-EcoLink.
+  audience?: SidebarAudience
+  // Códigos de rol organizacional; basta con que la organización tenga uno
+  // ACTIVO (FR-001).
+  businessRoles?: string[]
 }
 
 export type SidebarNavGroup = {
@@ -99,12 +106,43 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <NetworkIcon />,
         permission: "organizational_areas.read",
       },
+      // Spec 007 (FR-002..006, research R3/R4): una entrada por tipo de
+      // organización del otro lado, para organizaciones no-EcoLink. Rol
+      // organizacional activo + `.read` de CUALQUIERA de sus fuentes. El
+      // orden final lo pone `orderOrganizationItems` según el rol principal.
+      {
+        title: "Gestores",
+        url: LINKED_ORGANIZATIONS_URLS.gestores,
+        icon: <NetworkIcon />,
+        audience: "tenant",
+        businessRoles: ["GENERATOR", "SUBGESTOR"],
+        permission: ["generator_gestor_relationships.read", "subgestor_gestor_relationships.read"],
+      },
+      {
+        title: "Generadores",
+        url: LINKED_ORGANIZATIONS_URLS.generadores,
+        icon: <NetworkIcon />,
+        audience: "tenant",
+        businessRoles: ["GESTOR", "SUBGESTOR"],
+        permission: ["generator_gestor_relationships.read", "generator_subgestor_relationships.read"],
+      },
+      {
+        title: "Subgestores",
+        url: LINKED_ORGANIZATIONS_URLS.subgestores,
+        icon: <NetworkIcon />,
+        audience: "tenant",
+        businessRoles: ["GENERATOR", "GESTOR"],
+        permission: ["generator_subgestor_relationships.read", "subgestor_gestor_relationships.read"],
+      },
+      // Las tres listas completas quedan solo para el personal de EcoLink
+      // (spec 007, FR-007/FR-019).
       // Cadena Generador -> Subgestor -> Gestor (confirmado 2026-08-09).
       {
         title: "Generadores por Subgestor",
         url: "/admin/generator-subgestor-relationships",
         icon: <NetworkIcon />,
         permission: "generator_subgestor_relationships.read",
+        audience: "staff",
       },
       // Vínculo comercial DIRECTO Generador -> Gestor (confirmado 2026-08-11).
       {
@@ -112,13 +150,17 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/generator-gestor-relationships",
         icon: <NetworkIcon />,
         permission: "generator_gestor_relationships.read",
+        audience: "staff",
       },
-      // Vínculo Subgestor -> Gestor (2026-08-15). "Externos" desde la spec 006 (FR-016).
+      // Vínculo Subgestor -> Gestor (2026-08-15). "Gestores/Subgestores
+      // Vinculados" desde la spec 007 (FR-019; antes "Gestores Externos
+      // Vinculados", spec 006).
       {
-        title: "Gestores Externos Vinculados",
+        title: "Gestores/Subgestores Vinculados",
         url: "/admin/subgestor-gestor-relationships",
         icon: <NetworkIcon />,
         permission: "subgestor_gestor_relationships.read",
+        audience: "staff",
       },
       // Autoservicio de Subgestor/Gestor (confirmado 2026-08-11) -- visible
       // con CUALQUIERA de los dos permisos `.create` (OR).
@@ -127,6 +169,9 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/generators/bulk-import",
         icon: <UploadCloudIcon />,
         permission: ["generator_subgestor_relationships.create", "generator_gestor_relationships.create"],
+        // Spec 007, FR-008: registra Generadores clientes, así que solo para
+        // organizaciones Gestor o Subgestor.
+        businessRoles: ["GESTOR", "SUBGESTOR"],
       },
     ],
   },

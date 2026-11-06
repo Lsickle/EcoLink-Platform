@@ -168,6 +168,10 @@ export type AuthUser = {
   // activo (caso staff de plataforma EcoLink). Solo lo puebla GET /api/user
   // (me()), igual que `organization_business_roles`.
   organization_primary_business_role?: string | null
+  // Spec 007 (contracts/api.md): CÓDIGO del rol principal (`GENERATOR`,
+  // `GESTOR`, `SUBGESTOR`…), para ordenar las entradas de vínculos del menú
+  // (FR-006). El nombre de arriba es editable; el código no.
+  organization_primary_business_role_code?: string | null
   // Reorganización del sidebar en 7 grupos temáticos (2026-09-28) -- códigos
   // de los `sidebar_modules` HABILITADOS para la organización del usuario
   // (ej. ["ORGANIZACION","RESIDUOS","ADMINISTRACION"]), o `[]` si no tiene

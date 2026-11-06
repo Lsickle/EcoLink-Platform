@@ -122,7 +122,7 @@ export function SubgestorGestorRelationshipsListScreen() {
 
       <div className="flex justify-end">
         {canCreate && (
-          <CreateRelationshipDialog
+          <CreateSubgestorGestorRelationshipDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
             isPlatformStaff={isPlatformStaff}
@@ -234,7 +234,7 @@ export function SubgestorGestorRelationshipsListScreen() {
   )
 }
 
-function CreateRelationshipDialog({
+export function CreateSubgestorGestorRelationshipDialog({
   open,
   onOpenChange,
   isPlatformStaff,

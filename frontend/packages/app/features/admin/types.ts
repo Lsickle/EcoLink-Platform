@@ -4224,6 +4224,33 @@ export type CreateSubgestorGestorRelationshipPayload = {
   subgestor_organization_id?: number
 }
 
+// ---- Spec 007: vínculos por perspectiva del rol organizacional ----------
+// GET /api/admin/linked-organizations?counterparty=... (contracts/api.md,
+// research R1/R3). Une en el servidor las fuentes de cada perspectiva.
+export type LinkedOrganizationCounterparty = 'gestores' | 'generadores' | 'subgestores'
+
+export type LinkedOrganizationSource = 'generator_gestor' | 'generator_subgestor' | 'subgestor_gestor'
+
+export type LinkedOrganizationLinkType =
+  | 'GENERATOR_OF_GESTOR'
+  | 'SUBGESTOR_OF_GESTOR'
+  | 'CLIENT_AS_GESTOR'
+  | 'CLIENT_AS_SUBGESTOR'
+  | 'GENERATOR_OF_SUBGESTOR'
+  | 'SUBGESTOR_FOR_GESTOR'
+
+export type LinkedOrganizationRow = {
+  source: LinkedOrganizationSource
+  relationship_id: number
+  link_type: LinkedOrganizationLinkType
+  // Solo `id` y `legal_name`; `is_reference_gestor` únicamente en la
+  // perspectiva `gestores` (FR-014).
+  counterparty: { id: number; legal_name: string; is_reference_gestor?: boolean }
+  is_active: boolean
+  created_at: string
+  can_revoke: boolean
+}
+
 // Registrar la evaluación de un Gestor DE REFERENCIA, resuelta en su propia
 // plataforma. `technical_notes` es obligatorio: es la constancia de qué se
 // evaluó y con qué resultado.

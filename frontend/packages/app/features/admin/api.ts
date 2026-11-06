@@ -27,6 +27,8 @@ import type {
   AdminBranchLocationDetail,
   AdminGeneratorGestorRelationship,
   AdminSubgestorGestorRelationship,
+  LinkedOrganizationCounterparty,
+  LinkedOrganizationRow,
   AdminGeneratorSubgestorRelationship,
   AdminGestorCarrierAuthorization,
   AdminManifestLoad,
@@ -3620,6 +3622,25 @@ export async function revokeSubgestorGestorRelationship(
   id: number | string
 ): Promise<{ subgestor_gestor_relationship: AdminSubgestorGestorRelationship }> {
   return apiFetch(`/api/admin/subgestor-gestor-relationships/${id}/revoke`, { method: 'POST' })
+}
+
+// ---- Spec 007: vínculos por perspectiva (contracts/api.md) ---------------
+// Une en el servidor las fuentes de la perspectiva y pagina el resultado
+// combinado (research R1). Registrar/revocar siguen usando los endpoints de
+// cada tipo de vínculo, según `source`.
+export async function listLinkedOrganizations(params: {
+  counterparty: LinkedOrganizationCounterparty
+  active_only?: boolean
+  page?: number
+  per_page?: number
+}): Promise<Paginated<LinkedOrganizationRow>> {
+  const query = buildQuery({
+    counterparty: params.counterparty,
+    active_only: params.active_only ? 1 : undefined,
+    page: params.page,
+    per_page: params.per_page,
+  })
+  return apiFetch(`/api/admin/linked-organizations${query}`)
 }
 
 // POST /api/admin/wastes/{waste}/delegated-treatment-approvals -- registra la

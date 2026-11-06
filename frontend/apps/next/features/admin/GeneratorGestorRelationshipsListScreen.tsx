@@ -125,7 +125,7 @@ export function GeneratorGestorRelationshipsListScreen() {
     <div className="flex flex-col gap-4">
       <div className="flex justify-end">
         {canCreate && (
-          <CreateRelationshipDialog
+          <CreateGeneratorGestorRelationshipDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
             isPlatformStaff={isPlatformStaff}
@@ -259,7 +259,7 @@ export function GeneratorGestorRelationshipsListScreen() {
   )
 }
 
-function CreateRelationshipDialog({
+export function CreateGeneratorGestorRelationshipDialog({
   open,
   onOpenChange,
   isPlatformStaff,

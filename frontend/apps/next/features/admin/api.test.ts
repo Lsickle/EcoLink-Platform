@@ -37,6 +37,7 @@ import {
   downloadFile,
   fetchFileObjectUrl,
   fetchWastePreapprovedCatalog,
+  listLinkedOrganizations,
   applyPreapprovedSource,
   clearPreapprovedSource,
   fetchBranchType,
@@ -1253,6 +1254,48 @@ describe('admin api client', () => {
       const [url, options] = fetchMock.mock.calls[1]!
       expect(url).toBe('http://localhost/api/admin/wastes/77/preapproved-source')
       expect(options.method).toBe('DELETE')
+    })
+  })
+  // Spec 007, T008 (contracts/api.md): lista de vínculos por perspectiva.
+  describe('listLinkedOrganizations (spec 007)', () => {
+    test('GETs the perspective with counterparty, active_only, page and per_page', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(
+        jsonResponse({
+          data: [
+            {
+              source: 'generator_gestor',
+              relationship_id: 42,
+              link_type: 'CLIENT_AS_GESTOR',
+              counterparty: { id: 11, legal_name: 'Uno S.A.S.' },
+              is_active: true,
+              created_at: '2026-10-01T15:00:00Z',
+              can_revoke: true,
+            },
+          ],
+          current_page: 2,
+          last_page: 3,
+          total: 31,
+          per_page: 15,
+        })
+      )
+
+      const result = await listLinkedOrganizations({ counterparty: 'generadores', active_only: true, page: 2, per_page: 15 })
+
+      expect(fetchMock.mock.calls[1]![0]).toBe(
+        'http://localhost/api/admin/linked-organizations?counterparty=generadores&active_only=1&page=2&per_page=15'
+      )
+      expect(result.data[0]!.link_type).toBe('CLIENT_AS_GESTOR')
+      expect(result.total).toBe(31)
+    })
+
+    test('omits active_only when it is false', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ data: [], current_page: 1, last_page: 1, total: 0, per_page: 15 }))
+
+      await listLinkedOrganizations({ counterparty: 'gestores', active_only: false })
+
+      expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost/api/admin/linked-organizations?counterparty=gestores')
     })
   })
 })

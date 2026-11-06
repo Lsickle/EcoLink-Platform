@@ -27,6 +27,7 @@ import {
   sidebarModuleGroups,
   type SidebarModuleCode,
 } from "@/config/sidebar-nav"
+import { isItemVisibleForOrganization, orderOrganizationItems } from "@/config/sidebar-visibility"
 
 // "Buscar" y "Configuración" son placeholders inertes (url: "#") a
 // propósito -- esas pantallas todavía no existen. Fuera del mecanismo de
@@ -81,11 +82,25 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const enabledModules = new Set(user?.organization_enabled_sidebar_modules ?? [])
   const isModuleEnabledForUser = (code: SidebarModuleCode) => Boolean(user?.is_platform_staff) || enabledModules.has(code)
 
+  // Spec 007 (research R4): tercera capa, DESPUÉS del permiso -- audiencia
+  // (staff/tenant) y rol organizacional ACTIVO de la organización (FR-001..
+  // 008). En "Organización", las entradas de vínculos se ordenan según el rol
+  // principal (FR-006).
+  const organizationContext = {
+    isPlatformStaff: Boolean(user?.is_platform_staff),
+    businessRoles: user?.organization_business_roles ?? [],
+  }
+  const primaryRoleCode = user?.organization_primary_business_role_code ?? null
+
   const visibleGroups = sidebarModuleGroups
-    .map((group) => ({
-      ...group,
-      items: isModuleEnabledForUser(group.code) ? group.items.filter((item) => hasRequiredPermission(item.permission)) : [],
-    }))
+    .map((group) => {
+      const items = isModuleEnabledForUser(group.code)
+        ? group.items.filter(
+            (item) => hasRequiredPermission(item.permission) && isItemVisibleForOrganization(item, organizationContext)
+          )
+        : []
+      return { ...group, items: group.code === "ORGANIZACION" ? orderOrganizationItems(items, primaryRoleCode) : items }
+    })
     .filter((group) => group.items.length > 0)
 
   // Criterio de visibilidad DISTINTO al resto de grupos -- `is_platform_staff`,

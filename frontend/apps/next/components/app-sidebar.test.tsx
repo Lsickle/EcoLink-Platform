@@ -26,6 +26,8 @@ type MockUser = {
   permissions?: string[]
   is_platform_staff?: boolean
   organization_enabled_sidebar_modules?: string[]
+  organization_business_roles?: string[]
+  organization_primary_business_role_code?: string | null
 }
 
 let mockUser: MockUser | null = null
@@ -202,11 +204,146 @@ describe('AppSidebar -- grupo "Organización"', () => {
       email: 'ana@example.com',
       permissions: ['generator_gestor_relationships.create'],
       organization_enabled_sidebar_modules: ['ORGANIZACION'],
+      // Spec 007, FR-008: además exige rol Gestor o Subgestor.
+      organization_business_roles: ['GESTOR'],
     }
     mockPathname = '/admin/generators/bulk-import'
     renderSidebar()
 
     expect(screen.getByText('Carga Masiva de Generadores')).toBeInTheDocument()
+  })
+})
+
+// Spec 007 (research R4): entradas de vínculos por rol organizacional.
+const LINK_READS = [
+  'generator_gestor_relationships.read',
+  'generator_subgestor_relationships.read',
+  'subgestor_gestor_relationships.read',
+]
+const STAFF_LINK_TITLES = ['Generadores por Gestor', 'Generadores por Subgestor', 'Gestores/Subgestores Vinculados']
+const TENANT_LINK_TITLES = ['Gestores', 'Generadores', 'Subgestores']
+
+function linkTitlesInOrder() {
+  return screen
+    .getAllByRole('link')
+    .map((link) => link.textContent?.trim() ?? '')
+    .filter((title) => TENANT_LINK_TITLES.includes(title))
+}
+
+function tenantUser(roles: string[], primary: string | null, permissions: string[] = [...LINK_READS, 'branches.read']) {
+  return {
+    username: 'org',
+    email: 'org@example.com',
+    permissions,
+    organization_enabled_sidebar_modules: ['ORGANIZACION'],
+    organization_business_roles: roles,
+    organization_primary_business_role_code: primary,
+  }
+}
+
+describe('AppSidebar -- vínculos comerciales por rol organizacional (spec 007)', () => {
+  test('el personal de EcoLink ve las tres listas completas y no las entradas por perspectiva (FR-019, US5)', () => {
+    mockUser = {
+      username: 'staff',
+      email: 'staff@example.com',
+      is_platform_staff: true,
+      permissions: [...LINK_READS, 'branches.read'],
+      organization_enabled_sidebar_modules: [],
+      organization_business_roles: [],
+    }
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    for (const title of STAFF_LINK_TITLES) expect(screen.getByText(title)).toBeInTheDocument()
+    expect(linkTitlesInOrder()).toEqual([])
+  })
+
+  test('el personal de EcoLink conserva "Carga Masiva de Generadores" sin roles organizacionales propios', () => {
+    mockUser = {
+      username: 'staff',
+      email: 'staff@example.com',
+      is_platform_staff: true,
+      permissions: ['generator_gestor_relationships.create', 'branches.read'],
+      organization_enabled_sidebar_modules: [],
+      organization_business_roles: [],
+    }
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(screen.getByText('Carga Masiva de Generadores')).toBeInTheDocument()
+  })
+
+  test('un Generador puro ve Gestores y Subgestores, no Generadores ni las listas de staff (US1-1, FR-007)', () => {
+    mockUser = tenantUser(['GENERATOR'], 'GENERATOR')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Gestores', 'Subgestores'])
+    for (const title of STAFF_LINK_TITLES) expect(screen.queryByText(title)).not.toBeInTheDocument()
+  })
+
+  test('un Gestor puro ve Generadores y Subgestores (US2-1)', () => {
+    mockUser = tenantUser(['GESTOR'], 'GESTOR')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Generadores', 'Subgestores'])
+  })
+
+  test('un Subgestor puro ve Generadores y Gestores (US3-1)', () => {
+    mockUser = tenantUser(['SUBGESTOR'], 'SUBGESTOR')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Generadores', 'Gestores'])
+  })
+
+  test('sin el permiso de lectura de ninguna fuente, la entrada no aparece aunque tenga el rol (FR-005)', () => {
+    // Un Generador con solo la fuente de Subgestores; nada para Gestores.
+    mockUser = tenantUser(['GENERATOR'], 'GENERATOR', ['generator_subgestor_relationships.read', 'branches.read'])
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Subgestores'])
+  })
+
+  test('organización solo Transportador: ninguna entrada de vínculos', () => {
+    mockUser = tenantUser(['TRANSPORTER'], 'TRANSPORTER')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual([])
+    for (const title of STAFF_LINK_TITLES) expect(screen.queryByText(title)).not.toBeInTheDocument()
+  })
+
+  test('"Carga Masiva de Generadores" oculta para un Generador puro aunque tenga el permiso .create (FR-008)', () => {
+    mockUser = tenantUser(['GENERATOR'], 'GENERATOR', [
+      'generator_gestor_relationships.create',
+      'generator_subgestor_relationships.create',
+      'branches.read',
+    ])
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(screen.getByText('Sucursales')).toBeInTheDocument()
+    expect(screen.queryByText('Carga Masiva de Generadores')).not.toBeInTheDocument()
+  })
+
+  // T025 (US4-1, US4-6): varios roles, sin duplicados, en el orden del principal.
+  test('Gestor principal con Generador ve Generadores, Subgestores y Gestores en ese orden', () => {
+    mockUser = tenantUser(['GESTOR', 'GENERATOR'], 'GESTOR')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Generadores', 'Subgestores', 'Gestores'])
+  })
+
+  test('Generador principal con Gestor pone Gestores primero', () => {
+    mockUser = tenantUser(['GENERATOR', 'GESTOR'], 'GENERATOR')
+    mockPathname = '/admin/branches'
+    renderSidebar()
+
+    expect(linkTitlesInOrder()).toEqual(['Gestores', 'Subgestores', 'Generadores'])
   })
 })
 

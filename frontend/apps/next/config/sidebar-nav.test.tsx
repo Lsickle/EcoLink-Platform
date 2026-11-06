@@ -1,13 +1,57 @@
 import { describe, expect, test } from 'vitest'
 import { sidebarModuleGroups } from './sidebar-nav'
 
-// Spec 006, FR-016: "Gestores Vinculados" pasa a "Gestores Externos Vinculados".
-describe('sidebar-nav', () => {
-  test('el vínculo Subgestor -> Gestor se llama "Gestores Externos Vinculados"', () => {
-    const items = sidebarModuleGroups.flatMap((group) => group.items)
-    const item = items.find((candidate) => candidate.url === '/admin/subgestor-gestor-relationships')
+const items = sidebarModuleGroups.flatMap((group) => group.items)
+const byUrl = (url: string) => items.find((candidate) => candidate.url === url)
 
-    expect(item?.title).toBe('Gestores Externos Vinculados')
-    expect(items.some((candidate) => candidate.title === 'Gestores Vinculados')).toBe(false)
+describe('sidebar-nav', () => {
+  // Spec 007, FR-019: el título pasa de "Gestores Externos Vinculados" (spec
+  // 006) a "Gestores/Subgestores Vinculados", y la entrada queda para staff.
+  test('el vínculo Subgestor -> Gestor se llama "Gestores/Subgestores Vinculados" y es solo para staff', () => {
+    const item = byUrl('/admin/subgestor-gestor-relationships')
+
+    expect(item?.title).toBe('Gestores/Subgestores Vinculados')
+    expect(item?.audience).toBe('staff')
+    expect(items.some((candidate) => candidate.title === 'Gestores Externos Vinculados')).toBe(false)
+  })
+
+  test('las listas de EcoLink conservan url y permiso, con audience staff (FR-007)', () => {
+    expect(byUrl('/admin/generator-gestor-relationships')).toMatchObject({
+      title: 'Generadores por Gestor',
+      audience: 'staff',
+      permission: 'generator_gestor_relationships.read',
+    })
+    expect(byUrl('/admin/generator-subgestor-relationships')).toMatchObject({
+      title: 'Generadores por Subgestor',
+      audience: 'staff',
+      permission: 'generator_subgestor_relationships.read',
+    })
+  })
+
+  // Spec 007, FR-002..005 y research R3: una entrada por contraparte, con los
+  // roles que la habilitan y los `.read` de sus fuentes (cualquiera basta).
+  test('entradas por perspectiva para organizaciones no-EcoLink', () => {
+    expect(byUrl('/admin/linked-organizations/gestores')).toMatchObject({
+      title: 'Gestores',
+      audience: 'tenant',
+      businessRoles: ['GENERATOR', 'SUBGESTOR'],
+      permission: ['generator_gestor_relationships.read', 'subgestor_gestor_relationships.read'],
+    })
+    expect(byUrl('/admin/linked-organizations/generadores')).toMatchObject({
+      title: 'Generadores',
+      audience: 'tenant',
+      businessRoles: ['GESTOR', 'SUBGESTOR'],
+      permission: ['generator_gestor_relationships.read', 'generator_subgestor_relationships.read'],
+    })
+    expect(byUrl('/admin/linked-organizations/subgestores')).toMatchObject({
+      title: 'Subgestores',
+      audience: 'tenant',
+      businessRoles: ['GENERATOR', 'GESTOR'],
+      permission: ['generator_subgestor_relationships.read', 'subgestor_gestor_relationships.read'],
+    })
+  })
+
+  test('"Carga Masiva de Generadores" exige rol Gestor o Subgestor (FR-008)', () => {
+    expect(byUrl('/admin/generators/bulk-import')?.businessRoles).toEqual(['GESTOR', 'SUBGESTOR'])
   })
 })

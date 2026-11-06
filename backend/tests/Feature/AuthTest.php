@@ -160,7 +160,7 @@ test('GET /api/user expone organization_primary_business_role con el nombre del 
         'is_active' => true,
     ]);
 
-    createActiveUser(['organization_id' => $organization->id]);
+    createActiveUser(['tenant_organization_id' => $organization->id]);
 
     $login = $this->postJson('/api/login', [
         'login' => 'ana.gomez',
@@ -176,7 +176,7 @@ test('GET /api/user expone organization_primary_business_role con el nombre del 
 
 test('GET /api/user expone organization_primary_business_role=null cuando la organización no tiene ningún tipo de negocio activo', function () {
     $organization = Organization::factory()->create();
-    createActiveUser(['organization_id' => $organization->id]);
+    createActiveUser(['tenant_organization_id' => $organization->id]);
 
     $login = $this->postJson('/api/login', [
         'login' => 'ana.gomez',
@@ -189,6 +189,122 @@ test('GET /api/user expone organization_primary_business_role=null cuando la org
         ->assertOk()
         ->assertJsonPath('user.organization_primary_business_role', null);
 });
+
+// Spec 007 (FR-006): el menú ordena las entradas de vínculos según el rol
+// principal. Se compara por CÓDIGO (el nombre es editable), así que viaja
+// junto al nombre que ya expone organization_primary_business_role.
+test('FR-006 GET /api/user expone organization_primary_business_role_code con el código del tipo primario activo', function () {
+    $organization = Organization::factory()->create();
+    $secondary = BusinessRole::factory()->create(['code' => 'SPEC007_SECONDARY', 'sort_order' => 1]);
+    $primary = BusinessRole::factory()->create(['code' => 'SPEC007_PRIMARY', 'sort_order' => 2]);
+
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => $secondary->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => $primary->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+        'is_primary_role' => true,
+    ]);
+
+    createActiveUser(['tenant_organization_id' => $organization->id]);
+
+    $login = $this->postJson('/api/login', [
+        'login' => 'ana.gomez',
+        'password' => 'Passw0rd123',
+        'device_name' => 'iphone-de-ana',
+    ])->assertOk();
+
+    $this->withHeader('Authorization', "Bearer {$login->json('token')}")
+        ->getJson('/api/user')
+        ->assertOk()
+        ->assertJsonPath('user.organization_primary_business_role_code', 'SPEC007_PRIMARY');
+});
+
+// Spec 007, hallazgo M1 (especialista-seguridad, T027): los datos de la
+// organización que gobiernan el menú salen del TENANT del usuario -- la misma
+// organización que usan el endpoint linked-organizations y las políticas --,
+// no de `organization_id`.
+test('FR-001 FR-006 GET /api/user calcula roles, rol principal y módulos desde tenant_organization_id', function () {
+    $tenant = Organization::factory()->create();
+    $other = Organization::factory()->create();
+    $gestor = BusinessRole::factory()->create(['code' => 'SPEC007_GESTOR', 'name' => 'Gestor spec 007']);
+    $generator = BusinessRole::factory()->create(['code' => 'SPEC007_GENERATOR']);
+
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $tenant->id,
+        'business_role_id' => $gestor->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+        'is_primary_role' => true,
+    ]);
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $other->id,
+        'business_role_id' => $generator->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+        'is_primary_role' => true,
+    ]);
+    OrganizationSidebarModule::query()->create([
+        'organization_id' => $tenant->id,
+        'sidebar_module_id' => SidebarModule::query()->where('code', 'RESIDUOS')->firstOrFail()->id,
+        'is_enabled' => true,
+        'enabled_at' => now(),
+    ]);
+
+    createActiveUser(['tenant_organization_id' => $tenant->id, 'organization_id' => $other->id]);
+
+    $login = $this->postJson('/api/login', [
+        'login' => 'ana.gomez',
+        'password' => 'Passw0rd123',
+        'device_name' => 'iphone-de-ana',
+    ])->assertOk();
+
+    $this->withHeader('Authorization', "Bearer {$login->json('token')}")
+        ->getJson('/api/user')
+        ->assertOk()
+        ->assertJsonPath('user.organization_business_roles', ['SPEC007_GESTOR'])
+        ->assertJsonPath('user.organization_primary_business_role', 'Gestor spec 007')
+        ->assertJsonPath('user.organization_primary_business_role_code', 'SPEC007_GESTOR')
+        ->assertJsonPath('user.organization_enabled_sidebar_modules', ['RESIDUOS']);
+});
+
+test('FR-006 GET /api/user expone organization_primary_business_role_code=null sin tipo de negocio activo o sin organización', function (bool $withOrganization) {
+    $overrides = [];
+
+    if ($withOrganization) {
+        $organization = Organization::factory()->create();
+        $inactive = BusinessRole::factory()->create(['code' => 'SPEC007_INACTIVE']);
+        OrganizationBusinessRole::query()->create([
+            'organization_id' => $organization->id,
+            'business_role_id' => $inactive->id,
+            'assigned_at' => now(),
+            'is_active' => false,
+        ]);
+        $overrides['tenant_organization_id'] = $organization->id;
+    }
+
+    createActiveUser($overrides);
+
+    $login = $this->postJson('/api/login', [
+        'login' => 'ana.gomez',
+        'password' => 'Passw0rd123',
+        'device_name' => 'iphone-de-ana',
+    ])->assertOk();
+
+    $this->withHeader('Authorization', "Bearer {$login->json('token')}")
+        ->getJson('/api/user')
+        ->assertOk()
+        ->assertJsonPath('user.organization_primary_business_role_code', null);
+})->with([
+    'organización sin rol activo' => [true],
+    'usuario sin organización' => [false],
+]);
 
 // Módulos de sidebar habilitados por organización individual (2026-09-28):
 // el frontend los usa para decidir qué de los 7 grupos temáticos del
@@ -204,7 +320,7 @@ test('GET /api/user expone organization_enabled_sidebar_modules con los códigos
         'is_enabled' => true,
     ]);
 
-    createActiveUser(['organization_id' => $organization->id]);
+    createActiveUser(['tenant_organization_id' => $organization->id]);
 
     $login = $this->postJson('/api/login', [
         'login' => 'ana.gomez',

@@ -35,6 +35,7 @@ use App\Http\Controllers\Api\Admin\RespelStatusController;
 use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
 use App\Http\Controllers\Api\Admin\SidebarModuleController;
+use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\SubgestorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\TransportPersonnelController;
 use App\Http\Controllers\Api\Admin\TransportRouteController;
@@ -607,6 +608,12 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('subgestor-gestor-relationships', [SubgestorGestorRelationshipController::class, 'store'])->name('subgestor-gestor-relationships.store');
         Route::get('subgestor-gestor-relationships/{relationship}', [SubgestorGestorRelationshipController::class, 'show'])->name('subgestor-gestor-relationships.show');
         Route::post('subgestor-gestor-relationships/{relationship}/revoke', [SubgestorGestorRelationshipController::class, 'revoke'])->name('subgestor-gestor-relationships.revoke');
+
+        // Spec 007: vínculos de la organización del actor por perspectiva
+        // (gestores/generadores/subgestores), unión de las relaciones de
+        // arriba según sus roles organizacionales activos. Solo lectura; los
+        // tres endpoints de arriba no cambian. Ver LinkedOrganizationController.
+        Route::get('linked-organizations', [LinkedOrganizationController::class, 'index'])->name('linked-organizations.index');
 
         // Carga Masiva de Generadores (CSV) -- autoservicio de
         // Subgestor/Gestor, confirmado por el usuario 2026-08-11. Ver
