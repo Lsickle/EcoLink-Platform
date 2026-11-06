@@ -2047,6 +2047,9 @@ export type AdminWaste = {
   organization?: { id: number; legal_name: string }
   branch?: { id: number; name: string } | null
   waste_category?: { id: number; code: string; name: string } | null
+  // Spec 008 (contracts/api.md): lo envían `GET /wastes` y `GET /wastes/{id}`.
+  // Opcional porque otros endpoints que devuelven `AdminWaste` no lo serializan.
+  evaluation_summary?: WasteEvaluationSummary | null
 }
 
 // GET /api/admin/wastes/{id} -- ver `WasteController::show()`. TODAS las
@@ -2347,6 +2350,24 @@ export type UploadFilePayload =
 export type TreatmentApprovalTechnicalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'RESTRICTED'
 export type TreatmentApprovalCommercialStatus = 'DRAFT' | 'QUOTED' | 'NEGOTIATING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
 
+// Spec 008 (contracts/api.md, research R6): para el Generador el estado técnico
+// llega combinado; `technical_stage: 'INTERMEDIARY'` significa que la técnica
+// del Gestor ya está y solo falta la del Subgestor ("En evaluación del
+// Subgestor"). Cuenta como pendiente (FR-013).
+export type TreatmentApprovalTechnicalStage = 'INTERMEDIARY'
+
+// Spec 008, FR-014: qué aprobación técnica falta, en orden.
+export type TreatmentApprovalPendingTechnical = 'GESTOR' | 'INTERMEDIARY'
+
+// Spec 008 (contracts/api.md "Residuos"): estados técnico y comercial de la
+// evaluación vigente más avanzada del residuo, calculados para el actor con
+// las reglas de research R6/R7. `null` = sin evaluación vigente.
+export type WasteEvaluationSummary = {
+  technical_status: TreatmentApprovalTechnicalStatus
+  technical_stage?: TreatmentApprovalTechnicalStage | null
+  commercial_status: TreatmentApprovalCommercialStatus
+}
+
 // Ref recortado de `waste` tal como lo expone `index()`/`indexForWaste()`
 // -- incluye `organization:id,legal_name` (fix de gap de contrato: antes
 // `index()` general solo traía `organization_id` numérico, sin resolver a
@@ -2365,8 +2386,8 @@ export type TreatmentApprovalWasteRef = {
   name: string
   code: string | null
   organization_id: number
-  // Es lo que decide si la pantalla ofrece la aprobación final (solo desde
-  // `CLS`) y si el residuo ya sirve para Solicitudes (`APR`).
+  // `APR` = el residuo ya sirve para Solicitudes de Servicio (spec 008: se
+  // llega solo por las aprobaciones técnicas, ya no hay aprobación final).
   status: WasteStatus
   organization?: { id: number; legal_name: string } | null
 }
@@ -2447,6 +2468,31 @@ export type AdminTreatmentApproval = {
   // ocultamiento condicional que acompaña a este campo.
   forwarded_by_organization_id?: number | null
   forwarded_by_organization?: { id: number; legal_name: string } | null
+  // ---- Spec 008 (contracts/api.md) ----
+  // Solo para el Generador: técnica combinada (ver `TreatmentApprovalTechnicalStage`).
+  technical_stage?: TreatmentApprovalTechnicalStage | null
+  // Aprobación técnica y registro comercial del Subgestor. Solo los reciben el
+  // propio Subgestor y EcoLink, y solo existen cuando la evaluación pasó por
+  // un Subgestor (reenviada o delegada). El Gestor no recibe los términos
+  // comerciales del Subgestor; el Generador no recibe ningún `intermediary_*`.
+  intermediary_technical_status?: TreatmentApprovalTechnicalStatus | null
+  intermediary_technical_notes?: string | null
+  intermediary_technical_approved_at?: string | null
+  intermediary_commercial_status?: TreatmentApprovalCommercialStatus | null
+  intermediary_commercial_approved_at?: string | null
+  intermediary_unit_price?: string | null
+  intermediary_currency?: string | null
+  intermediary_billing_unit?: string | null
+  intermediary_commercial_notes?: string | null
+  // Capacidades calculadas por el backend (políticas de research R4). La UI
+  // muestra acciones y habilita términos SOLO con estas; nunca recalcula la
+  // regla de contraparte. Para el Generador llegan todas en `false`.
+  can_evaluate_technical?: boolean
+  can_evaluate_intermediary_technical?: boolean
+  can_evaluate_commercial?: boolean
+  can_evaluate_intermediary_commercial?: boolean
+  // FR-014: aprobaciones técnicas que faltan (aviso "Falta la aprobación técnica…").
+  pending_technical?: TreatmentApprovalPendingTechnical[]
 }
 
 // GET /api/admin/wastes/{waste}/treatment-approvals -- perspectiva del
@@ -2574,6 +2620,14 @@ export type UpdateTreatmentApprovalPayload = {
   valid_from?: string
   valid_until?: string
   detailed_notes?: string
+  // Spec 008 (research R4): términos comerciales del Subgestor. El backend
+  // autoriza cada grupo de campos por separado (técnicos / comerciales del
+  // Gestor / comerciales del Subgestor); un pedido con varios grupos exige
+  // todas las autorizaciones, así que la UI solo envía los grupos editables.
+  intermediary_unit_price?: number
+  intermediary_currency?: string
+  intermediary_billing_unit?: string
+  intermediary_commercial_notes?: string
 }
 
 // POST .../approve-technical -- si `restrictions` viene no vacío, el
@@ -2593,6 +2647,12 @@ export type RejectTreatmentApprovalTechnicalPayload = {
 // la contraparte sin saber qué corregir.
 export type RejectTreatmentApprovalCommercialPayload = {
   commercial_notes: string
+}
+
+// Spec 008: POST .../intermediary/reject-technical (`notes` obligatorio) y
+// .../intermediary/reject-commercial (mismo cuerpo, ver nota en api.ts).
+export type RejectTreatmentApprovalIntermediaryPayload = {
+  notes: string
 }
 
 // ---- "Residuos Preaprobados" (/api/admin/preapproved-wastes) --------------

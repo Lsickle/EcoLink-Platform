@@ -1035,6 +1035,9 @@ test('vía REENVIADA: la contraparte también es el Subgestor', function () {
         'waste_id' => $waste->id,
         'forwarded_by_organization_id' => $subgestor->id,
     ]);
+    // Spec 008 (FR-007): en una cadena hace falta también la técnica del
+    // Subgestor; antes bastaba la del Gestor.
+    $approval->forceFill(['intermediary_technical_status' => 'APPROVED'])->save();
 
     GeneratorSubgestorRelationship::query()->create([
         'generator_organization_id' => $generator->id,
@@ -1067,6 +1070,9 @@ test('un residuo evaluado vía Subgestor NO se le puede solicitar al Gestor dire
         'waste_id' => $waste->id,
         'forwarded_by_organization_id' => $subgestor->id,
     ]);
+    // Spec 008 (FR-007): la cadena completa, para que el 422 sea por el
+    // destinatario y no por la técnica del Subgestor que falta.
+    $approval->forceFill(['intermediary_technical_status' => 'APPROVED'])->save();
 
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     $actor = srActor(['service_requests.create'], $generator->id);
@@ -1993,4 +1999,149 @@ test('spec 005 FR-014: una solicitud que ya salió de borrador no se afecta si e
 
     expect($serviceRequest->items()->count())->toBe(1)
         ->and($item->fresh()->itemStatus->code)->toBe('ACCEPTED');
+});
+
+// ---------------------------------------------------------------------------
+// Spec 008 (FR-007, R9, SC-005): una solicitud de servicio exige el residuo
+// APR y la evaluación técnicamente completa -- con Subgestor, también su
+// aprobación técnica. Lo comercial no se exige.
+// ---------------------------------------------------------------------------
+
+/**
+ * Cadena Generador -> Subgestor -> Gestor con la técnica del Gestor aprobada y
+ * la del Subgestor pendiente. Devuelve [$generator, $subgestor, $waste, $approval].
+ */
+function srChainPendingSubgestor(string $wasteStatus): array
+{
+    $generator = srGeneratorOrganization();
+    $subgestor = srSubgestorOrganization();
+    $gestor = srGestorOrganization();
+
+    $waste = Waste::factory()->create(['status' => $wasteStatus, 'organization_id' => $generator->id]);
+    $approval = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
+        'waste_id' => $waste->id,
+        'forwarded_by_organization_id' => $subgestor->id,
+        'technical_status' => 'APPROVED',
+    ]);
+
+    GeneratorSubgestorRelationship::query()->create([
+        'generator_organization_id' => $generator->id,
+        'subgestor_organization_id' => $subgestor->id,
+    ]);
+
+    return [$generator, $subgestor, $waste, $approval];
+}
+
+test('spec 008 FR-007: store rechaza una evaluación de cadena sin la aprobación técnica del Subgestor', function () {
+    // Residuo APR por otra vía, pero la evaluación elegida no está completa.
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_APPROVED);
+
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $actor = srActor(['service_requests.create'], $generator->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $subgestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertUnprocessable()
+        ->assertJsonValidationErrors(['items.0.waste_treatment_approval_id' => 'La evaluación indicada no tiene todas sus aprobaciones técnicas.']);
+});
+
+test('spec 008 SC-005: store rechaza un residuo Clasificado de una cadena con Subgestor', function () {
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_CLASSIFIED);
+
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $actor = srActor(['service_requests.create'], $generator->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $subgestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertUnprocessable();
+});
+
+test('spec 008 FR-007: counterparties y eligible-wastes no ofrecen una evaluación de cadena sin la técnica del Subgestor', function () {
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_APPROVED);
+    $actor = srActor(['service_requests.read'], $generator->id);
+
+    expect($this->actingAs($actor)->getJson('/api/admin/service-requests/counterparties')->assertOk()->json('counterparties'))->toBe([])
+        ->and($this->actingAs($actor)->getJson("/api/admin/service-requests/eligible-wastes?counterparty_organization_id={$subgestor->id}")->assertOk()->json('wastes'))->toBe([]);
+
+    $approval->forceFill(['intermediary_technical_status' => 'APPROVED'])->save();
+
+    expect($this->actingAs($actor)->getJson('/api/admin/service-requests/counterparties')->assertOk()->json('counterparties.0.id'))->toBe($subgestor->id)
+        ->and($this->actingAs($actor)->getJson("/api/admin/service-requests/eligible-wastes?counterparty_organization_id={$subgestor->id}")->assertOk()->json('wastes.0.waste.id'))->toBe($waste->id);
+});
+
+test('spec 008 FR-007/FR-010: store acepta una evaluación de cadena completa con lo comercial en Borrador', function () {
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_APPROVED);
+    $approval->forceFill(['intermediary_technical_status' => 'APPROVED'])->save();
+
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $actor = srActor(['service_requests.create'], $generator->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $subgestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertCreated();
+});
+
+test('spec 008 SC-004: en el detalle de una solicitud el Generador recibe la comercial del Subgestor, nunca la del Gestor', function () {
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_APPROVED);
+    $approval->forceFill([
+        'intermediary_technical_status' => 'APPROVED',
+        'commercial_status' => 'APPROVED',
+        'unit_price' => 111.11,
+        'intermediary_commercial_status' => 'NEGOTIATING',
+        'intermediary_unit_price' => 555.55,
+    ])->save();
+
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $actor = srActor(['service_requests.create', 'service_requests.read'], $generator->id);
+
+    $id = $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $subgestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertCreated()->json('service_request.id');
+
+    $item = $this->actingAs($actor)->getJson("/api/admin/service-requests/{$id}")->assertOk()
+        ->json('service_request.items.0.waste_treatment_approval');
+
+    expect($item['commercial_status'])->toBe('NEGOTIATING')
+        ->and((float) $item['unit_price'])->toBe(555.55)
+        ->and($item['technical_status'])->toBe('APPROVED')
+        ->and(json_encode($item))->not->toContain('111.11');
+
+    foreach (array_keys($item) as $key) {
+        expect(str_starts_with($key, 'intermediary_'))->toBeFalse("El Generador no debe recibir {$key}");
+    }
+});
+
+// Revisión de seguridad T031 (A1): el Gestor destino de una solicitud de una
+// cadena no recibe los términos comerciales del Subgestor; el Subgestor sí.
+test('T031 A1: en el detalle de una solicitud, el Gestor destino no recibe campos intermediary_* y el Subgestor sí', function () {
+    [$generator, $subgestor, $waste, $approval] = srChainPendingSubgestor(Waste::STATUS_APPROVED);
+    $approval->forceFill(['intermediary_technical_status' => 'APPROVED', 'intermediary_unit_price' => 555.55])->save();
+
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $id = $this->actingAs(srActor(['service_requests.create'], $generator->id))->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $subgestor->id,
+        'items' => [srItemPayload($waste, $approval)],
+    ])->assertCreated()->json('service_request.id');
+
+    $gestorItem = $this->actingAs(srActor(['service_requests.read'], $approval->organization_id))
+        ->getJson("/api/admin/service-requests/{$id}")->assertOk()
+        ->json('service_request.items.0.waste_treatment_approval');
+
+    foreach (array_keys($gestorItem) as $key) {
+        expect(str_starts_with($key, 'intermediary_'))->toBeFalse("El Gestor destino no debe recibir {$key}");
+    }
+
+    $this->actingAs(srActor(['service_requests.read'], $subgestor->id))
+        ->getJson("/api/admin/service-requests/{$id}")->assertOk()
+        ->assertJsonPath('service_request.items.0.waste_treatment_approval.intermediary_unit_price', '555.55');
 });

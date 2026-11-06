@@ -28,6 +28,7 @@ use App\Models\WorkflowServiceBinding;
 use App\Models\WorkflowTransition;
 use App\Models\WorkflowTransitionRole;
 use App\Models\WorkflowVersion;
+use App\Notifications\WasteIntermediaryTechnicalPendingNotification;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
 use Database\Seeders\RespelStatusSeeder;
@@ -35,6 +36,7 @@ use Database\Seeders\RoleSeeder;
 use Database\Seeders\WorkflowSeeder;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 
 // "Evaluación del Gestor" (waste_treatment_approvals). Mecanismo de
 // invitación simple: el Generador (dueño del residuo) elige un
@@ -504,6 +506,7 @@ test('indexForWaste: el Subgestor ve SOLO las evaluaciones que él mismo reenvi�
 
 // ---- Acceso CRUZADO: view (ambos lados) vs. edit (solo el Gestor) ----
 
+// Spec 008 (R4): los términos comerciales se editan con el permiso de aprobar (antes `update`).
 test('un Gestor ajeno a la fila NO puede verla ni editarla (IDOR)', function () {
     $waste = Waste::factory()->create();
     $ownGestor = gestorOrganization();
@@ -514,12 +517,13 @@ test('un Gestor ajeno a la fila NO puede verla ni editarla (IDOR)', function () 
         'waste_id' => $waste->id,
     ]);
 
-    $foreignActor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.update'], $otherGestor->id);
+    $foreignActor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.approve'], $otherGestor->id);
 
     $this->actingAs($foreignActor)->getJson("/api/admin/treatment-approvals/{$approval->id}")->assertForbidden();
     $this->actingAs($foreignActor)->putJson("/api/admin/treatment-approvals/{$approval->id}", ['unit_price' => 100])->assertForbidden();
 });
 
+// Spec 008 (R4): los términos comerciales se editan con el permiso de aprobar (antes `update`).
 test('el dueño del residuo puede VER pero NO EDITAR una fila de un Gestor', function () {
     $generatorOrganization = Organization::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
@@ -530,7 +534,7 @@ test('el dueño del residuo puede VER pero NO EDITAR una fila de un Gestor', fun
         'waste_id' => $waste->id,
     ]);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.update'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.approve'], $generatorOrganization->id);
 
     $this->actingAs($actor)->getJson("/api/admin/treatment-approvals/{$approval->id}")->assertOk();
     $this->actingAs($actor)->putJson("/api/admin/treatment-approvals/{$approval->id}", ['unit_price' => 100])->assertForbidden();
@@ -538,6 +542,7 @@ test('el dueño del residuo puede VER pero NO EDITAR una fila de un Gestor', fun
     expect($approval->fresh()->unit_price)->toBeNull();
 });
 
+// Spec 008 (R4): los términos comerciales se editan con el permiso de aprobar (antes `update`).
 test('el Gestor dueño de la fila SÍ puede verla y editarla', function () {
     $waste = Waste::factory()->create();
     $gestor = gestorOrganization();
@@ -547,7 +552,7 @@ test('el Gestor dueño de la fila SÍ puede verla y editarla', function () {
         'waste_id' => $waste->id,
     ]);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.update'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->getJson("/api/admin/treatment-approvals/{$approval->id}")->assertOk();
     $this->actingAs($actor)->putJson("/api/admin/treatment-approvals/{$approval->id}", [
@@ -590,12 +595,13 @@ test('el Gestor dueño de la fila recibe las corrientes/UN/características del 
         ->assertJsonPath('treatment_approval.waste.waste_hazard_characteristics.0.hazard_characteristic.id', $hazardCharacteristic->id);
 });
 
+// Spec 008 (R4): los términos comerciales se editan con el permiso de aprobar (antes `update`).
 test('platform staff SÍ puede ver/editar CUALQUIER evaluación', function () {
     $waste = Waste::factory()->create();
     $gestor = gestorOrganization();
     $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id, 'waste_id' => $waste->id]);
 
-    $actor = treatmentApprovalPlatformStaffActor(['treatment_approvals.read', 'treatment_approvals.update']);
+    $actor = treatmentApprovalPlatformStaffActor(['treatment_approvals.read', 'treatment_approvals.approve']);
 
     $this->actingAs($actor)->getJson("/api/admin/treatment-approvals/{$approval->id}")->assertOk();
     $this->actingAs($actor)->putJson("/api/admin/treatment-approvals/{$approval->id}", ['unit_price' => 200])->assertOk();
@@ -699,18 +705,16 @@ test('approveTechnical aprueba aunque el body traiga restrictions: ya no existe 
 });
 
 // La contrapartida de retirarlo: una evaluación que quedó en RESTRICTED (dato
-// heredado, ya no producible) NO habilita la aprobación final.
-test('una evaluación heredada en RESTRICTED ya no permite aprobar el residuo', function () {
-    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
+// heredado, ya no producible) NO cuenta como técnicamente completa. Antes se
+// probaba con approve-final; spec 008 (FR-006) retiró ese paso, así que se
+// prueba sobre la regla de viabilidad que lo reemplaza (R3).
+test('spec 008 R3: una evaluación heredada en RESTRICTED no es técnicamente completa ni hace viable el residuo', function () {
+    [$approval, $waste] = evaluableApproval(Waste::STATUS_CLASSIFIED);
     $approval->forceFill(['technical_status' => 'RESTRICTED'])->save();
 
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.approve'], $gestor->id);
-
-    $this->actingAs($actor)
-        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-final")
-        ->assertUnprocessable()->assertJsonValidationErrors('technical_status');
-
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    expect($approval->fresh()->isTechnicallyComplete())->toBeFalse()
+        ->and($waste->fresh()->hasViableTreatment())->toBeFalse()
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
 });
 
 test('approveTechnical rechaza si el estado técnico NO es PENDING', function () {
@@ -750,21 +754,57 @@ test('el dueño del residuo NO puede evaluar (approve/reject técnico) -- solo e
 
 // ---- Transiciones: comercial ----
 
-test('approveCommercial exige unit_price ya fijado (422 legible si no)', function () {
+// Spec 008 (FR-009): el precio unitario es opcional para aprobar lo
+// comercial. Antes este test exigía el 422 por `unit_price`.
+test('spec 008 FR-009: approveCommercial sin precio unitario se acepta', function () {
     $gestor = gestorOrganization();
     $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id, 'unit_price' => null]);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-commercial")
-        ->assertUnprocessable()->assertJsonValidationErrors('unit_price');
+        ->assertOk()->assertJsonPath('treatment_approval.commercial_status', 'APPROVED');
 });
 
+// Spec 008 (FR-011, decisión del usuario): lo comercial lo ejecuta quien tiene
+// el permiso de APROBAR; el de evaluar ya no alcanza.
+test('spec 008 FR-011: las acciones comerciales del Gestor exigen el permiso de aprobar', function (string $action) {
+    $gestor = gestorOrganization();
+    $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id]);
+
+    $actor = treatmentApprovalActor(['treatment_approvals.evaluate', 'treatment_approvals.update'], $gestor->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/{$action}", ['commercial_notes' => 'x'])
+        ->assertForbidden();
+})->with(['quote', 'negotiate', 'approve-commercial', 'reject-commercial', 'cancel']);
+
+test('spec 008 FR-010 / SC-003: ningún cambio comercial del Gestor modifica un residuo Aprobado', function () {
+    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_APPROVED);
+    $approval->forceFill(['technical_status' => 'APPROVED'])->save();
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/reject-commercial", ['commercial_notes' => 'No.'])->assertOk();
+    $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/cancel")->assertOk();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED)
+        ->and($waste->fresh()->hasViableTreatment())->toBeTrue();
+});
+
+test('spec 008 FR-010: lo comercial del Gestor no cambia un residuo En Revisión con la técnica pendiente', function () {
+    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_IN_REVIEW);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-commercial")->assertOk();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_IN_REVIEW);
+});
+
+// Spec 008 (FR-011): permiso de aprobar (antes `evaluate`).
 test('approveCommercial aprueba cuando unit_price ya está fijado', function () {
     $gestor = gestorOrganization();
     $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id, 'unit_price' => 500]);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-commercial")
         ->assertOk()->assertJsonPath('treatment_approval.commercial_status', 'APPROVED');
@@ -772,11 +812,12 @@ test('approveCommercial aprueba cuando unit_price ya está fijado', function () 
     expect($approval->fresh()->commercial_approved_by)->toBe($actor->id);
 });
 
+// Spec 008 (FR-011): permiso de aprobar (antes `evaluate`).
 test('quote pasa de DRAFT a QUOTED; negotiate a NEGOTIATING; cancel a CANCELLED', function () {
     $gestor = gestorOrganization();
     $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id]);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/quote")
         ->assertOk()->assertJsonPath('treatment_approval.commercial_status', 'QUOTED');
@@ -788,11 +829,12 @@ test('quote pasa de DRAFT a QUOTED; negotiate a NEGOTIATING; cancel a CANCELLED'
         ->assertOk()->assertJsonPath('treatment_approval.commercial_status', 'CANCELLED');
 });
 
+// Spec 008 (FR-011): permiso de aprobar (antes `evaluate`).
 test('transiciones comerciales rechazan operar sobre un estado final (APPROVED/REJECTED/CANCELLED)', function () {
     $gestor = gestorOrganization();
     $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $gestor->id, 'commercial_status' => 'CANCELLED']);
 
-    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/negotiate")
         ->assertUnprocessable()->assertJsonValidationErrors('commercial_status');
@@ -913,7 +955,7 @@ test('preapprovedMatches encuentra un match si comparte corriente y tiene el eje
 // las validaciones de la declaración). Mismo sentido, ahora desde DEC; el
 // caso BR tiene su propio test más abajo. Se crea además la relación
 // comercial activa (FR-001).
-test('usePreapprovedMatch sobre un residuo declarado HEREDA la aprobación técnica y lo deja Clasificado (Fase 3, 014a1b8)', function () {
+test('spec 008 T013: usePreapprovedMatch sobre un residuo declarado HEREDA la aprobación técnica y lo deja Aprobado', function () {
     $generatorOrganization = Organization::factory()->create();
     $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
     $stream = WasteStream::factory()->create();
@@ -950,9 +992,10 @@ test('usePreapprovedMatch sobre un residuo declarado HEREDA la aprobación técn
     expect($waste->fresh()->is_preapproved)->toBeTrue();
     expect($waste->fresh()->preapproved_by_organization_id)->toBe($gestor->id);
 
-    // NO llega a APROBADO: la aprobación final sigue siendo un acto humano
-    // con permiso propio, antes de que el residuo entre a Solicitudes.
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    // Spec 008 (edge case "herencia desde un preaprobado", T013): la herencia
+    // crea una evaluación directa con la técnica aprobada, así que el residuo
+    // queda APROBADO. Antes quedaba Clasificado esperando "Aprobar Residuo".
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 
     // La decisión técnica es del GESTOR, no del Generador que usa la plantilla.
     $newApproval = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->firstOrFail();
@@ -1223,7 +1266,8 @@ test('use sobre un residuo En Revisión hereda en el momento y responde 201 (cas
         ->assertJsonPath('treatment_approval.branch_treatment_id', $source->branch_treatment_id);
 
     $inherited = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole();
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED)
+    // Spec 008 (T013): antes Clasificado; la herencia directa deja Aprobado.
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED)
         ->and($inherited->technical_approved_by)->toBe($source->technical_approved_by)
         ->and($inherited->technical_approved_at->toIso8601String())->toBe($source->technical_approved_at->toIso8601String())
         ->and(SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_MATCH_USED')->where('metadata->waste_id', $waste->id)->exists())->toBeTrue();
@@ -1867,15 +1911,21 @@ test('storeForWaste mueve el residuo de Declarado a En Revisión', function () {
         ->and($log->metadata['waste_id'] ?? null)->toBe($waste->id);
 });
 
-test('la aprobación técnica deja el residuo en Clasificado', function () {
+// Spec 008 (FR-001): antes dejaba el residuo Clasificado a la espera de
+// "Aprobar Residuo"; ese paso se retiró y la técnica directa deja Aprobado.
+test('spec 008 FR-001: la aprobación técnica de una evaluación directa deja el residuo Aprobado', function () {
     [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_IN_REVIEW);
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
 
     $this->actingAs($actor)
         ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-technical")
         ->assertOk();
 
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
+
+    $log = SecurityLog::query()->where('event_type', 'WASTE_APPROVED')->first();
+    expect($log)->not->toBeNull()
+        ->and($log->metadata['waste_id'] ?? null)->toBe($waste->id);
 });
 
 test('el rechazo técnico devuelve el residuo a Declarado y exige observación', function () {
@@ -1920,59 +1970,43 @@ test('un rechazo NO devuelve a Declarado si otra evaluación ya lo dejó viable'
     expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
 });
 
-test('la aprobación final lleva el residuo de Clasificado a Aprobado', function () {
+// Spec 008 (FR-006): se eliminó "Aprobar Residuo". Reemplaza los cuatro
+// tests de approve-final (llevaba CLS -> APR, no exigía lo comercial, exigía
+// el permiso propio `approve` y exigía la técnica aprobada).
+test('spec 008 FR-006: POST approve-final ya no existe y responde 404', function () {
     [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
     $approval->forceFill(['technical_status' => 'APPROVED'])->save();
 
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.approve'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve', 'treatment_approvals.evaluate'], $gestor->id);
 
     $this->actingAs($actor)
         ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-final")
-        ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED);
+        ->assertNotFound();
 
-    $log = SecurityLog::query()->where('event_type', 'WASTE_APPROVED')->first();
-    expect($log)->not->toBeNull()
-        ->and($log->metadata['waste_id'] ?? null)->toBe($waste->id);
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
 });
 
-test('la aprobación final NO exige el eje comercial: se resuelve fuera de la plataforma', function () {
-    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
-    $approval->forceFill(['technical_status' => 'APPROVED', 'commercial_status' => 'DRAFT'])->save();
-
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.approve'], $gestor->id);
+test('spec 008 FR-001/FR-010: la aprobación técnica no exige el eje comercial', function () {
+    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_IN_REVIEW);
+    $actor = treatmentApprovalActor(['treatment_approvals.evaluate'], $gestor->id);
 
     $this->actingAs($actor)
-        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-final")
+        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-technical")
         ->assertOk();
 
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
+    expect($approval->fresh()->commercial_status)->toBe('DRAFT')
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 });
 
-test('la aprobación final exige el permiso propio: no basta con poder evaluar', function () {
-    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
-    $approval->forceFill(['technical_status' => 'APPROVED'])->save();
-
-    // Control de cuatro ojos: quien asigna el tratamiento no se da a sí mismo
-    // el visto bueno final.
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.evaluate'], $gestor->id);
-
-    $this->actingAs($actor)
-        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-final")
-        ->assertForbidden();
-
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
-});
-
-test('no se puede aprobar un residuo cuyo tratamiento no fue aprobado técnicamente', function () {
-    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
+test('spec 008 FR-011: approve-technical exige el permiso de evaluar; el de aprobar no alcanza', function () {
+    [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_IN_REVIEW);
     $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)
-        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-final")
-        ->assertUnprocessable()->assertJsonValidationErrors('technical_status');
+        ->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-technical")
+        ->assertForbidden();
 
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_IN_REVIEW);
 });
 
 test('un residuo ya Aprobado no retrocede por una evaluación posterior', function () {
@@ -1991,9 +2025,10 @@ test('un residuo ya Aprobado no retrocede por una evaluación posterior', functi
 // `rejectCommercial()` no tenía NINGÚN test (la ruta existía, nadie la
 // ejercitaba). El motivo pasó a ser obligatorio, por simetría con el rechazo
 // técnico: un rechazo sin motivo deja a la contraparte sin saber qué corregir.
+// Spec 008 (FR-011): permiso de aprobar (antes `evaluate`).
 test('el rechazo comercial exige motivo y lo guarda', function () {
     [$approval, , $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)
         ->postJson("/api/admin/treatment-approvals/{$approval->id}/reject-commercial")
@@ -2011,9 +2046,10 @@ test('el rechazo comercial exige motivo y lo guarda', function () {
 
 // El eje comercial ya no gobierna nada del ciclo del residuo: se resuelve
 // fuera de la plataforma. Rechazarlo no debe mover el estado.
+// Spec 008 (FR-011): permiso de aprobar (antes `evaluate`).
 test('el rechazo comercial NO altera el estado del residuo', function () {
     [$approval, $waste, $gestor] = evaluableApproval(Waste::STATUS_CLASSIFIED);
-    $actor = treatmentApprovalActor(['treatment_approvals.update', 'treatment_approvals.evaluate'], $gestor->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.approve'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/treatment-approvals/{$approval->id}/reject-commercial", [
         'commercial_notes' => 'Fuera de nuestro rango de precio.',
@@ -2122,7 +2158,9 @@ test('NO se puede asignar por delegación sobre un Gestor OPERATIVO', function (
     ])->assertUnprocessable()->assertJsonValidationErrors('branch_treatment_id');
 });
 
-test('el staff de EcoLink registra la evaluación de un Gestor de referencia y el residuo queda Clasificado', function () {
+// Spec 008 (FR-005, decisión 4): antes quedaba Clasificado esperando
+// "Aprobar Residuo"; el registro cuenta como las dos aprobaciones técnicas.
+test('spec 008 FR-005: el staff de EcoLink registra la evaluación de un Gestor de referencia y el residuo queda Aprobado', function () {
     $generatorOrganization = Organization::factory()->create();
     $waste = Waste::factory()->create([
         'organization_id' => $generatorOrganization->id,
@@ -2147,7 +2185,11 @@ test('el staff de EcoLink registra la evaluación de un Gestor de referencia y e
     expect($approval->delegated_by_organization_id)->toBe(platformOrganizationId())
         // No se confunde con el reenvío del Subgestor, que es del lado del residuo.
         ->and($approval->forwarded_by_organization_id)->toBeNull()
-        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+        ->and($approval->technical_status)->toBe('APPROVED')
+        ->and($approval->intermediary_technical_status)->toBe('APPROVED')
+        ->and($approval->intermediary_technical_approved_by)->toBe($actor->id)
+        ->and($approval->intermediary_commercial_status)->toBe('DRAFT')
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 
     $log = SecurityLog::query()->where('event_type', 'WASTE_TREATMENT_APPROVAL_DELEGATED')->first();
     expect($log)->not->toBeNull()
@@ -2209,7 +2251,8 @@ test('un Subgestor con vínculo activo al Gestor puede registrar la asignación'
         'technical_notes' => 'Evaluado por el Gestor en su plataforma.',
     ])->assertCreated();
 
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    // Spec 008 (FR-005): antes Clasificado.
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 });
 
 // Sin esto, un Subgestor con el permiso podría registrar evaluaciones en
@@ -2369,4 +2412,77 @@ test('otro Subgestor NO ve la evaluación delegada por un tercero', function () 
     $response = $this->actingAs($outsider)->getJson("/api/admin/wastes/{$waste->id}/treatment-approvals")->assertOk();
 
     expect($response->json('data'))->toHaveCount(0);
+});
+
+// ---- Decisión del usuario 2026-11-06 (A3): herencia de un preaprobado alcanzado vía Subgestor = CADENA ----
+
+/**
+ * Generador -> Subgestor -> Gestor, sin vínculo directo Generador <-> Gestor.
+ */
+function linkThroughSubgestor(Organization $generator, Organization $gestor, ?Organization $subgestor = null): Organization
+{
+    $subgestor ??= Organization::factory()->create();
+    GeneratorSubgestorRelationship::factory()->create([
+        'generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id, 'is_active' => true,
+    ]);
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestor->id, 'gestor_organization_id' => $gestor->id, 'is_active' => true,
+    ]);
+
+    return $subgestor;
+}
+
+test('A3: heredar un preaprobado alcanzado solo vía Subgestor crea una CADENA: residuo Clasificado y aviso al Subgestor', function () {
+    Notification::fake();
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_DECLARED);
+    $gestor = gestorOrganization();
+    $subgestor = linkThroughSubgestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream, ['unit_price' => 999.99]);
+    $subgestorEvaluator = treatmentApprovalActor(['treatment_approvals.evaluate'], $subgestor->id);
+
+    $actor = treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create', 'treatment_approvals.read'], $generator->id);
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")->assertCreated();
+
+    $inherited = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole();
+    expect($inherited->forwarded_by_organization_id)->toBe($subgestor->id)
+        ->and($inherited->technical_status)->toBe('APPROVED')
+        ->and($inherited->intermediary_technical_status)->toBe('PENDING')
+        ->and($inherited->intermediary_commercial_status)->toBe('DRAFT')
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+
+    Notification::assertSentTo($subgestorEvaluator, WasteIntermediaryTechnicalPendingNotification::class);
+
+    // El Generador la ve enmascarada: su contraparte es el Subgestor y no
+    // recibe el precio del Gestor.
+    $payload = $this->actingAs($actor)->getJson("/api/admin/treatment-approvals/{$inherited->id}")->assertOk()->json('treatment_approval');
+    expect($payload['organization']['id'])->toBe($subgestor->id)
+        ->and($payload['technical_stage'])->toBe('INTERMEDIARY')
+        ->and(json_encode($payload))->not->toContain('999.99');
+});
+
+test('A3: con vínculo directo activo Generador-Gestor la herencia sigue siendo directa aunque también haya Subgestor', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_DECLARED);
+    $gestor = gestorOrganization();
+    linkThroughSubgestor($generator, $gestor);
+    linkGeneratorToGestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+
+    $this->actingAs(treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")->assertCreated();
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole()->forwarded_by_organization_id)->toBeNull()
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
+});
+
+test('A3: con varios Subgestores posibles gana el vínculo Generador-Subgestor activo más antiguo', function () {
+    ['generator' => $generator, 'waste' => $waste, 'stream' => $stream] = generatorWasteWithStream(Waste::STATUS_DECLARED);
+    $gestor = gestorOrganization();
+    $first = linkThroughSubgestor($generator, $gestor);
+    linkThroughSubgestor($generator, $gestor);
+    $source = visiblePreapprovedApproval($gestor, $stream);
+
+    $this->actingAs(treatmentApprovalActor(['wastes.read', 'wastes.update', 'treatment_approvals.create'], $generator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/preapproved-matches/{$source->id}/use")->assertCreated();
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->sole()->forwarded_by_organization_id)->toBe($first->id);
 });

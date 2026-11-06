@@ -23,16 +23,82 @@ class WasteEvaluationStatusService
     use LogsSecurityEvents;
 
     /**
+     * Spec 008 (R2): desde dónde puede llegar un residuo a Aprobado. DEC se
+     * admite porque la evaluación delegada (decisión 4) y la herencia de un
+     * preaprobado al declarar (edge case de la spec) aprueban un residuo
+     * Declarado sin pasar por En Revisión. Nunca desde Borrador ni Suspendido.
+     */
+    private const STATUSES_THAT_CAN_BE_APPROVED = [Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW, Waste::STATUS_CLASSIFIED];
+
+    /**
+     * Spec 008 (R2, FR-001..FR-006): regla única del estado del residuo tras
+     * cualquier cambio TÉCNICO, del Gestor o del Subgestor. Lo comercial no
+     * la llama (FR-010).
+     *
+     * - alguna técnica rechazada -> Declarado si el residuo queda ocioso;
+     * - técnicamente completa -> Aprobado;
+     * - técnica del Gestor aprobada y la del Subgestor pendiente -> Clasificado.
+     *
+     * No actúa sobre Borrador, Suspendido ni Aprobado.
+     */
+    public function syncAfterTechnicalChange(Request $request, User $actor, WasteTreatmentApproval $treatmentApproval): void
+    {
+        $waste = $treatmentApproval->waste;
+
+        if ($waste === null || ! in_array($waste->status, self::STATUSES_THAT_CAN_BE_APPROVED, true)) {
+            return;
+        }
+
+        $metadata = ['waste_treatment_approval_id' => $treatmentApproval->id, 'organization_id' => $treatmentApproval->organization_id];
+
+        if ($treatmentApproval->isTechnicallyRejected()) {
+            $rejectedByIntermediary = $treatmentApproval->intermediary_technical_status === 'REJECTED';
+            $notes = $rejectedByIntermediary
+                ? $treatmentApproval->intermediary_technical_notes
+                : $treatmentApproval->technical_notes;
+
+            // Decisión 2026-11-06 (M4): `rejected_by` permite a la pestaña
+            // Actividad ocultar al Generador el motivo del Gestor de una
+            // cadena sin reescribir el log (`WasteController::activity()`).
+            $this->returnToDeclaredIfIdle(
+                $request, $actor, $waste,
+                'Residuo devuelto a Declarado tras un rechazo tecnico: '.$notes,
+                [...$metadata, 'rejected_by' => $rejectedByIntermediary ? 'INTERMEDIARY' : 'GESTOR'],
+            );
+
+            return;
+        }
+
+        if ($treatmentApproval->isTechnicallyComplete()) {
+            $this->transitionWaste(
+                $request, $actor, $waste, Waste::STATUS_APPROVED,
+                'WASTE_APPROVED', 'Residuo aprobado: tiene todas sus aprobaciones tecnicas y ya puede usarse en Solicitudes de Servicio.',
+                $metadata,
+            );
+
+            return;
+        }
+
+        if ($treatmentApproval->technical_status === 'APPROVED') {
+            $this->transitionWaste(
+                $request, $actor, $waste, Waste::STATUS_CLASSIFIED,
+                'WASTE_CLASSIFIED', 'Residuo clasificado: falta la aprobación técnica del Subgestor.',
+                $metadata,
+            );
+        }
+    }
+
+    /**
      * El estado del residuo lo gobierna la EVALUACIÓN, no su dueño (modelo
      * confirmado por el usuario, 2026-08-14). Estas transiciones son
      * AUTOMÁTICAS: no hay un botón aparte que se pueda olvidar, ni forma de
      * que el residuo quede diciendo "Declarado" mientras ya tiene tratamiento.
      *
-     * NUNCA toca un residuo APROBADO o SUSPENDIDO, salvo para entrar a APR
-     * (aprobación final): una vez aprobado, solo EcoLink puede moverlo
-     * (`WasteController::suspend()/reactivate()`). Eso protege la
-     * trazabilidad de las solicitudes, programaciones y certificados que ya
-     * cuelgan de él.
+     * NUNCA toca un residuo APROBADO o SUSPENDIDO: una vez aprobado, solo
+     * EcoLink puede moverlo (`WasteController::suspend()/reactivate()`). Eso
+     * protege la trazabilidad de las solicitudes, programaciones y
+     * certificados que ya cuelgan de él. Spec 008 (R2): a APR solo se entra
+     * desde un estado del flujo de evaluación (`transitionWaste()`).
      */
     public function syncWasteStatus(Request $request, User $actor, WasteTreatmentApproval $treatmentApproval, string $toStatus, string $eventType, string $description): void
     {
@@ -59,7 +125,14 @@ class WasteEvaluationStatusService
     {
         $frozen = [Waste::STATUS_APPROVED, Waste::STATUS_SUSPENDED];
 
-        if ($toStatus !== Waste::STATUS_APPROVED && in_array($waste->status, $frozen, true)) {
+        if (in_array($waste->status, $frozen, true)) {
+            return false;
+        }
+
+        // Spec 008 (R2): APR solo desde el flujo de evaluación. Antes se
+        // podía entrar desde Suspendido (la excepción del approve-final, ya
+        // retirado) y desde Borrador.
+        if ($toStatus === Waste::STATUS_APPROVED && ! in_array($waste->status, self::STATUSES_THAT_CAN_BE_APPROVED, true)) {
             return false;
         }
 
@@ -97,10 +170,16 @@ class WasteEvaluationStatusService
 
         $rejectedId = WasteTreatmentApproval::respelStatusIdForCode('TECH_REJECTED');
 
+        // Spec 008 (R3): una evaluación con CUALQUIER técnica rechazada (la
+        // del Gestor o la del Subgestor) deja de ser trabajo activo; una
+        // cadena con la técnica del Subgestor pendiente sí lo es.
         return WasteTreatmentApproval::query()
             ->where('waste_id', $waste->id)
             ->where('is_active', true)
-            ->when($rejectedId !== null, fn ($query) => $query->where('technical_status_id', '!=', $rejectedId))
+            ->when($rejectedId !== null, fn ($query) => $query
+                ->where('technical_status_id', '!=', $rejectedId)
+                ->where(fn ($query) => $query->whereNull('intermediary_technical_status_id')
+                    ->orWhere('intermediary_technical_status_id', '!=', $rejectedId)))
             ->exists();
     }
 
@@ -111,7 +190,9 @@ class WasteEvaluationStatusService
      *   - raíz FORWARDED (S -> G) -> S, etapa FORWARDED;
      *   - evaluación activa con el eje técnico todavía PENDIENTE -> etapa
      *     IN_EVALUATION. Las aprobadas ya no están "evaluando" y las
-     *     rechazadas tampoco cuentan.
+     *     rechazadas tampoco cuentan;
+     *   - spec 008: cadena con la técnica del Gestor aprobada y la del
+     *     Subgestor pendiente -> el Subgestor, etapa INTERMEDIARY_TECHNICAL.
      * Una entrada por organización visible, con la etapa más avanzada.
      *
      * Con `$revealChain` (personal de EcoLink) las cadenas S -> G llevan
@@ -123,7 +204,7 @@ class WasteEvaluationStatusService
     public function evaluatingOrganizations(Waste $waste, bool $revealChain): array
     {
         $entries = [];
-        $rank = ['PENDING' => 0, 'FORWARDED' => 1, 'IN_EVALUATION' => 2];
+        $rank = ['PENDING' => 0, 'FORWARDED' => 1, 'IN_EVALUATION' => 2, 'INTERMEDIARY_TECHNICAL' => 3];
 
         $add = function (?Organization $organization, string $role, string $stage, $since, ?Organization $forwardedTo) use (&$entries, $rank, $revealChain) {
             if ($organization === null) {
@@ -188,6 +269,22 @@ class WasteEvaluationStatusService
                     $add($approval->organization, WasteEvaluationRequest::ROLE_GESTOR, 'IN_EVALUATION', $approval->created_at, null);
                 }
             });
+
+        // Spec 008 (T018, hallazgo C1): con la técnica del Gestor aprobada y
+        // la del Subgestor pendiente, el Subgestor sigue evaluando: etapa
+        // INTERMEDIARY_TECHNICAL ("pendiente de su aprobación técnica").
+        WasteTreatmentApproval::query()
+            ->where('waste_id', $waste->id)
+            ->where('is_active', true)
+            ->where('technical_status_id', WasteTreatmentApproval::respelStatusIdForCode('TECH_APPROVED'))
+            ->where('intermediary_technical_status_id', $pendingId)
+            ->with(['organization:id,legal_name', 'forwardedByOrganization:id,legal_name', 'delegatedByOrganization:id,legal_name'])
+            ->get()
+            ->each(fn (WasteTreatmentApproval $approval) => $add(
+                $approval->delegatedByOrganization ?? $approval->forwardedByOrganization,
+                WasteEvaluationRequest::ROLE_SUBGESTOR, 'INTERMEDIARY_TECHNICAL',
+                $approval->technical_approved_at ?? $approval->updated_at, $approval->organization,
+            ));
 
         return array_values($entries);
     }

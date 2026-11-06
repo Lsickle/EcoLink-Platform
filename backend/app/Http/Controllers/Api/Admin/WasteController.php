@@ -18,6 +18,7 @@ use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
 use App\Notifications\WasteRejectedNotification;
 use App\Services\CommercialCounterpartyService;
+use App\Services\TreatmentApprovalPresenter;
 use App\Services\OrganizationNotifier;
 use App\Services\PreapprovedTreatmentInheritanceService;
 use App\Services\WasteEvaluationStatusService;
@@ -77,6 +78,25 @@ class WasteController extends Controller
         'WASTE_TREATMENT_APPROVAL_DELEGATED',
         // Spec 006: solicitudes de evaluación a un Gestor o Subgestor.
         'WASTE_EVALUATION_REQUESTED', 'WASTE_EVALUATION_FORWARDED', 'WASTE_EVALUATION_ASSIGNED', 'WASTE_EVALUATION_DECLINED',
+        // Spec 008 (revisión T031 A2): técnica y comercial del Subgestor. Son
+        // las acciones de la contraparte real del Generador en una cadena.
+        'WASTE_TREATMENT_APPROVAL_SUB_TECH_APPROVED', 'WASTE_TREATMENT_APPROVAL_SUB_TECH_REJECTED',
+        'WASTE_TREATMENT_APPROVAL_SUB_QUOTED', 'WASTE_TREATMENT_APPROVAL_SUB_NEGOTIATING',
+        'WASTE_TREATMENT_APPROVAL_SUB_COM_APPROVED', 'WASTE_TREATMENT_APPROVAL_SUB_COM_REJECTED',
+        'WASTE_TREATMENT_APPROVAL_SUB_CANCELLED',
+    ];
+
+    /**
+     * Spec 008 (revisión T031 A2): eventos del eje del GESTOR sobre una
+     * evaluación. En una cadena con Subgestor, el Generador no los ve: su
+     * contraparte es el Subgestor (FR-013, SC-004).
+     */
+    private const GESTOR_AXIS_EVENTS = [
+        'WASTE_TREATMENT_APPROVAL_UPDATED',
+        'WASTE_TREATMENT_APPROVAL_QUOTED', 'WASTE_TREATMENT_APPROVAL_NEGOTIATING',
+        'WASTE_TREATMENT_APPROVAL_TECHNICAL_APPROVED', 'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED',
+        'WASTE_TREATMENT_APPROVAL_COMMERCIAL_APPROVED', 'WASTE_TREATMENT_APPROVAL_COMMERCIAL_REJECTED',
+        'WASTE_TREATMENT_APPROVAL_CANCELLED',
     ];
 
     /**
@@ -133,9 +153,21 @@ class WasteController extends Controller
             // de estado `APR` (decision del usuario, 2026-08-18).
             ->when($pendingEvaluation, fn ($query) => $this->applyPendingEvaluation($query))
             // Spec 005 (FR-022): sin `branch:id,name`; la sede del residuo ya no se muestra.
-            ->with(['organization:id,legal_name', 'wasteCategory:id,code,name', 'wasteDangerCharacteristic:code,name'])
+            ->with([
+                'organization:id,legal_name', 'wasteCategory:id,code,name', 'wasteDangerCharacteristic:code,name',
+                // Spec 008 (T028): para `evaluation_summary`, sin N+1.
+                'treatmentApprovals' => fn ($query) => $query->where('is_active', true)->select(TreatmentApprovalPresenter::SUMMARY_COLUMNS),
+            ])
             ->orderBy($sort, $direction)
             ->paginate($request->integer('per_page', 15));
+
+        // Spec 008 (R7, T028): estado técnico y comercial por separado, según
+        // quién mira. La relación se retira de la respuesta.
+        $presenter = new TreatmentApprovalPresenter;
+        $wastes->getCollection()->each(function (Waste $waste) use ($presenter, $actor) {
+            $waste->evaluation_summary = $presenter->wasteEvaluationSummary($waste, $actor);
+            $waste->unsetRelation('treatmentApprovals');
+        });
 
         return response()->json([
             ...$wastes->toArray(),
@@ -175,6 +207,12 @@ class WasteController extends Controller
         // evita que Waste::toArray() lo calcule (consulta adicional) en
         // contextos donde no se necesita (ej. index()).
         $waste->has_viable_treatment = $waste->hasViableTreatment();
+
+        // Spec 008 (R7, T028): estado técnico y comercial de la evaluación
+        // vigente más avanzada, según quién mira.
+        $waste->load(['treatmentApprovals' => fn ($query) => $query->where('is_active', true)->select(TreatmentApprovalPresenter::SUMMARY_COLUMNS)]);
+        $waste->evaluation_summary = (new TreatmentApprovalPresenter)->wasteEvaluationSummary($waste, $actor);
+        $waste->unsetRelation('treatmentApprovals');
 
         // Qué diálogo de evaluación ofrece el frontend; la autorización real
         // vive en `WastePolicy` (reutilizada vía Gate::allows para no
@@ -478,7 +516,7 @@ class WasteController extends Controller
      * - sin evaluación activa del mismo tratamiento de sede (FR-012).
      *
      * Válido: hereda (técnico APPROVED del origen, comercial DRAFT) y el
-     * residuo queda CLS, nunca APR (FR-011). Inválido: queda DEC, se limpia el
+     * residuo queda APR (spec 008, T013: reemplaza el CLS de FR-011). Inválido: queda DEC, se limpia el
      * origen y se devuelve el aviso (FR-013). El origen válido se conserva
      * después de declarar (FR-014).
      *
@@ -804,10 +842,27 @@ class WasteController extends Controller
         $isGeneratorSide = ! $request->user()->isPlatformStaff() && $waste->isAccessibleBy($request->user());
         $hiddenEvaluators = $isGeneratorSide ? (new CommercialCounterpartyService)->hiddenEvaluatorsFor($waste) : [];
 
+        // Spec 008 (revisión T031 A2): del lado del Generador se excluyen AL
+        // LEER los eventos del eje del Gestor de las evaluaciones con
+        // intermediario. Cubre los logs ya escritos sin modificarlos (RN-158).
+        $chainApprovalIds = $isGeneratorSide
+            ? WasteTreatmentApproval::query()
+                ->withTrashed()
+                ->where('waste_id', $waste->id)
+                ->where(fn ($query) => $query->whereNotNull('forwarded_by_organization_id')->orWhereNotNull('delegated_by_organization_id'))
+                ->pluck('id')
+                ->map(fn ($id) => (string) $id)
+                ->all()
+            : [];
+
         $logs = SecurityLog::query()
             ->whereIn('event_type', self::WASTE_EVENTS)
             ->where('metadata->waste_id', $waste->id)
             ->when($isGeneratorSide, fn ($query) => $query->whereRaw("coalesce((metadata->>'hidden_from_generator')::boolean, false) = false"))
+            ->when($chainApprovalIds !== [], fn ($query) => $query->where(fn ($query) => $query
+                ->whereNotIn('event_type', self::GESTOR_AXIS_EVENTS)
+                ->orWhereNull('metadata->waste_treatment_approval_id')
+                ->orWhereNotIn(DB::raw("metadata->>'waste_treatment_approval_id'"), $chainApprovalIds)))
             // Spec 006, T029b M3: un tercero vinculado (ni dueño ni EcoLink)
             // solo ve los eventos de solicitudes de evaluación en las que su
             // organización es la solicitante o la destinataria.
@@ -820,12 +875,12 @@ class WasteController extends Controller
             ->orderByDesc('id')
             ->paginate($request->integer('per_page', 15));
 
-        $logs->getCollection()->transform(function ($log) use ($hiddenEvaluators) {
+        $logs->getCollection()->transform(function ($log) use ($hiddenEvaluators, $chainApprovalIds) {
             $masked = $log->user !== null ? ($hiddenEvaluators[$log->user->tenant_organization_id] ?? null) : null;
 
             return [
                 'event_type' => $log->event_type,
-                'description' => $log->description,
+                'description' => $this->activityDescriptionFor($log, $chainApprovalIds),
                 'actor' => $masked !== null || $log->user === null ? null : ['id' => $log->user->id, 'username' => $log->user->username],
                 // Spec 006: organización que se muestra como actor cuando se
                 // oculta el usuario de un Gestor (null en los demás casos).
@@ -835,6 +890,30 @@ class WasteController extends Controller
         });
 
         return response()->json($logs);
+    }
+
+    /**
+     * Decisión del usuario 2026-11-06 (M4): la vuelta a Declarado por un
+     * rechazo del GESTOR de una cadena lleva su motivo en la descripción; al
+     * Generador se le muestra neutral. Se neutraliza AL LEER (no al escribir)
+     * para cubrir también los logs ya escritos sin modificarlos (RN-158) y
+     * conservar el motivo para el Subgestor, el Gestor y EcoLink. Si rechazó
+     * el Subgestor (`rejected_by=INTERMEDIARY`), su motivo sí se muestra.
+     *
+     * @param  list<string>  $chainApprovalIds  vacío salvo del lado del Generador
+     */
+    private function activityDescriptionFor(SecurityLog $log, array $chainApprovalIds): string
+    {
+        $approvalId = $log->metadata['waste_treatment_approval_id'] ?? null;
+
+        if ($log->event_type === 'WASTE_RETURNED_TO_DECLARED'
+            && $approvalId !== null
+            && in_array((string) $approvalId, $chainApprovalIds, true)
+            && ($log->metadata['rejected_by'] ?? null) !== 'INTERMEDIARY') {
+            return 'Residuo devuelto a Declarado tras un rechazo técnico.';
+        }
+
+        return $log->description;
     }
 
     /**

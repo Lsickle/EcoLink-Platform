@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TreatmentApprovalsListScreen } from './TreatmentApprovalsListScreen'
 
@@ -162,5 +162,83 @@ describe('TreatmentApprovalsListScreen', () => {
     await screen.findByText('Aceite Lubricante Usado')
 
     expect(screen.queryByRole('button', { name: /crear/i })).not.toBeInTheDocument()
+  })
+
+  // Spec 008, US5 / FR-012: técnica y comercial por perspectiva. El Subgestor
+  // (y EcoLink) reciben además los intermediary_* y ven las dos de cada eje.
+  describe('spec 008 -- evaluación técnica y comercial por perspectiva', () => {
+    function rowOf(name: string) {
+      return screen.getByText(name).closest('tr') as HTMLElement
+    }
+
+    function cellOf(row: HTMLElement, header: string) {
+      const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+      return within(row).getAllByRole('cell')[headers.indexOf(header)]
+    }
+
+    test('las columnas se llaman "Evaluación técnica" y "Evaluación comercial"', async () => {
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByRole('columnheader', { name: 'Evaluación técnica' })).toBeInTheDocument()
+      expect(screen.getByRole('columnheader', { name: 'Evaluación comercial' })).toBeInTheDocument()
+    })
+
+    test('para el Subgestor muestra la del Gestor y la suya en cada eje', async () => {
+      const page = approvalsPage()
+      fetchTreatmentApprovalsMock.mockResolvedValue({
+        ...page,
+        data: [
+          {
+            ...page.data[0],
+            technical_status: 'APPROVED',
+            commercial_status: 'NEGOTIATING',
+            forwarded_by_organization_id: 9,
+            forwarded_by_organization: { id: 9, legal_name: 'LogVerde SAS' },
+            intermediary_technical_status: 'PENDING',
+            intermediary_commercial_status: 'APPROVED',
+            intermediary_unit_price: '180.00',
+            intermediary_currency: 'COP',
+            intermediary_billing_unit: 'KG',
+          },
+        ],
+      })
+
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+      const row = rowOf('Aceite Lubricante Usado')
+
+      const technical = cellOf(row, 'Evaluación técnica')
+      expect(within(technical).getByText('Gestor').parentElement).toHaveTextContent('Aprobado')
+      expect(within(technical).getByText('Subgestor').parentElement).toHaveTextContent('Pendiente')
+
+      const commercial = cellOf(row, 'Evaluación comercial')
+      expect(within(commercial).getByText('Gestor').parentElement).toHaveTextContent('En Negociación')
+      expect(within(commercial).getByText('Subgestor').parentElement).toHaveTextContent('Aprobado')
+
+      expect(cellOf(row, 'Precio')).toHaveTextContent('Subgestor: 180.00 COP/KG')
+    })
+
+    test('sin datos del Subgestor no rotula Gestor/Subgestor', async () => {
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+      const row = rowOf('Aceite Lubricante Usado')
+
+      expect(cellOf(row, 'Evaluación técnica')).toHaveTextContent(/^Aprobado$/)
+      expect(cellOf(row, 'Evaluación comercial')).toHaveTextContent(/^Cotizado$/)
+    })
+
+    test('con technical_stage INTERMEDIARY muestra "En evaluación del Subgestor"', async () => {
+      const page = approvalsPage()
+      fetchTreatmentApprovalsMock.mockResolvedValue({
+        ...page,
+        data: [{ ...page.data[0], technical_status: 'PENDING', technical_stage: 'INTERMEDIARY' }],
+      })
+
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(cellOf(rowOf('Aceite Lubricante Usado'), 'Evaluación técnica')).toHaveTextContent('En evaluación del Subgestor')
+    })
   })
 })

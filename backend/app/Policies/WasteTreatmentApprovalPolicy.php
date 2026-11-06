@@ -47,20 +47,78 @@ class WasteTreatmentApprovalPolicy
         return $actor->hasPermission('treatment_approvals.create');
     }
 
+    /**
+     * Sin uso desde la spec 008 (revisión T031 B1): `update()` del controlador
+     * autoriza por grupo de términos con `evaluateTechnical`,
+     * `evaluateCommercial` y `evaluateIntermediaryCommercial`. Se conserva
+     * hasta que se decida retirar el permiso `treatment_approvals.update`.
+     */
     public function update(User $actor, WasteTreatmentApproval $treatmentApproval): bool
     {
         return $actor->hasPermission('treatment_approvals.update') && $treatmentApproval->isEditableBy($actor);
     }
 
     /**
-     * Aprobacion FINAL (CLS -> APR). Permiso propio y distinto de `evaluate`
-     * a proposito: son dos pares de ojos dentro de la misma organizacion
-     * Gestora. Cada organizacion decide a que rol se lo asigna.
+     * Spec 008 (R4, FR-011): técnica del GESTOR. Permiso de evaluar en la
+     * organización evaluadora (o EcoLink). El estado lo valida el controlador
+     * (422). `approveFinal` se retiró con el paso "Aprobar Residuo" (FR-006).
      */
-    public function approveFinal(User $actor, WasteTreatmentApproval $treatmentApproval): bool
+    public function evaluateTechnical(User $actor, WasteTreatmentApproval $treatmentApproval): bool
     {
-        return $actor->hasPermission('treatment_approvals.approve')
-            && $treatmentApproval->isEditableBy($actor);
+        return $actor->hasPermission('treatment_approvals.evaluate') && $treatmentApproval->isEditableBy($actor);
+    }
+
+    /**
+     * Spec 008 (R4, FR-003, FR-011): técnica del SUBGESTOR. Permiso de evaluar
+     * en la organización intermediaria (o EcoLink), y solo con la técnica del
+     * Gestor ya aprobada y la propia pendiente. Alimenta
+     * `can_evaluate_intermediary_technical`.
+     */
+    public function evaluateIntermediaryTechnical(User $actor, WasteTreatmentApproval $treatmentApproval): bool
+    {
+        return $this->actsAsIntermediary($actor, $treatmentApproval, 'treatment_approvals.evaluate')
+            && $treatmentApproval->hasIntermediary()
+            && $treatmentApproval->technical_status === 'APPROVED'
+            && $treatmentApproval->intermediary_technical_status === 'PENDING';
+    }
+
+    /**
+     * Spec 008 (R4, FR-011): comercial del GESTOR. Permiso de APROBAR
+     * (decisión del usuario: lo ejecuta el comercial de cada organización).
+     */
+    public function evaluateCommercial(User $actor, WasteTreatmentApproval $treatmentApproval): bool
+    {
+        return $actor->hasPermission('treatment_approvals.approve') && $treatmentApproval->isEditableBy($actor);
+    }
+
+    /**
+     * Spec 008 (R4, FR-009): comercial del SUBGESTOR, frente al Generador.
+     * Sin condición de estado: se habilita desde que hay tratamiento asignado.
+     */
+    public function evaluateIntermediaryCommercial(User $actor, WasteTreatmentApproval $treatmentApproval): bool
+    {
+        return $this->actsAsIntermediary($actor, $treatmentApproval, 'treatment_approvals.approve')
+            && $treatmentApproval->hasIntermediary();
+    }
+
+    /**
+     * Dueño de la parte del Subgestor, sin condición de estado ni de
+     * existencia del intermediario: lo usa el controlador para responder 403
+     * (no es el dueño) antes que 422 (sin intermediario, o el estado no lo
+     * permite), como dice contracts/api.md. EcoLink siempre pasa.
+     */
+    public function actsAsIntermediary(User $actor, WasteTreatmentApproval $treatmentApproval, string $permission): bool
+    {
+        if (! $actor->hasPermission($permission)) {
+            return false;
+        }
+
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        return $treatmentApproval->hasIntermediary()
+            && $treatmentApproval->intermediaryOrganizationId() === $actor->tenant_organization_id;
     }
 
     public function evaluate(User $actor, WasteTreatmentApproval $treatmentApproval): bool

@@ -532,17 +532,14 @@ class Waste extends Model
      * plataforma y ANTES de declarar el residuo. Exigirlo aquí bloqueaba el
      * flujo por información que se completa después, cuando llegue.
      *
-     * OJO: esto NO es lo que habilita una Solicitud de Servicio -- eso lo
-     * decide `status === STATUS_APPROVED`, que además exige la aprobación
-     * final. Este helper solo responde "¿algún Gestor ya le asignó un
-     * tratamiento?".
+     * Spec 008 (R3, FR-007): "viable" = alguna evaluación técnicamente
+     * completa (`WasteTreatmentApproval::scopeTechnicallyComplete()`): la
+     * técnica del Gestor y, si hubo Subgestor, también la suya. La Solicitud
+     * de Servicio exige además el residuo en APR.
      */
     public function hasViableTreatment(): bool
     {
-        return $this->treatmentApprovals()
-            ->technicalStatusCode('APPROVED')
-            ->where('is_active', true)
-            ->exists();
+        return $this->treatmentApprovals()->technicallyComplete()->exists();
     }
 
     /**
@@ -552,10 +549,7 @@ class Waste extends Model
      */
     public function scopeWithViableTreatment(Builder $query): Builder
     {
-        return $query->whereHas('treatmentApprovals', function (Builder $query) {
-            $query->technicalStatusCode('APPROVED')
-                ->where('is_active', true);
-        });
+        return $query->whereHas('treatmentApprovals', fn (Builder $query) => $query->technicallyComplete());
     }
 
     /**
@@ -570,10 +564,7 @@ class Waste extends Model
      */
     public function scopeWithoutViableTreatment(Builder $query): Builder
     {
-        return $query->whereDoesntHave('treatmentApprovals', function (Builder $query) {
-            $query->technicalStatusCode('APPROVED')
-                ->where('is_active', true);
-        });
+        return $query->whereDoesntHave('treatmentApprovals', fn (Builder $query) => $query->technicallyComplete());
     }
 
     /**

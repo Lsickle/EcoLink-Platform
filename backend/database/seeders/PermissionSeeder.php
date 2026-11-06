@@ -362,13 +362,13 @@ class PermissionSeeder extends Seeder
             // aviso de GAP en el docblock de esta clase.
             ['code' => 'treatment_approvals.read', 'name' => 'Consultar evaluaciones de tratamiento', 'module' => 'treatment_approvals', 'action' => 'read'],
             ['code' => 'treatment_approvals.create', 'name' => 'Solicitar evaluación de tratamiento', 'module' => 'treatment_approvals', 'action' => 'create'],
-            ['code' => 'treatment_approvals.update', 'name' => 'Modificar términos de evaluación de tratamiento', 'module' => 'treatment_approvals', 'action' => 'update'],
+            ['code' => 'treatment_approvals.update', 'name' => 'Modificar evaluación de tratamiento (sin uso desde la spec 008: los términos se editan con evaluar o aprobar)', 'module' => 'treatment_approvals', 'action' => 'update'],
             ['code' => 'treatment_approvals.evaluate', 'name' => 'Aprobar/rechazar evaluación de tratamiento (técnico/comercial)', 'module' => 'treatment_approvals', 'action' => 'evaluate'],
             // Segundo par de ojos dentro del Gestor (2026-08-14): quien asigna
             // el tratamiento y quien da el visto bueno final son personas
             // distintas, separadas por PERMISO -- no por rol, para que cada
             // organización se lo asigne al cargo que corresponda.
-            ['code' => 'treatment_approvals.approve', 'name' => 'Aprobación final del residuo (Clasificado -> Aprobado)', 'module' => 'treatment_approvals', 'action' => 'approve'],
+            ['code' => 'treatment_approvals.approve', 'name' => 'Gestionar la evaluación comercial del tratamiento (cotizar, negociar, aprobar, rechazar, cancelar)', 'module' => 'treatment_approvals', 'action' => 'approve'],
             // Fase 2 (2026-08-15): registrar la evaluación de un Gestor DE
             // REFERENCIA, que la resolvió en su propia plataforma y no tiene
             // usuarios aquí. NO entra en `Permission::GESTOR_ONLY_CODES` a

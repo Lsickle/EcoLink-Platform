@@ -161,6 +161,7 @@ import type {
   RejectInvitationRequestPayload,
   RejectServiceRequestItemPayload,
   RejectTreatmentApprovalCommercialPayload,
+  RejectTreatmentApprovalIntermediaryPayload,
   RejectTreatmentApprovalTechnicalPayload,
   RejectUnloadRequestPayload,
   RejectWastePayload,
@@ -2135,7 +2136,7 @@ export async function deactivateWaste(id: number | string): Promise<{ waste: Adm
 // Workflow de declaración -- BR -> DEC. Ver `WasteController::submit()`
 // (422 si falta algún campo obligatorio o ninguna corriente/UN asignado).
 // Spec 004 (contracts/api.md): si el residuo tiene un preaprobado de origen
-// válido, hereda la aprobación técnica y queda CLS
+// válido, hereda la aprobación técnica y queda APR (spec 008: antes CLS)
 // (`inherited_treatment_approval`); si el origen ya no es válido, queda DEC sin
 // heredar y `preapproved_warning` trae el aviso para el usuario (FR-013).
 export type SubmitWasteResponse = {
@@ -2542,7 +2543,7 @@ export async function fetchWastePreapprovedMatches(
 //   tratamiento (`preapproved_source_mode = 'SUGGESTION'`); el estado no cambia
 //   y la herencia ocurre al declarar (`submitWaste()`).
 // - residuo fuera de BR: 201 `{ treatment_approval, inherited: true }`. Hereda
-//   en el momento la aprobación técnica y el residuo pasa a CLS.
+//   en el momento la aprobación técnica y el residuo pasa a APR (spec 008).
 // 404 si el preaprobado no es visible; 422 si está duplicado o no coincide.
 export type UsePreapprovedTreatmentMatchResponse =
   | { waste: AdminWaste; inherited: false }
@@ -2649,17 +2650,12 @@ export async function rejectTreatmentApprovalTechnical(
   })
 }
 
-// Aprobación FINAL: lleva el residuo de Clasificado a Aprobado, que es lo
-// único que habilita Solicitudes de Servicio. Permiso propio
-// (`treatment_approvals.approve`), separado a propósito del de evaluar: quien
-// asigna el tratamiento no se da a sí mismo el visto bueno.
-export async function approveTreatmentApprovalFinal(
-  id: number | string
-): Promise<{ waste: AdminWaste; treatment_approval: AdminTreatmentApproval }> {
-  return apiFetch(`/api/admin/treatment-approvals/${id}/approve-final`, { method: 'POST' })
-}
-
-// Exige que `unit_price` ya esté fijado -- el backend responde 422 si no.
+// Spec 008: se eliminó la aprobación FINAL (`approve-final`). Solo lo técnico
+// decide el Aprobado: la técnica del Gestor en una evaluación directa, o la
+// del Gestor y luego la del Subgestor en una cadena (FR-001/FR-002/FR-006).
+//
+// Lo comercial ya no exige precio (FR-009) y lo autoriza el permiso de
+// aprobar (`evaluateCommercial`).
 export async function approveTreatmentApprovalCommercial(
   id: number | string
 ): Promise<{ treatment_approval: AdminTreatmentApproval }> {
@@ -2688,6 +2684,69 @@ export async function negotiateTreatmentApproval(
 
 export async function cancelTreatmentApproval(id: number | string): Promise<{ treatment_approval: AdminTreatmentApproval }> {
   return apiFetch(`/api/admin/treatment-approvals/${id}/cancel`, { method: 'POST' })
+}
+
+// ---- Spec 008: acciones del Subgestor (intermediario) ----------------------
+// `…/intermediary/*` (contracts/api.md). La técnica del Subgestor solo se
+// habilita después de la del Gestor (422 si no); su rechazo exige `notes`.
+// Lo comercial del Subgestor es independiente del del Gestor y no cambia el
+// estado del residuo. Autorización: `evaluateIntermediaryTechnical` /
+// `evaluateIntermediaryCommercial` (research R4); la UI decide con los `can_*`.
+function intermediaryTransition(
+  id: number | string,
+  action: string,
+  payload?: unknown
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return apiFetch(`/api/admin/treatment-approvals/${id}/intermediary/${action}`, {
+    method: 'POST',
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+  })
+}
+
+export async function approveTreatmentApprovalIntermediaryTechnical(
+  id: number | string
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'approve-technical')
+}
+
+export async function rejectTreatmentApprovalIntermediaryTechnical(
+  id: number | string,
+  payload: RejectTreatmentApprovalIntermediaryPayload
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'reject-technical', payload)
+}
+
+export async function quoteTreatmentApprovalIntermediary(
+  id: number | string
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'quote')
+}
+
+export async function negotiateTreatmentApprovalIntermediary(
+  id: number | string
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'negotiate')
+}
+
+export async function approveTreatmentApprovalIntermediaryCommercial(
+  id: number | string
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'approve-commercial')
+}
+
+// El contrato no fija el cuerpo de este rechazo; se usa `notes`, igual que el
+// rechazo técnico del Subgestor (pendiente de confirmar con el backend).
+export async function rejectTreatmentApprovalIntermediaryCommercial(
+  id: number | string,
+  payload: RejectTreatmentApprovalIntermediaryPayload
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'reject-commercial', payload)
+}
+
+export async function cancelTreatmentApprovalIntermediary(
+  id: number | string
+): Promise<{ treatment_approval: AdminTreatmentApproval }> {
+  return intermediaryTransition(id, 'cancel')
 }
 
 // ---- Motor de Workflow genérico (/api/admin/workflows, CU-021) -----------

@@ -11,65 +11,56 @@ import { Label } from '@/components/ui/label'
 import {
   ApiValidationError,
   approveTreatmentApprovalCommercial,
-  approveTreatmentApprovalFinal,
+  approveTreatmentApprovalIntermediaryCommercial,
+  approveTreatmentApprovalIntermediaryTechnical,
   approveTreatmentApprovalTechnical,
   cancelTreatmentApproval,
+  cancelTreatmentApprovalIntermediary,
   fetchTreatmentApproval,
   negotiateTreatmentApproval,
+  negotiateTreatmentApprovalIntermediary,
   quoteTreatmentApproval,
+  quoteTreatmentApprovalIntermediary,
   rejectTreatmentApprovalCommercial,
+  rejectTreatmentApprovalIntermediaryCommercial,
+  rejectTreatmentApprovalIntermediaryTechnical,
   rejectTreatmentApprovalTechnical,
   updateTreatmentApproval,
   type AdminTreatmentApproval,
   type AdminTreatmentApprovalDetail,
   type TreatmentApprovalCommercialStatus,
-  type TreatmentApprovalTechnicalStatus,
+  type TreatmentApprovalPendingTechnical,
+  type UpdateTreatmentApprovalPayload,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { HAZARD_RISK_LEVEL_LABELS, hazardRiskLevel } from 'app/features/admin/hazardRiskLevel'
 import { HazardRiskLevelInfo } from '../HazardRiskLevelInfo'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { CommercialStatusBadge, TERMINAL_COMMERCIAL_STATUSES, TechnicalStatusBadge } from './treatmentApprovalStatus'
 
-const TECHNICAL_STATUS_LABELS: Record<TreatmentApprovalTechnicalStatus, string> = {
-  PENDING: 'Pendiente',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  RESTRICTED: 'Aprobado con Restricciones',
-}
-
-const TECHNICAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalTechnicalStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  PENDING: 'secondary',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  RESTRICTED: 'outline',
-}
-
-const COMMERCIAL_STATUS_LABELS: Record<TreatmentApprovalCommercialStatus, string> = {
-  DRAFT: 'Borrador',
-  QUOTED: 'Cotizado',
-  NEGOTIATING: 'En Negociación',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  CANCELLED: 'Cancelado',
-}
-
-const COMMERCIAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalCommercialStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  DRAFT: 'secondary',
-  QUOTED: 'outline',
-  NEGOTIATING: 'outline',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  CANCELLED: 'destructive',
-}
-
-const TERMINAL_COMMERCIAL_STATUSES: TreatmentApprovalCommercialStatus[] = ['APPROVED', 'REJECTED', 'CANCELLED']
+const TEXTAREA_CLASS =
+  'min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 dark:bg-input/30 dark:disabled:bg-input/80'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
     return error.firstError(key) ?? error.message
   }
   return error instanceof Error ? error.message : 'Error inesperado.'
+}
+
+function isCommercialFinal(status: TreatmentApprovalCommercialStatus | null | undefined): boolean {
+  return status != null && TERMINAL_COMMERCIAL_STATUSES.includes(status)
+}
+
+// Spec 008, FR-014: qué aprobación técnica falta, en el orden en que se dan.
+function pendingTechnicalMessage(pending: TreatmentApprovalPendingTechnical[] | undefined): string | null {
+  if (!pending || pending.length === 0) return null
+  const gestor = pending.includes('GESTOR')
+  const intermediary = pending.includes('INTERMEDIARY')
+  if (gestor && intermediary) return 'Falta la aprobación técnica del Gestor y, después, la del Subgestor.'
+  if (gestor) return 'Falta la aprobación técnica del Gestor.'
+  return 'Falta la aprobación técnica del Subgestor.'
 }
 
 function InfoField({ label, children }: { label: string; children: React.ReactNode }) {
@@ -81,63 +72,168 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
-// `update()`/las transiciones devuelven `treatmentApproval->fresh()` --
-// SIN las relaciones eager-cargadas (`organization`/`waste`/
-// `branch_treatment`/`technical_approved_by`/`commercial_approved_by`).
-// Mezclar `{...current, ...updated}` a ciegas arriesgaría pisar esas
-// relaciones ya cargadas con `undefined` si el shape cambiara -- se
-// mezclan explícitamente solo los campos escalares que estas respuestas SÍ
-// garantizan, preservando las relaciones de `current`.
+// Motivo obligatorio de un rechazo (técnico o comercial, del Gestor o del
+// Subgestor). El backend responde 422 sin motivo en los cuatro casos.
+function RejectReasonForm({
+  id,
+  label,
+  confirmLabel,
+  value,
+  disabled,
+  onChange,
+  onConfirm,
+  onCancel,
+}: {
+  id: string
+  label: string
+  confirmLabel: string
+  value: string
+  disabled: boolean
+  onChange: (value: string) => void
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
+      <div className="flex flex-1 flex-col gap-1.5">
+        <Label htmlFor={id} required>
+          {label}
+        </Label>
+        <Input id={id} aria-required="true" value={value} onChange={(event) => onChange(event.target.value)} />
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={disabled || !value.trim()} onClick={onConfirm}>
+          {confirmLabel}
+        </Button>
+        <Button variant="outline" size="sm" onClick={onCancel}>
+          Cancelar
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+// Acciones comerciales, iguales para el Gestor y para el Subgestor (spec 008,
+// FR-008/FR-009): cada uno con sus propias rutas. El precio es opcional para
+// aprobar.
+function CommercialActions({
+  status,
+  disabled,
+  isRejecting,
+  onQuote,
+  onNegotiate,
+  onApprove,
+  onStartReject,
+  onCancel,
+}: {
+  status: TreatmentApprovalCommercialStatus
+  disabled: boolean
+  isRejecting: boolean
+  onQuote: () => void
+  onNegotiate: () => void
+  onApprove: () => void
+  onStartReject: () => void
+  onCancel: () => void
+}) {
+  const isFinal = isCommercialFinal(status)
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {status === 'DRAFT' && (
+        <Button size="sm" variant="outline" disabled={disabled} onClick={onQuote}>
+          Cotizar
+        </Button>
+      )}
+      {!isFinal && status !== 'NEGOTIATING' && (
+        <Button size="sm" variant="outline" disabled={disabled} onClick={onNegotiate}>
+          Negociar
+        </Button>
+      )}
+      {!isFinal && (
+        <Button size="sm" disabled={disabled} onClick={onApprove}>
+          Aprobar Comercial
+        </Button>
+      )}
+      {!isFinal && !isRejecting && (
+        <Button variant="outline" size="sm" disabled={disabled} onClick={onStartReject}>
+          Rechazar Comercial
+        </Button>
+      )}
+      {status !== 'CANCELLED' && (
+        <Button variant="outline" size="sm" disabled={disabled} onClick={onCancel}>
+          Cancelar
+        </Button>
+      )}
+    </div>
+  )
+}
+
+// Campos que devuelven `update()`/las transiciones (`fresh()`, SIN las
+// relaciones eager-cargadas). Se mezclan solo estos escalares, y solo si
+// vienen en la respuesta, para no pisar `organization`/`waste`/
+// `branch_treatment` ya cargados.
+const MERGEABLE_FIELDS = [
+  'version',
+  'commercial_status',
+  'technical_status',
+  'unit_price',
+  'currency',
+  'billing_unit',
+  'minimum_quantity',
+  'maximum_quantity',
+  'requires_lab_analysis',
+  'requires_sds',
+  'requires_special_transport',
+  'requires_special_ppe',
+  'restrictions',
+  'commercial_notes',
+  'technical_notes',
+  'technical_approved_at',
+  'commercial_approved_at',
+  'valid_from',
+  'valid_until',
+  'detailed_notes',
+  'is_active',
+  'metadata',
+  'updated_at',
+  'intermediary_technical_status',
+  'intermediary_technical_notes',
+  'intermediary_technical_approved_at',
+  'intermediary_commercial_status',
+  'intermediary_commercial_approved_at',
+  'intermediary_unit_price',
+  'intermediary_currency',
+  'intermediary_billing_unit',
+  'intermediary_commercial_notes',
+] as const satisfies readonly (keyof AdminTreatmentApproval & keyof AdminTreatmentApprovalDetail)[]
+
 function mergeScalarFields(
   current: AdminTreatmentApprovalDetail,
   updated: Partial<AdminTreatmentApproval>
 ): AdminTreatmentApprovalDetail {
-  return {
-    ...current,
-    version: updated.version ?? current.version,
-    commercial_status: updated.commercial_status ?? current.commercial_status,
-    technical_status: updated.technical_status ?? current.technical_status,
-    unit_price: updated.unit_price ?? current.unit_price,
-    currency: updated.currency ?? current.currency,
-    billing_unit: updated.billing_unit ?? current.billing_unit,
-    minimum_quantity: updated.minimum_quantity ?? current.minimum_quantity,
-    maximum_quantity: updated.maximum_quantity ?? current.maximum_quantity,
-    requires_lab_analysis: updated.requires_lab_analysis ?? current.requires_lab_analysis,
-    requires_sds: updated.requires_sds ?? current.requires_sds,
-    requires_special_transport: updated.requires_special_transport ?? current.requires_special_transport,
-    requires_special_ppe: updated.requires_special_ppe ?? current.requires_special_ppe,
-    restrictions: updated.restrictions ?? current.restrictions,
-    commercial_notes: updated.commercial_notes ?? current.commercial_notes,
-    technical_notes: updated.technical_notes ?? current.technical_notes,
-    technical_approved_at: updated.technical_approved_at ?? current.technical_approved_at,
-    commercial_approved_at: updated.commercial_approved_at ?? current.commercial_approved_at,
-    valid_from: updated.valid_from ?? current.valid_from,
-    valid_until: updated.valid_until ?? current.valid_until,
-    detailed_notes: updated.detailed_notes ?? current.detailed_notes,
-    is_active: updated.is_active ?? current.is_active,
-    metadata: updated.metadata ?? current.metadata,
-    updated_at: updated.updated_at ?? current.updated_at,
+  const merged: Record<string, unknown> = { ...current }
+  for (const field of MERGEABLE_FIELDS) {
+    if (field in updated) merged[field] = updated[field]
   }
+  return merged as AdminTreatmentApprovalDetail
 }
 
-// "Evaluación del Gestor" (waste_treatment_approvals) -- detalle, mismo
-// layout de 2 columnas que BranchTreatmentDetailScreen.tsx/
-// VehicleDetailScreen.tsx. Acceso CRUZADO controlado (DISTINTO del acceso
-// dual habitual): `isEvaluatingGestor` (organization_id de la fila === la
-// del actor, o platform staff) puede editar términos/transicionar;
-// `isWasteOwnerSide` (waste.organization_id del actor) solo puede VER --
-// ninguno de los dos edita el lado ajeno (ver `WasteTreatmentApprovalPolicy`).
+type RejectTarget = 'technical' | 'intermediaryTechnical' | 'commercial' | 'intermediaryCommercial'
+
+// "Evaluación del Gestor" (waste_treatment_approvals) -- detalle.
 //
-// GAP de backend documentado (no se resuelve aquí, ver resumen del lote):
-// `WasteTreatmentApprovalController::show()` NO eager-carga las corrientes/
-// códigos UN/características de peligrosidad del residuo referenciado
-// (`waste.wasteStreamAssignments`/`waste.wasteUnCodes`/
-// `waste.wasteHazardCharacteristics`) -- y el Gestor evaluador NO tiene otra
-// vía autorizada para consultarlas (`WastePolicy::view()` bloquea
-// `GET /admin/wastes/{id}` para una organización distinta del dueño). El
-// requerimiento del lote pide mostrar esa clasificación "para que el Gestor
-// evalúe con contexto real" -- se deja un aviso explícito en vez de omitirlo
-// en silencio.
+// Spec 008 (2026-11-06):
+// - Solo lo técnico decide el Aprobado. Se eliminó "Aprobar Residuo"
+//   (FR-006): la técnica del Gestor deja el residuo Aprobado en una evaluación
+//   directa; con Subgestor lo deja Clasificado y la del Subgestor lo aprueba
+//   (FR-001..FR-003).
+// - Lo comercial del Gestor y del Subgestor es independiente y no cambia el
+//   residuo (FR-008..FR-010).
+// - Las acciones y los términos editables se deciden SOLO con los `can_*`
+//   que calcula el backend (research R4), más el estado del eje (un eje en
+//   estado final no se edita: el backend responde 422). La UI no recalcula
+//   quién es contraparte de quién.
+// - El Generador recibe todo enmascarado (research R6): técnica combinada,
+//   con "En evaluación del Subgestor", y la comercial de su contraparte.
 export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatmentApprovalId: number | string }) {
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('treatment_approvals.read')
@@ -161,6 +257,10 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
   const [validFrom, setValidFrom] = useState('')
   const [validUntil, setValidUntil] = useState('')
   const [detailedNotes, setDetailedNotes] = useState('')
+  const [intermediaryUnitPrice, setIntermediaryUnitPrice] = useState('')
+  const [intermediaryCurrency, setIntermediaryCurrency] = useState('COP')
+  const [intermediaryBillingUnit, setIntermediaryBillingUnit] = useState('KG')
+  const [intermediaryCommercialNotes, setIntermediaryCommercialNotes] = useState('')
 
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
@@ -169,11 +269,8 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
   const [transitionError, setTransitionError] = useState<string | null>(null)
   const [isTransitioning, setIsTransitioning] = useState(false)
 
-  const [isRejectingTechnical, setIsRejectingTechnical] = useState(false)
-  const [technicalRejectReason, setTechnicalRejectReason] = useState('')
-
-  const [isRejectingCommercial, setIsRejectingCommercial] = useState(false)
-  const [commercialRejectReason, setCommercialRejectReason] = useState('')
+  const [rejecting, setRejecting] = useState<RejectTarget | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
 
   useEffect(() => {
     if (!isAuthorized) return
@@ -184,8 +281,10 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
         const ta = result.treatment_approval
         setDetail(ta)
         setUnitPrice(ta.unit_price ?? '')
-        setCurrency(ta.currency)
-        setBillingUnit(ta.billing_unit)
+        // En una cadena el Generador recibe los del Subgestor, que pueden
+        // venir en null (spec 008, R6).
+        setCurrency(ta.currency ?? '')
+        setBillingUnit(ta.billing_unit ?? '')
         setMinimumQuantity(ta.minimum_quantity ?? '')
         setMaximumQuantity(ta.maximum_quantity ?? '')
         setRequiresLabAnalysis(ta.requires_lab_analysis)
@@ -198,6 +297,10 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
         setValidFrom(ta.valid_from ?? '')
         setValidUntil(ta.valid_until ?? '')
         setDetailedNotes(ta.detailed_notes ?? '')
+        setIntermediaryUnitPrice(ta.intermediary_unit_price ?? '')
+        setIntermediaryCurrency(ta.intermediary_currency ?? 'COP')
+        setIntermediaryBillingUnit(ta.intermediary_billing_unit ?? 'KG')
+        setIntermediaryCommercialNotes(ta.intermediary_commercial_notes ?? '')
         setLoadError(null)
       })
       .catch((error) => {
@@ -212,185 +315,148 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
     }
   }, [isAuthorized, treatmentApprovalId])
 
+  // Grupos de términos editables (research R4): cada uno con su capacidad y
+  // bloqueado cuando su eje está en un estado final.
+  const canEditTechnicalTerms = Boolean(detail?.can_evaluate_technical) && detail?.technical_status === 'PENDING'
+  const canEditCommercialTerms = Boolean(detail?.can_evaluate_commercial) && !isCommercialFinal(detail?.commercial_status)
+  const hasIntermediaryCommercial = detail?.intermediary_commercial_status != null
+  const canEditIntermediaryTerms =
+    Boolean(detail?.can_evaluate_intermediary_commercial) &&
+    hasIntermediaryCommercial &&
+    !isCommercialFinal(detail?.intermediary_commercial_status)
+  const canSaveTerms = canEditTechnicalTerms || canEditCommercialTerms || canEditIntermediaryTerms
+
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
     if (!detail) return
     setSaveError(null)
     setSaveMessage(null)
     setIsSaving(true)
-    try {
-      const { treatment_approval: updated } = await updateTreatmentApproval(detail.id, {
-        unit_price: unitPrice ? Number(unitPrice) : undefined,
-        currency,
-        billing_unit: billingUnit,
-        minimum_quantity: minimumQuantity ? Number(minimumQuantity) : undefined,
-        maximum_quantity: maximumQuantity ? Number(maximumQuantity) : undefined,
+    // Un pedido con campos de varios grupos exige TODAS las autorizaciones
+    // (contracts/api.md): solo se envían los grupos que el actor puede editar.
+    const payload: UpdateTreatmentApprovalPayload = {}
+    if (canEditTechnicalTerms) {
+      Object.assign(payload, {
         requires_lab_analysis: requiresLabAnalysis,
         requires_sds: requiresSds,
         requires_special_transport: requiresSpecialTransport,
         requires_special_ppe: requiresSpecialPpe,
         restrictions: restrictions || undefined,
-        commercial_notes: commercialNotes || undefined,
         technical_notes: technicalNotes || undefined,
-        valid_from: validFrom || undefined,
-        valid_until: validUntil || undefined,
         detailed_notes: detailedNotes || undefined,
       })
+    }
+    if (canEditCommercialTerms) {
+      Object.assign(payload, {
+        unit_price: unitPrice ? Number(unitPrice) : undefined,
+        currency,
+        billing_unit: billingUnit,
+        minimum_quantity: minimumQuantity ? Number(minimumQuantity) : undefined,
+        maximum_quantity: maximumQuantity ? Number(maximumQuantity) : undefined,
+        commercial_notes: commercialNotes || undefined,
+        valid_from: validFrom || undefined,
+        valid_until: validUntil || undefined,
+      })
+    }
+    if (canEditIntermediaryTerms) {
+      Object.assign(payload, {
+        intermediary_unit_price: intermediaryUnitPrice ? Number(intermediaryUnitPrice) : undefined,
+        intermediary_currency: intermediaryCurrency,
+        intermediary_billing_unit: intermediaryBillingUnit,
+        intermediary_commercial_notes: intermediaryCommercialNotes || undefined,
+      })
+    }
+    try {
+      const { treatment_approval: updated } = await updateTreatmentApproval(detail.id, payload)
       setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
       setSaveMessage('Cambios guardados.')
     } catch (error) {
-      setSaveError(errorMessage(error, 'unit_price'))
+      setSaveError(errorMessage(error, canEditIntermediaryTerms && !canEditCommercialTerms ? 'intermediary_unit_price' : 'unit_price'))
     } finally {
       setIsSaving(false)
     }
   }
 
-  // Las transiciones TECNICAS mueven el ESTADO DEL RESIDUO en el backend
-  // (DEC->REV->CLS, y el rechazo de vuelta a DEC). Su respuesta solo trae la
-  // evaluacion, asi que sin esto la pantalla seguiria creyendo que el residuo
-  // esta donde estaba y no ofreceria la aprobacion final hasta recargar a
-  // mano. Se refresca SOLO `waste` para no pisar lo que el usuario tenga a
-  // medio escribir en el formulario de terminos.
-  async function refreshWasteStatus() {
+  // Tras cualquier transición se recarga la evaluación completa: la respuesta
+  // de la transición no trae el residuo, ni las capacidades (`can_*`), ni
+  // `pending_technical`, que cambian con ella (p. ej. tras la técnica del
+  // Gestor se habilita la del Subgestor y el residuo pasa a CLS o APR). El
+  // formulario de términos vive en su propio estado, así que no se pisa lo
+  // que el usuario tenga a medio escribir.
+  async function refreshDetail() {
     try {
       const { treatment_approval: fresh } = await fetchTreatmentApproval(treatmentApprovalId)
-      setDetail((current) => (current ? { ...current, waste: fresh.waste } : current))
+      setDetail(fresh)
     } catch {
-      // Si el refresco falla, la pantalla conserva el estado anterior: la
-      // transicion ya quedo guardada en el backend de todos modos.
+      // Si el refresco falla, la pantalla conserva lo ya mezclado: la
+      // transición quedó guardada en el backend de todos modos.
     }
   }
 
-  async function handleApproveTechnical() {
-    if (!detail) return
+  async function runTransition(
+    action: (id: number) => Promise<{ treatment_approval: Partial<AdminTreatmentApproval> }>,
+    errorKey: string
+  ): Promise<boolean> {
+    if (!detail) return false
     setTransitionError(null)
     setIsTransitioning(true)
     try {
-      const { treatment_approval: updated } = await approveTreatmentApprovalTechnical(detail.id, {})
+      const { treatment_approval: updated } = await action(detail.id)
       setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-      await refreshWasteStatus()
+      await refreshDetail()
+      return true
     } catch (error) {
-      setTransitionError(errorMessage(error, 'technical_status'))
+      setTransitionError(errorMessage(error, errorKey))
+      return false
     } finally {
       setIsTransitioning(false)
     }
   }
 
-  // Aprobación FINAL: es la que lleva el residuo a Aprobado y, con eso, lo
-  // habilita para Solicitudes de Servicio.
-  async function handleApproveFinal() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { waste, treatment_approval: updated } = await approveTreatmentApprovalFinal(detail.id)
-      setDetail((current) =>
-        current ? { ...mergeScalarFields(current, updated), waste: { ...current.waste, status: waste.status } } : current
+  function startReject(target: RejectTarget) {
+    setRejecting(target)
+    setRejectReason('')
+  }
+
+  async function confirmReject() {
+    const reason = rejectReason
+    let ok = false
+    if (rejecting === 'technical') {
+      ok = await runTransition((id) => rejectTreatmentApprovalTechnical(id, { technical_notes: reason }), 'technical_notes')
+    } else if (rejecting === 'intermediaryTechnical') {
+      ok = await runTransition((id) => rejectTreatmentApprovalIntermediaryTechnical(id, { notes: reason }), 'notes')
+    } else if (rejecting === 'commercial') {
+      ok = await runTransition(
+        (id) => rejectTreatmentApprovalCommercial(id, { commercial_notes: reason }),
+        'commercial_status'
       )
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'status'))
-    } finally {
-      setIsTransitioning(false)
+    } else if (rejecting === 'intermediaryCommercial') {
+      ok = await runTransition((id) => rejectTreatmentApprovalIntermediaryCommercial(id, { notes: reason }), 'notes')
+    }
+    if (ok) {
+      setRejecting(null)
+      setRejectReason('')
     }
   }
 
-  async function handleConfirmRejectTechnical() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await rejectTreatmentApprovalTechnical(detail.id, {
-        technical_notes: technicalRejectReason,
-      })
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-      await refreshWasteStatus()
-      setIsRejectingTechnical(false)
-      setTechnicalRejectReason('')
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'technical_notes'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleQuote() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await quoteTreatmentApproval(detail.id)
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'commercial_status'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleNegotiate() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await negotiateTreatmentApproval(detail.id)
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'commercial_status'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleApproveCommercial() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await approveTreatmentApprovalCommercial(detail.id)
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'unit_price'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleConfirmRejectCommercial() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await rejectTreatmentApprovalCommercial(detail.id, {
-        commercial_notes: commercialRejectReason,
-      })
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-      setIsRejectingCommercial(false)
-      setCommercialRejectReason('')
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'commercial_status'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleCancel() {
-    if (!detail) return
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { treatment_approval: updated } = await cancelTreatmentApproval(detail.id)
-      setDetail((current) => (current ? mergeScalarFields(current, updated) : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'commercial_status'))
-    } finally {
-      setIsTransitioning(false)
-    }
+  function rejectForm(target: RejectTarget, id: string, label: string, confirmLabel: string) {
+    if (rejecting !== target) return null
+    return (
+      <RejectReasonForm
+        id={id}
+        label={label}
+        confirmLabel={confirmLabel}
+        value={rejectReason}
+        disabled={isTransitioning}
+        onChange={setRejectReason}
+        onConfirm={confirmReject}
+        onCancel={() => setRejecting(null)}
+      />
+    )
   }
 
   if (!isAuthorized || isLoading) {
-    return (
-      <EcoLinkSpinner />
-    )
+    return <EcoLinkSpinner />
   }
 
   if (loadError || !detail) {
@@ -401,23 +467,21 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
     )
   }
 
-  const permissions = user?.permissions ?? []
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   const isEvaluatingGestor = isPlatformStaff || detail.organization_id === user?.tenant_organization_id
   // A2 (spec 006, FR-013): enmascarada para el Generador con intermediario.
   const treatmentName = detail.treatment?.name ?? detail.branch_treatment?.treatment.name ?? '—'
   const isWasteOwnerSide = isPlatformStaff || detail.waste.organization_id === user?.tenant_organization_id
 
-  const canEditTerms = isEvaluatingGestor && permissions.includes('treatment_approvals.update')
-  const canEvaluate = isEvaluatingGestor && permissions.includes('treatment_approvals.evaluate')
-  // Permiso PROPIO, no el de evaluar: quien asigna el tratamiento no se da a
-  // sí mismo el visto bueno final. Cada organización lo asigna al rol que
-  // corresponda.
-  const canApproveFinal = isEvaluatingGestor && permissions.includes('treatment_approvals.approve')
-  const technicalIsApproved = detail.technical_status === 'APPROVED' || detail.technical_status === 'RESTRICTED'
-  const canApproveWasteNow = canApproveFinal && technicalIsApproved && detail.is_active && detail.waste.status === 'CLS'
+  // Solo el Subgestor y EcoLink reciben los `intermediary_*` (contracts/api.md).
+  const intermediaryTechnicalStatus = detail.intermediary_technical_status ?? null
+  const intermediaryCommercialStatus = detail.intermediary_commercial_status ?? null
+  const hasIntermediarySections = intermediaryTechnicalStatus != null || intermediaryCommercialStatus != null
+  const pendingMessage = pendingTechnicalMessage(detail.pending_technical)
 
-  const commercialIsFinal = TERMINAL_COMMERCIAL_STATUSES.includes(detail.commercial_status)
+  const canEvaluateTechnical = Boolean(detail.can_evaluate_technical) && detail.technical_status === 'PENDING'
+  const canEvaluateIntermediaryTechnical =
+    Boolean(detail.can_evaluate_intermediary_technical) && intermediaryTechnicalStatus === 'PENDING'
 
   return (
     <div className="flex flex-col gap-4">
@@ -428,15 +492,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
               <FlaskRound className="size-5" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-xl">{treatmentName}</CardTitle>
-                <Badge variant={TECHNICAL_STATUS_BADGE_VARIANT[detail.technical_status]}>
-                  {TECHNICAL_STATUS_LABELS[detail.technical_status]}
-                </Badge>
-                <Badge variant={COMMERCIAL_STATUS_BADGE_VARIANT[detail.commercial_status]}>
-                  {COMMERCIAL_STATUS_LABELS[detail.commercial_status]}
-                </Badge>
-              </div>
+              <CardTitle className="text-xl">{treatmentName}</CardTitle>
               <p className="text-sm text-muted-foreground">
                 {detail.organization.legal_name}
                 {/* A2: la sede del Gestor oculto no se muestra (ni siquiera "—"). */}
@@ -444,118 +500,157 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
               </p>
             </div>
           </div>
-          {!isEvaluatingGestor && isWasteOwnerSide && (
-            <Badge variant="outline">Solo lectura -- dueño del residuo</Badge>
-          )}
+          {!isEvaluatingGestor && isWasteOwnerSide && <Badge variant="outline">Solo lectura -- dueño del residuo</Badge>}
         </CardHeader>
-        <CardContent className="flex flex-col gap-3 pb-4">
-          {canApproveWasteNow && (
-            <div className="flex flex-col gap-2 rounded-lg border border-emerald-600/30 bg-emerald-500/10 p-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm">
-                El tratamiento ya está aprobado técnicamente. Falta el visto bueno final para que el residuo quede{' '}
-                <span className="font-semibold">Aprobado</span> y pueda usarse en Solicitudes de Servicio.
-              </p>
-              <Button size="sm" disabled={isTransitioning} onClick={handleApproveFinal}>
-                Aprobar Residuo
-              </Button>
-            </div>
-          )}
-
+        <CardContent className="flex flex-col gap-4 pb-4">
           {detail.waste.status === 'APR' && (
             <p className="rounded-lg bg-emerald-500/10 p-3 text-sm">
               Residuo <span className="font-semibold">Aprobado</span>: ya puede usarse en Solicitudes de Servicio.
             </p>
           )}
 
-          {canEvaluate && (
-            <div className="flex flex-wrap items-center gap-2">
-              {detail.technical_status === 'PENDING' && !isRejectingTechnical && (
-                <>
-                  <Button size="sm" disabled={isTransitioning} onClick={handleApproveTechnical}>
+          {pendingMessage && (
+            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="status">
+              {pendingMessage}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* ---- Eje técnico: el único que decide el Aprobado ---- */}
+            <section aria-labelledby="technical-heading" className="flex flex-col gap-3 rounded-lg border border-border p-3">
+              <h3 id="technical-heading" className="text-sm font-semibold">
+                Evaluación técnica
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {hasIntermediarySections && <span className="text-muted-foreground">Gestor</span>}
+                <TechnicalStatusBadge status={detail.technical_status} stage={detail.technical_stage} />
+              </div>
+              {canEvaluateTechnical && rejecting !== 'technical' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    disabled={isTransitioning}
+                    onClick={() => runTransition((id) => approveTreatmentApprovalTechnical(id, {}), 'technical_status')}
+                  >
                     Aprobar Técnico
                   </Button>
-                  <Button variant="outline" size="sm" disabled={isTransitioning} onClick={() => setIsRejectingTechnical(true)}>
+                  <Button variant="outline" size="sm" disabled={isTransitioning} onClick={() => startReject('technical')}>
                     Rechazar Técnico
                   </Button>
-                </>
+                </div>
               )}
-              {detail.commercial_status === 'DRAFT' && (
-                <Button size="sm" variant="outline" disabled={isTransitioning} onClick={handleQuote}>
-                  Cotizar
-                </Button>
-              )}
-              {!commercialIsFinal && detail.commercial_status !== 'NEGOTIATING' && (
-                <Button size="sm" variant="outline" disabled={isTransitioning} onClick={handleNegotiate}>
-                  Negociar
-                </Button>
-              )}
-              {!commercialIsFinal && detail.unit_price != null && (
-                <Button size="sm" disabled={isTransitioning} onClick={handleApproveCommercial}>
-                  Aprobar Comercial
-                </Button>
-              )}
-              {!commercialIsFinal && !isRejectingCommercial && (
-                <Button variant="outline" size="sm" disabled={isTransitioning} onClick={() => setIsRejectingCommercial(true)}>
-                  Rechazar Comercial
-                </Button>
-              )}
-              {detail.commercial_status !== 'CANCELLED' && (
-                <Button variant="outline" size="sm" disabled={isTransitioning} onClick={handleCancel}>
-                  Cancelar
-                </Button>
-              )}
-            </div>
-          )}
+              {rejectForm('technical', 'technicalRejectReason', 'Motivo del rechazo técnico', 'Confirmar Rechazo Técnico')}
 
-          {isRejectingTechnical && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
-              <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="technicalRejectReason" required>Motivo del rechazo técnico</Label>
-                <Input
-                  id="technicalRejectReason"
-                  aria-required="true"
-                  value={technicalRejectReason}
-                  onChange={(event) => setTechnicalRejectReason(event.target.value)}
-                />
-              </div>
-              <div className="flex gap-2">
-                <Button size="sm" disabled={isTransitioning || !technicalRejectReason.trim()} onClick={handleConfirmRejectTechnical}>
-                  Confirmar Rechazo Técnico
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setIsRejectingTechnical(false)}>
-                  Cancelar
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {isRejectingCommercial && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-end">
-              <div className="flex flex-1 flex-col gap-1.5">
-                {/* Obligatorio desde 2026-08-14, por simetría con el rechazo
-                    técnico: el backend ya responde 422 sin motivo. */}
-                <Label htmlFor="commercialRejectReason" required>Motivo del rechazo comercial</Label>
-                <Input
-                  id="commercialRejectReason"
-                  aria-required="true"
-                  value={commercialRejectReason}
-                  onChange={(event) => setCommercialRejectReason(event.target.value)}
-                />
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  disabled={isTransitioning || !commercialRejectReason.trim()}
-                  onClick={handleConfirmRejectCommercial}
+              {intermediaryTechnicalStatus != null && (
+                <section
+                  aria-labelledby="intermediary-technical-heading"
+                  className="flex flex-col gap-2 border-t border-border pt-3"
                 >
-                  Confirmar Rechazo Comercial
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setIsRejectingCommercial(false)}>
-                  Cancelar
-                </Button>
+                  <h4 id="intermediary-technical-heading" className="text-sm font-medium">
+                    Aprobación técnica del Subgestor
+                  </h4>
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <TechnicalStatusBadge status={intermediaryTechnicalStatus} />
+                  </div>
+                  {intermediaryTechnicalStatus === 'REJECTED' && detail.intermediary_technical_notes && (
+                    <p className="text-xs text-muted-foreground">Motivo: {detail.intermediary_technical_notes}</p>
+                  )}
+                  {canEvaluateIntermediaryTechnical && rejecting !== 'intermediaryTechnical' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        disabled={isTransitioning}
+                        onClick={() =>
+                          runTransition((id) => approveTreatmentApprovalIntermediaryTechnical(id), 'technical_status')
+                        }
+                      >
+                        Aprobar Técnico
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isTransitioning}
+                        onClick={() => startReject('intermediaryTechnical')}
+                      >
+                        Rechazar Técnico
+                      </Button>
+                    </div>
+                  )}
+                  {rejectForm(
+                    'intermediaryTechnical',
+                    'intermediaryTechnicalRejectReason',
+                    'Motivo del rechazo técnico del Subgestor',
+                    'Confirmar Rechazo Técnico'
+                  )}
+                </section>
+              )}
+            </section>
+
+            {/* ---- Eje comercial: opcional, no cambia el residuo (FR-010) ---- */}
+            <section aria-labelledby="commercial-heading" className="flex flex-col gap-3 rounded-lg border border-border p-3">
+              <h3 id="commercial-heading" className="text-sm font-semibold">
+                Evaluación comercial
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {hasIntermediarySections && <span className="text-muted-foreground">Gestor</span>}
+                <CommercialStatusBadge status={detail.commercial_status} />
               </div>
-            </div>
-          )}
+              {detail.can_evaluate_commercial && (
+                <CommercialActions
+                  status={detail.commercial_status}
+                  disabled={isTransitioning}
+                  isRejecting={rejecting === 'commercial'}
+                  onQuote={() => runTransition((id) => quoteTreatmentApproval(id), 'commercial_status')}
+                  onNegotiate={() => runTransition((id) => negotiateTreatmentApproval(id), 'commercial_status')}
+                  onApprove={() => runTransition((id) => approveTreatmentApprovalCommercial(id), 'commercial_status')}
+                  onStartReject={() => startReject('commercial')}
+                  onCancel={() => runTransition((id) => cancelTreatmentApproval(id), 'commercial_status')}
+                />
+              )}
+              {rejectForm('commercial', 'commercialRejectReason', 'Motivo del rechazo comercial', 'Confirmar Rechazo Comercial')}
+
+              {intermediaryCommercialStatus != null && (
+                <section
+                  aria-labelledby="intermediary-commercial-heading"
+                  className="flex flex-col gap-2 border-t border-border pt-3"
+                >
+                  <h4 id="intermediary-commercial-heading" className="text-sm font-medium">
+                    Evaluación comercial del Subgestor
+                  </h4>
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <CommercialStatusBadge status={intermediaryCommercialStatus} />
+                    <span className="text-muted-foreground">
+                      {detail.intermediary_unit_price != null
+                        ? `${detail.intermediary_unit_price} ${detail.intermediary_currency ?? ''}/${detail.intermediary_billing_unit ?? ''}`
+                        : 'Sin precio registrado'}
+                    </span>
+                  </div>
+                  {detail.can_evaluate_intermediary_commercial && (
+                    <CommercialActions
+                      status={intermediaryCommercialStatus}
+                      disabled={isTransitioning}
+                      isRejecting={rejecting === 'intermediaryCommercial'}
+                      onQuote={() => runTransition((id) => quoteTreatmentApprovalIntermediary(id), 'commercial_status')}
+                      onNegotiate={() =>
+                        runTransition((id) => negotiateTreatmentApprovalIntermediary(id), 'commercial_status')
+                      }
+                      onApprove={() =>
+                        runTransition((id) => approveTreatmentApprovalIntermediaryCommercial(id), 'commercial_status')
+                      }
+                      onStartReject={() => startReject('intermediaryCommercial')}
+                      onCancel={() => runTransition((id) => cancelTreatmentApprovalIntermediary(id), 'commercial_status')}
+                    />
+                  )}
+                  {rejectForm(
+                    'intermediaryCommercial',
+                    'intermediaryCommercialRejectReason',
+                    'Motivo del rechazo comercial del Subgestor',
+                    'Confirmar Rechazo Comercial'
+                  )}
+                </section>
+              )}
+            </section>
+          </div>
 
           {transitionError && (
             <p className="text-sm text-destructive" role="alert">
@@ -622,191 +717,252 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
           </div>
 
-          <form onSubmit={handleSave} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="unitPrice">Precio Unitario</Label>
-              <Input
-                id="unitPrice"
-                type="number"
-                min={0}
-                disabled={!canEditTerms}
-                value={unitPrice}
-                onChange={(event) => setUnitPrice(event.target.value)}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="currency">Moneda</Label>
-                <Input id="currency" disabled={!canEditTerms} value={currency} onChange={(event) => setCurrency(event.target.value)} />
+          <form onSubmit={handleSave} className="flex flex-col gap-6">
+            {/* Términos técnicos: `evaluateTechnical`, bloqueados con la técnica en estado final. */}
+            <fieldset className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <legend className="mb-2 text-sm font-semibold">Términos técnicos</legend>
+              <div className="flex flex-col gap-2 sm:col-span-2">
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="requiresLabAnalysis"
+                    disabled={!canEditTechnicalTerms}
+                    checked={requiresLabAnalysis}
+                    onCheckedChange={(checked) => setRequiresLabAnalysis(checked === true)}
+                  />
+                  <Label htmlFor="requiresLabAnalysis" className="font-normal">
+                    Requiere análisis de laboratorio
+                  </Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="requiresSdsTreatmentApproval"
+                    disabled={!canEditTechnicalTerms}
+                    checked={requiresSds}
+                    onCheckedChange={(checked) => setRequiresSds(checked === true)}
+                  />
+                  <Label htmlFor="requiresSdsTreatmentApproval" className="font-normal">
+                    Requiere ficha de seguridad (SDS)
+                  </Label>
+                </div>
+                {/* Las dos siguientes se movieron aquí desde el Paso 2 del wizard
+                    de declaración (2026-08-13): son exigencias de ESTE
+                    tratamiento, definidas por el Gestor al evaluar, no algo que
+                    declare el Generador. */}
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="requiresSpecialTransportTreatmentApproval"
+                    disabled={!canEditTechnicalTerms}
+                    checked={requiresSpecialTransport}
+                    onCheckedChange={(checked) => setRequiresSpecialTransport(checked === true)}
+                  />
+                  <Label htmlFor="requiresSpecialTransportTreatmentApproval" className="font-normal">
+                    Requiere transporte especial RESPEL
+                  </Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="requiresSpecialPpeTreatmentApproval"
+                    disabled={!canEditTechnicalTerms}
+                    checked={requiresSpecialPpe}
+                    onCheckedChange={(checked) => setRequiresSpecialPpe(checked === true)}
+                  />
+                  <Label htmlFor="requiresSpecialPpeTreatmentApproval" className="font-normal">
+                    Requiere EPP especial
+                  </Label>
+                </div>
               </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <Label htmlFor="restrictions">Restricciones</Label>
+                <textarea
+                  id="restrictions"
+                  disabled={!canEditTechnicalTerms}
+                  className={TEXTAREA_CLASS}
+                  value={restrictions}
+                  onChange={(event) => setRestrictions(event.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <Label htmlFor="technicalNotes">Notas Técnicas</Label>
+                <textarea
+                  id="technicalNotes"
+                  disabled={!canEditTechnicalTerms}
+                  className={TEXTAREA_CLASS}
+                  value={technicalNotes}
+                  onChange={(event) => setTechnicalNotes(event.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <Label htmlFor="detailedNotes">Descripción Detallada</Label>
+                <textarea
+                  id="detailedNotes"
+                  disabled={!canEditTechnicalTerms}
+                  className={TEXTAREA_CLASS}
+                  value={detailedNotes}
+                  onChange={(event) => setDetailedNotes(event.target.value)}
+                />
+              </div>
+            </fieldset>
+
+            {/* Términos comerciales del Gestor: `evaluateCommercial`. Para el
+                Generador con Subgestor llegan los del Subgestor (research R6). */}
+            <fieldset className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+              <legend className="mb-2 text-sm font-semibold">
+                {hasIntermediaryCommercial ? 'Términos comerciales del Gestor' : 'Términos comerciales'}
+              </legend>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="billingUnit">Unidad de Facturación</Label>
+                <Label htmlFor="unitPrice">Precio Unitario</Label>
                 <Input
-                  id="billingUnit"
-                  disabled={!canEditTerms}
-                  value={billingUnit}
-                  onChange={(event) => setBillingUnit(event.target.value)}
+                  id="unitPrice"
+                  type="number"
+                  min={0}
+                  disabled={!canEditCommercialTerms}
+                  value={unitPrice}
+                  onChange={(event) => setUnitPrice(event.target.value)}
                 />
               </div>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="minimumQuantity">
-                Cantidad Mínima
-              </Label>
-              <Input
-                id="minimumQuantity"
-                type="number"
-                min={0}
-                disabled={!canEditTerms}
-                value={minimumQuantity}
-                onChange={(event) => setMinimumQuantity(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="maximumQuantity">
-                Cantidad Máxima
-              </Label>
-              <Input
-                id="maximumQuantity"
-                type="number"
-                min={0}
-                disabled={!canEditTerms}
-                value={maximumQuantity}
-                onChange={(event) => setMaximumQuantity(event.target.value)}
-              />
-            </div>
-
-            <div className="flex flex-col gap-2 sm:col-span-2">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresLabAnalysis"
-                  disabled={!canEditTerms}
-                  checked={requiresLabAnalysis}
-                  onCheckedChange={(checked) => setRequiresLabAnalysis(checked === true)}
-                />
-                <Label htmlFor="requiresLabAnalysis" className="font-normal">
-                  Requiere análisis de laboratorio
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresSdsTreatmentApproval"
-                  disabled={!canEditTerms}
-                  checked={requiresSds}
-                  onCheckedChange={(checked) => setRequiresSds(checked === true)}
-                />
-                <Label htmlFor="requiresSdsTreatmentApproval" className="font-normal">
-                  Requiere ficha de seguridad (SDS)
-                </Label>
-              </div>
-              {/* Las dos siguientes se movieron aquí desde el Paso 2 del wizard
-                  de declaración (2026-08-13): son exigencias de ESTE
-                  tratamiento, definidas por el Gestor al evaluar, no algo que
-                  declare el Generador. */}
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresSpecialTransportTreatmentApproval"
-                  disabled={!canEditTerms}
-                  checked={requiresSpecialTransport}
-                  onCheckedChange={(checked) => setRequiresSpecialTransport(checked === true)}
-                />
-                <Label htmlFor="requiresSpecialTransportTreatmentApproval" className="font-normal">
-                  Requiere transporte especial RESPEL
-                </Label>
-              </div>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="requiresSpecialPpeTreatmentApproval"
-                  disabled={!canEditTerms}
-                  checked={requiresSpecialPpe}
-                  onCheckedChange={(checked) => setRequiresSpecialPpe(checked === true)}
-                />
-                <Label htmlFor="requiresSpecialPpeTreatmentApproval" className="font-normal">
-                  Requiere EPP especial
-                </Label>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="validFrom">
-                  Vigente Desde
-                </Label>
-                <Input id="validFrom" type="date" disabled={!canEditTerms} value={validFrom} onChange={(event) => setValidFrom(event.target.value)} />
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="currency">Moneda</Label>
+                  <Input
+                    id="currency"
+                    disabled={!canEditCommercialTerms}
+                    value={currency}
+                    onChange={(event) => setCurrency(event.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="billingUnit">Unidad de Facturación</Label>
+                  <Input
+                    id="billingUnit"
+                    disabled={!canEditCommercialTerms}
+                    value={billingUnit}
+                    onChange={(event) => setBillingUnit(event.target.value)}
+                  />
+                </div>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="validUntil">
-                  Vigente Hasta
-                </Label>
-                <Input id="validUntil" type="date" disabled={!canEditTerms} value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
+                <Label htmlFor="minimumQuantity">Cantidad Mínima</Label>
+                <Input
+                  id="minimumQuantity"
+                  type="number"
+                  min={0}
+                  disabled={!canEditCommercialTerms}
+                  value={minimumQuantity}
+                  onChange={(event) => setMinimumQuantity(event.target.value)}
+                />
               </div>
-            </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="maximumQuantity">Cantidad Máxima</Label>
+                <Input
+                  id="maximumQuantity"
+                  type="number"
+                  min={0}
+                  disabled={!canEditCommercialTerms}
+                  value={maximumQuantity}
+                  onChange={(event) => setMaximumQuantity(event.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="validFrom">Vigente Desde</Label>
+                  <Input
+                    id="validFrom"
+                    type="date"
+                    disabled={!canEditCommercialTerms}
+                    value={validFrom}
+                    onChange={(event) => setValidFrom(event.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="validUntil">Vigente Hasta</Label>
+                  <Input
+                    id="validUntil"
+                    type="date"
+                    disabled={!canEditCommercialTerms}
+                    value={validUntil}
+                    onChange={(event) => setValidUntil(event.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <Label htmlFor="commercialNotes">Notas Comerciales</Label>
+                <textarea
+                  id="commercialNotes"
+                  disabled={!canEditCommercialTerms}
+                  className={TEXTAREA_CLASS}
+                  value={commercialNotes}
+                  onChange={(event) => setCommercialNotes(event.target.value)}
+                />
+              </div>
+            </fieldset>
 
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="restrictions">
-                Restricciones
-              </Label>
-              <textarea
-                id="restrictions"
-                disabled={!canEditTerms}
-                className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                value={restrictions}
-                onChange={(event) => setRestrictions(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="commercialNotes">
-                Notas Comerciales
-              </Label>
-              <textarea
-                id="commercialNotes"
-                disabled={!canEditTerms}
-                className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                value={commercialNotes}
-                onChange={(event) => setCommercialNotes(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="technicalNotes">
-                Notas Técnicas
-              </Label>
-              <textarea
-                id="technicalNotes"
-                disabled={!canEditTerms}
-                className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                value={technicalNotes}
-                onChange={(event) => setTechnicalNotes(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="detailedNotes">
-                Descripción Detallada
-              </Label>
-              <textarea
-                id="detailedNotes"
-                disabled={!canEditTerms}
-                className="min-h-16 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                value={detailedNotes}
-                onChange={(event) => setDetailedNotes(event.target.value)}
-              />
-            </div>
+            {/* Términos comerciales del Subgestor frente al Generador:
+                `evaluateIntermediaryCommercial`. Solo llegan al Subgestor y a EcoLink. */}
+            {hasIntermediaryCommercial && (
+              <fieldset className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+                <legend className="mb-2 text-sm font-semibold">Términos comerciales del Subgestor</legend>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="intermediaryUnitPrice">Precio Unitario del Subgestor</Label>
+                  <Input
+                    id="intermediaryUnitPrice"
+                    type="number"
+                    min={0}
+                    disabled={!canEditIntermediaryTerms}
+                    value={intermediaryUnitPrice}
+                    onChange={(event) => setIntermediaryUnitPrice(event.target.value)}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="intermediaryCurrency">Moneda del Subgestor</Label>
+                    <Input
+                      id="intermediaryCurrency"
+                      disabled={!canEditIntermediaryTerms}
+                      value={intermediaryCurrency}
+                      onChange={(event) => setIntermediaryCurrency(event.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="intermediaryBillingUnit">Unidad de Facturación del Subgestor</Label>
+                    <Input
+                      id="intermediaryBillingUnit"
+                      disabled={!canEditIntermediaryTerms}
+                      value={intermediaryBillingUnit}
+                      onChange={(event) => setIntermediaryBillingUnit(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
+                  <Label htmlFor="intermediaryCommercialNotes">Notas Comerciales del Subgestor</Label>
+                  <textarea
+                    id="intermediaryCommercialNotes"
+                    disabled={!canEditIntermediaryTerms}
+                    className={TEXTAREA_CLASS}
+                    value={intermediaryCommercialNotes}
+                    onChange={(event) => setIntermediaryCommercialNotes(event.target.value)}
+                  />
+                </div>
+              </fieldset>
+            )}
 
-            <InfoField label="Fecha de Creación">{formatDate(detail.created_at)}</InfoField>
-            <InfoField label="Última Actualización">{formatDate(detail.updated_at)}</InfoField>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <InfoField label="Fecha de Creación">{formatDate(detail.created_at)}</InfoField>
+              <InfoField label="Última Actualización">{formatDate(detail.updated_at)}</InfoField>
+            </div>
 
             {saveError && (
-              <p className="text-sm text-destructive sm:col-span-2" role="alert">
+              <p className="text-sm text-destructive" role="alert">
                 {saveError}
               </p>
             )}
             {saveMessage && (
-              <p className="text-sm text-muted-foreground sm:col-span-2" role="status">
+              <p className="text-sm text-muted-foreground" role="status">
                 {saveMessage}
               </p>
             )}
 
-            {canEditTerms && (
-              <div className="flex justify-end sm:col-span-2">
+            {canSaveTerms && (
+              <div className="flex justify-end">
                 <Button type="submit" disabled={isSaving}>
                   {isSaving ? 'Guardando…' : 'Guardar cambios'}
                 </Button>

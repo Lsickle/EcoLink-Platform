@@ -863,8 +863,8 @@ export function ServiceRequestWizard() {
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-semibold text-muted-foreground">RESIDUOS DISPONIBLES PARA SOLICITAR</span>
                 <p className="text-xs text-muted-foreground">
-                  Solo se listan residuos en estado Aprobado. Si no ves uno, todavía le falta el visto bueno final del
-                  Gestor.
+                  Solo se listan residuos en estado Aprobado. Si no ves uno, todavía le falta la aprobación técnica
+                  del Gestor o, si pasa por un Subgestor, la de este.
                 </p>
                 <Input
                   placeholder="Buscar por nombre o código…"

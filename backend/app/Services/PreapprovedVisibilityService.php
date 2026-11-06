@@ -66,6 +66,40 @@ class PreapprovedVisibilityService
     }
 
     /**
+     * Decisión del usuario 2026-11-06 (spec 008, A3): por qué Subgestor
+     * alcanza el Generador al Gestor, si NO tiene vínculo directo activo con
+     * él. `null` si hay vínculo directo (la herencia es directa) o si no hay
+     * camino. Mismo criterio de vínculos que `visibleGestorOrganizationIds()`.
+     *
+     * Si hay varios Subgestores posibles gana, de forma determinista, el del
+     * vínculo Generador <-> Subgestor activo más antiguo (menor id).
+     */
+    public function intermediarySubgestorIdFor(int $generatorOrganizationId, int $gestorOrganizationId): ?int
+    {
+        $hasDirectLink = GeneratorGestorRelationship::query()
+            ->where('generator_organization_id', $generatorOrganizationId)
+            ->where('gestor_organization_id', $gestorOrganizationId)
+            ->where('is_active', true)
+            ->exists();
+
+        if ($hasDirectLink) {
+            return null;
+        }
+
+        $subgestorId = GeneratorSubgestorRelationship::query()
+            ->where('generator_organization_id', $generatorOrganizationId)
+            ->where('is_active', true)
+            ->whereIn('subgestor_organization_id', SubgestorGestorRelationship::query()
+                ->where('gestor_organization_id', $gestorOrganizationId)
+                ->where('is_active', true)
+                ->select('subgestor_organization_id'))
+            ->orderBy('id')
+            ->value('subgestor_organization_id');
+
+        return $subgestorId === null ? null : (int) $subgestorId;
+    }
+
+    /**
      * Evaluaciones técnicas de preaprobados visibles para el Generador.
      *
      * @return Builder<WasteTreatmentApproval>

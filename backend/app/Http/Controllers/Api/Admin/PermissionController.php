@@ -376,6 +376,23 @@ class PermissionController extends Controller
             }
         }
 
+        // Spec 008 (decisión del usuario, 2026-11-06): evaluar y aprobar
+        // también en organizaciones Subgestoras; nunca en un Generador puro.
+        if (
+            ! $request->user()->isPlatformStaff()
+            && in_array($permission->code, Permission::TREATMENT_EVALUATION_CODES, true)
+        ) {
+            $targetOrganization = $targetRole->tenant_organization_id
+                ? Organization::find($targetRole->tenant_organization_id)
+                : null;
+
+            if (! $targetOrganization || ! $targetOrganization->canEvaluateTreatments()) {
+                throw ValidationException::withMessages([
+                    'permission_id' => ['Este permiso solo puede asignarse a roles de organizaciones con rol de negocio Gestor o Subgestor.'],
+                ]);
+            }
+        }
+
         RolePermission::query()->updateOrCreate(
             ['role_id' => $data['role_id'], 'permission_id' => $permission->id],
             [

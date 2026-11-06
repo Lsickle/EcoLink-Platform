@@ -17,7 +17,7 @@ describe('PreapprovedTreatmentLegend', () => {
   // aprobación técnica al crear), WasteTreatmentApprovalController::
   // preapprovedMatches() (coincidencia por corriente Y/A o código UN) y
   // usePreapprovedMatch()/submit() (spec 004, FR-017b/FR-017c: el residuo
-  // hereda la aprobación técnica, queda Clasificado y falta la aprobación
+  // hereda la aprobación técnica; spec 008: queda Aprobado, sin aprobación
   // final; el Gestor NO tiene que confirmar nada).
   test('explica cómo se aprueba, cuándo se sugiere y qué pasa al usarlo', () => {
     const { container } = render(<PreapprovedTreatmentLegend />)
@@ -26,7 +26,7 @@ describe('PreapprovedTreatmentLegend', () => {
     expect(container).toHaveTextContent(/aprobado técnicamente desde que se crea/)
     expect(container).toHaveTextContent(/al menos una corriente Y\/A o un código UN/)
     expect(container).toHaveTextContent(
-      'El residuo del Generador hereda la aprobación técnica de este tratamiento (al declararlo, o en el momento si ya estaba declarado) y queda Clasificado. Falta la aprobación final.'
+      'El residuo del Generador hereda la aprobación técnica de este tratamiento (al declararlo, o en el momento si ya estaba declarado) y queda Aprobado.'
     )
     expect(container).not.toHaveTextContent(/Gestor debe confirmar/)
     expect(container).toHaveTextContent(/fuera de la plataforma/)

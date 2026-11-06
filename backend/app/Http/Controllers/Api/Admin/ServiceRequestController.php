@@ -18,6 +18,7 @@ use App\Models\WasteTreatmentApproval;
 use App\Notifications\ServiceRequestSubmittedNotification;
 use App\Policies\ServiceRequestPolicy;
 use App\Services\CommercialCounterpartyService;
+use App\Services\TreatmentApprovalPresenter;
 use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
 use Illuminate\Database\Eloquent\Collection;
@@ -170,6 +171,15 @@ class ServiceRequestController extends Controller
         // de la cabecera, nunca al Gestor que evaluó a través de ella.
         if (! $actor->isPlatformStaff() && $serviceRequest->organization_id === $actor->tenant_organization_id) {
             $this->maskEvaluatorsForGenerator($serviceRequest);
+        } else {
+            // Spec 008, revisión T031 (A1): los términos del Subgestor solo
+            // para el Subgestor y EcoLink; el Gestor destino no los recibe.
+            $presenter = new TreatmentApprovalPresenter;
+            $serviceRequest->items->each(function (WasteServiceRequestItem $item) use ($presenter, $actor) {
+                if ($item->wasteTreatmentApproval !== null) {
+                    $presenter->presentFields($item->wasteTreatmentApproval, $actor);
+                }
+            });
         }
 
         if ($actor->isPlatformStaff() || $serviceRequest->isAccessibleBy($actor) || $isDestination) {
@@ -285,8 +295,9 @@ class ServiceRequestController extends Controller
                 ->where('status', Waste::STATUS_APPROVED))
             ->get();
 
+        // Spec 008 (FR-007, R9): técnicamente completa, no solo la técnica del Gestor.
         $withReadyWastes = $approvals
-            ->filter(fn (WasteTreatmentApproval $approval) => $approval->technical_status === 'APPROVED')
+            ->filter(fn (WasteTreatmentApproval $approval) => $approval->isTechnicallyComplete())
             ->groupBy(fn (WasteTreatmentApproval $approval) => $service->resolveForApproval($approval)['counterparty_organization_id']);
 
         $counterparties = $service->counterpartiesFor($generator)
@@ -360,7 +371,8 @@ class ServiceRequestController extends Controller
                 'delegatedByOrganization:id,legal_name',
             ])
             ->get()
-            ->filter(fn (WasteTreatmentApproval $approval) => $approval->technical_status === 'APPROVED'
+            // Spec 008 (FR-007, R9): técnicamente completa.
+            ->filter(fn (WasteTreatmentApproval $approval) => $approval->isTechnicallyComplete()
                 && $service->resolveForApproval($approval)['counterparty_organization_id'] === $counterpartyId);
 
         $hidesEvaluator = ! $actor->isPlatformStaff();
@@ -829,6 +841,14 @@ class ServiceRequestController extends Controller
                 if ($approval->technical_status !== 'APPROVED') {
                     throw ValidationException::withMessages([
                         "items.{$index}.waste_treatment_approval_id" => ['La aprobación de tratamiento indicada no tiene el eje técnico aprobado.'],
+                    ]);
+                }
+
+                // Spec 008 (FR-007, R9): con Subgestor, también su aprobación
+                // técnica. Lo comercial sigue sin exigirse (FR-010).
+                if ($approval->is_active && ! $approval->isTechnicallyComplete()) {
+                    throw ValidationException::withMessages([
+                        "items.{$index}.waste_treatment_approval_id" => ['La evaluación indicada no tiene todas sus aprobaciones técnicas.'],
                     ]);
                 }
 

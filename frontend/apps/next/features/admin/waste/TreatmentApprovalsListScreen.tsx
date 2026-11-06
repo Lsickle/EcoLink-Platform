@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -15,6 +14,12 @@ import {
 } from 'app/features/admin/api'
 import { useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import {
+  COMMERCIAL_STATUS_LABELS,
+  CommercialStatusBadge,
+  TECHNICAL_STATUS_LABELS,
+  TechnicalStatusBadge,
+} from './treatmentApprovalStatus'
 
 const PER_PAGE = 15
 const SEARCH_DEBOUNCE_MS = 300
@@ -30,38 +35,6 @@ const COMMERCIAL_STATUSES: TreatmentApprovalCommercialStatus[] = [
   'CANCELLED',
 ]
 
-const TECHNICAL_STATUS_LABELS: Record<TreatmentApprovalTechnicalStatus, string> = {
-  PENDING: 'Pendiente',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  RESTRICTED: 'Aprobado con Restricciones',
-}
-
-const TECHNICAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalTechnicalStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  PENDING: 'secondary',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  RESTRICTED: 'outline',
-}
-
-const COMMERCIAL_STATUS_LABELS: Record<TreatmentApprovalCommercialStatus, string> = {
-  DRAFT: 'Borrador',
-  QUOTED: 'Cotizado',
-  NEGOTIATING: 'En Negociación',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  CANCELLED: 'Cancelado',
-}
-
-const COMMERCIAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalCommercialStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  DRAFT: 'secondary',
-  QUOTED: 'outline',
-  NEGOTIATING: 'outline',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  CANCELLED: 'destructive',
-}
-
 const technicalFilterOptions = [
   { value: allFilterValue, label: 'Todos' },
   ...TECHNICAL_STATUSES.map((status) => ({ value: status, label: TECHNICAL_STATUS_LABELS[status] })),
@@ -74,6 +47,17 @@ const commercialFilterOptions = [
 
 function treatmentApprovalPrice(approval: AdminTreatmentApproval): string {
   return approval.unit_price != null ? `${approval.unit_price} ${approval.currency}/${approval.billing_unit}` : '—'
+}
+
+// Spec 008 (US5): una línea "Gestor"/"Subgestor" por eje, solo cuando el
+// backend manda los datos del Subgestor (al propio Subgestor y a EcoLink).
+function PartyLine({ party, children }: { party: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="w-16 text-xs text-muted-foreground">{party}</span>
+      {children}
+    </div>
+  )
 }
 
 // "Evaluación del Gestor" (waste_treatment_approvals) -- listado GENERAL
@@ -238,8 +222,8 @@ export function TreatmentApprovalsListScreen() {
                 <TableHead>Residuo</TableHead>
                 <TableHead>Organización Generadora</TableHead>
                 <TableHead>Tratamiento</TableHead>
-                <TableHead>Estado Técnico</TableHead>
-                <TableHead>Estado Comercial</TableHead>
+                <TableHead>Evaluación técnica</TableHead>
+                <TableHead>Evaluación comercial</TableHead>
                 <TableHead>Precio</TableHead>
               </TableRow>
             </TableHeader>
@@ -277,16 +261,42 @@ export function TreatmentApprovalsListScreen() {
                     <div className="text-xs text-muted-foreground">{approval.organization?.legal_name ?? '—'}</div>
                   </TableCell>
                   <TableCell>
-                    <Badge variant={TECHNICAL_STATUS_BADGE_VARIANT[approval.technical_status]}>
-                      {TECHNICAL_STATUS_LABELS[approval.technical_status]}
-                    </Badge>
+                    {approval.intermediary_technical_status != null ? (
+                      <div className="flex flex-col gap-1">
+                        <PartyLine party="Gestor">
+                          <TechnicalStatusBadge status={approval.technical_status} />
+                        </PartyLine>
+                        <PartyLine party="Subgestor">
+                          <TechnicalStatusBadge status={approval.intermediary_technical_status} />
+                        </PartyLine>
+                      </div>
+                    ) : (
+                      <TechnicalStatusBadge status={approval.technical_status} stage={approval.technical_stage} />
+                    )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={COMMERCIAL_STATUS_BADGE_VARIANT[approval.commercial_status]}>
-                      {COMMERCIAL_STATUS_LABELS[approval.commercial_status]}
-                    </Badge>
+                    {approval.intermediary_commercial_status != null ? (
+                      <div className="flex flex-col gap-1">
+                        <PartyLine party="Gestor">
+                          <CommercialStatusBadge status={approval.commercial_status} />
+                        </PartyLine>
+                        <PartyLine party="Subgestor">
+                          <CommercialStatusBadge status={approval.intermediary_commercial_status} />
+                        </PartyLine>
+                      </div>
+                    ) : (
+                      <CommercialStatusBadge status={approval.commercial_status} />
+                    )}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">{treatmentApprovalPrice(approval)}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <div>{treatmentApprovalPrice(approval)}</div>
+                    {approval.intermediary_unit_price != null && (
+                      <div className="text-xs">
+                        Subgestor: {approval.intermediary_unit_price} {approval.intermediary_currency ?? ''}/
+                        {approval.intermediary_billing_unit ?? ''}
+                      </div>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

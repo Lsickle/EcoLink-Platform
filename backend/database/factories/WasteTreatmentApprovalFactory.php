@@ -19,7 +19,9 @@ class WasteTreatmentApprovalFactory extends Factory
     {
         return [
             'organization_id' => Organization::factory(),
-            'waste_id' => Waste::factory(),
+            // T031 (M2): un residuo en Borrador no admite acciones de
+            // evaluación; por defecto la evaluación cuelga de uno En Revisión.
+            'waste_id' => Waste::factory()->state(['status' => Waste::STATUS_IN_REVIEW]),
             'branch_treatment_id' => BranchTreatment::factory(),
             'version' => 1,
             'commercial_status' => 'DRAFT',

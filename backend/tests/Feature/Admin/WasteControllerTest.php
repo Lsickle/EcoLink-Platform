@@ -567,13 +567,14 @@ function wasteWithPreapprovedSource(string $mode = Waste::PREAPPROVED_SOURCE_SUG
     return ['generator' => $generator, 'gestor' => $gestor, 'waste' => $waste, 'source' => $source, 'relationship' => $relationship];
 }
 
-test('FR-011/FR-017b: submit con origen SUGGESTION válido hereda la aprobación técnica y deja el residuo Clasificado (Fase 3, 014a1b8)', function () {
+// Spec 008 (T013): antes quedaba Clasificado; la herencia directa ya deja Aprobado.
+test('FR-017b / spec 008 T013: submit con origen SUGGESTION válido hereda la aprobación técnica y deja el residuo Aprobado', function () {
     ['gestor' => $gestor, 'waste' => $waste, 'source' => $source] = wasteWithPreapprovedSource();
     $actor = wasteActor(['wastes.submit'], $waste->organization_id);
 
     $response = $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED)
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED)
         ->assertJsonPath('preapproved_warning', null)
         ->assertJsonPath('inherited_treatment_approval.technical_status', 'APPROVED')
         ->assertJsonPath('inherited_treatment_approval.commercial_status', 'DRAFT')
@@ -590,7 +591,7 @@ test('FR-011/FR-017b: submit con origen SUGGESTION válido hereda la aprobación
         ->and($inherited->metadata)->toMatchArray(['preapproved_match_source_id' => $source->id]);
 
     $fresh = $waste->fresh();
-    expect($fresh->status)->toBe(Waste::STATUS_CLASSIFIED)
+    expect($fresh->status)->toBe(Waste::STATUS_APPROVED)
         ->and($fresh->is_preapproved)->toBeTrue()
         ->and($fresh->preapproved_by_organization_id)->toBe($gestor->id)
         // FR-014: el origen se conserva después de declarar.
@@ -641,21 +642,23 @@ test('spec 005 FR-016 (spec 004 US3-3): el residuo declarado a partir de un prea
     $this->actingAs(wasteActor(['wastes.submit'], $generator->id))
         ->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+        // Spec 008 (T013): antes Clasificado.
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED);
 
     foreach ($branches as $branch) {
         expect(Waste::query()->appliesToBranch($branch->id)->whereKey($waste->id)->exists())->toBeTrue();
     }
 });
 
-test('FR-011: submit con origen nunca deja el residuo Aprobado', function (string $mode) {
+// Spec 008 (T013) invierte FR-011 de la spec 004: sin "Aprobar Residuo", la
+// herencia (evaluación directa, técnica aprobada) deja el residuo Aprobado.
+test('spec 008 T013: submit con origen deja el residuo Aprobado (reemplaza FR-011 de la spec 004)', function (string $mode) {
     ['waste' => $waste] = wasteWithPreapprovedSource($mode);
 
     $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
         ->postJson("/api/admin/wastes/{$waste->id}/submit")->assertOk();
 
-    expect($waste->fresh()->status)->not->toBe(Waste::STATUS_APPROVED)
-        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 })->with([Waste::PREAPPROVED_SOURCE_SUGGESTION, Waste::PREAPPROVED_SOURCE_TEMPLATE]);
 
 test('FR-002: submit hereda según las relaciones del Generador dueño aunque declare personal de EcoLink', function () {
@@ -664,7 +667,8 @@ test('FR-002: submit hereda según las relaciones del Generador dueño aunque de
     $this->actingAs(wastePlatformStaffActor(['wastes.submit']))
         ->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+        // Spec 008 (T013): antes Clasificado.
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED);
 });
 
 test('US4 2c: si fallan las validaciones de la declaración no se hereda nada y el residuo sigue en Borrador', function () {
@@ -742,7 +746,8 @@ test('submit con origen TEMPLATE y la misma clasificación que el preaprobado he
     $this->actingAs(wasteActor(['wastes.submit'], $waste->organization_id))
         ->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED)
+        // Spec 008 (T013): antes Clasificado.
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED)
         ->assertJsonPath('preapproved_warning', null)
         ->assertJsonPath('inherited_treatment_approval.technical_status', 'APPROVED');
 
@@ -1038,7 +1043,8 @@ test('FR-014: GET wastes/{id} incluye preapproved_source y lo conserva después 
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED);
+        // Spec 008 (T013): antes Clasificado.
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED);
 
     $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}")
         ->assertOk()
@@ -1829,7 +1835,9 @@ test('activity incluye los eventos de EVALUACIÓN del residuo, no solo los de de
     $this->seed(WorkflowSeeder::class);
 
     $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    // Spec 008, revisión T031 (M2): un residuo en Borrador no admite acciones
+    // de evaluación; antes el factory lo dejaba en BR y la acción pasaba.
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_IN_REVIEW]);
     $approval = WasteTreatmentApproval::factory()->create([
         'organization_id' => $organization->id,
         'waste_id' => $waste->id,

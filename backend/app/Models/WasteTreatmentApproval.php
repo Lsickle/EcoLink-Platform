@@ -58,6 +58,10 @@ use Illuminate\Support\Str;
     'requires_special_ppe', 'restrictions', 'commercial_notes',
     'technical_notes', 'valid_from', 'valid_until', 'detailed_notes',
     'is_active', 'metadata',
+    // Spec 008 (R4): términos comerciales del Subgestor. Sus estados y quién
+    // aprobó no son fillable: solo los mueven los endpoints de transición.
+    'intermediary_unit_price', 'intermediary_currency', 'intermediary_billing_unit',
+    'intermediary_commercial_notes',
 ])]
 class WasteTreatmentApproval extends Model
 {
@@ -79,7 +83,21 @@ class WasteTreatmentApproval extends Model
      * (contrato de API ya consumido por el frontend/tests: `technical_status:
      * 'APPROVED'`, no `'TECH_APPROVED'`).
      */
-    protected $appends = ['technical_status', 'commercial_status'];
+    protected $appends = ['technical_status', 'commercial_status', 'intermediary_technical_status', 'intermediary_commercial_status'];
+
+    /**
+     * Revisión de seguridad T031 (A1), deny-by-default: los campos del
+     * Subgestor no se serializan salvo que `TreatmentApprovalPresenter` los
+     * haga visibles para el propio Subgestor o EcoLink.
+     */
+    protected $hidden = [
+        'intermediary_technical_status_id', 'intermediary_technical_status',
+        'intermediary_technical_approved_at', 'intermediary_technical_approved_by', 'intermediary_technical_notes',
+        'intermediary_commercial_status_id', 'intermediary_commercial_status',
+        'intermediary_commercial_approved_at', 'intermediary_commercial_approved_by',
+        'intermediary_unit_price', 'intermediary_currency', 'intermediary_billing_unit', 'intermediary_commercial_notes',
+        'intermediaryTechnicalApprovedBy', 'intermediaryCommercialApprovedBy',
+    ];
 
     /**
      * `technical_status_id`/`commercial_status_id` son NOT NULL sin default
@@ -96,6 +114,19 @@ class WasteTreatmentApproval extends Model
         static::creating(function (self $approval) {
             $approval->technical_status_id ??= static::respelStatusIdForCode(self::TECHNICAL_PREFIX.'PENDING');
             $approval->commercial_status_id ??= static::respelStatusIdForCode(self::COMMERCIAL_PREFIX.'DRAFT');
+
+            // Spec 008 (FR-008, R1): con intermediario (reenvío o delegada)
+            // nacen la técnica del Subgestor en PENDING y su comercial en
+            // DRAFT. La CHECK de la tabla exige ambas si y solo si hay
+            // intermediario.
+            if ($approval->hasIntermediary()) {
+                // La delegada cuenta como la aprobación técnica del Subgestor
+                // (FR-005): nace APPROVED; la reenviada, PENDING.
+                $approval->intermediary_technical_status_id ??= static::respelStatusIdForCode(
+                    self::TECHNICAL_PREFIX.($approval->delegated_by_organization_id !== null ? 'APPROVED' : 'PENDING'),
+                );
+                $approval->intermediary_commercial_status_id ??= static::respelStatusIdForCode(self::COMMERCIAL_PREFIX.'DRAFT');
+            }
         });
     }
 
@@ -112,6 +143,9 @@ class WasteTreatmentApproval extends Model
             'requires_special_ppe' => 'boolean',
             'technical_approved_at' => 'datetime',
             'commercial_approved_at' => 'datetime',
+            'intermediary_technical_approved_at' => 'datetime',
+            'intermediary_commercial_approved_at' => 'datetime',
+            'intermediary_unit_price' => 'decimal:2',
             'valid_from' => 'date',
             'valid_until' => 'date',
             'is_active' => 'boolean',
@@ -146,6 +180,83 @@ class WasteTreatmentApproval extends Model
                 'commercial_status_id' => static::respelStatusIdForCode($value === null ? null : self::COMMERCIAL_PREFIX.$value),
             ],
         );
+    }
+
+    /**
+     * Spec 008 (R1): técnica del Subgestor, mismo patrón que
+     * `technicalStatus()`. NULL si la evaluación no tiene intermediario.
+     */
+    protected function intermediaryTechnicalStatus(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => static::stripPrefix(static::respelStatusCodeForId($this->intermediary_technical_status_id), self::TECHNICAL_PREFIX),
+            set: fn (?string $value) => [
+                'intermediary_technical_status_id' => static::respelStatusIdForCode($value === null ? null : self::TECHNICAL_PREFIX.$value),
+            ],
+        );
+    }
+
+    /**
+     * Spec 008 (R1): comercial del Subgestor, mismo patrón que
+     * `commercialStatus()`.
+     */
+    protected function intermediaryCommercialStatus(): Attribute
+    {
+        return Attribute::make(
+            get: fn () => static::stripPrefix(static::respelStatusCodeForId($this->intermediary_commercial_status_id), self::COMMERCIAL_PREFIX),
+            set: fn (?string $value) => [
+                'intermediary_commercial_status_id' => static::respelStatusIdForCode($value === null ? null : self::COMMERCIAL_PREFIX.$value),
+            ],
+        );
+    }
+
+    /** Spec 008: la evaluación pasó por un Subgestor (reenvío o delegada). */
+    public function hasIntermediary(): bool
+    {
+        return $this->intermediaryOrganizationId() !== null;
+    }
+
+    /**
+     * El Subgestor de la cadena. `delegated_by` gana sobre `forwarded_by`,
+     * misma regla que `CommercialCounterpartyService::resolveForApproval()`.
+     */
+    public function intermediaryOrganizationId(): ?int
+    {
+        $id = $this->delegated_by_organization_id ?? $this->forwarded_by_organization_id;
+
+        return $id === null ? null : (int) $id;
+    }
+
+    /**
+     * Spec 008 (R3, FR-007): vigente, con la técnica del Gestor aprobada y,
+     * si hubo Subgestor, también la suya. Es lo que hace viable la evaluación
+     * para una Solicitud de Servicio. Lo comercial no cuenta (FR-010).
+     */
+    public function isTechnicallyComplete(): bool
+    {
+        return $this->is_active
+            && $this->technical_status === 'APPROVED'
+            && ($this->intermediary_technical_status_id === null || $this->intermediary_technical_status === 'APPROVED');
+    }
+
+    /** Spec 008 (FR-004): la técnica del Gestor o la del Subgestor fue rechazada. */
+    public function isTechnicallyRejected(): bool
+    {
+        return $this->technical_status === 'REJECTED' || $this->intermediary_technical_status === 'REJECTED';
+    }
+
+    /**
+     * Spec 008 (R3): versión en consulta de `isTechnicallyComplete()`, para
+     * los scopes de viabilidad sin N+1.
+     */
+    public function scopeTechnicallyComplete(Builder $query): Builder
+    {
+        $approvedId = static::respelStatusIdForCode(self::TECHNICAL_PREFIX.'APPROVED');
+
+        return $query->where('is_active', true)
+            ->where('technical_status_id', $approvedId)
+            ->where(fn (Builder $query) => $query->whereNull('intermediary_technical_status_id')
+                ->orWhere('intermediary_technical_status_id', $approvedId));
     }
 
     public function technicalRespelStatus(): BelongsTo
@@ -274,6 +385,16 @@ class WasteTreatmentApproval extends Model
         return $this->belongsTo(User::class, 'commercial_approved_by');
     }
 
+    public function intermediaryTechnicalApprovedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'intermediary_technical_approved_by');
+    }
+
+    public function intermediaryCommercialApprovedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'intermediary_commercial_approved_by');
+    }
+
     /**
      * Acceso de LECTURA -- ahora TRES vías (antes dos) pueden ver la fila:
      * el Gestor evaluador (`organization_id`), el dueño del residuo
@@ -289,7 +410,10 @@ class WasteTreatmentApproval extends Model
         return $actor->isPlatformStaff()
             || $this->organization_id === $actor->tenant_organization_id
             || $this->waste?->organization_id === $actor->tenant_organization_id
-            || $this->forwarded_by_organization_id === $actor->tenant_organization_id;
+            || $this->forwarded_by_organization_id === $actor->tenant_organization_id
+            // Spec 008 (FR-009): el Subgestor que registró una delegada
+            // gestiona su comercial sobre ella, así que también la ve.
+            || $this->delegated_by_organization_id === $actor->tenant_organization_id;
     }
 
     /**

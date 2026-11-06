@@ -56,6 +56,16 @@ describe('WasteStatusFlowLegend', () => {
     expect(screen.getByText(/Llegar a Clasificado no basta/i)).toBeInTheDocument()
   })
 
+  // Spec 008 (FR-006): ya no existe el "visto bueno final". Clasificado solo
+  // ocurre en una cadena con Subgestor, esperando su aprobación técnica.
+  test('Clasificado espera la aprobación técnica del Subgestor, no un visto bueno final', () => {
+    const { container } = render(<WasteStatusFlowLegend />)
+
+    expect(container).not.toHaveTextContent(/visto bueno final/i)
+    expect(container).toHaveTextContent(/falta la aprobación técnica del Subgestor/i)
+    expect(container).toHaveTextContent(/Lo comercial no se exige/i)
+  })
+
   test('aclara que suspender es exclusivo de EcoLink y conserva la trazabilidad', () => {
     render(<WasteStatusFlowLegend />)
 

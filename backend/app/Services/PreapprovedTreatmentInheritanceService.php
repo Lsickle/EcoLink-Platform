@@ -6,6 +6,8 @@ use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Models\User;
 use App\Models\Waste;
 use App\Models\WasteTreatmentApproval;
+use App\Notifications\WasteIntermediaryTechnicalPendingNotification;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Herencia del tratamiento de un residuo preaprobado (spec 004, research D3).
@@ -14,10 +16,10 @@ use App\Models\WasteTreatmentApproval;
  * (Fase 3, commit 014a1b8, 2026-08-18; confirmado de nuevo por el usuario el
  * 2026-11-04): la evaluación nueva del residuo HEREDA la aprobación técnica
  * del Gestor -- `technical_status=APPROVED` con `technical_approved_by/_at`
- * del ORIGEN, no del actor --, el eje comercial queda en borrador, el residuo
- * se marca `is_preapproved` + `preapproved_by_organization_id` y pasa a
- * CLASIFICADO. Nunca a APROBADO: la aprobación final sigue siendo humana
- * (FR-011).
+ * del ORIGEN, no del actor --, el eje comercial queda en borrador y el
+ * residuo se marca `is_preapproved` + `preapproved_by_organization_id`.
+ * Spec 008 (T013): pasa a APROBADO -- se retiró el paso final que antes lo
+ * dejaba en CLASIFICADO (FR-011 de la spec 004).
  *
  * Lo invocan:
  * - `WasteController::submit()`, dentro de su transacción y DESPUÉS de todas
@@ -111,7 +113,7 @@ class PreapprovedTreatmentInheritanceService
     }
 
     /**
-     * Crea la evaluación heredada y deja el residuo CLASIFICADO. No revalida:
+     * Crea la evaluación heredada y deja el residuo APROBADO (spec 008). No revalida:
      * quien llama debe haber pasado `canInherit()` (o sus equivalentes).
      */
     public function inherit(
@@ -120,10 +122,17 @@ class PreapprovedTreatmentInheritanceService
         User $actor,
         string $eventType = 'WASTE_TREATMENT_APPROVAL_PREAPPROVED_INHERITED',
     ): WasteTreatmentApproval {
+        // Decisión del usuario 2026-11-06 (spec 008, A3): si el Generador
+        // alcanza al Gestor del preaprobado SOLO a través de un Subgestor, la
+        // herencia forma una CADENA: la técnica del Subgestor nace PENDING (el
+        // residuo queda Clasificado) y su comercial DRAFT (hook del modelo).
+        $intermediaryId = $this->visibility->intermediarySubgestorIdFor($waste->organization_id, $source->organization_id);
+
         $approval = WasteTreatmentApproval::query()->create([
             'organization_id' => $source->organization_id,
             'waste_id' => $waste->id,
             'branch_treatment_id' => $source->branch_treatment_id,
+            'forwarded_by_organization_id' => $intermediaryId,
             'unit_price' => $source->unit_price,
             'currency' => $source->currency,
             'billing_unit' => $source->billing_unit,
@@ -153,13 +162,26 @@ class PreapprovedTreatmentInheritanceService
             'preapproved_by_organization_id' => $source->organization_id,
         ])->save();
 
-        // Mismo cambio de estado que la evaluación del Gestor (punto 7 del
-        // /code-review): no toca APR/SUS ni repite el estado.
+        // Spec 008 (T013, edge case de herencia): misma regla que cualquier
+        // cambio técnico. La herencia crea siempre una evaluación DIRECTA (sin
+        // intermediario) con la técnica aprobada, así que deja el residuo
+        // APROBADO. No toca BR/SUS/APR.
         $approval->setRelation('waste', $waste);
-        $this->evaluationStatus->syncWasteStatus(
-            request(), $actor, $approval, Waste::STATUS_CLASSIFIED,
-            'WASTE_CLASSIFIED', 'Residuo clasificado: hereda el tratamiento de un residuo preaprobado.',
-        );
+        $this->evaluationStatus->syncAfterTechnicalChange(request(), $actor, $approval);
+
+        // A3: en una cadena, el Subgestor recibe el mismo aviso que cuando el
+        // Gestor aprueba lo técnico (R8), después de confirmar la transacción.
+        if ($intermediaryId !== null) {
+            DB::afterCommit(fn () => OrganizationNotifier::notify(
+                $intermediaryId,
+                'treatment_approvals.evaluate',
+                new WasteIntermediaryTechnicalPendingNotification(
+                    $waste,
+                    $approval->organization()->value('legal_name') ?? 'El Gestor',
+                    $approval->branchTreatment?->treatment?->name,
+                ),
+            ));
+        }
 
         $this->logSecurityEvent(
             request(), $eventType, 'SUCCESS',

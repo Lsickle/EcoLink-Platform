@@ -1884,6 +1884,19 @@ CREATE TABLE waste_treatment_approvals (
   valid_from DATE NULL,
   valid_until DATE NULL,
   detailed_notes TEXT NULL,                 -- ACTUALIZADO spec 006 (R9): existe en la base real
+  -- NUEVAS spec 008 (R1, 2026-11-06): aprobación técnica y registro comercial del SUBGESTOR
+  -- (intermediario = delegated_by ?? forwarded_by). Solo existen si hay intermediario (CHECK abajo).
+  intermediary_technical_status_id BIGINT NULL,     -- FK respel_statuses (TECH_*); NULL sin intermediario
+  intermediary_technical_approved_at TIMESTAMPTZ NULL,
+  intermediary_technical_approved_by BIGINT NULL,
+  intermediary_technical_notes TEXT NULL,           -- motivo obligatorio al rechazar
+  intermediary_commercial_status_id BIGINT NULL,    -- FK respel_statuses (COM_*); nace COM_DRAFT con intermediario
+  intermediary_commercial_approved_at TIMESTAMPTZ NULL,
+  intermediary_commercial_approved_by BIGINT NULL,
+  intermediary_unit_price DECIMAL(14,2) NULL,       -- opcional; precio del Subgestor frente al Generador
+  intermediary_currency VARCHAR(10) NULL,
+  intermediary_billing_unit VARCHAR(20) NULL,
+  intermediary_commercial_notes TEXT NULL,
   is_active BOOLEAN NOT NULL DEFAULT true,
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1901,6 +1914,23 @@ CREATE TABLE waste_treatment_approvals (
   -- FK forwarded_by_organization_id, delegated_by_organization_id -> organizations.id  ON DELETE RESTRICT
   -- FK technical_approved_by -> users.id  ON DELETE SET NULL
   -- FK commercial_approved_by -> users.id  ON DELETE SET NULL
+  -- FK intermediary_technical_status_id, intermediary_commercial_status_id -> respel_statuses.id  ON DELETE RESTRICT  (spec 008)
+  -- FK intermediary_technical_approved_by, intermediary_commercial_approved_by -> users.id  ON DELETE SET NULL  (spec 008)
+  -- CHECK waste_treatment_approvals_intermediary_technical_check:
+  --   (intermediary_technical_status_id IS NOT NULL) = (forwarded_by_organization_id IS NOT NULL OR delegated_by_organization_id IS NOT NULL)
+  -- CHECK waste_treatment_approvals_intermediary_commercial_check: la misma condición para intermediary_commercial_status_id
+  -- CHECK waste_treatment_approvals_intermediary_terms_check (revisión T031 B4): sin intermediario, todas las
+  --   demás columnas intermediary_* (approved_at/by, notas, precio, moneda, unidad) son NULL
+  -- Backfill marcado con metadata.backfilled_by = 'spec008' (T031 M1); en reenviadas, la técnica
+  --   intermediaria queda APPROVED solo si el residuo está APR Y esa fila tiene TECH_APPROVED y is_active
+  --
+  -- **Spec 008 — solo lo técnico decide el estado del residuo** (2026-11-06): directa -> técnica del
+  -- Gestor deja APR; con Subgestor -> técnica del Gestor deja CLS y la del Subgestor deja APR;
+  -- delegada -> ambas técnicas APPROVED al registrarla, APR. "Técnicamente completa" = is_active +
+  -- técnica del Gestor APPROVED + técnica intermediaria NULL o APPROVED (scope `technicallyComplete`).
+  -- Lo comercial (del Gestor y del Subgestor) no toca el residuo. Se eliminó approve-final.
+  -- Backfill (R5): delegadas -> técnica intermediaria APPROVED; reenviadas con residuo APR -> APPROVED;
+  -- reenviadas sin APR -> PENDING; comercial intermediaria -> COM_DRAFT.
   --
   -- **D-R08 — "Características especiales": las marca el GESTOR, no el Generador** (2026-08-13,
   -- confirmado por el usuario). Corrige el supuesto de L-32, que las trataba como atributos

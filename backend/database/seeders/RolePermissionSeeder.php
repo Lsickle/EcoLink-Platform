@@ -288,7 +288,10 @@ class RolePermissionSeeder extends Seeder
      * `TECNICO_AMBIENTAL` (rol #5 del catálogo canónico): lado evaluador --
      * SOLO tiene sentido dentro de una organización Gestor
      * (`can_treat_waste=true`). Sus códigos de `treatment_approvals`/
-     * `preapproved_wastes` son exactamente `Permission::GESTOR_ONLY_CODES`;
+     * `preapproved_wastes` son `Permission::GESTOR_ONLY_CODES` más
+     * `treatment_approvals.evaluate` (spec 008: `TREATMENT_EVALUATION_CODES`,
+     * admitido también en Subgestores; el rol sigue siendo solo de Gestor
+     * porque incluye códigos exclusivos);
      * los de `service_requests` (2026-08-19) NO lo son a propósito, para que
      * una organización Subgestora pueda recibirlos -- la gobernanza de "quién puede
      * recibir este rol" (o cualquier rol custom con estos permisos) la

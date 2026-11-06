@@ -749,7 +749,8 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         })
         return
       }
-      // FR-011/FR-017b: heredó la aprobación técnica y quedó Clasificado.
+      // FR-011/FR-017b: heredó la aprobación técnica. Spec 008: evaluación
+      // directa, así que quedó Aprobado (ya no hay aprobación final).
       const inherited = result.inherited_treatment_approval
       if (inherited) {
         const treatmentName = inherited.branch_treatment?.treatment?.name
@@ -757,7 +758,7 @@ export function WasteWizard({ wasteId: initialWasteId }: { wasteId?: number | st
         const source = treatmentName ? ` de ${treatmentName}${organizationName ? ` (${organizationName})` : ''}` : ''
         setDeclarationResult({
           kind: 'inherited',
-          message: `Residuo declarado. Heredó la aprobación técnica${source} y quedó Clasificado; falta la aprobación final.`,
+          message: `Residuo declarado. Heredó la aprobación técnica${source} y quedó Aprobado: ya puede usarse en Solicitudes de Servicio.`,
         })
         return
       }

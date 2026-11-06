@@ -48,8 +48,6 @@ import {
   type EvaluatingOrganizationStage,
   type PreapprovedTreatmentMatch,
   type WasteActivityEvent,
-  type TreatmentApprovalCommercialStatus,
-  type TreatmentApprovalTechnicalStatus,
   type WasteFilesByCategory,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
@@ -64,46 +62,12 @@ import { SDS_INVALID_FILE_MESSAGE, isValidSdsFile } from './PreapprovedSdsField'
 import { PREAPPROVED_CHOSEN_MESSAGE, PREAPPROVED_INHERITED_MESSAGE } from './preapprovedMessages'
 import { WasteBranchesPanel } from './WasteBranchesPanel'
 import { COMPATIBILITY_RECOMMENDATION_HINT, CompatibilityBadge } from './CompatibilityBadge'
+import { CommercialStatusBadge, EvaluationSummaryBadges, TechnicalStatusBadge } from './treatmentApprovalStatus'
 
 const FILE_CATEGORY_LABELS: Record<string, string> = {
   WASTE_PHOTO: 'Fotografías',
   SDS: 'Ficha de Seguridad (SDS)',
   ADDITIONAL_DOCUMENT: 'Documentos Adicionales',
-}
-
-// "Evaluación del Gestor" (waste_treatment_approvals) -- ejes
-// technical_status/commercial_status INDEPENDIENTES, ver docblock de
-// WasteTreatmentApprovalController en el backend.
-const TECHNICAL_STATUS_LABELS: Record<TreatmentApprovalTechnicalStatus, string> = {
-  PENDING: 'Pendiente',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  RESTRICTED: 'Aprobado con Restricciones',
-}
-
-const TECHNICAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalTechnicalStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  PENDING: 'secondary',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  RESTRICTED: 'outline',
-}
-
-const COMMERCIAL_STATUS_LABELS: Record<TreatmentApprovalCommercialStatus, string> = {
-  DRAFT: 'Borrador',
-  QUOTED: 'Cotizado',
-  NEGOTIATING: 'En Negociación',
-  APPROVED: 'Aprobado',
-  REJECTED: 'Rechazado',
-  CANCELLED: 'Cancelado',
-}
-
-const COMMERCIAL_STATUS_BADGE_VARIANT: Record<TreatmentApprovalCommercialStatus, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  DRAFT: 'secondary',
-  QUOTED: 'outline',
-  NEGOTIATING: 'outline',
-  APPROVED: 'default',
-  REJECTED: 'destructive',
-  CANCELLED: 'destructive',
 }
 
 function treatmentApprovalPrice(approval: { unit_price: string | null; currency: string; billing_unit: string }): string {
@@ -502,8 +466,9 @@ function evaluatingStageLabel(stage: EvaluatingOrganizationStage, role: Evaluati
 
 // Registrar la evaluación de un Gestor DE REFERENCIA (Fase 2, 2026-08-15).
 // Ese Gestor la resolvió en SU propia plataforma y no tiene usuarios aquí:
-// esto solo deja constancia del resultado, por eso el residuo queda
-// directamente Clasificado.
+// esto solo deja constancia del resultado. Spec 008 (FR-005): el registro
+// cuenta como la aprobación técnica del Gestor y del Subgestor, así que el
+// residuo queda directamente Aprobado.
 //
 // El selector pide `delegatedOnly` para ofrecer únicamente Gestores de
 // referencia que el actor pueda usar -- un Subgestor solo ve los que tenga
@@ -574,8 +539,9 @@ export function DelegatedTreatmentApprovalDialog({
         <DialogHeader>
           <DialogTitle>Registrar Evaluación Externa</DialogTitle>
           <DialogDescription>
-            Deja constancia de una evaluación que el Gestor resolvió en su propia plataforma. El residuo quedará
-            Clasificado y la trazabilidad registrará que el tratamiento se asignó por delegación.
+            Deja constancia de una evaluación que el Gestor resolvió en su propia plataforma. El registro cuenta como
+            la aprobación técnica del Gestor y la tuya: el residuo quedará Aprobado y la trazabilidad registrará que el
+            tratamiento se asignó por delegación.
           </DialogDescription>
         </DialogHeader>
         <p className="text-xs text-muted-foreground">{COMPATIBILITY_RECOMMENDATION_HINT}</p>
@@ -873,8 +839,8 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
       const result = await usePreapprovedTreatmentMatch(wasteId, matchId)
       // Spec 004, FR-017c / T016: desde el detalle (DEC/REV) el backend hereda
       // en el momento (`inherited: true`): la aprobación técnica queda heredada
-      // y el residuo pasa a Clasificado. Lo que falta es la aprobación final,
-      // que es otro acto y otro permiso; el Gestor no confirma nada. Si el
+      // y, por ser una evaluación directa, el residuo queda Aprobado (spec 008,
+      // ya no hay aprobación final); el Gestor no confirma nada. Si el
       // residuo siguiera en Borrador (`inherited: false`) solo queda elegido.
       setUseMatchMessage(result.inherited ? PREAPPROVED_INHERITED_MESSAGE : PREAPPROVED_CHOSEN_MESSAGE)
       await refreshTreatmentApprovals()
@@ -1063,6 +1029,13 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                     sedes de la organización salvo exclusión. */}
                 {waste.code ?? '—'} · {waste.organization.legal_name}
               </p>
+              {/* Spec 008 (US5, FR-012/FR-013): estados técnico y comercial de la
+                  evaluación vigente más avanzada, ya calculados para el actor.
+                  Son independientes: un residuo Aprobado puede tener la
+                  comercial en negociación. */}
+              <div className="mt-2">
+                <EvaluationSummaryBadges summary={waste.evaluation_summary} />
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1469,8 +1442,8 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                           <TableRow>
                             <TableHead>Gestor</TableHead>
                             <TableHead>Tratamiento</TableHead>
-                            <TableHead>Estado Técnico</TableHead>
-                            <TableHead>Estado Comercial</TableHead>
+                            <TableHead>Evaluación técnica</TableHead>
+                            <TableHead>Evaluación comercial</TableHead>
                             <TableHead>Precio</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -1486,9 +1459,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                                 {approval.treatment?.name ?? approval.branch_treatment?.treatment.name ?? '—'}
                               </TableCell>
                               <TableCell>
-                                <Badge variant={TECHNICAL_STATUS_BADGE_VARIANT[approval.technical_status]}>
-                                  {TECHNICAL_STATUS_LABELS[approval.technical_status]}
-                                </Badge>
+                                <TechnicalStatusBadge status={approval.technical_status} stage={approval.technical_stage} />
                                 {/* El motivo del rechazo tiene que llegar a quien
                                     declaró el residuo: sin esto solo veía el badge
                                     "Rechazado" y no sabía qué corregir. El backend lo
@@ -1498,9 +1469,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                                 )}
                               </TableCell>
                               <TableCell>
-                                <Badge variant={COMMERCIAL_STATUS_BADGE_VARIANT[approval.commercial_status]}>
-                                  {COMMERCIAL_STATUS_LABELS[approval.commercial_status]}
-                                </Badge>
+                                <CommercialStatusBadge status={approval.commercial_status} />
                               </TableCell>
                               <TableCell className="text-muted-foreground">{treatmentApprovalPrice(approval)}</TableCell>
                             </TableRow>

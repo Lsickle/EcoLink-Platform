@@ -64,3 +64,57 @@ describe('downloadWasteBulkImportTemplate', () => {
     expect(downloadedAs).toEqual([])
   })
 })
+
+// Spec 008 (contracts/api.md): acciones del Subgestor sobre la evaluación,
+// bajo `/api/admin/treatment-approvals/{id}/intermediary/*`. La ruta
+// `approve-final` se eliminó.
+describe('acciones del Subgestor sobre una evaluación de tratamiento (spec 008)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { treatment_approval: {} }))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    return { path: new URL(String(url)).pathname, init: init as RequestInit }
+  }
+
+  test.each([
+    ['approveTreatmentApprovalIntermediaryTechnical', 'approve-technical'],
+    ['quoteTreatmentApprovalIntermediary', 'quote'],
+    ['negotiateTreatmentApprovalIntermediary', 'negotiate'],
+    ['approveTreatmentApprovalIntermediaryCommercial', 'approve-commercial'],
+    ['cancelTreatmentApprovalIntermediary', 'cancel'],
+  ] as const)('%s hace POST a …/intermediary/%s', async (fn, route) => {
+    const api = await import('./api')
+    await (api[fn] as (id: number) => Promise<unknown>)(5)
+
+    const { path, init } = lastCall()
+    expect(path).toBe(`/api/admin/treatment-approvals/5/intermediary/${route}`)
+    expect(init.method).toBe('POST')
+  })
+
+  test.each([
+    ['rejectTreatmentApprovalIntermediaryTechnical', 'reject-technical'],
+    ['rejectTreatmentApprovalIntermediaryCommercial', 'reject-commercial'],
+  ] as const)('%s envía el motivo como `notes`', async (fn, route) => {
+    const api = await import('./api')
+    await (api[fn] as (id: number, payload: { notes: string }) => Promise<unknown>)(5, { notes: 'Motivo' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe(`/api/admin/treatment-approvals/5/intermediary/${route}`)
+    expect(JSON.parse(String(init.body))).toEqual({ notes: 'Motivo' })
+  })
+
+  test('ya no existe el cliente de la aprobación final', async () => {
+    const api = await import('./api')
+    expect('approveTreatmentApprovalFinal' in api).toBe(false)
+  })
+})

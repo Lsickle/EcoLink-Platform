@@ -390,7 +390,7 @@ describe('WasteWizard', () => {
     })
     expect(
       await screen.findByText(
-        'Tratamiento elegido. Al declarar, el residuo heredará la aprobación técnica y quedará Clasificado; falta la aprobación final.'
+        'Tratamiento elegido. Al declarar, el residuo heredará la aprobación técnica y quedará Aprobado, listo para usarse en Solicitudes de Servicio.'
       )
     ).toBeInTheDocument()
     expect(screen.queryByText(/debe confirmarla|Gestor debe confirmar/i)).not.toBeInTheDocument()
@@ -473,7 +473,7 @@ describe('WasteWizard', () => {
 
     // FR-011/FR-017b: el residuo sigue en Borrador tras usar la sugerencia,
     // así que Declarar funciona y hereda la aprobación técnica (queda CLS).
-    test('después de usar la sugerencia, Declarar funciona y confirma que heredó la aprobación técnica y quedó Clasificado', async () => {
+    test('después de usar la sugerencia, Declarar funciona y confirma que heredó la aprobación técnica y quedó Aprobado (spec 008)', async () => {
       submitWasteMock.mockResolvedValue({
         waste: { id: 77, status: 'CLS' },
         inherited_treatment_approval: {
@@ -497,7 +497,7 @@ describe('WasteWizard', () => {
       })
       expect(
         await screen.findByText(
-          'Residuo declarado. Heredó la aprobación técnica de Reciclaje (EcoGestor SAS) y quedó Clasificado; falta la aprobación final.'
+          'Residuo declarado. Heredó la aprobación técnica de Reciclaje (EcoGestor SAS) y quedó Aprobado: ya puede usarse en Solicitudes de Servicio.'
         )
       ).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()

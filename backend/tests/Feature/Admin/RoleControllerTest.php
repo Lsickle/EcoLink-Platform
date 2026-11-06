@@ -1076,3 +1076,66 @@ test('un usuario pierde sus permisos efectivos cuando su rol se desactiva, y los
 
     expect($targetUser->effectivePermissionCodes())->toContain('waste.manage');
 });
+
+// ---- Spec 008 (decisión del usuario 2026-11-06): evaluar y aprobar también en Subgestores ----
+
+function subgestorOrganizationForRoleTests(): \App\Models\Organization
+{
+    $organization = \App\Models\Organization::factory()->create();
+    $subgestor = \App\Models\BusinessRole::query()->firstOrCreate(
+        ['code' => 'SUBGESTOR'],
+        ['name' => 'Subgestor', 'can_transport_waste' => true, 'is_active' => true],
+    );
+
+    \App\Models\OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => $subgestor->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+
+    return $organization->fresh();
+}
+
+test('spec 008: assignToUser permite un rol con evaluate y approve a un usuario de una organización Subgestora', function () {
+    $subgestorOrg = subgestorOrganizationForRoleTests();
+
+    $role = Role::factory()->create(['tenant_organization_id' => null, 'is_system' => true]);
+    foreach (['treatment_approvals.evaluate', 'treatment_approvals.approve'] as $code) {
+        RolePermission::query()->create(['role_id' => $role->id, 'permission_id' => Permission::factory()->create(['code' => $code])->id, 'is_active' => true]);
+    }
+
+    $target = User::factory()->create(['tenant_organization_id' => $subgestorOrg->id]);
+    $actor = actorWithRolePermission(['roles.assign'], $subgestorOrg->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/roles/{$role->id}/assign", ['user_id' => $target->id])
+        ->assertOk();
+});
+
+test('spec 008: assignToUser rechaza a un Subgestor un rol con códigos exclusivos del Gestor (p. ej. treatment_approvals.update)', function () {
+    $subgestorOrg = subgestorOrganizationForRoleTests();
+
+    $role = Role::factory()->create(['tenant_organization_id' => null, 'is_system' => true]);
+    foreach (['treatment_approvals.evaluate', 'treatment_approvals.update'] as $code) {
+        RolePermission::query()->create(['role_id' => $role->id, 'permission_id' => Permission::factory()->create(['code' => $code])->id, 'is_active' => true]);
+    }
+
+    $target = User::factory()->create(['tenant_organization_id' => $subgestorOrg->id]);
+    $actor = actorWithRolePermission(['roles.assign'], $subgestorOrg->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/roles/{$role->id}/assign", ['user_id' => $target->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('role');
+});
+
+test('spec 008: assignToUser sigue rechazando evaluate a un usuario de un Generador puro', function () {
+    $orgA = Organization::factory()->create();
+
+    $role = Role::factory()->create(['tenant_organization_id' => null, 'is_system' => true]);
+    RolePermission::query()->create(['role_id' => $role->id, 'permission_id' => Permission::factory()->create(['code' => 'treatment_approvals.approve'])->id, 'is_active' => true]);
+
+    $target = User::factory()->create(['tenant_organization_id' => $orgA->id]);
+    $actor = actorWithRolePermission(['roles.assign'], $orgA->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/roles/{$role->id}/assign", ['user_id' => $target->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('role');
+});

@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 // - `usePreapprovedMatch()` + `WasteController::submit()` (spec 004,
 //   FR-017b/FR-017c): el residuo hereda la aprobación técnica del preaprobado
 //   y queda Clasificado (al declarar si estaba en Borrador, en el momento si ya
-//   estaba declarado). Falta la aprobación final; el Gestor no confirma nada.
+//   estaba declarado). Spec 008: queda Aprobado, sin aprobación final; el Gestor no confirma nada.
 const CONDITIONS: { title: string; text: string }[] = [
   {
     title: 'Sede',
@@ -30,7 +30,7 @@ const CONDITIONS: { title: string; text: string }[] = [
   },
   {
     title: 'Al usarlo',
-    text: 'El residuo del Generador hereda la aprobación técnica de este tratamiento (al declararlo, o en el momento si ya estaba declarado) y queda Clasificado. Falta la aprobación final.',
+    text: 'El residuo del Generador hereda la aprobación técnica de este tratamiento (al declararlo, o en el momento si ya estaba declarado) y queda Aprobado.',
   },
 ]
 

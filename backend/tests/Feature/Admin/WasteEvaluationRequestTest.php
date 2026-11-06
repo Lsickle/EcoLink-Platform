@@ -635,7 +635,9 @@ test('spec 006 FR-007: asignar exige treatment_approvals.evaluate (403) y una so
         ->assertUnprocessable()->assertJsonValidationErrors('status');
 });
 
-test('spec 006 FR-009: la evaluación creada sigue el flujo existente: la aprobación técnica deja el residuo Clasificado', function () {
+// Spec 008 (FR-001): antes Clasificado a la espera de "Aprobar Residuo"; una
+// evaluación directa queda Aprobada con la técnica del Gestor.
+test('spec 006 FR-009 / spec 008 FR-001: la evaluación creada sigue el flujo: la aprobación técnica directa deja el residuo Aprobado', function () {
     ['waste' => $waste, 'gestor' => $gestor, 'request' => $request, 'evaluator' => $evaluator] = werPendingRequestToGestor();
 
     $this->actingAs($evaluator)->postJson("/api/admin/evaluation-requests/{$request->id}/assign-treatment", [
@@ -645,7 +647,7 @@ test('spec 006 FR-009: la evaluación creada sigue el flujo existente: la aproba
 
     $this->actingAs($evaluator)->postJson("/api/admin/treatment-approvals/{$approval->id}/approve-technical")->assertOk();
 
-    expect($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 });
 
 test('spec 006 (WF-WST-014): el Gestor destinatario de una solicitud pendiente puede pedir corrección con el residuo En Revisión; otro Gestor vinculado no', function () {
@@ -894,7 +896,8 @@ test('spec 006 FR-011: la delegada con evaluation_request_id deja la raíz del S
     expect($approval->delegated_by_organization_id)->toBe($subgestor->id)
         ->and($root->fresh()->status)->toBe(WasteEvaluationRequest::STATUS_ASSIGNED)
         ->and($root->fresh()->waste_treatment_approval_id)->toBe($approval->id)
-        ->and($waste->fresh()->status)->toBe(Waste::STATUS_CLASSIFIED);
+        // Spec 008 (FR-005): antes Clasificado; la delegada deja Aprobado.
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_APPROVED);
 });
 
 test('spec 006 FR-011: la delegada rechaza (422) una evaluation_request_id que no es una solicitud PENDING de ese residuo dirigida al Subgestor', function (string $case) {
@@ -1009,7 +1012,8 @@ test('spec 006 FR-013: en Solicitudes de Servicio el Generador ve al Subgestor e
     $this->seed(\Database\Seeders\ServiceStatusSeeder::class);
     $chain = werChain();
     ['approval' => $approval] = werForwardAndAssign($this, $chain);
-    $approval->forceFill(['technical_status' => 'APPROVED'])->save();
+    // Spec 008 (FR-007): en la cadena hace falta también la técnica del Subgestor.
+    $approval->forceFill(['technical_status' => 'APPROVED', 'intermediary_technical_status' => 'APPROVED'])->save();
     $chain['waste']->forceFill(['status' => Waste::STATUS_APPROVED])->save();
     $generatorUser = werActor(['service_requests.read'], $chain['generator']->id);
 
@@ -1569,7 +1573,8 @@ test('T029b A2/M2: en Solicitudes de Servicio el Generador recibe el id y el nom
     $this->seed(\Database\Seeders\ServiceStatusSeeder::class);
     $chain = werChain();
     ['approval' => $approval] = werForwardAndAssign($this, $chain);
-    $approval->forceFill(['technical_status' => 'APPROVED'])->save();
+    // Spec 008 (FR-007): en la cadena hace falta también la técnica del Subgestor.
+    $approval->forceFill(['technical_status' => 'APPROVED', 'intermediary_technical_status' => 'APPROVED'])->save();
     $chain['waste']->forceFill(['status' => Waste::STATUS_APPROVED])->save();
     $generatorUser = werActor(['service_requests.read'], $chain['generator']->id);
 

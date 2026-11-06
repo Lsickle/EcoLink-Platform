@@ -315,6 +315,18 @@ class Organization extends Model
     }
 
     /**
+     * Spec 008 (decisión del usuario, 2026-11-06): puede recibir los permisos
+     * de `Permission::TREATMENT_EVALUATION_CODES` -- es Gestor
+     * (`can_treat_waste`) o Subgestor (rol de negocio SUBGESTOR activo, que
+     * se identifica por código: comparte capacidades con TRANSPORTER).
+     */
+    public function canEvaluateTreatments(): bool
+    {
+        return $this->hasCapability('can_treat_waste')
+            || in_array('SUBGESTOR', $this->activeBusinessRoleCodes(), true);
+    }
+
+    /**
      * Gestor OPERATIVO: trata residuos Y lo hace DENTRO de EcoLink (Fase 2,
      * 2026-08-15). Es a quien se le puede SOLICITAR una evaluacion, porque
      * tiene usuarios que van a entrar a resolverla.

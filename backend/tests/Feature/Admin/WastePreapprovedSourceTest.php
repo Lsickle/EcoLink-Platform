@@ -655,7 +655,8 @@ test('FR-010: declarar un peligroso con la SDS heredada pasa la validación y he
     $this->actingAs($actor)
         ->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()
-        ->assertJsonPath('waste.status', Waste::STATUS_CLASSIFIED)
+        // Spec 008 (T013): antes Clasificado; la herencia directa deja Aprobado.
+        ->assertJsonPath('waste.status', Waste::STATUS_APPROVED)
         ->assertJsonPath('inherited_treatment_approval.branch_treatment_id', $source->branch_treatment_id)
         ->assertJsonPath('preapproved_warning', null);
 });

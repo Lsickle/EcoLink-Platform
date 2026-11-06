@@ -558,6 +558,25 @@ class RoleController extends Controller
                     ]);
                 }
             }
+
+            // Spec 008 (decisión del usuario, 2026-11-06): evaluar y aprobar
+            // se admiten también en organizaciones Subgestoras.
+            $grantsTreatmentEvaluation = $role->permissions()
+                ->wherePivot('is_active', true)
+                ->whereIn('code', Permission::TREATMENT_EVALUATION_CODES)
+                ->exists();
+
+            if ($grantsTreatmentEvaluation) {
+                $targetOrganization = $targetUser->tenant_organization_id
+                    ? Organization::find($targetUser->tenant_organization_id)
+                    : null;
+
+                if (! $targetOrganization || ! $targetOrganization->canEvaluateTreatments()) {
+                    throw ValidationException::withMessages([
+                        'role' => ['Este rol otorga permisos de evaluación de tratamientos, exclusivos de organizaciones con rol de negocio Gestor o Subgestor.'],
+                    ]);
+                }
+            }
         }
 
         UserRole::query()->updateOrCreate(

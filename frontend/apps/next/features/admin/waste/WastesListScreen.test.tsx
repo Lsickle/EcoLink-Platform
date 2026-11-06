@@ -364,4 +364,40 @@ describe('WastesListScreen', () => {
 
     expect(pushMock).toHaveBeenCalledWith('/admin/wastes/20')
   })
+
+  // Spec 008, US5 / FR-012: los dos estados de la evaluación vigente, por
+  // separado. evaluation_summary null = sin evaluación vigente ("—").
+  describe('spec 008 -- columnas de evaluación técnica y comercial', () => {
+    function pageWith(evaluationSummary: unknown, status = 'REV') {
+      const page = wastesPage()
+      return { ...page, data: [{ ...page.data[0], status, evaluation_summary: evaluationSummary }] }
+    }
+
+    function cellOf(row: HTMLElement, header: string) {
+      const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+      return within(row).getAllByRole('cell')[headers.indexOf(header)]
+    }
+
+    test('muestra las columnas "Evaluación técnica" y "Evaluación comercial"', async () => {
+      fetchWastesMock.mockResolvedValue(
+        pageWith({ technical_status: 'PENDING', technical_stage: 'INTERMEDIARY', commercial_status: 'QUOTED' })
+      )
+      render(<WastesListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const row = screen.getByText('Aceite Lubricante Usado').closest('tr') as HTMLElement
+      expect(cellOf(row, 'Evaluación técnica')).toHaveTextContent('En evaluación del Subgestor')
+      expect(cellOf(row, 'Evaluación comercial')).toHaveTextContent('Cotizado')
+    })
+
+    test('sin evaluación vigente las dos columnas muestran "—"', async () => {
+      fetchWastesMock.mockResolvedValue(pageWith(null, 'DEC'))
+      render(<WastesListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const row = screen.getByText('Aceite Lubricante Usado').closest('tr') as HTMLElement
+      expect(cellOf(row, 'Evaluación técnica')).toHaveTextContent(/^—$/)
+      expect(cellOf(row, 'Evaluación comercial')).toHaveTextContent(/^—$/)
+    })
+  })
 })

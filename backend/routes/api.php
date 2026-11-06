@@ -488,11 +488,18 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('treatment-approvals/{treatmentApproval}/approve-technical', [WasteTreatmentApprovalController::class, 'approveTechnical'])->name('treatment-approvals.approve-technical');
         Route::post('treatment-approvals/{treatmentApproval}/reject-technical', [WasteTreatmentApprovalController::class, 'rejectTechnical'])->name('treatment-approvals.reject-technical');
         Route::post('treatment-approvals/{treatmentApproval}/approve-commercial', [WasteTreatmentApprovalController::class, 'approveCommercial'])->name('treatment-approvals.approve-commercial');
-        Route::post('treatment-approvals/{treatmentApproval}/approve-final', [WasteTreatmentApprovalController::class, 'approveFinal'])->name('treatment-approvals.approve-final');
         Route::post('treatment-approvals/{treatmentApproval}/reject-commercial', [WasteTreatmentApprovalController::class, 'rejectCommercial'])->name('treatment-approvals.reject-commercial');
         Route::post('treatment-approvals/{treatmentApproval}/quote', [WasteTreatmentApprovalController::class, 'quote'])->name('treatment-approvals.quote');
         Route::post('treatment-approvals/{treatmentApproval}/negotiate', [WasteTreatmentApprovalController::class, 'negotiate'])->name('treatment-approvals.negotiate');
         Route::post('treatment-approvals/{treatmentApproval}/cancel', [WasteTreatmentApprovalController::class, 'cancel'])->name('treatment-approvals.cancel');
+        // Spec 008 (contracts/api.md): aprobación técnica y registro comercial del Subgestor.
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/approve-technical', [WasteTreatmentApprovalController::class, 'approveIntermediaryTechnical'])->name('treatment-approvals.intermediary.approve-technical');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/reject-technical', [WasteTreatmentApprovalController::class, 'rejectIntermediaryTechnical'])->name('treatment-approvals.intermediary.reject-technical');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/quote', [WasteTreatmentApprovalController::class, 'quoteIntermediary'])->name('treatment-approvals.intermediary.quote');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/negotiate', [WasteTreatmentApprovalController::class, 'negotiateIntermediary'])->name('treatment-approvals.intermediary.negotiate');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/approve-commercial', [WasteTreatmentApprovalController::class, 'approveIntermediaryCommercial'])->name('treatment-approvals.intermediary.approve-commercial');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/reject-commercial', [WasteTreatmentApprovalController::class, 'rejectIntermediaryCommercial'])->name('treatment-approvals.intermediary.reject-commercial');
+        Route::post('treatment-approvals/{treatmentApproval}/intermediary/cancel', [WasteTreatmentApprovalController::class, 'cancelIntermediary'])->name('treatment-approvals.intermediary.cancel');
 
         // "Residuos Preaprobados" -- residuos de referencia
         // (waste_type_id=PREAPPROVED) de una organización Gestor, con una

@@ -747,3 +747,59 @@ test('revokeFromRole rechaza (422) un role_id que pertenece EXPLÍCITAMENTE a OT
     expect($response->json('errors.role_id.0'))->toBe('El rol indicado no pertenece a tu organización.')
         ->and(RolePermission::query()->where('role_id', $roleOtherTenant->id)->where('permission_id', $permission->id)->where('is_active', true)->exists())->toBeTrue();
 });
+
+// ---- Spec 008 (decisión del usuario 2026-11-06): evaluar y aprobar también en Subgestores ----
+
+function subgestorOrganizationForPermissionTests(): Organization
+{
+    $organization = Organization::factory()->create();
+    $subgestor = \App\Models\BusinessRole::query()->firstOrCreate(
+        ['code' => 'SUBGESTOR'],
+        ['name' => 'Subgestor', 'can_transport_waste' => true, 'is_active' => true],
+    );
+
+    \App\Models\OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => $subgestor->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+
+    return $organization->fresh();
+}
+
+test('spec 008: assignToRole permite evaluate y approve sobre un rol CUSTOM de una organización Subgestora', function (string $code) {
+    $subgestorOrg = subgestorOrganizationForPermissionTests();
+
+    $permission = Permission::factory()->create(['code' => $code]);
+    $customRole = Role::factory()->create(['tenant_organization_id' => $subgestorOrg->id, 'is_system' => false, 'is_editable' => true]);
+
+    $actor = actorWithPermissionGrant(['permissions.assign'], $subgestorOrg->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/permissions/{$permission->id}/assign", ['role_id' => $customRole->id])
+        ->assertOk();
+})->with(['treatment_approvals.evaluate', 'treatment_approvals.approve']);
+
+test('spec 008: assignToRole sigue rechazando approve para un Generador puro', function () {
+    $orgA = Organization::factory()->create();
+
+    $permission = Permission::factory()->create(['code' => 'treatment_approvals.approve']);
+    $customRole = Role::factory()->create(['tenant_organization_id' => $orgA->id, 'is_system' => false, 'is_editable' => true]);
+
+    $actor = actorWithPermissionGrant(['permissions.assign'], $orgA->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/permissions/{$permission->id}/assign", ['role_id' => $customRole->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('permission_id');
+});
+
+test('spec 008: assignToRole sigue reservando a Gestores los demás códigos exclusivos (p. ej. preaprobados) aunque la organización sea Subgestora', function () {
+    $subgestorOrg = subgestorOrganizationForPermissionTests();
+
+    $permission = Permission::factory()->create(['code' => 'preapproved_wastes.manage']);
+    $customRole = Role::factory()->create(['tenant_organization_id' => $subgestorOrg->id, 'is_system' => false, 'is_editable' => true]);
+
+    $actor = actorWithPermissionGrant(['permissions.assign'], $subgestorOrg->id);
+
+    $this->actingAs($actor)->postJson("/api/admin/permissions/{$permission->id}/assign", ['role_id' => $customRole->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('permission_id');
+});

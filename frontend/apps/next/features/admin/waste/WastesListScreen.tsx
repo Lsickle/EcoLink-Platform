@@ -34,6 +34,7 @@ import { WasteStatusFlowInfo } from './WasteStatusFlowInfo'
 import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { WasteStatusBadge } from './WasteStatusBadge'
+import { CommercialStatusBadge, TechnicalStatusBadge } from './treatmentApprovalStatus'
 import { PENDING_EVALUATION_COLOR, WASTE_STATUS_COLOR } from './wasteStatusColors'
 
 const PER_PAGE = 15
@@ -357,6 +358,9 @@ export function WastesListScreen() {
                     <WasteStatusFlowInfo />
                   </span>
                 </TableHead>
+                {/* Spec 008 (US5, FR-012): los dos ejes de la evaluación vigente. */}
+                <TableHead>Evaluación técnica</TableHead>
+                <TableHead>Evaluación comercial</TableHead>
                 {showsOrganizationColumn && <TableHead>Organización</TableHead>}
                 <TableHead className="text-right">Acciones</TableHead>
               </TableRow>
@@ -364,7 +368,7 @@ export function WastesListScreen() {
             <TableBody>
               {wastes.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={showsOrganizationColumn ? 6 : 5} className="text-center text-muted-foreground">
+                  <TableCell colSpan={showsOrganizationColumn ? 8 : 7} className="text-center text-muted-foreground">
                     No hay residuos que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -391,6 +395,23 @@ export function WastesListScreen() {
                   </TableCell>
                   <TableCell>
                     <WasteStatusBadge status={waste.status} />
+                  </TableCell>
+                  <TableCell>
+                    {waste.evaluation_summary ? (
+                      <TechnicalStatusBadge
+                        status={waste.evaluation_summary.technical_status}
+                        stage={waste.evaluation_summary.technical_stage}
+                      />
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {waste.evaluation_summary ? (
+                      <CommercialStatusBadge status={waste.evaluation_summary.commercial_status} />
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
                   </TableCell>
                   {showsOrganizationColumn && (
                     <TableCell className="text-muted-foreground">{waste.organization?.legal_name ?? '—'}</TableCell>

@@ -45,6 +45,6 @@ class WasteEvaluationAssignedNotification extends Notification implements Should
             $message->line('Tratamiento: '.$this->escapeMarkdown($this->treatmentName));
         }
 
-        return $message->line('La evaluación sigue su curso: falta la aprobación técnica y la final.');
+        return $message->line('La evaluación sigue su curso: faltan la aprobación técnica del Gestor y, después, la suya.');
     }
 }

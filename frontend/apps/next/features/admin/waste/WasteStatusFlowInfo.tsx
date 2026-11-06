@@ -34,7 +34,8 @@ const FLOW: { code: WasteStatus; label: string; hint: string }[] = [
   {
     code: 'CLS',
     label: 'Clasificado',
-    hint: 'El Gestor le asignó un tratamiento. Falta el visto bueno final.',
+    // Spec 008 (FR-002): solo ocurre en una cadena con Subgestor.
+    hint: 'El Gestor aprobó lo técnico y falta la aprobación técnica del Subgestor (solo si el residuo pasa por uno).',
   },
   {
     code: 'APR',
@@ -78,10 +79,11 @@ export function WasteStatusFlowLegend() {
 
       {/* La duda concreta que originó esta ayuda: antes el estado NO decía si
           el residuo ya se podía usar -- eso dependía de un eje aparte e
-          invisible. Desde 2026-08-14 el estado es la única señal. */}
+          invisible. Desde 2026-08-14 el estado es la única señal; desde
+          spec 008 (2026-11-06) solo las aprobaciones técnicas llevan a Aprobado. */}
       <p className="mt-2 rounded-md bg-emerald-500/10 p-2 text-xs text-foreground">
         <span className="font-semibold">Solo un residuo Aprobado</span> puede usarse en una Solicitud de Servicio.
-        Llegar a Clasificado no basta: falta el visto bueno final del Gestor.
+        Llegar a Clasificado no basta: falta la aprobación técnica del Subgestor. Lo comercial no se exige.
       </p>
 
       <p className="mt-2 text-xs text-muted-foreground">

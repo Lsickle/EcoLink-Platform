@@ -14,10 +14,13 @@ use App\Models\WasteTreatmentApproval;
 use App\Models\Workflow;
 use App\Models\WorkflowLog;
 use App\Models\WorkflowTransition;
+use App\Notifications\WasteIntermediaryTechnicalPendingNotification;
 use App\Services\CommercialCounterpartyService;
+use App\Services\OrganizationNotifier;
 use App\Services\PreapprovedCatalogPresenter;
 use App\Services\PreapprovedTreatmentInheritanceService;
 use App\Services\PreapprovedVisibilityService;
+use App\Services\TreatmentApprovalPresenter;
 use App\Services\TreatmentApprovalCreator;
 use App\Services\WasteEvaluationStatusService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -102,8 +105,14 @@ class WasteTreatmentApprovalController extends Controller
         $commercialStatus = $request->input('commercial_status');
         $wasteId = $request->input('waste_id');
 
+        // Spec 008 (T029, hallazgo F1): el Subgestor ve además las que
+        // reenvió o registró por delegación, para dar su técnica y su
+        // comercial.
         $approvals = WasteTreatmentApproval::query()
-            ->when(! $actor->isPlatformStaff(), fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
+            ->when(! $actor->isPlatformStaff(), fn ($query) => $query->where(fn ($query) => $query
+                ->where('organization_id', $actor->tenant_organization_id)
+                ->orWhere('forwarded_by_organization_id', $actor->tenant_organization_id)
+                ->orWhere('delegated_by_organization_id', $actor->tenant_organization_id)))
             ->when($search, function ($query) use ($search) {
                 $query->whereHas('waste', function ($query) use ($search) {
                     $query->where('name', 'ILIKE', "%{$search}%")->orWhere('code', 'ILIKE', "%{$search}%");
@@ -122,9 +131,17 @@ class WasteTreatmentApprovalController extends Controller
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
 
-        if (! $actor->isPlatformStaff()) {
-            $approvals->getCollection()->each(fn (WasteTreatmentApproval $approval) => $this->maskForwardedWasteOrganization($approval));
-        }
+        $presenter = new TreatmentApprovalPresenter;
+
+        $approvals->getCollection()->each(function (WasteTreatmentApproval $approval) use ($actor, $presenter) {
+            // El Generador queda oculto solo para el Gestor evaluador.
+            if (! $actor->isPlatformStaff() && $approval->organization_id === $actor->tenant_organization_id) {
+                $this->maskForwardedWasteOrganization($approval);
+            }
+
+            // Spec 008 (T018/T025): capacidades y campos por perspectiva.
+            $presenter->present($approval, $actor);
+        });
 
         return response()->json($approvals);
     }
@@ -169,11 +186,10 @@ class WasteTreatmentApprovalController extends Controller
             $this->maskForwardedWasteOrganization($treatmentApproval);
         }
 
-        // Spec 006 (FR-013): el inverso -- al lado del Generador dueño no se le
-        // muestra el Gestor que evaluó a través de un Subgestor.
-        if (! $request->user()->isPlatformStaff() && $treatmentApproval->waste?->organization_id === $request->user()->tenant_organization_id) {
-            $this->maskEvaluatorForGenerator($treatmentApproval);
-        }
+        // Spec 006 (FR-013) y spec 008 (R6): al Generador dueño no se le
+        // muestra el Gestor de una cadena; al Subgestor y al Gestor, sus
+        // capacidades y sus campos (T018/T025).
+        (new TreatmentApprovalPresenter)->present($treatmentApproval, $request->user());
 
         return response()->json(['treatment_approval' => $treatmentApproval]);
     }
@@ -195,30 +211,70 @@ class WasteTreatmentApprovalController extends Controller
     }
 
     /**
-     * Spec 006 (FR-013, research R6): al Generador que pidió la evaluación a
-     * un Subgestor se le muestra al Subgestor como evaluador -- "gana el
-     * intermediario", la misma regla de `CommercialCounterpartyService`. Solo
-     * proyecta la respuesta; la base no cambia. Quita además lo que
-     * identifica al Gestor real: su id, la sede y el nombre operativo del
-     * tratamiento, y los usuarios que aprobaron. El tratamiento en sí (su
-     * nombre) se conserva.
+     * Spec 008 (R4): grupos de términos por dueño. Cada grupo se edita con
+     * su política y queda bloqueado cuando su eje está en un estado final.
      */
-    private function maskEvaluatorForGenerator(WasteTreatmentApproval $approval): void
-    {
-        (new CommercialCounterpartyService)->maskApprovalForGenerator($approval);
-    }
+    private const TECHNICAL_TERMS = [
+        'requires_lab_analysis', 'requires_sds', 'requires_special_transport', 'requires_special_ppe',
+        'restrictions', 'technical_notes', 'detailed_notes',
+    ];
+
+    private const COMMERCIAL_TERMS = [
+        'unit_price', 'currency', 'billing_unit', 'minimum_quantity', 'maximum_quantity',
+        'commercial_notes', 'valid_from', 'valid_until',
+    ];
+
+    private const INTERMEDIARY_COMMERCIAL_TERMS = [
+        'intermediary_unit_price', 'intermediary_currency', 'intermediary_billing_unit', 'intermediary_commercial_notes',
+    ];
 
     /**
-     * PUT /admin/treatment-approvals/{treatmentApproval} -- SOLO el Gestor
-     * evaluador edita términos comerciales/técnicos. El dueño del residuo
-     * NO puede editar esta fila (`WasteTreatmentApprovalPolicy::update()`
-     * exige `isEditableBy()`, no `isAccessibleBy()`).
+     * PUT /admin/treatment-approvals/{treatmentApproval} -- spec 008 (R4,
+     * contracts/api.md): los campos se agrupan por dueño y cada grupo exige su
+     * política -- técnicos: `evaluateTechnical`; comerciales del Gestor:
+     * `evaluateCommercial`; comerciales del Subgestor:
+     * `evaluateIntermediaryCommercial`. Un pedido mixto exige todas. 422 si
+     * el eje del grupo está en un estado final. El dueño del residuo nunca
+     * pasa ninguna.
+     *
+     * Revisión T031 (B1): `treatment_approvals.update` YA NO gobierna la
+     * edición de términos de una evaluación -- el permiso es el del eje
+     * (evaluar para lo técnico, aprobar para lo comercial). La política
+     * `WasteTreatmentApprovalPolicy::update()` queda sin uso.
      */
     public function update(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('update', $treatmentApproval);
+        $groups = [
+            'evaluateTechnical' => self::TECHNICAL_TERMS,
+            'evaluateCommercial' => self::COMMERCIAL_TERMS,
+            'evaluateIntermediaryCommercial' => self::INTERMEDIARY_COMMERCIAL_TERMS,
+        ];
+
+        $touched = array_filter($groups, fn (array $fields) => $request->hasAny($fields));
+
+        if ($touched === []) {
+            abort_unless(
+                collect(array_keys($groups))->contains(fn (string $ability) => Gate::allows($ability, $treatmentApproval)),
+                403,
+                'No tiene permiso para modificar esta evaluación.',
+            );
+        }
+
+        foreach (array_keys($touched) as $ability) {
+            Gate::authorize($ability, $treatmentApproval);
+            $this->assertChainLinksActive(
+                $request, $treatmentApproval,
+                $ability === 'evaluateIntermediaryCommercial' ? CommercialCounterpartyService::SIDE_INTERMEDIARY : CommercialCounterpartyService::SIDE_GESTOR,
+            );
+        }
 
         $data = $request->validate($this->validationRules());
+
+        // Revisión de seguridad (2026-11-06): cierre por defecto -- un campo
+        // validado fuera de los grupos autorizados no se guarda nunca.
+        $this->assertEveryFieldAuthorized($data, array_keys($touched));
+
+        $this->assertTermGroupsOpen($treatmentApproval, array_keys($touched));
 
         $treatmentApproval->fill($data);
         $treatmentApproval->save();
@@ -229,7 +285,57 @@ class WasteTreatmentApprovalController extends Controller
             ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
         );
 
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh(['organization:id,legal_name', 'branchTreatment.treatment'])]);
+        return $this->respondWith($request, $treatmentApproval, ['organization:id,legal_name', 'branchTreatment.treatment']);
+    }
+
+    /**
+     * Spec 008 (R4) -- revisión de seguridad automática (Medio, 2026-11-06):
+     * el control por grupos cierra por defecto. Cada clave validada tiene que
+     * pertenecer a un grupo cuya política ya se autorizó; si alguna queda
+     * fuera (p. ej. una regla nueva en `validationRules()` sin grupo), 403 y
+     * no se guarda nada.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $authorizedAbilities
+     */
+    private function assertEveryFieldAuthorized(array $data, array $authorizedAbilities): void
+    {
+        $groups = [
+            'evaluateTechnical' => self::TECHNICAL_TERMS,
+            'evaluateCommercial' => self::COMMERCIAL_TERMS,
+            'evaluateIntermediaryCommercial' => self::INTERMEDIARY_COMMERCIAL_TERMS,
+        ];
+
+        $allowed = array_merge(...array_values(array_intersect_key($groups, array_flip($authorizedAbilities))), ...[[]]);
+
+        abort_if(
+            array_diff(array_keys($data), $allowed) !== [],
+            403,
+            'No tiene permiso para modificar alguno de los campos enviados.',
+        );
+    }
+
+    /**
+     * @param  list<string>  $abilities
+     */
+    private function assertTermGroupsOpen(WasteTreatmentApproval $treatmentApproval, array $abilities): void
+    {
+        if (in_array('evaluateTechnical', $abilities, true) && $treatmentApproval->technical_status !== 'PENDING') {
+            throw ValidationException::withMessages([
+                'technical_status' => ['La evaluación técnica ya se resolvió: sus términos no se pueden modificar.'],
+            ]);
+        }
+
+        if (in_array('evaluateCommercial', $abilities, true)) {
+            $this->assertCommercialNotFinal($treatmentApproval);
+        }
+
+        if (in_array('evaluateIntermediaryCommercial', $abilities, true)
+            && in_array($treatmentApproval->intermediary_commercial_status, self::TERMINAL_COMMERCIAL_STATUSES, true)) {
+            throw ValidationException::withMessages([
+                'intermediary_commercial_status' => ['La evaluación comercial del Subgestor ya se encuentra en un estado final.'],
+            ]);
+        }
     }
 
     /**
@@ -239,150 +345,116 @@ class WasteTreatmentApprovalController extends Controller
      * decisión del usuario, para consultarlo con los stakeholders antes de
      * reintroducirlo. Antes este método lo producía AUTOMÁTICAMENTE en cuanto
      * el body traía `restrictions` no vacío, y ese estado no contaba como
-     * tratamiento viable en la mitad del sistema (`hasViableTreatment()`, los
-     * dos scopes, y la ruta de preaprobados). O sea: escribir "máximo
-     * 500 kg/mes" dejaba el residuo en un callejón sin salida, sin que nadie
-     * lo advirtiera -- una condición de servicio se comportaba como un rechazo.
+     * tratamiento viable en la mitad del sistema. Aprobar es aprobar: las
+     * restricciones siguen siendo un TÉRMINO editable (`update()`).
      *
-     * El parámetro `restrictions` se retira de aquí a propósito: aprobar es
-     * aprobar. Las restricciones siguen existiendo como TÉRMINO editable de la
-     * evaluación (`update()`), que es además donde vive el campo en la UI.
+     * Spec 008: directa -> residuo APR (FR-001); con Subgestor -> CLS y correo
+     * al Subgestor (FR-002, R8). Revisión de seguridad T031: M2 (residuo en
+     * BR/SUS -> 422) y M3 (estado revalidado con la fila bloqueada).
      */
     public function approveTechnical(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
+        // Spec 008 (R4, FR-011): técnica del Gestor, permiso de evaluar.
+        Gate::authorize('evaluateTechnical', $treatmentApproval);
+        $this->assertChainLinksActive($request, $treatmentApproval, CommercialCounterpartyService::SIDE_GESTOR);
 
-        if ($treatmentApproval->technical_status !== 'PENDING') {
-            throw ValidationException::withMessages([
-                'technical_status' => ['Solo se puede aprobar técnicamente una evaluación en estado Pendiente.'],
-            ]);
-        }
+        DB::transaction(function () use ($request, $treatmentApproval) {
+            $this->lockForTransition($treatmentApproval);
 
-        $toStatus = 'APPROVED';
+            if ($treatmentApproval->technical_status !== 'PENDING') {
+                throw ValidationException::withMessages([
+                    'technical_status' => ['Solo se puede aprobar técnicamente una evaluación en estado Pendiente.'],
+                ]);
+            }
 
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', "TECH_{$toStatus}");
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
+            $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', 'TECH_APPROVED');
+            $this->assertActorAuthorizedForTransition($request->user(), $transition);
 
-        $treatmentApproval->forceFill([
-            'technical_status' => $toStatus,
-            'technical_approved_at' => now(),
-            'technical_approved_by' => $request->user()->id,
-        ])->save();
+            $treatmentApproval->forceFill([
+                'technical_status' => 'APPROVED',
+                'technical_approved_at' => now(),
+                'technical_approved_by' => $request->user()->id,
+            ])->save();
 
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, 'TECH_PENDING', "TECH_{$toStatus}",
-            "WASTE_TREATMENT_APPROVAL_TECHNICAL_{$toStatus}", "Evaluación técnica resuelta como {$toStatus}",
-        );
+            $this->logWorkflowTransition(
+                $request, $treatmentApproval, 'TECH_PENDING', 'TECH_APPROVED',
+                'WASTE_TREATMENT_APPROVAL_TECHNICAL_APPROVED', 'Evaluación técnica resuelta como APPROVED',
+            );
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_TECHNICAL_APPROVED', 'SUCCESS',
-            "Evaluación técnica '{$treatmentApproval->id}' resuelta como '{$treatmentApproval->technical_status}'.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
+            $this->logSecurityEvent(
+                $request, 'WASTE_TREATMENT_APPROVAL_TECHNICAL_APPROVED', 'SUCCESS',
+                "Evaluación técnica '{$treatmentApproval->id}' resuelta como 'APPROVED'.", $request->user(),
+                ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
+            );
 
-        // Tratamiento asignado -> el residuo queda CLASIFICADO. Falta la
-        // aprobacion final para que pueda usarse en Solicitudes de Servicio.
-        $this->syncWasteStatus(
-            $request, $treatmentApproval, Waste::STATUS_CLASSIFIED,
-            'WASTE_CLASSIFIED', 'Residuo clasificado: un Gestor le asigno un tratamiento.',
-        );
+            // Spec 008 (R2): directa -> APR (FR-001); con Subgestor -> CLS a la
+            // espera de su aprobación técnica (FR-002). Sin "Aprobar Residuo".
+            app(WasteEvaluationStatusService::class)->syncAfterTechnicalChange($request, $request->user(), $treatmentApproval);
+        });
 
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
+        $this->notifyIntermediaryTechnicalPending($treatmentApproval);
+
+        return $this->respondWith($request, $treatmentApproval);
     }
 
     /**
-     * POST .../approve-final -- CLASIFICADO -> APROBADO.
-     *
-     * Segundo par de ojos dentro de la MISMA organizacion Gestora: quien
-     * asigna el tratamiento (`treatment_approvals.evaluate`) y quien da el
-     * visto bueno final (`treatment_approvals.approve`) son personas
-     * distintas, separadas por PERMISO -- no por rol, para que cada
-     * organizacion se lo asigne al cargo que corresponda.
-     *
-     * Es la unica via hacia APROBADO, y APROBADO es lo unico que habilita una
-     * Solicitud de Servicio.
-     *
-     * El eje COMERCIAL no participa: se completa fuera de la plataforma y no
-     * bloquea (confirmado por el usuario, 2026-08-14).
+     * Spec 008 (R8): en una cadena, tras la técnica del Gestor, avisa al
+     * Subgestor que le toca su aprobación técnica. Después de confirmar la
+     * transacción, como los correos de la spec 006.
      */
-    public function approveFinal(Request $request, WasteTreatmentApproval $treatmentApproval)
+    private function notifyIntermediaryTechnicalPending(WasteTreatmentApproval $treatmentApproval): void
     {
-        Gate::authorize('approveFinal', $treatmentApproval);
+        $treatmentApproval->refresh();
 
-        // `RESTRICTED` retirado (2026-08-18) -- ver docblock de approveTechnical().
-        if ($treatmentApproval->technical_status !== 'APPROVED') {
-            throw ValidationException::withMessages([
-                'technical_status' => ['Solo se puede aprobar un residuo cuyo tratamiento ya fue aprobado tecnicamente.'],
-            ]);
+        if (! $treatmentApproval->hasIntermediary() || $treatmentApproval->intermediary_technical_status !== 'PENDING') {
+            return;
         }
 
-        if (! $treatmentApproval->is_active) {
-            throw ValidationException::withMessages([
-                'is_active' => ['Esta evaluacion no esta vigente.'],
-            ]);
+        $treatmentApproval->loadMissing(['waste', 'organization:id,legal_name', 'branchTreatment.treatment:id,name']);
+
+        if ($treatmentApproval->waste === null) {
+            return;
         }
 
-        $waste = $treatmentApproval->waste;
-
-        if ($waste === null || $waste->status !== Waste::STATUS_CLASSIFIED) {
-            throw ValidationException::withMessages([
-                'status' => ['Solo se puede aprobar un residuo en estado Clasificado.'],
-            ]);
-        }
-
-        $this->syncWasteStatus(
-            $request, $treatmentApproval, Waste::STATUS_APPROVED,
-            'WASTE_APPROVED', 'Residuo aprobado: ya puede usarse en Solicitudes de Servicio.',
+        OrganizationNotifier::notify(
+            $treatmentApproval->intermediaryOrganizationId(),
+            'treatment_approvals.evaluate',
+            new WasteIntermediaryTechnicalPendingNotification(
+                $treatmentApproval->waste,
+                $treatmentApproval->organization?->legal_name ?? 'El Gestor',
+                $treatmentApproval->branchTreatment?->treatment?->name,
+            ),
         );
-
-        return response()->json(['waste' => $waste->fresh(), 'treatment_approval' => $treatmentApproval->fresh()]);
-    }
-
-    /**
-     * El estado del residuo lo gobierna la EVALUACION, no su dueno (modelo
-     * confirmado por el usuario, 2026-08-14). Estas transiciones son
-     * AUTOMATICAS: no hay un boton aparte que se pueda olvidar, ni forma de
-     * que el residuo quede diciendo "Declarado" mientras ya tiene tratamiento.
-     *
-     * NUNCA toca un residuo APROBADO o SUSPENDIDO: una vez aprobado, solo
-     * EcoLink puede moverlo (`WasteController::suspend()/reactivate()`). Eso
-     * protege la trazabilidad de las solicitudes, programaciones y
-     * certificados que ya cuelgan de el.
-     */
-    private function syncWasteStatus(Request $request, WasteTreatmentApproval $treatmentApproval, string $toStatus, string $eventType, string $description): void
-    {
-        // Centralizado en el servicio (/code-review de la spec 004): la
-        // herencia del preaprobado usa el mismo.
-        app(WasteEvaluationStatusService::class)->syncWasteStatus($request, $request->user(), $treatmentApproval, $toStatus, $eventType, $description);
     }
 
     /**
      * POST .../reject-technical -- PENDING -> REJECTED. Requiere
-     * `technical_notes`.
+     * `technical_notes`. Vuelve a DECLARADO (no a Borrador) solo si no queda
+     * trabajo de evaluación activo ni un tratamiento viable (spec 006 R4,
+     * spec 008 R2).
      */
     public function rejectTechnical(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
+        // Spec 008 (R4, FR-011): técnica del Gestor, permiso de evaluar.
+        Gate::authorize('evaluateTechnical', $treatmentApproval);
+
+        $this->assertChainLinksActive($request, $treatmentApproval, CommercialCounterpartyService::SIDE_GESTOR);
 
         $data = $request->validate([
             'technical_notes' => ['required', 'string', 'max:1000'],
         ]);
 
-        if ($treatmentApproval->technical_status !== 'PENDING') {
-            throw ValidationException::withMessages([
-                'technical_status' => ['Solo se puede rechazar técnicamente una evaluación en estado Pendiente.'],
-            ]);
-        }
-
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', 'TECH_REJECTED');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
-
-        // Spec 006, T029b M5: el residuo se bloquea al inicio, antes que la
-        // evaluación (orden residuo -> solicitudes/evaluaciones).
         DB::transaction(function () use ($request, $treatmentApproval, $data) {
-            $lockedWaste = $treatmentApproval->waste_id !== null
-                ? Waste::query()->lockForUpdate()->find($treatmentApproval->waste_id)
-                : null;
+            $this->lockForTransition($treatmentApproval);
+
+            if ($treatmentApproval->technical_status !== 'PENDING') {
+                throw ValidationException::withMessages([
+                    'technical_status' => ['Solo se puede rechazar técnicamente una evaluación en estado Pendiente.'],
+                ]);
+            }
+
+            $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', 'TECH_REJECTED');
+            $this->assertActorAuthorizedForTransition($request->user(), $transition);
 
             $treatmentApproval->forceFill([
                 'technical_status' => 'REJECTED',
@@ -400,196 +472,409 @@ class WasteTreatmentApprovalController extends Controller
                 ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
             );
 
-            // Vuelve a DECLARADO, no a Borrador: sigue visible para los demas
-            // Gestores vinculados, que pueden evaluarlo. El rechazo es de ESTA
-            // evaluacion, no del residuo. Spec 006 (R4, confirmado por el
-            // usuario el 2026-11-05): solo si NO queda trabajo de evaluacion
-            // activo NI un tratamiento viable.
-            if ($lockedWaste !== null) {
-                app(WasteEvaluationStatusService::class)->returnToDeclaredIfIdle(
-                    $request, $request->user(), $lockedWaste,
-                    'Residuo devuelto a Declarado tras un rechazo tecnico: '.$data['technical_notes'],
-                    ['waste_treatment_approval_id' => $treatmentApproval->id, 'organization_id' => $treatmentApproval->organization_id],
-                );
-            }
+            app(WasteEvaluationStatusService::class)->syncAfterTechnicalChange($request, $request->user(), $treatmentApproval);
         });
 
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
+        return $this->respondWith($request, $treatmentApproval);
     }
 
-
-
     /**
-     * POST .../approve-commercial -- -> APPROVED. Requiere `unit_price` ya
-     * fijado (422 legible si no) y que el eje comercial NO esté ya en un
-     * estado final.
+     * POST .../approve-commercial -- -> APPROVED. Exige que el eje comercial
+     * NO esté ya en un estado final. Spec 008 (FR-009): ya no exige precio.
      */
     public function approveCommercial(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
-
-        $this->assertCommercialNotFinal($treatmentApproval);
-
-        if ($treatmentApproval->unit_price === null) {
-            throw ValidationException::withMessages([
-                'unit_price' => ['Debe fijar el precio unitario antes de aprobar comercialmente la evaluación.'],
-            ]);
-        }
-
-        $fromStatus = $treatmentApproval->commercial_status;
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", 'COM_APPROVED');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
-
-        $treatmentApproval->forceFill([
-            'commercial_status' => 'APPROVED',
-            'commercial_approved_at' => now(),
-            'commercial_approved_by' => $request->user()->id,
-        ])->save();
-
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, "COM_{$fromStatus}", 'COM_APPROVED',
-            'WASTE_TREATMENT_APPROVAL_COMMERCIAL_APPROVED', 'Evaluación comercial aprobada',
+        return $this->transitionGestorCommercial(
+            $request, $treatmentApproval, 'APPROVED',
+            'WASTE_TREATMENT_APPROVAL_COMMERCIAL_APPROVED', 'Evaluación comercial aprobada', 'aprobada',
         );
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_COMMERCIAL_APPROVED', 'SUCCESS',
-            "Evaluación comercial '{$treatmentApproval->id}' aprobada.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
-
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
     }
 
     /**
-     * POST .../reject-commercial -- -> REJECTED.
+     * POST .../reject-commercial -- -> REJECTED. El motivo es obligatorio,
+     * por simetría con el rechazo técnico.
      */
     public function rejectCommercial(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
-
-        // Obligatorio, por simetria con el rechazo tecnico: un rechazo sin
-        // motivo deja a la contraparte sin saber que corregir.
-        $data = $request->validate([
-            'commercial_notes' => ['required', 'string', 'max:1000'],
-        ]);
-
-        $this->assertCommercialNotFinal($treatmentApproval);
-
-        $fromStatus = $treatmentApproval->commercial_status;
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", 'COM_REJECTED');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
-
-        $treatmentApproval->forceFill([
-            'commercial_status' => 'REJECTED',
-            'commercial_notes' => $data['commercial_notes'],
-        ])->save();
-
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, "COM_{$fromStatus}", 'COM_REJECTED',
-            'WASTE_TREATMENT_APPROVAL_COMMERCIAL_REJECTED', 'Evaluación comercial rechazada',
+        return $this->transitionGestorCommercial(
+            $request, $treatmentApproval, 'REJECTED',
+            'WASTE_TREATMENT_APPROVAL_COMMERCIAL_REJECTED', 'Evaluación comercial rechazada', 'rechazada',
         );
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_COMMERCIAL_REJECTED', 'SUCCESS',
-            "Evaluación comercial '{$treatmentApproval->id}' rechazada.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
-
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
     }
 
-    /**
-     * POST .../quote -- DRAFT -> QUOTED.
-     */
+    /** POST .../quote -- DRAFT -> QUOTED. */
     public function quote(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
-
-        if ($treatmentApproval->commercial_status !== 'DRAFT') {
-            throw ValidationException::withMessages([
-                'commercial_status' => ['Solo se puede cotizar una evaluación en estado Borrador.'],
-            ]);
-        }
-
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, 'COM_DRAFT', 'COM_QUOTED');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
-
-        $treatmentApproval->forceFill(['commercial_status' => 'QUOTED'])->save();
-
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, 'COM_DRAFT', 'COM_QUOTED',
-            'WASTE_TREATMENT_APPROVAL_QUOTED', 'Evaluación comercial cotizada',
+        return $this->transitionGestorCommercial(
+            $request, $treatmentApproval, 'QUOTED',
+            'WASTE_TREATMENT_APPROVAL_QUOTED', 'Evaluación comercial cotizada', 'cotizada',
         );
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_QUOTED', 'SUCCESS',
-            "Evaluación comercial '{$treatmentApproval->id}' cotizada.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
-
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
     }
 
-    /**
-     * POST .../negotiate -- -> NEGOTIATING.
-     */
+    /** POST .../negotiate -- -> NEGOTIATING. */
     public function negotiate(Request $request, WasteTreatmentApproval $treatmentApproval)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
-
-        $this->assertCommercialNotFinal($treatmentApproval);
-
-        $fromStatus = $treatmentApproval->commercial_status;
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", 'COM_NEGOTIATING');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
-
-        $treatmentApproval->forceFill(['commercial_status' => 'NEGOTIATING'])->save();
-
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, "COM_{$fromStatus}", 'COM_NEGOTIATING',
-            'WASTE_TREATMENT_APPROVAL_NEGOTIATING', 'Evaluación comercial en negociación',
+        return $this->transitionGestorCommercial(
+            $request, $treatmentApproval, 'NEGOTIATING',
+            'WASTE_TREATMENT_APPROVAL_NEGOTIATING', 'Evaluación comercial en negociación', 'en negociación',
         );
+    }
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_NEGOTIATING', 'SUCCESS',
-            "Evaluación comercial '{$treatmentApproval->id}' en negociación.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
+    /** POST .../cancel -- -> CANCELLED (desde cualquier estado salvo CANCELLED). */
+    public function cancel(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionGestorCommercial(
+            $request, $treatmentApproval, 'CANCELLED',
+            'WASTE_TREATMENT_APPROVAL_CANCELLED', 'Evaluación comercial cancelada', 'cancelada',
         );
-
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
     }
 
     /**
-     * POST .../cancel -- -> CANCELLED.
+     * Una transición del registro comercial del GESTOR. Spec 008 (R4, FR-011):
+     * permiso de aprobar en la organización evaluadora; sin efecto en el
+     * residuo (FR-010). Revisión T031: residuo en BR/SUS -> 422 (M2) y estado
+     * revalidado con la fila bloqueada, dentro de una transacción (M3).
      */
-    public function cancel(Request $request, WasteTreatmentApproval $treatmentApproval)
+    private function transitionGestorCommercial(Request $request, WasteTreatmentApproval $treatmentApproval, string $toStatus, string $eventCode, string $eventName, string $verb)
     {
-        Gate::authorize('evaluate', $treatmentApproval);
+        Gate::authorize('evaluateCommercial', $treatmentApproval);
+        $this->assertChainLinksActive($request, $treatmentApproval, CommercialCounterpartyService::SIDE_GESTOR);
 
-        if ($treatmentApproval->commercial_status === 'CANCELLED') {
+        $data = $toStatus === 'REJECTED'
+            ? $request->validate(['commercial_notes' => ['required', 'string', 'max:1000']])
+            : [];
+
+        DB::transaction(function () use ($request, $treatmentApproval, $toStatus, $eventCode, $eventName, $verb, $data) {
+            $this->lockForTransition($treatmentApproval);
+
+            $fromStatus = $treatmentApproval->commercial_status;
+
+            if ($toStatus === 'QUOTED' && $fromStatus !== 'DRAFT') {
+                throw ValidationException::withMessages([
+                    'commercial_status' => ['Solo se puede cotizar una evaluación en estado Borrador.'],
+                ]);
+            }
+
+            if ($toStatus === 'CANCELLED' && $fromStatus === 'CANCELLED') {
+                throw ValidationException::withMessages([
+                    'commercial_status' => ['La evaluación comercial ya está cancelada.'],
+                ]);
+            }
+
+            if (in_array($toStatus, ['APPROVED', 'REJECTED', 'NEGOTIATING'], true)) {
+                $this->assertCommercialNotFinal($treatmentApproval);
+            }
+
+            $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", "COM_{$toStatus}");
+            $this->assertActorAuthorizedForTransition($request->user(), $transition);
+
+            $attributes = ['commercial_status' => $toStatus];
+
+            if ($toStatus === 'APPROVED') {
+                $attributes['commercial_approved_at'] = now();
+                $attributes['commercial_approved_by'] = $request->user()->id;
+            }
+
+            if ($toStatus === 'REJECTED') {
+                $attributes['commercial_notes'] = $data['commercial_notes'];
+            }
+
+            $treatmentApproval->forceFill($attributes)->save();
+
+            $this->logWorkflowTransition($request, $treatmentApproval, "COM_{$fromStatus}", "COM_{$toStatus}", $eventCode, $eventName);
+
+            $this->logSecurityEvent(
+                $request, $eventCode, 'SUCCESS',
+                "Evaluación comercial '{$treatmentApproval->id}' {$verb}.", $request->user(),
+                ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
+            );
+        });
+
+        return $this->respondWith($request, $treatmentApproval);
+    }
+
+    /**
+     * POST .../intermediary/approve-technical -- spec 008 (FR-002, FR-003):
+     * aprobación técnica del SUBGESTOR, solo después de la del Gestor. Deja
+     * el residuo Aprobado (R2).
+     */
+    public function approveIntermediaryTechnical(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryTechnical(
+            $request, $treatmentApproval, 'APPROVED', null,
+            'WASTE_TREATMENT_APPROVAL_SUB_TECH_APPROVED', 'Aprobación técnica del Subgestor',
+        );
+    }
+
+    /**
+     * POST .../intermediary/reject-technical -- spec 008 (FR-004): rechazo
+     * técnico del SUBGESTOR, con motivo obligatorio. La evaluación deja de
+     * ser viable y el residuo vuelve a Declarado si queda ocioso.
+     */
+    public function rejectIntermediaryTechnical(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        $this->authorizeIntermediaryAction($request, $treatmentApproval, 'treatment_approvals.evaluate');
+
+        $data = $request->validate([
+            'notes' => ['required', 'string', 'max:1000'],
+        ]);
+
+        return $this->transitionIntermediaryTechnical(
+            $request, $treatmentApproval, 'REJECTED', $data['notes'],
+            'WASTE_TREATMENT_APPROVAL_SUB_TECH_REJECTED', 'Rechazo técnico del Subgestor',
+        );
+    }
+
+    /**
+     * Técnica del Subgestor (spec 008, R2/R4): workflow de la organización
+     * intermediaria, estado revalidado con la fila bloqueada (T031 M3) y la
+     * regla del residuo.
+     */
+    private function transitionIntermediaryTechnical(Request $request, WasteTreatmentApproval $treatmentApproval, string $toStatus, ?string $notes, string $eventCode, string $eventName)
+    {
+        $this->authorizeIntermediaryAction($request, $treatmentApproval, 'treatment_approvals.evaluate');
+
+        DB::transaction(function () use ($request, $treatmentApproval, $toStatus, $notes, $eventCode, $eventName) {
+            $this->lockForTransition($treatmentApproval);
+            $this->assertIntermediaryTechnicalOpen($treatmentApproval, $toStatus === 'APPROVED' ? 'aprobar' : 'rechazar');
+
+            $intermediaryId = $treatmentApproval->intermediaryOrganizationId();
+            $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', "TECH_{$toStatus}", $intermediaryId);
+            $this->assertActorAuthorizedForTransition($request->user(), $transition);
+
+            $attributes = ['intermediary_technical_status' => $toStatus];
+
+            if ($toStatus === 'APPROVED') {
+                $attributes['intermediary_technical_approved_at'] = now();
+                $attributes['intermediary_technical_approved_by'] = $request->user()->id;
+            } else {
+                $attributes['intermediary_technical_notes'] = $notes;
+            }
+
+            $treatmentApproval->forceFill($attributes)->save();
+
+            $this->logWorkflowTransition($request, $treatmentApproval, 'TECH_PENDING', "TECH_{$toStatus}", $eventCode, $eventName, $intermediaryId);
+
+            $this->logSecurityEvent(
+                $request, $eventCode, 'SUCCESS',
+                "{$eventName} sobre la evaluación '{$treatmentApproval->id}'".($notes !== null ? ": {$notes}" : '.'), $request->user(),
+                ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $intermediaryId],
+            );
+
+            app(WasteEvaluationStatusService::class)->syncAfterTechnicalChange($request, $request->user(), $treatmentApproval);
+        });
+
+        return $this->respondWith($request, $treatmentApproval);
+    }
+
+    /** POST .../intermediary/quote -- spec 008 (FR-008): comercial del Subgestor, DRAFT -> QUOTED. */
+    public function quoteIntermediary(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryCommercial($request, $treatmentApproval, 'QUOTED', 'WASTE_TREATMENT_APPROVAL_SUB_QUOTED', 'Comercial del Subgestor cotizada');
+    }
+
+    /** POST .../intermediary/negotiate -- spec 008 (FR-008): -> NEGOTIATING. */
+    public function negotiateIntermediary(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryCommercial($request, $treatmentApproval, 'NEGOTIATING', 'WASTE_TREATMENT_APPROVAL_SUB_NEGOTIATING', 'Comercial del Subgestor en negociación');
+    }
+
+    /** POST .../intermediary/approve-commercial -- spec 008 (FR-008, FR-009): -> APPROVED, precio opcional. */
+    public function approveIntermediaryCommercial(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryCommercial($request, $treatmentApproval, 'APPROVED', 'WASTE_TREATMENT_APPROVAL_SUB_COM_APPROVED', 'Comercial del Subgestor aprobada');
+    }
+
+    /** POST .../intermediary/reject-commercial -- spec 008 (FR-008): -> REJECTED, con `notes` obligatorio. */
+    public function rejectIntermediaryCommercial(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryCommercial($request, $treatmentApproval, 'REJECTED', 'WASTE_TREATMENT_APPROVAL_SUB_COM_REJECTED', 'Comercial del Subgestor rechazada');
+    }
+
+    /** POST .../intermediary/cancel -- spec 008 (FR-008): -> CANCELLED. */
+    public function cancelIntermediary(Request $request, WasteTreatmentApproval $treatmentApproval)
+    {
+        return $this->transitionIntermediaryCommercial($request, $treatmentApproval, 'CANCELLED', 'WASTE_TREATMENT_APPROVAL_SUB_CANCELLED', 'Comercial del Subgestor cancelada');
+    }
+
+    /**
+     * Spec 008 (R4, FR-008..FR-010): una transición del registro comercial
+     * del Subgestor. Mismas reglas de estado que las del Gestor (`quote` solo
+     * desde DRAFT, `cancel` desde cualquiera salvo CANCELLED, el resto no
+     * desde un estado final), workflow de la organización intermediaria y
+     * NINGÚN efecto en el residuo. T031 M3: dentro de una transacción, con el
+     * estado revalidado sobre la fila bloqueada.
+     */
+    private function transitionIntermediaryCommercial(Request $request, WasteTreatmentApproval $treatmentApproval, string $toStatus, string $eventCode, string $eventName)
+    {
+        $this->authorizeIntermediaryAction($request, $treatmentApproval, 'treatment_approvals.approve');
+
+        $data = $toStatus === 'REJECTED'
+            ? $request->validate(['notes' => ['required', 'string', 'max:1000']])
+            : [];
+
+        DB::transaction(function () use ($request, $treatmentApproval, $toStatus, $eventCode, $eventName, $data) {
+            $this->lockForTransition($treatmentApproval);
+
+            $fromStatus = $treatmentApproval->intermediary_commercial_status;
+            $allowed = match ($toStatus) {
+                'QUOTED' => $fromStatus === 'DRAFT',
+                'CANCELLED' => $fromStatus !== 'CANCELLED',
+                default => ! in_array($fromStatus, self::TERMINAL_COMMERCIAL_STATUSES, true),
+            };
+
+            if (! $allowed) {
+                throw ValidationException::withMessages([
+                    'intermediary_commercial_status' => ['La evaluación comercial del Subgestor no admite esta acción en su estado actual.'],
+                ]);
+            }
+
+            $intermediaryId = $treatmentApproval->intermediaryOrganizationId();
+            $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", "COM_{$toStatus}", $intermediaryId);
+            $this->assertActorAuthorizedForTransition($request->user(), $transition);
+
+            $attributes = ['intermediary_commercial_status' => $toStatus];
+
+            if ($toStatus === 'APPROVED') {
+                $attributes['intermediary_commercial_approved_at'] = now();
+                $attributes['intermediary_commercial_approved_by'] = $request->user()->id;
+            }
+
+            if ($toStatus === 'REJECTED') {
+                $attributes['intermediary_commercial_notes'] = $data['notes'];
+            }
+
+            $treatmentApproval->forceFill($attributes)->save();
+
+            $this->logWorkflowTransition($request, $treatmentApproval, "COM_{$fromStatus}", "COM_{$toStatus}", $eventCode, $eventName, $intermediaryId);
+
+            $this->logSecurityEvent(
+                $request, $eventCode, 'SUCCESS',
+                "{$eventName} en la evaluación '{$treatmentApproval->id}'.", $request->user(),
+                ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $intermediaryId],
+            );
+        });
+
+        return $this->respondWith($request, $treatmentApproval);
+    }
+
+    /**
+     * Spec 008 (contracts/api.md): 403 si el actor no es la organización
+     * intermediaria (o EcoLink) con el permiso; 422 si la evaluación no tiene
+     * intermediario o el residuo está en Borrador o Suspendido (spec 006).
+     */
+    private function authorizeIntermediaryAction(Request $request, WasteTreatmentApproval $treatmentApproval, string $permission): void
+    {
+        abort_unless(
+            Gate::allows('actsAsIntermediary', [$treatmentApproval, $permission]),
+            403,
+            'Solo el Subgestor de esta evaluación puede ejecutar esta acción.',
+        );
+
+        if (! $treatmentApproval->hasIntermediary()) {
             throw ValidationException::withMessages([
-                'commercial_status' => ['La evaluación comercial ya está cancelada.'],
+                'intermediary' => ['Esta evaluación no pasó por un Subgestor.'],
             ]);
         }
 
-        $fromStatus = $treatmentApproval->commercial_status;
-        $transition = $this->resolveWorkflowTransition($treatmentApproval, "COM_{$fromStatus}", 'COM_CANCELLED');
-        $this->assertActorAuthorizedForTransition($request->user(), $transition);
+        $this->assertWasteOpen($treatmentApproval);
+        $this->assertChainLinksActive($request, $treatmentApproval, CommercialCounterpartyService::SIDE_INTERMEDIARY);
+    }
 
-        $treatmentApproval->forceFill(['commercial_status' => 'CANCELLED'])->save();
+    /**
+     * Decisión del usuario 2026-11-06 (revisión T031 B2): sin el vínculo
+     * comercial activo que sustenta la cadena, la evaluación queda congelada
+     * para el Gestor y el Subgestor. EcoLink queda exento.
+     */
+    private function assertChainLinksActive(Request $request, WasteTreatmentApproval $treatmentApproval, string $side): void
+    {
+        if ($request->user()->isPlatformStaff()) {
+            return;
+        }
 
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, "COM_{$fromStatus}", 'COM_CANCELLED',
-            'WASTE_TREATMENT_APPROVAL_CANCELLED', 'Evaluación comercial cancelada',
-        );
+        if (! (new CommercialCounterpartyService)->chainLinksActive($treatmentApproval, $side)) {
+            throw ValidationException::withMessages([
+                'relationship' => ['El vínculo comercial que sustenta esta evaluación ya no está activo: la evaluación queda congelada.'],
+            ]);
+        }
+    }
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_CANCELLED', 'SUCCESS',
-            "Evaluación comercial '{$treatmentApproval->id}' cancelada.", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
+    /**
+     * Spec 006 / spec 008 (Edge Cases; T031 M2): un residuo en Borrador o
+     * Suspendido no admite acciones técnicas ni comerciales, del Gestor ni
+     * del Subgestor.
+     */
+    private function assertWasteOpen(WasteTreatmentApproval $treatmentApproval): void
+    {
+        if (in_array($treatmentApproval->waste?->status, [Waste::STATUS_DRAFT, Waste::STATUS_SUSPENDED], true)) {
+            throw ValidationException::withMessages([
+                'waste' => ['El residuo está en Borrador o Suspendido: no admite acciones de evaluación.'],
+            ]);
+        }
+    }
 
-        return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
+    /** Spec 008 (FR-003): la técnica del Gestor aprobada y la del Subgestor pendiente. */
+    private function assertIntermediaryTechnicalOpen(WasteTreatmentApproval $treatmentApproval, string $verb): void
+    {
+        if ($treatmentApproval->technical_status !== 'APPROVED') {
+            throw ValidationException::withMessages([
+                'technical_status' => ['Falta la aprobación técnica del Gestor: el Subgestor decide después.'],
+            ]);
+        }
+
+        if ($treatmentApproval->intermediary_technical_status !== 'PENDING') {
+            throw ValidationException::withMessages([
+                'intermediary_technical_status' => ["Solo se puede {$verb} la aprobación técnica del Subgestor en estado Pendiente."],
+            ]);
+        }
+    }
+
+    /**
+     * Spec 006, T029b M5: el residuo se bloquea antes que la evaluación
+     * (orden residuo -> solicitudes/evaluaciones). La relación queda apuntando
+     * a la fila bloqueada, que es la que lee `syncAfterTechnicalChange()`.
+     */
+    private function lockWasteOf(WasteTreatmentApproval $treatmentApproval): ?Waste
+    {
+        $lockedWaste = $treatmentApproval->waste_id !== null
+            ? Waste::query()->lockForUpdate()->find($treatmentApproval->waste_id)
+            : null;
+
+        $treatmentApproval->setRelation('waste', $lockedWaste);
+
+        return $lockedWaste;
+    }
+
+    /**
+     * Revisión de seguridad T031 (M3, carreras): dentro de la transacción,
+     * bloquea el residuo y DESPUÉS la evaluación, y recarga en memoria sus
+     * columnas desde la fila bloqueada. Las validaciones de estado que siguen
+     * leen así el estado real, no el que cargó el binding de la ruta. Revalida
+     * también el residuo bloqueado (M2).
+     */
+    private function lockForTransition(WasteTreatmentApproval $treatmentApproval): void
+    {
+        $this->lockWasteOf($treatmentApproval);
+
+        $locked = WasteTreatmentApproval::query()->lockForUpdate()->findOrFail($treatmentApproval->id);
+        $treatmentApproval->setRawAttributes($locked->getAttributes(), true);
+
+        $this->assertWasteOpen($treatmentApproval);
+    }
+
+    /**
+     * Revisión de seguridad T031 (A1): toda respuesta de una evaluación pasa
+     * por el presentador -- `can_*`, campos `intermediary_*` solo para el
+     * Subgestor y EcoLink, máscara para el Generador.
+     *
+     * @param  list<string>  $relations
+     */
+    private function respondWith(Request $request, WasteTreatmentApproval $treatmentApproval, array $relations = [])
+    {
+        $fresh = $treatmentApproval->fresh($relations);
+        (new TreatmentApprovalPresenter)->present($fresh, $request->user());
+
+        return response()->json(['treatment_approval' => $fresh]);
     }
 
     /**
@@ -651,11 +936,15 @@ class WasteTreatmentApprovalController extends Controller
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
 
-        // Spec 006 (FR-013): el Generador ve a su contraparte, no al Gestor
-        // que evaluó a través de ella.
-        if ($isWasteOwnerSide && ! $actor->isPlatformStaff()) {
-            $approvals->getCollection()->each(fn (WasteTreatmentApproval $approval) => $this->maskEvaluatorForGenerator($approval));
-        }
+        // Spec 006 (FR-013) y spec 008 (R6): el Generador ve a su contraparte
+        // y un solo estado técnico (con `technical_stage`); los demás, sus
+        // capacidades.
+        $presenter = new TreatmentApprovalPresenter;
+        $approvals->getCollection()->each(function (WasteTreatmentApproval $approval) use ($waste, $actor, $presenter) {
+            $approval->setRelation('waste', $waste);
+            $presenter->present($approval, $actor);
+            $approval->unsetRelation('waste');
+        });
 
         return response()->json($approvals);
     }
@@ -904,6 +1193,11 @@ class WasteTreatmentApprovalController extends Controller
             'valid_from' => ['sometimes', 'nullable', 'date'],
             'valid_until' => ['sometimes', 'nullable', 'date', 'after_or_equal:valid_from'],
             'detailed_notes' => ['sometimes', 'nullable', 'string'],
+            // Spec 008 (R1): términos comerciales del Subgestor, mismos tipos que los del Gestor.
+            'intermediary_unit_price' => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            'intermediary_currency' => ['sometimes', 'nullable', 'string', 'max:10'],
+            'intermediary_billing_unit' => ['sometimes', 'nullable', 'string', 'max:20'],
+            'intermediary_commercial_notes' => ['sometimes', 'nullable', 'string'],
         ];
     }
 
@@ -928,9 +1222,11 @@ class WasteTreatmentApprovalController extends Controller
      * Gestor debe ver "esta acción no está configurada", no un error
      * genérico de servidor.
      */
-    private function resolveWorkflowTransition(WasteTreatmentApproval $treatmentApproval, string $fromCode, string $toCode): WorkflowTransition
+    private function resolveWorkflowTransition(WasteTreatmentApproval $treatmentApproval, string $fromCode, string $toCode, ?int $organizationId = null): WorkflowTransition
     {
-        $workflow = Workflow::resolveFor('TREATMENT', $treatmentApproval->organization_id);
+        // Spec 008 (R4): las transiciones del Subgestor usan el workflow de la
+        // organización intermediaria, con los mismos códigos TECH_*/COM_*.
+        $workflow = Workflow::resolveFor('TREATMENT', $organizationId ?? $treatmentApproval->organization_id);
 
         $transition = $workflow?->currentVersion
             ?->transitions()
@@ -1016,10 +1312,12 @@ class WasteTreatmentApprovalController extends Controller
         string $toCode,
         string $eventCode,
         string $eventName,
+        ?int $tenantOrganizationId = null,
     ): void {
         WorkflowLog::query()->create([
             'traceability_uuid' => (string) Str::uuid(),
-            'tenant_organization_id' => $treatmentApproval->organization_id,
+            // Spec 008: las transiciones del Subgestor se atribuyen a él.
+            'tenant_organization_id' => $tenantOrganizationId ?? $treatmentApproval->organization_id,
             'user_id' => $request->user()->id,
             'process_type' => 'TREATMENT',
             'process_id' => $treatmentApproval->id,
@@ -1046,7 +1344,8 @@ class WasteTreatmentApprovalController extends Controller
      *
      * El Gestor resolvio la evaluacion en SU propia plataforma; aqui solo se
      * deja constancia del resultado, por eso nace con el eje tecnico ya
-     * APROBADO y lleva el residuo directo a `CLS`. No es un atajo: es que la
+     * APROBADO. Spec 008 (FR-005): cuenta también como la aprobación técnica
+     * del Subgestor y lleva el residuo a `APR`. No es un atajo: es que la
      * evaluacion ya ocurrio, fuera.
      *
      * Quien puede: EcoLink (staff de plataforma) y un Subgestor CON vinculo
@@ -1153,10 +1452,16 @@ class WasteTreatmentApprovalController extends Controller
         //
         // Nace ya APROBADO tecnicamente: la evaluacion real ocurrio en la
         // plataforma del Gestor, aqui solo se deja constancia del resultado.
+        // Spec 008 (FR-005, decisión 4): el registro es también la
+        // aprobación técnica del Subgestor; su comercial nace en DRAFT (hook
+        // `creating` del modelo).
         $approval->forceFill([
             'technical_status' => 'APPROVED',
             'technical_approved_at' => now(),
             'technical_approved_by' => $actor->id,
+            'intermediary_technical_status' => 'APPROVED',
+            'intermediary_technical_approved_at' => now(),
+            'intermediary_technical_approved_by' => $actor->id,
         ])->save();
 
         $this->logSecurityEvent(
@@ -1208,11 +1513,9 @@ class WasteTreatmentApprovalController extends Controller
             );
         }
 
+        // Spec 008 (R2): técnicamente completa -> APR.
         $approval->setRelation('waste', $waste);
-        $this->syncWasteStatus(
-            $request, $approval, Waste::STATUS_CLASSIFIED,
-            'WASTE_CLASSIFIED', 'Residuo clasificado: tratamiento asignado por delegación.',
-        );
+        app(WasteEvaluationStatusService::class)->syncAfterTechnicalChange($request, $actor, $approval);
 
         return response()->json(['treatment_approval' => $approval->fresh(['organization:id,legal_name', 'branchTreatment.treatment'])], 201);
     }

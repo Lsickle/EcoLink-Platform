@@ -94,9 +94,19 @@ class Permission extends Model
      */
     public const GESTOR_ONLY_CODES = [
         'treatment_approvals.update',
-        'treatment_approvals.evaluate',
-        'treatment_approvals.approve',
         'preapproved_wastes.read',
         'preapproved_wastes.manage',
+    ];
+
+    /**
+     * Spec 008 (decisión del usuario, 2026-11-06): evaluar (técnica) y aprobar
+     * (comercial) también los ejerce el Subgestor sobre las evaluaciones de su
+     * cadena. Se pueden otorgar en organizaciones Gestoras (`can_treat_waste`)
+     * O Subgestoras (rol de negocio SUBGESTOR activo); siguen prohibidos para
+     * un Generador puro. Ver `Organization::canEvaluateTreatments()`.
+     */
+    public const TREATMENT_EVALUATION_CODES = [
+        'treatment_approvals.evaluate',
+        'treatment_approvals.approve',
     ];
 }

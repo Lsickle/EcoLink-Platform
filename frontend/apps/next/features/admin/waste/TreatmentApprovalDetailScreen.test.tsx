@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { TreatmentApprovalDetailScreen } from './TreatmentApprovalDetailScreen'
 
@@ -11,7 +11,13 @@ const rejectTreatmentApprovalCommercialMock = vi.fn()
 const quoteTreatmentApprovalMock = vi.fn()
 const negotiateTreatmentApprovalMock = vi.fn()
 const cancelTreatmentApprovalMock = vi.fn()
-const approveTreatmentApprovalFinalMock = vi.fn()
+const approveIntermediaryTechnicalMock = vi.fn()
+const rejectIntermediaryTechnicalMock = vi.fn()
+const quoteIntermediaryMock = vi.fn()
+const negotiateIntermediaryMock = vi.fn()
+const approveIntermediaryCommercialMock = vi.fn()
+const rejectIntermediaryCommercialMock = vi.fn()
+const cancelIntermediaryMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -26,7 +32,13 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     quoteTreatmentApproval: (...args: unknown[]) => quoteTreatmentApprovalMock(...args),
     negotiateTreatmentApproval: (...args: unknown[]) => negotiateTreatmentApprovalMock(...args),
     cancelTreatmentApproval: (...args: unknown[]) => cancelTreatmentApprovalMock(...args),
-    approveTreatmentApprovalFinal: (...args: unknown[]) => approveTreatmentApprovalFinalMock(...args),
+    approveTreatmentApprovalIntermediaryTechnical: (...args: unknown[]) => approveIntermediaryTechnicalMock(...args),
+    rejectTreatmentApprovalIntermediaryTechnical: (...args: unknown[]) => rejectIntermediaryTechnicalMock(...args),
+    quoteTreatmentApprovalIntermediary: (...args: unknown[]) => quoteIntermediaryMock(...args),
+    negotiateTreatmentApprovalIntermediary: (...args: unknown[]) => negotiateIntermediaryMock(...args),
+    approveTreatmentApprovalIntermediaryCommercial: (...args: unknown[]) => approveIntermediaryCommercialMock(...args),
+    rejectTreatmentApprovalIntermediaryCommercial: (...args: unknown[]) => rejectIntermediaryCommercialMock(...args),
+    cancelTreatmentApprovalIntermediary: (...args: unknown[]) => cancelIntermediaryMock(...args),
   }
 })
 
@@ -101,6 +113,14 @@ function baseDetail(overrides: Partial<Record<string, unknown>> = {}) {
     },
     technical_approved_by: null,
     commercial_approved_by: null,
+    // Spec 008 (contracts/api.md): la UI decide qué acciones mostrar SOLO con
+    // estas capacidades que calcula el backend. Por defecto, el Gestor
+    // evaluador con permisos de evaluar y de aprobar, en una evaluación directa.
+    can_evaluate_technical: true,
+    can_evaluate_intermediary_technical: false,
+    can_evaluate_commercial: true,
+    can_evaluate_intermediary_commercial: false,
+    pending_technical: ['GESTOR'],
     ...overrides,
   }
 }
@@ -126,6 +146,13 @@ describe('TreatmentApprovalDetailScreen', () => {
     quoteTreatmentApprovalMock.mockReset()
     negotiateTreatmentApprovalMock.mockReset()
     cancelTreatmentApprovalMock.mockReset()
+    approveIntermediaryTechnicalMock.mockReset()
+    rejectIntermediaryTechnicalMock.mockReset()
+    quoteIntermediaryMock.mockReset()
+    negotiateIntermediaryMock.mockReset()
+    approveIntermediaryCommercialMock.mockReset()
+    rejectIntermediaryCommercialMock.mockReset()
+    cancelIntermediaryMock.mockReset()
   })
 
   test('shows the referenced waste read-only (name, code, generator organization) and the treatment', async () => {
@@ -135,6 +162,23 @@ describe('TreatmentApprovalDetailScreen', () => {
     expect(screen.getByText('RES-0001')).toBeInTheDocument()
     expect(screen.getByText('Hospital San José')).toBeInTheDocument()
     expect(screen.getByText('Incineración')).toBeInTheDocument()
+  })
+
+  // Spec 008: en una cadena la máscara le entrega al Generador la moneda y la
+  // unidad del Subgestor, que pueden venir en null. Un <input value={null}>
+  // dispara el error de React "value prop should not be null".
+  test('moneda y unidad en null se muestran vacías (sin value={null})', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: baseDetail({ currency: null, billing_unit: null }) })
+
+    render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+    await screen.findByText('Aceite Lubricante Usado')
+
+    expect(screen.getByLabelText('Moneda')).toHaveValue('')
+    expect(screen.getByLabelText('Unidad de Facturación')).toHaveValue('')
+    const nullValueWarnings = consoleError.mock.calls.filter((call) => String(call[0]).includes('should not be null'))
+    consoleError.mockRestore()
+    expect(nullValueWarnings).toHaveLength(0)
   })
 
   // Cadena Generador -> Subgestor -> Gestor (confirmado por stakeholders reales, 2026-08-09)
@@ -179,6 +223,12 @@ describe('TreatmentApprovalDetailScreen', () => {
       permissions: ['treatment_approvals.read'],
       tenant_organization_id: 1,
     }
+    fetchTreatmentApprovalMock.mockResolvedValue({
+      treatment_approval: baseDetail({
+        can_evaluate_technical: false,
+        can_evaluate_commercial: false,
+      }),
+    })
     render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
     await screen.findByText('Aceite Lubricante Usado')
 
@@ -222,14 +272,17 @@ describe('TreatmentApprovalDetailScreen', () => {
     })
   })
 
-  test('does not show "Aprobar Comercial" without unit_price fixed, shows it once unit_price is present', async () => {
+  // Spec 008: el precio es opcional para aprobar lo comercial (FR-009).
+  test('"Aprobar Comercial" se ofrece aunque no haya precio unitario', async () => {
     fetchTreatmentApprovalMock.mockResolvedValue({
-      treatment_approval: baseDetail({ commercial_status: 'QUOTED', unit_price: '150.00' }),
+      treatment_approval: baseDetail({ commercial_status: 'QUOTED', unit_price: null }),
     })
+    approveTreatmentApprovalCommercialMock.mockResolvedValue({ treatment_approval: { commercial_status: 'APPROVED' } })
     render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
     await screen.findByText('Aceite Lubricante Usado')
 
-    expect(screen.getByRole('button', { name: 'Aprobar Comercial' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Aprobar Comercial' }))
+    await vi.waitFor(() => expect(approveTreatmentApprovalCommercialMock).toHaveBeenCalledWith(5))
   })
 
   test('editing commercial terms calls updateTreatmentApproval', async () => {
@@ -247,103 +300,385 @@ describe('TreatmentApprovalDetailScreen', () => {
     })
   })
 
-  // Aprobación FINAL (2026-08-14): es la que lleva el residuo a Aprobado y,
-  // con eso, lo habilita para Solicitudes de Servicio. Permiso PROPIO,
-  // separado del de evaluar -- control de cuatro ojos.
-  describe('aprobación final del residuo', () => {
-    test('con el permiso propio y el residuo en Clasificado, ofrece "Aprobar Residuo"', async () => {
+  // ---- Spec 008 -------------------------------------------------------------
+  // Solo lo técnico decide el Aprobado; se elimina "Aprobar Residuo"
+  // (FR-006). Con Subgestor hacen falta la técnica del Gestor y luego la del
+  // Subgestor (FR-002/FR-003). Lo comercial del Gestor y del Subgestor es
+  // independiente (FR-008..FR-010). La UI no recalcula quién puede qué: usa
+  // los `can_*` del backend.
+
+  // Cadena con Subgestor tal como la ve el propio Subgestor (o EcoLink).
+  function chainDetail(overrides: Partial<Record<string, unknown>> = {}) {
+    return baseDetail({
+      technical_status: 'APPROVED',
+      commercial_status: 'NEGOTIATING',
+      unit_price: '120.00',
+      forwarded_by_organization_id: 9,
+      forwarded_by_organization: { id: 9, legal_name: 'LogVerde SAS' },
+      intermediary_technical_status: 'PENDING',
+      intermediary_technical_notes: null,
+      intermediary_commercial_status: 'DRAFT',
+      intermediary_unit_price: null,
+      intermediary_currency: 'COP',
+      intermediary_billing_unit: 'KG',
+      intermediary_commercial_notes: null,
+      can_evaluate_technical: false,
+      can_evaluate_intermediary_technical: true,
+      can_evaluate_commercial: false,
+      can_evaluate_intermediary_commercial: true,
+      pending_technical: ['INTERMEDIARY'],
+      ...overrides,
+    })
+  }
+
+  function useSubgestor() {
+    currentUser = {
+      id: 3,
+      is_platform_staff: false,
+      permissions: ['treatment_approvals.read', 'treatment_approvals.evaluate', 'treatment_approvals.approve'],
+      tenant_organization_id: 9,
+    }
+  }
+
+  describe('spec 008 -- sin "Aprobar Residuo" (FR-006)', () => {
+    test('con la técnica aprobada y el residuo Clasificado no existe el paso "Aprobar Residuo"', async () => {
       currentUser = {
         id: 1,
         is_platform_staff: false,
-        permissions: ['treatment_approvals.read', 'treatment_approvals.approve'],
+        permissions: ['treatment_approvals.read', 'treatment_approvals.approve', 'treatment_approvals.evaluate'],
         tenant_organization_id: 2,
       }
       fetchTreatmentApprovalMock.mockResolvedValue({
-        treatment_approval: { ...baseDetail(), technical_status: 'APPROVED' },
-      })
-      approveTreatmentApprovalFinalMock.mockResolvedValue({
-        waste: { id: 20, status: 'APR' },
-        treatment_approval: { technical_status: 'APPROVED' },
+        treatment_approval: baseDetail({ technical_status: 'APPROVED', pending_technical: [] }),
       })
 
       render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
       await screen.findByText('Aceite Lubricante Usado')
 
-      fireEvent.click(screen.getByRole('button', { name: 'Aprobar Residuo' }))
+      expect(screen.queryByRole('button', { name: 'Aprobar Residuo' })).not.toBeInTheDocument()
+      expect(screen.queryByText(/visto bueno final/i)).not.toBeInTheDocument()
+    })
 
-      await vi.waitFor(() => expect(approveTreatmentApprovalFinalMock).toHaveBeenCalledWith(5))
+    test('un residuo Aprobado se anuncia como utilizable en Solicitudes de Servicio', async () => {
+      const detail = baseDetail({ technical_status: 'APPROVED', pending_technical: [] })
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: { ...detail, waste: { ...(detail.waste as object), status: 'APR' } },
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+
       expect(await screen.findByText(/ya puede usarse en Solicitudes de Servicio/i)).toBeInTheDocument()
     })
 
-    test('poder evaluar NO alcanza para aprobar: son permisos distintos', async () => {
-      currentUser = {
-        id: 1,
-        is_platform_staff: false,
-        permissions: ['treatment_approvals.read', 'treatment_approvals.update', 'treatment_approvals.evaluate'],
-        tenant_organization_id: 2,
-      }
+    test('tras "Aprobar Técnico" recarga la evaluación para reflejar el estado nuevo del residuo y de las capacidades', async () => {
+      approveTreatmentApprovalTechnicalMock.mockResolvedValue({ treatment_approval: { technical_status: 'APPROVED' } })
+      const approved = baseDetail({ technical_status: 'APPROVED', pending_technical: [] })
+      fetchTreatmentApprovalMock
+        .mockResolvedValueOnce({ treatment_approval: baseDetail() })
+        .mockResolvedValueOnce({ treatment_approval: { ...approved, waste: { ...(approved.waste as object), status: 'APR' } } })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('button', { name: 'Aprobar Técnico' }))
+
+      expect(await screen.findByText(/ya puede usarse en Solicitudes de Servicio/i)).toBeInTheDocument()
+      expect(fetchTreatmentApprovalMock).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText(/Falta la aprobación técnica/)).not.toBeInTheDocument()
+    })
+  })
+
+  describe('spec 008 -- acciones técnicas por capacidad', () => {
+    test('sin `can_evaluate_technical` no se ofrecen las acciones técnicas del Gestor, aunque el actor sea del Gestor', async () => {
       fetchTreatmentApprovalMock.mockResolvedValue({
-        treatment_approval: { ...baseDetail(), technical_status: 'APPROVED' },
+        treatment_approval: baseDetail({ can_evaluate_technical: false }),
       })
 
       render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
       await screen.findByText('Aceite Lubricante Usado')
 
-      expect(screen.queryByRole('button', { name: 'Aprobar Residuo' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Aprobar Técnico' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Rechazar Técnico' })).not.toBeInTheDocument()
+      // Lo comercial sigue disponible: son capacidades distintas.
+      expect(screen.getByRole('button', { name: 'Cotizar' })).toBeInTheDocument()
     })
 
-    test('sin aprobación técnica todavía no se ofrece la aprobación final', async () => {
-      currentUser = {
-        id: 1,
-        is_platform_staff: false,
-        permissions: ['treatment_approvals.read', 'treatment_approvals.approve'],
-        tenant_organization_id: 2,
-      }
+    test('sin `can_evaluate_commercial` no se ofrecen las acciones comerciales del Gestor', async () => {
       fetchTreatmentApprovalMock.mockResolvedValue({
-        treatment_approval: { ...baseDetail(), technical_status: 'PENDING' },
+        treatment_approval: baseDetail({ can_evaluate_commercial: false }),
       })
 
       render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
       await screen.findByText('Aceite Lubricante Usado')
 
-      expect(screen.queryByRole('button', { name: 'Aprobar Residuo' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Aprobar Técnico' })).toBeInTheDocument()
+      for (const name of ['Cotizar', 'Negociar', 'Aprobar Comercial', 'Rechazar Comercial']) {
+        expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+      }
     })
 
-    // El eje comercial se resuelve fuera de la plataforma y no debe bloquear.
-    test('el eje comercial sin cerrar no impide la aprobación final', async () => {
-      currentUser = {
-        id: 1,
-        is_platform_staff: false,
-        permissions: ['treatment_approvals.read', 'treatment_approvals.approve'],
-        tenant_organization_id: 2,
-      }
-      fetchTreatmentApprovalMock.mockResolvedValue({
-        treatment_approval: { ...baseDetail(), technical_status: 'APPROVED', commercial_status: 'DRAFT' },
-      })
-
+    test('avisa qué aprobación técnica falta (FR-014): la del Gestor', async () => {
       render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
-      await screen.findByText('Aceite Lubricante Usado')
-
-      expect(screen.getByRole('button', { name: 'Aprobar Residuo' })).toBeInTheDocument()
+      expect(await screen.findByText('Falta la aprobación técnica del Gestor.')).toBeInTheDocument()
     })
 
-    test('un residuo ya Aprobado no vuelve a ofrecer la acción', async () => {
-      currentUser = {
-        id: 1,
-        is_platform_staff: false,
-        permissions: ['treatment_approvals.read', 'treatment_approvals.approve'],
-        tenant_organization_id: 2,
-      }
-      const detail = baseDetail()
+    test('avisa qué aprobación técnica falta (FR-014): la del Subgestor', async () => {
       fetchTreatmentApprovalMock.mockResolvedValue({
-        treatment_approval: { ...detail, technical_status: 'APPROVED', waste: { ...detail.waste, status: 'APR' } },
+        treatment_approval: chainDetail({ can_evaluate_intermediary_technical: false }),
+      })
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      expect(await screen.findByText('Falta la aprobación técnica del Subgestor.')).toBeInTheDocument()
+    })
+
+    test('avisa qué aprobación técnica falta (FR-014): las dos, en orden', async () => {
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: chainDetail({ technical_status: 'PENDING', pending_technical: ['GESTOR', 'INTERMEDIARY'] }),
+      })
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      expect(
+        await screen.findByText('Falta la aprobación técnica del Gestor y, después, la del Subgestor.')
+      ).toBeInTheDocument()
+    })
+  })
+
+  describe('spec 008 -- aprobación técnica del Subgestor (US2)', () => {
+    test('el Subgestor ve las dos aprobaciones técnicas y aprueba la suya', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: chainDetail() })
+      approveIntermediaryTechnicalMock.mockResolvedValue({
+        treatment_approval: { intermediary_technical_status: 'APPROVED' },
       })
 
       render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
       await screen.findByText('Aceite Lubricante Usado')
 
-      expect(screen.queryByRole('button', { name: 'Aprobar Residuo' })).not.toBeInTheDocument()
-      expect(screen.getByText(/ya puede usarse en Solicitudes de Servicio/i)).toBeInTheDocument()
+      const section = screen.getByRole('region', { name: 'Aprobación técnica del Subgestor' })
+      // Las acciones técnicas del Gestor no aparecen (can_evaluate_technical=false).
+      expect(screen.getAllByRole('button', { name: 'Aprobar Técnico' })).toHaveLength(1)
+      fireEvent.click(within(section).getByRole('button', { name: 'Aprobar Técnico' }))
+
+      await vi.waitFor(() => expect(approveIntermediaryTechnicalMock).toHaveBeenCalledWith(5))
+      expect(approveTreatmentApprovalTechnicalMock).not.toHaveBeenCalled()
+    })
+
+    test('el rechazo técnico del Subgestor exige motivo y lo envía como `notes`', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: chainDetail() })
+      rejectIntermediaryTechnicalMock.mockResolvedValue({
+        treatment_approval: { intermediary_technical_status: 'REJECTED' },
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      const section = screen.getByRole('region', { name: 'Aprobación técnica del Subgestor' })
+      fireEvent.click(within(section).getByRole('button', { name: 'Rechazar Técnico' }))
+
+      const label = within(section).getByText('Motivo del rechazo técnico del Subgestor', { selector: 'label' })
+      expect(label).toHaveAttribute('data-required')
+      const confirm = within(section).getByRole('button', { name: 'Confirmar Rechazo Técnico' })
+      expect(confirm).toBeDisabled()
+
+      fireEvent.change(within(section).getByLabelText('Motivo del rechazo técnico del Subgestor'), {
+        target: { value: 'El Generador no puede cumplir el embalaje' },
+      })
+      fireEvent.click(confirm)
+
+      await vi.waitFor(() =>
+        expect(rejectIntermediaryTechnicalMock).toHaveBeenCalledWith(5, { notes: 'El Generador no puede cumplir el embalaje' })
+      )
+    })
+
+    test('sin `can_evaluate_intermediary_technical` la sección muestra el estado pero no las acciones', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: chainDetail({
+          technical_status: 'PENDING',
+          can_evaluate_intermediary_technical: false,
+          pending_technical: ['GESTOR', 'INTERMEDIARY'],
+        }),
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const section = screen.getByRole('region', { name: 'Aprobación técnica del Subgestor' })
+      expect(within(section).getByText('Pendiente')).toBeInTheDocument()
+      expect(within(section).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    test('una evaluación directa no muestra secciones del Subgestor', async () => {
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('region', { name: 'Aprobación técnica del Subgestor' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Evaluación comercial del Subgestor' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('spec 008 -- evaluación comercial del Subgestor (US4)', () => {
+    test('el Subgestor gestiona su comercial con las rutas del intermediario, sin tocar la del Gestor', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: chainDetail() })
+      quoteIntermediaryMock.mockResolvedValue({ treatment_approval: {} })
+      negotiateIntermediaryMock.mockResolvedValue({ treatment_approval: {} })
+      approveIntermediaryCommercialMock.mockResolvedValue({ treatment_approval: {} })
+      cancelIntermediaryMock.mockResolvedValue({ treatment_approval: {} })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const section = screen.getByRole('region', { name: 'Evaluación comercial del Subgestor' })
+      // La comercial del Gestor (En Negociación) no ofrece acciones al Subgestor.
+      expect(screen.getAllByRole('button', { name: 'Aprobar Comercial' })).toHaveLength(1)
+
+      // Cada acción recarga la evaluación; se espera a que los botones se
+      // vuelvan a habilitar antes de la siguiente.
+      async function clickInSection(name: string) {
+        const current = screen.getByRole('region', { name: 'Evaluación comercial del Subgestor' })
+        await vi.waitFor(() => expect(within(current).getByRole('button', { name })).toBeEnabled())
+        fireEvent.click(within(current).getByRole('button', { name }))
+      }
+
+      expect(within(section).getByText('Borrador')).toBeInTheDocument()
+      await clickInSection('Cotizar')
+      await vi.waitFor(() => expect(quoteIntermediaryMock).toHaveBeenCalledWith(5))
+      await clickInSection('Negociar')
+      await vi.waitFor(() => expect(negotiateIntermediaryMock).toHaveBeenCalledWith(5))
+      // Sin precio: el precio es opcional (FR-009).
+      await clickInSection('Aprobar Comercial')
+      await vi.waitFor(() => expect(approveIntermediaryCommercialMock).toHaveBeenCalledWith(5))
+      await clickInSection('Cancelar')
+      await vi.waitFor(() => expect(cancelIntermediaryMock).toHaveBeenCalledWith(5))
+
+      expect(quoteTreatmentApprovalMock).not.toHaveBeenCalled()
+      expect(approveTreatmentApprovalCommercialMock).not.toHaveBeenCalled()
+    })
+
+    test('el rechazo comercial del Subgestor exige motivo', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: chainDetail() })
+      rejectIntermediaryCommercialMock.mockResolvedValue({ treatment_approval: {} })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      const section = screen.getByRole('region', { name: 'Evaluación comercial del Subgestor' })
+      fireEvent.click(within(section).getByRole('button', { name: 'Rechazar Comercial' }))
+
+      expect(
+        within(section).getByText('Motivo del rechazo comercial del Subgestor', { selector: 'label' })
+      ).toHaveAttribute('data-required')
+      fireEvent.change(within(section).getByLabelText('Motivo del rechazo comercial del Subgestor'), {
+        target: { value: 'Precio fuera de mercado' },
+      })
+      fireEvent.click(within(section).getByRole('button', { name: 'Confirmar Rechazo Comercial' }))
+
+      await vi.waitFor(() =>
+        expect(rejectIntermediaryCommercialMock).toHaveBeenCalledWith(5, { notes: 'Precio fuera de mercado' })
+      )
+    })
+
+    test('el Subgestor edita solo sus términos comerciales: el PUT no lleva los del Gestor', async () => {
+      useSubgestor()
+      fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: chainDetail() })
+      updateTreatmentApprovalMock.mockResolvedValue({ treatment_approval: { intermediary_unit_price: '180.00' } })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      // Los términos del Gestor y los técnicos se ven, pero no se editan.
+      expect(screen.getByLabelText('Precio Unitario')).toBeDisabled()
+      expect(screen.getByLabelText('Restricciones')).toBeDisabled()
+      // Bloqueado también a la vista: mismo estilo que los Input deshabilitados
+      // (antes los textarea se veían blancos, como editables).
+      for (const label of ['Restricciones', 'Notas Técnicas', 'Descripción Detallada']) {
+        expect(screen.getByLabelText(label).className).toContain('disabled:bg-input/50')
+        expect(screen.getByLabelText(label).className).toContain('disabled:cursor-not-allowed')
+      }
+
+      fireEvent.change(screen.getByLabelText('Precio Unitario del Subgestor'), { target: { value: '180' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      await vi.waitFor(() => expect(updateTreatmentApprovalMock).toHaveBeenCalled())
+      const payload = updateTreatmentApprovalMock.mock.calls[0][1]
+      expect(payload).toMatchObject({ intermediary_unit_price: 180, intermediary_currency: 'COP', intermediary_billing_unit: 'KG' })
+      for (const key of ['unit_price', 'currency', 'restrictions', 'requires_sds', 'technical_notes', 'valid_from']) {
+        expect(payload).not.toHaveProperty(key)
+      }
+    })
+
+    test('el Gestor con solo la capacidad técnica guarda únicamente los términos técnicos', async () => {
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: baseDetail({ can_evaluate_commercial: false }),
+      })
+      updateTreatmentApprovalMock.mockResolvedValue({ treatment_approval: {} })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByLabelText('Precio Unitario')).toBeDisabled()
+      fireEvent.change(screen.getByLabelText('Restricciones'), { target: { value: 'Máximo 500 kg/mes' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      await vi.waitFor(() => expect(updateTreatmentApprovalMock).toHaveBeenCalled())
+      const payload = updateTreatmentApprovalMock.mock.calls[0][1]
+      expect(payload).toMatchObject({ restrictions: 'Máximo 500 kg/mes', requires_sds: false })
+      expect(payload).not.toHaveProperty('currency')
+      expect(payload).not.toHaveProperty('intermediary_currency')
+    })
+
+    test('los términos técnicos quedan bloqueados cuando la técnica del Gestor ya es final', async () => {
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: baseDetail({ technical_status: 'APPROVED', pending_technical: [] }),
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByLabelText('Restricciones')).toBeDisabled()
+      expect(screen.getByLabelText('Precio Unitario')).toBeEnabled()
+    })
+
+    test('el Gestor no recibe los términos del Subgestor: no se muestra esa sección', async () => {
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: baseDetail({
+          technical_status: 'APPROVED',
+          forwarded_by_organization_id: 9,
+          forwarded_by_organization: { id: 9, legal_name: 'LogVerde SAS' },
+          pending_technical: ['INTERMEDIARY'],
+        }),
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('region', { name: 'Evaluación comercial del Subgestor' })).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('Precio Unitario del Subgestor')).not.toBeInTheDocument()
+      expect(screen.getByText('Falta la aprobación técnica del Subgestor.')).toBeInTheDocument()
+    })
+  })
+
+  describe('spec 008 -- vista del Generador (R6)', () => {
+    test('con la técnica del Subgestor pendiente muestra "En evaluación del Subgestor" y ninguna acción', async () => {
+      currentUser = { id: 7, is_platform_staff: false, permissions: ['treatment_approvals.read'], tenant_organization_id: 1 }
+      fetchTreatmentApprovalMock.mockResolvedValue({
+        treatment_approval: baseDetail({
+          technical_status: 'PENDING',
+          technical_stage: 'INTERMEDIARY',
+          commercial_status: 'QUOTED',
+          organization: { id: 9, legal_name: 'LogVerde SAS' },
+          can_evaluate_technical: false,
+          can_evaluate_commercial: false,
+          pending_technical: undefined,
+        }),
+      })
+
+      render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByText('En evaluación del Subgestor')).toBeInTheDocument()
+      expect(screen.getByText('Evaluación técnica')).toBeInTheDocument()
+      expect(screen.getByText('Evaluación comercial')).toBeInTheDocument()
+      expect(screen.getByText('Cotizado')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Aprobar|Rechazar|Cotizar|Negociar|Guardar/ })).not.toBeInTheDocument()
     })
   })
   // Corrección de seguridad A2 (spec 006, FR-013): del lado del Generador, con

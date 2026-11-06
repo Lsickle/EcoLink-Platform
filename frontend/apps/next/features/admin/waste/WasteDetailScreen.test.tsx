@@ -671,12 +671,13 @@ describe('WasteDetailScreen', () => {
     await vi.waitFor(() => {
       expect(usePreapprovedTreatmentMatchMock).toHaveBeenCalledWith(20, 42)
     })
-    // Spec 004, FR-017c / T016: la aprobación técnica quedó heredada y el
-    // residuo pasó a Clasificado; falta la aprobación final. Nunca debe decir
+    // Spec 004, FR-017c / T016: la aprobación técnica quedó heredada. Spec 008
+    // (FR-006, T013): la herencia crea una evaluación directa, así que el
+    // residuo queda Aprobado; ya no hay aprobación final. Nunca debe decir
     // que el Gestor tiene que confirmar la solicitud.
     expect(
       await screen.findByText(
-        'La aprobación técnica quedó heredada del tratamiento preaprobado y el residuo pasó a Clasificado. Falta la aprobación final para que pueda usarse en Solicitudes de Servicio.'
+        'La aprobación técnica quedó heredada del tratamiento preaprobado y el residuo quedó Aprobado: ya puede usarse en Solicitudes de Servicio.'
       )
     ).toBeInTheDocument()
     expect(screen.queryByText(/Gestor debe confirmar/i)).not.toBeInTheDocument()
@@ -1591,5 +1592,72 @@ describe('WasteDetailScreen', () => {
     expect(subgestor).not.toHaveTextContent('Pendiente de asignar tratamiento')
     const gestor = within(section).getByText('EcoTrata S.A.S.').closest('li') as HTMLElement
     expect(within(gestor).getByText('Pendiente de asignar tratamiento')).toBeInTheDocument()
+  })
+
+  // ---- Spec 008, US5 / FR-012 / FR-013 -------------------------------------
+  // Los dos estados de la evaluación vigente más avanzada se ven por separado
+  // y con nombre. El backend ya los calcula para el actor (evaluation_summary).
+  describe('spec 008 -- estados técnico y comercial del residuo', () => {
+    test('muestra "Evaluación técnica" y "Evaluación comercial" por separado, con "En evaluación del Subgestor"', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'REV',
+          evaluation_summary: { technical_status: 'PENDING', technical_stage: 'INTERMEDIARY', commercial_status: 'NEGOTIATING' },
+        }),
+      })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const technical = screen.getByText('Evaluación técnica').parentElement as HTMLElement
+      expect(within(technical).getByText('En evaluación del Subgestor')).toBeInTheDocument()
+      const commercial = screen.getByText('Evaluación comercial').parentElement as HTMLElement
+      expect(within(commercial).getByText('En Negociación')).toBeInTheDocument()
+    })
+
+    test('un residuo Aprobado puede tener la comercial todavía en borrador: son ejes independientes', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'APR',
+          evaluation_summary: { technical_status: 'APPROVED', commercial_status: 'DRAFT' },
+        }),
+      })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const technical = screen.getByText('Evaluación técnica').parentElement as HTMLElement
+      expect(within(technical).getByText('Aprobado')).toBeInTheDocument()
+      const commercial = screen.getByText('Evaluación comercial').parentElement as HTMLElement
+      expect(within(commercial).getByText('Borrador')).toBeInTheDocument()
+    })
+
+    test('sin evaluación vigente (evaluation_summary null) no muestra los estados', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ evaluation_summary: null }) })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.queryByText('Evaluación técnica')).not.toBeInTheDocument()
+      expect(screen.queryByText('Evaluación comercial')).not.toBeInTheDocument()
+    })
+
+    test('la pestaña Tratamientos muestra "En evaluación del Subgestor" cuando el backend lo indica', async () => {
+      fetchWasteTreatmentApprovalsMock.mockResolvedValue({
+        data: [{ ...approvalFixture(), technical_status: 'PENDING', technical_stage: 'INTERMEDIARY' }],
+        current_page: 1,
+        last_page: 1,
+        total: 1,
+        per_page: 15,
+      })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+      expect(await screen.findByText('En evaluación del Subgestor')).toBeInTheDocument()
+      expect(screen.getByRole('columnheader', { name: 'Evaluación técnica' })).toBeInTheDocument()
+      expect(screen.getByRole('columnheader', { name: 'Evaluación comercial' })).toBeInTheDocument()
+    })
   })
 })
