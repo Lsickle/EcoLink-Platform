@@ -272,6 +272,45 @@ test('index solo lista los vínculos de la propia organización', function () {
         ->and($response->json('data.0.id'))->toBe($mine->id);
 });
 
+// Spec 006 (FR-010/FR-011): el reenvío de una solicitud solo va a Gestores
+// que operan en EcoLink; a un Gestor externo se le registra la delegada. El
+// frontend usa este dato para el Select de reenvío.
+test('spec 006: index expone is_reference_gestor en gestor_organization, sin una consulta por fila', function () {
+    $subgestorOrganization = sgSubgestorOrganization();
+    $operational = sgGestorOrganization();
+    $reference = sgGestorOrganization();
+    OrganizationBusinessRole::query()->where('organization_id', $reference->id)->update(['operates_in_platform' => false]);
+
+    foreach ([$operational, $reference] as $gestor) {
+        SubgestorGestorRelationship::factory()->create([
+            'subgestor_organization_id' => $subgestorOrganization->id,
+            'gestor_organization_id' => $gestor->id,
+            'is_active' => true,
+        ]);
+    }
+    $actor = sgActor(['subgestor_gestor_relationships.read'], $subgestorOrganization->id);
+
+    // Petición de calentamiento: la primera carga además permisos y sesión.
+    $this->actingAs($actor)->getJson('/api/admin/subgestor-gestor-relationships')->assertOk();
+    \Illuminate\Support\Facades\DB::enableQueryLog();
+    $response = $this->actingAs($actor)->getJson('/api/admin/subgestor-gestor-relationships')->assertOk();
+    $queriesWithTwoRows = count(\Illuminate\Support\Facades\DB::getQueryLog());
+
+    $byGestor = collect($response->json('data'))->keyBy('gestor_organization_id');
+    expect($byGestor[$operational->id]['gestor_organization']['is_reference_gestor'])->toBeFalse()
+        ->and($byGestor[$reference->id]['gestor_organization']['is_reference_gestor'])->toBeTrue();
+
+    // Sin N+1: con una fila más, el número de consultas no cambia.
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestorOrganization->id,
+        'gestor_organization_id' => sgGestorOrganization()->id,
+        'is_active' => true,
+    ]);
+    \Illuminate\Support\Facades\DB::flushQueryLog();
+    $this->actingAs($actor)->getJson('/api/admin/subgestor-gestor-relationships')->assertOk();
+    expect(count(\Illuminate\Support\Facades\DB::getQueryLog()))->toBe($queriesWithTwoRows);
+});
+
 test('revocar un vínculo ya revocado responde 422', function () {
     $subgestorOrganization = sgSubgestorOrganization();
     $relationship = SubgestorGestorRelationship::factory()->revoked()->create([

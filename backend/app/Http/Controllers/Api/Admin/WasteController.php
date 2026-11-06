@@ -8,17 +8,19 @@ use App\Models\File;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\MeasurementUnit;
-use App\Models\Organization;
 use App\Models\SecurityLog;
 use App\Models\UnCode;
 use App\Models\Waste;
+use App\Models\WasteEvaluationRequest;
 use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
 use App\Notifications\WasteRejectedNotification;
+use App\Services\CommercialCounterpartyService;
 use App\Services\OrganizationNotifier;
 use App\Services\PreapprovedTreatmentInheritanceService;
+use App\Services\WasteEvaluationStatusService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -73,6 +75,8 @@ class WasteController extends Controller
         'WASTE_APPROVED', 'WASTE_RETURNED_TO_DECLARED', 'WASTE_SUSPENDED', 'WASTE_REACTIVATED',
         // Fase 2: asignacion en nombre de un Gestor de referencia.
         'WASTE_TREATMENT_APPROVAL_DELEGATED',
+        // Spec 006: solicitudes de evaluación a un Gestor o Subgestor.
+        'WASTE_EVALUATION_REQUESTED', 'WASTE_EVALUATION_FORWARDED', 'WASTE_EVALUATION_ASSIGNED', 'WASTE_EVALUATION_DECLINED',
     ];
 
     /**
@@ -172,31 +176,36 @@ class WasteController extends Controller
         // contextos donde no se necesita (ej. index()).
         $waste->has_viable_treatment = $waste->hasViableTreatment();
 
-        // Corrección del modelo de negocio, 2026-08-12: reemplaza el cálculo
-        // binario que hacía el FRONTEND (`isForwardingSubgestor = !canEditWaste`,
-        // que ya no alcanza con el tercer caso del Gestor) -- la autorización
-        // real vive en `WastePolicy::requestEvaluation()` (reutilizada aquí
-        // vía Gate::allows para no duplicarla), este campo solo indica CUÁL
-        // de los 3 caminos aplica para que el frontend muestre el diálogo/
-        // copy correcto: 'owner' (dueño o platform staff, solicita normal),
-        // 'forward' (Subgestor reenvía a un Gestor ajeno), 'offer' (Gestor
-        // ofrece su propio tratamiento). `null` = sin acceso a solicitar
-        // evaluación.
+        // Qué diálogo de evaluación ofrece el frontend; la autorización real
+        // vive en `WastePolicy` (reutilizada vía Gate::allows para no
+        // duplicarla). Spec 006 (research R3): 'request' para el dueño o
+        // EcoLink (abre el modal de contrapartes, sin tratamientos), 'offer'
+        // para el Gestor vinculado ("Ofrecer mi tratamiento") y `null` para
+        // los demás. Antes eran 'owner'/'forward'/'offer': el Subgestor ya no
+        // reenvía desde el residuo, lo hace sobre su solicitud (FR-010).
         $treatmentApprovalMode = null;
         if (Gate::allows('requestEvaluation', $waste)) {
-            if ($waste->isAccessibleBy($actor)) {
-                $treatmentApprovalMode = 'owner';
-            } elseif ($waste->isForwardableBySubgestor($actor)) {
-                $treatmentApprovalMode = 'forward';
-            } elseif ($waste->isForwardableByGestor($actor)) {
-                $treatmentApprovalMode = 'offer';
-            }
+            $treatmentApprovalMode = 'request';
+        } elseif (Gate::allows('offerTreatment', $waste)) {
+            $treatmentApprovalMode = 'offer';
         }
         $waste->treatment_approval_mode = $treatmentApprovalMode;
 
         // WF-WST-014 (decisión 2026-11-05): si el actor puede pedir corrección
         // ahora mismo, para que el frontend no duplique la regla. Mismo
         // patrón que `treatment_approval_mode`.
+        // Spec 006 (FR-018): quién lo sigue evaluando, solo para el dueño y el
+        // personal de EcoLink. El Generador ve la contraparte visible (FR-013);
+        // EcoLink, además, la cadena Subgestor -> Gestor (`forwarded_to`).
+        if ($waste->isAccessibleBy($actor)) {
+            $waste->evaluating_organizations = app(WasteEvaluationStatusService::class)
+                ->evaluatingOrganizations($waste, revealChain: $actor->isPlatformStaff());
+        }
+
+        // Spec 006 (FR-002, FR-020): el botón "Registrar Evaluación Externa"
+        // solo para EcoLink o un Subgestor vinculado; nunca para el dueño.
+        $waste->can_register_delegated_evaluation = Gate::allows('registerDelegatedEvaluation', $waste);
+
         $waste->can_reject = Gate::allows('reject', $waste)
             && in_array($waste->status, [Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW], true);
 
@@ -528,28 +537,57 @@ class WasteController extends Controller
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
-        if (! in_array($waste->status, [Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW], true)) {
-            throw ValidationException::withMessages([
-                'status' => ['Solo se puede rechazar un residuo en estado Declarado o En Revisión.'],
-            ]);
-        }
+        $actor = $request->user();
+        // Spec 006 (FR-013): si el Gestor evalúa a través de un Subgestor, el
+        // correo nombra al Subgestor -- la contraparte del Generador --, no al
+        // Gestor real. Se resuelve antes de cerrar las solicitudes.
+        $requestedBy = (new CommercialCounterpartyService)->visibleActorNameFor($waste, $actor);
 
-        $waste->forceFill(['status' => Waste::STATUS_DRAFT, 'updated_by' => $request->user()->id])->save();
+        DB::transaction(function () use ($request, $actor, $waste, $data) {
+            // Spec 006, T029b M5: el residuo se bloquea antes de leer su estado.
+            $locked = Waste::query()->lockForUpdate()->findOrFail($waste->id);
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_REJECTED', 'SUCCESS',
-            "Residuo '{$waste->name}' rechazado: {$data['reason']}", $request->user(),
-            ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id, 'reason' => $data['reason']],
-        );
+            if (! in_array($locked->status, [Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW], true)) {
+                throw ValidationException::withMessages([
+                    'status' => ['Solo se puede rechazar un residuo en estado Declarado o En Revisión.'],
+                ]);
+            }
+
+            $locked->forceFill(['status' => Waste::STATUS_DRAFT, 'updated_by' => $actor->id])->save();
+
+            // Spec 006, T029b A1 (decisión del usuario, 2026-11-05): las
+            // solicitudes de evaluación vivas (raíces e hijas) se cierran solas.
+            // Con el residuo en Borrador nadie podría atenderlas, y al volver a
+            // declarar el Generador pide de nuevo. Sin correos de declinación:
+            // el Generador ya recibe el de corrección.
+            $closedIds = WasteEvaluationRequest::query()
+                ->where('waste_id', $locked->id)
+                ->whereIn('status', WasteEvaluationRequest::ACTIVE_STATUSES)
+                ->lockForUpdate()
+                ->pluck('id')
+                ->all();
+
+            if ($closedIds !== []) {
+                WasteEvaluationRequest::query()->whereKey($closedIds)->update([
+                    'status' => WasteEvaluationRequest::STATUS_DECLINED,
+                    'decline_reason' => WasteEvaluationRequest::CLOSED_BY_CORRECTION_REASON,
+                    'declined_by' => $actor->id,
+                    'declined_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            $this->logSecurityEvent(
+                $request, 'WASTE_REJECTED', 'SUCCESS',
+                "Residuo '{$locked->name}' rechazado: {$data['reason']}", $actor,
+                ['waste_id' => $locked->id, 'organization_id' => $locked->organization_id, 'reason' => $data['reason'], 'closed_evaluation_request_ids' => $closedIds],
+            );
+        });
 
         // WF-WST-014 (decisión 2026-11-05): aviso al Generador DESPUÉS de la
         // transición, mismo orden que `ServiceRequestApprovalService`: si algo
         // falla antes, no se avisa de algo que no ocurrió. Lo reciben quienes
         // pueden corregir el residuo (`wastes.update`).
-        $actor = $request->user();
-        $requestedBy = $actor->isPlatformStaff()
-            ? 'EcoLink'
-            : (Organization::query()->find($actor->tenant_organization_id)?->legal_name ?? 'El Gestor');
 
         OrganizationNotifier::notify(
             $waste->organization_id,
@@ -758,20 +796,43 @@ class WasteController extends Controller
             'No tiene acceso a este residuo.',
         );
 
+        // Spec 006 (FR-013): del lado del Generador, los eventos de un Gestor
+        // que evalúa a través de un Subgestor muestran la organización del
+        // Subgestor como actor, sin el usuario del Gestor; y los eventos
+        // internos de la cadena (reenvío, declinación de un reenvío) no se
+        // muestran. El personal de EcoLink y los demás lo ven todo.
+        $isGeneratorSide = ! $request->user()->isPlatformStaff() && $waste->isAccessibleBy($request->user());
+        $hiddenEvaluators = $isGeneratorSide ? (new CommercialCounterpartyService)->hiddenEvaluatorsFor($waste) : [];
+
         $logs = SecurityLog::query()
             ->whereIn('event_type', self::WASTE_EVENTS)
             ->where('metadata->waste_id', $waste->id)
-            ->with('user:id,username')
+            ->when($isGeneratorSide, fn ($query) => $query->whereRaw("coalesce((metadata->>'hidden_from_generator')::boolean, false) = false"))
+            // Spec 006, T029b M3: un tercero vinculado (ni dueño ni EcoLink)
+            // solo ve los eventos de solicitudes de evaluación en las que su
+            // organización es la solicitante o la destinataria.
+            ->when(! $isGeneratorSide && ! $request->user()->isPlatformStaff(), fn ($query) => $query->where(fn ($query) => $query
+                ->where('event_type', 'not like', 'WASTE_EVALUATION\_%')
+                ->orWhere('metadata->requested_by_organization_id', (string) $request->user()->tenant_organization_id)
+                ->orWhere('metadata->recipient_organization_id', (string) $request->user()->tenant_organization_id)))
+            ->with('user:id,username,tenant_organization_id')
             ->orderByDesc('occurred_at')
             ->orderByDesc('id')
             ->paginate($request->integer('per_page', 15));
 
-        $logs->getCollection()->transform(fn ($log) => [
-            'event_type' => $log->event_type,
-            'description' => $log->description,
-            'actor' => $log->user,
-            'created_at' => $log->occurred_at,
-        ]);
+        $logs->getCollection()->transform(function ($log) use ($hiddenEvaluators) {
+            $masked = $log->user !== null ? ($hiddenEvaluators[$log->user->tenant_organization_id] ?? null) : null;
+
+            return [
+                'event_type' => $log->event_type,
+                'description' => $log->description,
+                'actor' => $masked !== null || $log->user === null ? null : ['id' => $log->user->id, 'username' => $log->user->username],
+                // Spec 006: organización que se muestra como actor cuando se
+                // oculta el usuario de un Gestor (null en los demás casos).
+                'actor_organization' => $masked !== null ? ['id' => $masked->id, 'legal_name' => $masked->legal_name] : null,
+                'created_at' => $log->occurred_at,
+            ];
+        });
 
         return response()->json($logs);
     }

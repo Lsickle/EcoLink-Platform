@@ -9,13 +9,16 @@ use App\Models\Organization;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\User;
 use App\Models\Waste;
+use App\Models\WasteEvaluationRequest;
 use App\Models\WasteTreatmentApproval;
 use App\Models\Workflow;
 use App\Models\WorkflowLog;
 use App\Models\WorkflowTransition;
+use App\Services\CommercialCounterpartyService;
 use App\Services\PreapprovedCatalogPresenter;
 use App\Services\PreapprovedTreatmentInheritanceService;
 use App\Services\PreapprovedVisibilityService;
+use App\Services\TreatmentApprovalCreator;
 use App\Services\WasteEvaluationStatusService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
@@ -142,6 +145,7 @@ class WasteTreatmentApprovalController extends Controller
             'waste:id,name,code,organization_id,status',
             'waste.organization:id,legal_name',
             'forwardedByOrganization:id,legal_name',
+            'delegatedByOrganization:id,legal_name',
             // El Gestor evaluador (dueño de organization_id de esta fila) NO
             // tiene acceso directo a GET /admin/wastes/{id} -- WastePolicy::view()
             // lo bloquea correctamente para quien no es dueño del residuo ni
@@ -165,6 +169,12 @@ class WasteTreatmentApprovalController extends Controller
             $this->maskForwardedWasteOrganization($treatmentApproval);
         }
 
+        // Spec 006 (FR-013): el inverso -- al lado del Generador dueño no se le
+        // muestra el Gestor que evaluó a través de un Subgestor.
+        if (! $request->user()->isPlatformStaff() && $treatmentApproval->waste?->organization_id === $request->user()->tenant_organization_id) {
+            $this->maskEvaluatorForGenerator($treatmentApproval);
+        }
+
         return response()->json(['treatment_approval' => $treatmentApproval]);
     }
 
@@ -182,6 +192,20 @@ class WasteTreatmentApprovalController extends Controller
         if ($approval->forwarded_by_organization_id !== null) {
             $approval->waste?->setRelation('organization', null);
         }
+    }
+
+    /**
+     * Spec 006 (FR-013, research R6): al Generador que pidió la evaluación a
+     * un Subgestor se le muestra al Subgestor como evaluador -- "gana el
+     * intermediario", la misma regla de `CommercialCounterpartyService`. Solo
+     * proyecta la respuesta; la base no cambia. Quita además lo que
+     * identifica al Gestor real: su id, la sede y el nombre operativo del
+     * tratamiento, y los usuarios que aprobaron. El tratamiento en sí (su
+     * nombre) se conserva.
+     */
+    private function maskEvaluatorForGenerator(WasteTreatmentApproval $approval): void
+    {
+        (new CommercialCounterpartyService)->maskApprovalForGenerator($approval);
     }
 
     /**
@@ -353,37 +377,47 @@ class WasteTreatmentApprovalController extends Controller
         $transition = $this->resolveWorkflowTransition($treatmentApproval, 'TECH_PENDING', 'TECH_REJECTED');
         $this->assertActorAuthorizedForTransition($request->user(), $transition);
 
-        $treatmentApproval->forceFill([
-            'technical_status' => 'REJECTED',
-            'technical_notes' => $data['technical_notes'],
-        ])->save();
+        // Spec 006, T029b M5: el residuo se bloquea al inicio, antes que la
+        // evaluación (orden residuo -> solicitudes/evaluaciones).
+        DB::transaction(function () use ($request, $treatmentApproval, $data) {
+            $lockedWaste = $treatmentApproval->waste_id !== null
+                ? Waste::query()->lockForUpdate()->find($treatmentApproval->waste_id)
+                : null;
 
-        $this->logWorkflowTransition(
-            $request, $treatmentApproval, 'TECH_PENDING', 'TECH_REJECTED',
-            'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED', 'Evaluación técnica rechazada',
-        );
+            $treatmentApproval->forceFill([
+                'technical_status' => 'REJECTED',
+                'technical_notes' => $data['technical_notes'],
+            ])->save();
 
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED', 'SUCCESS',
-            "Evaluación técnica '{$treatmentApproval->id}' rechazada: {$data['technical_notes']}", $request->user(),
-            ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
-        );
-
-        // Vuelve a DECLARADO, no a Borrador: sigue visible para los demas
-        // Gestores vinculados, que pueden evaluarlo. El rechazo es de ESTA
-        // evaluacion, no del residuo. Solo se degrada si NO queda ninguna otra
-        // evaluacion con el eje tecnico aprobado -- varios Gestores pueden
-        // evaluar el mismo residuo en paralelo y uno no debe tumbar el trabajo
-        // de otro.
-        if ($treatmentApproval->waste !== null && ! $treatmentApproval->waste->fresh()->hasViableTreatment()) {
-            $this->syncWasteStatus(
-                $request, $treatmentApproval, Waste::STATUS_DECLARED,
-                'WASTE_RETURNED_TO_DECLARED', 'Residuo devuelto a Declarado tras un rechazo tecnico: '.$data['technical_notes'],
+            $this->logWorkflowTransition(
+                $request, $treatmentApproval, 'TECH_PENDING', 'TECH_REJECTED',
+                'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED', 'Evaluación técnica rechazada',
             );
-        }
+
+            $this->logSecurityEvent(
+                $request, 'WASTE_TREATMENT_APPROVAL_TECHNICAL_REJECTED', 'SUCCESS',
+                "Evaluación técnica '{$treatmentApproval->id}' rechazada: {$data['technical_notes']}", $request->user(),
+                ['waste_treatment_approval_id' => $treatmentApproval->id, 'waste_id' => $treatmentApproval->waste_id, 'organization_id' => $treatmentApproval->organization_id],
+            );
+
+            // Vuelve a DECLARADO, no a Borrador: sigue visible para los demas
+            // Gestores vinculados, que pueden evaluarlo. El rechazo es de ESTA
+            // evaluacion, no del residuo. Spec 006 (R4, confirmado por el
+            // usuario el 2026-11-05): solo si NO queda trabajo de evaluacion
+            // activo NI un tratamiento viable.
+            if ($lockedWaste !== null) {
+                app(WasteEvaluationStatusService::class)->returnToDeclaredIfIdle(
+                    $request, $request->user(), $lockedWaste,
+                    'Residuo devuelto a Declarado tras un rechazo tecnico: '.$data['technical_notes'],
+                    ['waste_treatment_approval_id' => $treatmentApproval->id, 'organization_id' => $treatmentApproval->organization_id],
+                );
+            }
+        });
 
         return response()->json(['treatment_approval' => $treatmentApproval->fresh()]);
     }
+
+
 
     /**
      * POST .../approve-commercial -- -> APPROVED. Requiere `unit_price` ya
@@ -608,47 +642,47 @@ class WasteTreatmentApprovalController extends Controller
             // dueño ni Subgestor reenviando -> solo ve SU PROPIA evaluación
             // (`organization_id` = el Gestor evaluador), sin cambios aquí.
             ->when(! $isWasteOwnerSide && ! $isForwardingSubgestor, fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
-            ->with(['organization:id,legal_name', 'branchTreatment.treatment', 'branchTreatment.branch:id,name'])
+            // Revisión de código (2026-11-06): las intermediarias se precargan
+            // para la proyección del Generador, sin una consulta por fila.
+            ->with([
+                'organization:id,legal_name', 'branchTreatment.treatment', 'branchTreatment.branch:id,name',
+                'forwardedByOrganization:id,legal_name', 'delegatedByOrganization:id,legal_name',
+            ])
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
+
+        // Spec 006 (FR-013): el Generador ve a su contraparte, no al Gestor
+        // que evaluó a través de ella.
+        if ($isWasteOwnerSide && ! $actor->isPlatformStaff()) {
+            $approvals->getCollection()->each(fn (WasteTreatmentApproval $approval) => $this->maskEvaluatorForGenerator($approval));
+        }
 
         return response()->json($approvals);
     }
 
     /**
-     * POST /admin/wastes/{waste}/treatment-approvals -- el Generador (dueño
-     * accesible del residuo) elige un `branch_treatment_id` de un Gestor --
-     * esa elección ES la invitación. `organization_id` de la fila nueva se
-     * fija SIEMPRE server-side al dueño de `branch_treatment_id`, nunca del
-     * payload.
+     * POST /admin/wastes/{waste}/treatment-approvals -- "Ofrecer mi
+     * tratamiento" (corrección del modelo de negocio, 2026-08-12): un Gestor
+     * con relación activa con el Generador ofrece un tratamiento de SU PROPIA
+     * organización, sin que nadie lo invite. `organization_id` de la fila se
+     * fija server-side al dueño del tratamiento y `forwarded_by_organization_id`
+     * queda en NULL (no es un reenvío de un tercero).
      *
-     * Cadena Generador -> Subgestor -> Gestor (confirmado por stakeholders
-     * reales, 2026-08-09): la ability cambió de `update` a
-     * `requestEvaluation` (`WastePolicy`) -- un Subgestor con relación
-     * activa (`Waste::isForwardableBySubgestor()`) puede reenviar el
-     * residuo de su Generador cliente SIN tener permiso de editarlo. Cuando
-     * el actor NO es el dueño accesible del residuo (es decir, reenvía en
-     * nombre de otro), `forwarded_by_organization_id` se fija a su propia
-     * organización -- `NULL` cuando el actor sí es el dueño (o platform
-     * staff), comportamiento idéntico al anterior.
+     * Spec 006 (research R3): es el ÚNICO modo que queda. El dueño del residuo
+     * ya no escoge tratamiento -- pide la evaluación a una contraparte por
+     * `WasteEvaluationRequestController` (FR-002) -- y el Subgestor reenvía
+     * sobre su solicitud eligiendo solo el Gestor (FR-010). Ambos reciben 403
+     * aquí (`WastePolicy::offerTreatment()`).
      *
-     * Corrección del modelo de negocio, 2026-08-12: TERCER caso -- un Gestor
-     * con relación activa (`Waste::isForwardableByGestor()`) puede OFRECER
-     * su propio tratamiento directamente, sin que nadie lo invite primero.
-     * A diferencia del Subgestor (que reenvía el residuo a un tratamiento de
-     * OTRO Gestor), aquí `forwarded_by_organization_id` se queda en `NULL`
-     * -- no es un reenvío de un tercero, el propio Gestor evaluador encontró
-     * el residuo por su relación directa (y así `maskForwardedWasteOrganization()`
-     * no le oculta sin motivo la identidad del Generador, que él ya conoce).
-     * `assertBranchTreatmentBelongsToActor()` exige que el tratamiento
-     * elegido sea de SU PROPIA organización -- un Gestor no puede enrutar el
-     * residuo hacia un tratamiento de otro Gestor, ese rol de enrutamiento
-     * sigue siendo exclusivo del Subgestor.
+     * La creación (validaciones de capacidad, Gestor operativo y duplicado,
+     * auditoría y paso a En Revisión) vive en `TreatmentApprovalCreator`
+     * (spec 006, R2), compartida con la asignación de tratamiento a una
+     * solicitud.
      */
-    public function storeForWaste(Request $request, Waste $waste)
+    public function storeForWaste(Request $request, Waste $waste, TreatmentApprovalCreator $creator)
     {
-        Gate::authorize('requestEvaluation', $waste);
-        abort_unless($request->user()->hasPermission('treatment_approvals.create'), 403, 'No tiene permiso para solicitar evaluaciones de tratamiento.');
+        Gate::authorize('offerTreatment', $waste);
+        $actor = $request->user();
 
         $data = $request->validate([
             'branch_treatment_id' => [
@@ -658,47 +692,9 @@ class WasteTreatmentApprovalController extends Controller
         ]);
 
         $branchTreatment = BranchTreatment::query()->findOrFail($data['branch_treatment_id']);
-        $this->assertBranchTreatmentOrganizationCanTreatWaste($branchTreatment);
-        $this->assertGestorOperatesInPlatform($branchTreatment);
-        $this->assertNoActiveDuplicateRequest($waste->id, $branchTreatment->id);
+        $this->assertBranchTreatmentBelongsToActor($branchTreatment, $actor);
 
-        $actor = $request->user();
-        $isWasteOwnerSide = $waste->isAccessibleBy($actor);
-        $isForwardingSubgestor = ! $isWasteOwnerSide && $waste->isForwardableBySubgestor($actor);
-        // Verificación EXPLÍCITA (no "por descarte") tras la pasada de
-        // `especialista-seguridad`, 2026-08-12: `Gate::authorize()` de
-        // arriba ya garantiza que el actor cae en alguno de los 3 casos,
-        // pero derivar este tercero solo por eliminación acopla
-        // implícitamente este método a que `requestEvaluation()` nunca gane
-        // una 4ª vía -- mismo criterio explícito que ya usa `indexForWaste()`.
-        $isOfferingGestor = ! $isWasteOwnerSide && ! $isForwardingSubgestor && $waste->isForwardableByGestor($actor);
-
-        if ($isOfferingGestor) {
-            $this->assertBranchTreatmentBelongsToActor($branchTreatment, $actor);
-        }
-
-        $approval = WasteTreatmentApproval::query()->create([
-            'organization_id' => $branchTreatment->organization_id,
-            'waste_id' => $waste->id,
-            'branch_treatment_id' => $branchTreatment->id,
-            'forwarded_by_organization_id' => $isForwardingSubgestor ? $actor->tenant_organization_id : null,
-            'is_active' => true,
-        ]);
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_TREATMENT_APPROVAL_CREATED', 'SUCCESS',
-            "Evaluación de tratamiento solicitada para el residuo '{$waste->name}'.", $actor,
-            ['waste_treatment_approval_id' => $approval->id, 'waste_id' => $waste->id, 'organization_id' => $approval->organization_id, 'forwarded_by_organization_id' => $approval->forwarded_by_organization_id],
-        );
-
-        // Hay una evaluacion en curso -> EN REVISION. Distingue un residuo
-        // declarado que nadie ha tomado (DEC) de uno que ya esta en manos de
-        // un Gestor.
-        $approval->setRelation('waste', $waste);
-        $this->syncWasteStatus(
-            $request, $approval, Waste::STATUS_IN_REVIEW,
-            'WASTE_REVIEW_STARTED', 'Residuo en revision: hay una evaluacion de tratamiento en curso.',
-        );
+        $approval = $creator->create($request, $actor, $waste, $branchTreatment);
 
         return response()->json(['treatment_approval' => $approval->fresh(['organization:id,legal_name', 'branchTreatment.treatment'])], 201);
     }
@@ -1073,6 +1069,12 @@ class WasteTreatmentApprovalController extends Controller
         // mismo cierre que la Policy para los residuos PREAPPROVED
         // (/code-review de la spec 004).
         abort_if($waste->isPreapprovedReference(), 403, 'Un residuo preaprobado solo se gestiona desde Residuos Preaprobados.');
+        // Spec 006 (FR-002, FR-020): el Generador nunca escoge tratamiento,
+        // tampoco por la delegada. `assertActorMayDelegateTo()` lo frenaba solo
+        // de hecho (el Generador no suele tener vínculo Subgestor-Gestor); si su
+        // organización figuraba además como Subgestor vinculada al Gestor
+        // externo, pasaba.
+        abort_if(! $actor->isPlatformStaff() && $waste->isAccessibleBy($actor), 403, 'El dueño del residuo no registra evaluaciones: el tratamiento lo define el Gestor.');
 
         $data = $request->validate([
             'branch_treatment_id' => [
@@ -1080,6 +1082,9 @@ class WasteTreatmentApprovalController extends Controller
                 Rule::exists('branch_treatments', 'id')->where('is_active', true)->whereNull('deleted_at'),
             ],
             'technical_notes' => ['required', 'string', 'max:1000'],
+            // Spec 006 (FR-011): enlaza la solicitud de evaluación que el
+            // Generador le hizo al Subgestor y la deja ASSIGNED.
+            'evaluation_request_id' => ['sometimes', 'nullable', 'integer'],
         ]);
 
         $branchTreatment = BranchTreatment::query()->findOrFail($data['branch_treatment_id']);
@@ -1088,12 +1093,57 @@ class WasteTreatmentApprovalController extends Controller
         $this->assertActorMayDelegateTo($actor, $branchTreatment, $waste);
         $this->assertNoActiveDuplicateRequest($waste->id, $branchTreatment->id);
 
+        $evaluationRequestId = isset($data['evaluation_request_id']) ? (int) $data['evaluation_request_id'] : null;
+
+        return DB::transaction(fn () => $this->createDelegatedApproval($request, $actor, $waste, $branchTreatment, $data['technical_notes'], $evaluationRequestId));
+    }
+
+    /**
+     * Cuerpo de `storeDelegatedForWaste()` dentro de la transacción: si viene
+     * una solicitud de evaluación, se relee con bloqueo y queda ASSIGNED junto
+     * con la evaluación (spec 006, FR-011).
+     */
+    private function createDelegatedApproval(Request $request, User $actor, Waste $waste, BranchTreatment $branchTreatment, string $technicalNotes, ?int $evaluationRequestId)
+    {
+        // Spec 006, T029b M5: el residuo se bloquea primero (orden residuo ->
+        // solicitudes).
+        $waste = Waste::query()->lockForUpdate()->findOrFail($waste->id);
+        $evaluationRequest = null;
+
+        if ($evaluationRequestId !== null) {
+            $evaluationRequest = WasteEvaluationRequest::query()->lockForUpdate()->find($evaluationRequestId);
+            $this->assertLinkableEvaluationRequest($evaluationRequest, $actor, $waste);
+        } elseif (! $actor->isPlatformStaff() && $actor->tenant_organization_id !== null) {
+            // T029b B3: sin `evaluation_request_id`, si el Generador le pidió la
+            // evaluación de este residuo al Subgestor, se enlaza sola; si no,
+            // la solicitud quedaría pendiente aunque ya hubiera evaluación.
+            $evaluationRequest = WasteEvaluationRequest::query()
+                ->where('waste_id', $waste->id)
+                ->whereNull('parent_request_id')
+                ->where('recipient_organization_id', $actor->tenant_organization_id)
+                ->where('recipient_role', WasteEvaluationRequest::ROLE_SUBGESTOR)
+                // Revisión de código (2026-11-06): también una raíz ya
+                // reenviada (FORWARDED); la delegada cierra la cadena.
+                ->whereIn('status', WasteEvaluationRequest::ACTIVE_STATUSES)
+                ->lockForUpdate()
+                ->first();
+        }
+
+        // T029b A1 (ajustado en la revisión de código, 2026-11-06): una
+        // solicitud se atiende mientras el residuo no esté en Borrador ni
+        // Suspendido; si otra contraparte ya lo clasificó, sigue abierta.
+        if ($evaluationRequest !== null && in_array($waste->status, [Waste::STATUS_DRAFT, Waste::STATUS_SUSPENDED], true)) {
+            throw ValidationException::withMessages([
+                'waste' => ['El residuo está en Borrador o Suspendido: la solicitud no se puede atender.'],
+            ]);
+        }
+
         $approval = WasteTreatmentApproval::query()->create([
             'organization_id' => $branchTreatment->organization_id,
             'waste_id' => $waste->id,
             'branch_treatment_id' => $branchTreatment->id,
             'delegated_by_organization_id' => $actor->tenant_organization_id,
-            'technical_notes' => $data['technical_notes'],
+            'technical_notes' => $technicalNotes,
             'is_active' => true,
         ]);
 
@@ -1111,7 +1161,9 @@ class WasteTreatmentApprovalController extends Controller
 
         $this->logSecurityEvent(
             $request, 'WASTE_TREATMENT_APPROVAL_DELEGATED', 'SUCCESS',
-            "Tratamiento asignado por delegación en nombre del Gestor '{$branchTreatment->organization_id}' para el residuo '{$waste->name}'.", $actor,
+            // T029b M2: sin el id del Gestor en la descripción, que la ve el
+            // Generador en la Actividad; queda en la metadata.
+            "Tratamiento asignado por delegación en nombre de un Gestor externo para el residuo '{$waste->name}'.", $actor,
             [
                 'waste_treatment_approval_id' => $approval->id,
                 'waste_id' => $waste->id,
@@ -1120,6 +1172,42 @@ class WasteTreatmentApprovalController extends Controller
             ],
         );
 
+        if ($evaluationRequest !== null) {
+            // Revisión de código (2026-11-06): si el Subgestor ya había
+            // reenviado, la hija viva del Gestor se cierra -- la delegada
+            // resuelve la cadena. Sin correo al Gestor: la solicitud deja de
+            // existir para él sin que haya hecho nada, y se ve en su listado.
+            WasteEvaluationRequest::query()
+                ->where('parent_request_id', $evaluationRequest->id)
+                ->whereIn('status', WasteEvaluationRequest::ACTIVE_STATUSES)
+                ->lockForUpdate()
+                ->get()
+                ->each(fn (WasteEvaluationRequest $child) => $child->forceFill([
+                    'status' => WasteEvaluationRequest::STATUS_DECLINED,
+                    'decline_reason' => WasteEvaluationRequest::CLOSED_BY_DELEGATION_REASON,
+                    'declined_by' => $actor->id,
+                    'declined_at' => now(),
+                ])->save());
+
+            $evaluationRequest->forceFill([
+                'status' => WasteEvaluationRequest::STATUS_ASSIGNED,
+                'waste_treatment_approval_id' => $approval->id,
+            ])->save();
+
+            $this->logSecurityEvent(
+                $request, 'WASTE_EVALUATION_ASSIGNED', 'SUCCESS',
+                "Solicitud de evaluación del residuo '{$waste->name}' atendida con una asignación delegada.", $actor,
+                [
+                    'waste_id' => $waste->id,
+                    'waste_evaluation_request_id' => $evaluationRequest->id,
+                    'waste_treatment_approval_id' => $approval->id,
+                    'organization_id' => $evaluationRequest->recipient_organization_id,
+                    'requested_by_organization_id' => $evaluationRequest->requested_by_organization_id,
+                    'recipient_organization_id' => $evaluationRequest->recipient_organization_id,
+                ],
+            );
+        }
+
         $approval->setRelation('waste', $waste);
         $this->syncWasteStatus(
             $request, $approval, Waste::STATUS_CLASSIFIED,
@@ -1127,6 +1215,28 @@ class WasteTreatmentApprovalController extends Controller
         );
 
         return response()->json(['treatment_approval' => $approval->fresh(['organization:id,legal_name', 'branchTreatment.treatment'])], 201);
+    }
+
+    /**
+     * Spec 006 (FR-011): solo se enlaza una solicitud raíz VIVA (PENDING, o
+     * FORWARDED si el Subgestor ya la había reenviado) de ESTE residuo dirigida
+     * a un Subgestor, y -- salvo el personal de EcoLink -- dirigida a la
+     * organización del actor. Cualquier otra cosa es 422, sin crear nada.
+     */
+    private function assertLinkableEvaluationRequest(?WasteEvaluationRequest $evaluationRequest, User $actor, Waste $waste): void
+    {
+        $isLinkable = $evaluationRequest !== null
+            && $evaluationRequest->waste_id === $waste->id
+            && $evaluationRequest->parent_request_id === null
+            && in_array($evaluationRequest->status, WasteEvaluationRequest::ACTIVE_STATUSES, true)
+            && $evaluationRequest->recipient_role === WasteEvaluationRequest::ROLE_SUBGESTOR
+            && ($actor->isPlatformStaff() || $evaluationRequest->isRecipient($actor));
+
+        if (! $isLinkable) {
+            throw ValidationException::withMessages([
+                'evaluation_request_id' => ['La solicitud indicada no es una solicitud pendiente de este residuo dirigida a su organización.'],
+            ]);
+        }
     }
 
     /**
@@ -1157,29 +1267,11 @@ class WasteTreatmentApprovalController extends Controller
 
     /**
      * BARRERA DEL CRUCE entre los dos caminos de evaluacion (Fase 2,
-     * 2026-08-15). Solicitar una evaluacion solo tiene sentido sobre un Gestor
-     * OPERATIVO: uno de referencia no tiene usuarios que puedan entrar a
-     * resolverla, asi que la solicitud se quedaria colgada para siempre y el
-     * residuo atrapado en `REV`.
-     *
-     * Es la contraparte de `assertGestorIsReference()`: la via delegada solo
-     * aplica sobre Gestores de referencia. Sin estas dos barreras, un Subgestor
-     * podria registrar una evaluacion "en nombre de" un Gestor que si entra a
-     * la plataforma y podria desmentirla.
-     */
-    private function assertGestorOperatesInPlatform(BranchTreatment $branchTreatment): void
-    {
-        $organization = Organization::query()->find($branchTreatment->organization_id);
-
-        if (! $organization?->isOperationalGestor()) {
-            throw ValidationException::withMessages([
-                'branch_treatment_id' => ['Ese Gestor no opera dentro de EcoLink: su evaluacion debe registrarse como asignacion delegada.'],
-            ]);
-        }
-    }
-
-    /**
-     * Espejo de `assertGestorOperatesInPlatform()` para la via delegada.
+     * 2026-08-15): la via delegada solo aplica sobre Gestores DE REFERENCIA.
+     * Su espejo -- solicitar o asignar solo sobre un Gestor OPERATIVO -- vive
+     * desde la spec 006 en `TreatmentApprovalCreator::assertGestorOperatesInPlatform()`.
+     * Sin estas dos barreras, un Subgestor podria registrar una evaluacion "en
+     * nombre de" un Gestor que si entra a la plataforma y podria desmentirla.
      */
     private function assertGestorIsReference(BranchTreatment $branchTreatment): void
     {

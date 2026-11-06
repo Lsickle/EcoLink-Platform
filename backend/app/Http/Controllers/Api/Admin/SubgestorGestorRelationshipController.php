@@ -48,6 +48,29 @@ class SubgestorGestorRelationshipController extends Controller
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
 
+        // Spec 006 (FR-010/FR-011): el reenvío de una solicitud de evaluación
+        // solo va a Gestores que operan en EcoLink; a uno externo se le
+        // registra la asignación delegada. Mismo criterio que
+        // `Organization::isReferenceGestor()`, resuelto en UNA consulta para
+        // toda la página (sin N+1).
+        $gestorIds = $relationships->getCollection()->pluck('gestor_organization_id')->unique()->values();
+        $referenceGestorIds = Organization::query()
+            ->whereIn('id', $gestorIds)
+            ->whereHas('businessRoles', fn ($query) => $query
+                ->where('organization_business_roles.is_active', true)
+                ->where('organization_business_roles.operates_in_platform', false)
+                ->where('business_roles.is_active', true)
+                ->where('business_roles.can_treat_waste', true))
+            ->pluck('id')
+            ->all();
+
+        $relationships->getCollection()->each(function (SubgestorGestorRelationship $relationship) use ($referenceGestorIds) {
+            $relationship->gestorOrganization?->setAttribute(
+                'is_reference_gestor',
+                in_array($relationship->gestor_organization_id, $referenceGestorIds, true),
+            );
+        });
+
         return response()->json($relationships);
     }
 

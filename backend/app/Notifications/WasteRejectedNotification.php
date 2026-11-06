@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Waste;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -20,7 +21,7 @@ use Illuminate\Notifications\Notification;
  */
 class WasteRejectedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use EscapesMarkdown, Queueable;
 
     /**
      * @param  string  $requestedBy  razón social del Gestor, o "EcoLink" si la pidió el personal de la plataforma
@@ -49,7 +50,7 @@ class WasteRejectedNotification extends Notification implements ShouldQueue
             ->subject("Le pidieron corregir el residuo {$this->waste->name}")
             ->greeting('Hola,')
             ->line("{$this->requestedBy} pidió corregir el residuo {$wasteLabel}.")
-            ->line("Motivo: {$this->reason}")
+            ->line('Motivo: '.$this->escapeMarkdown($this->reason))
             ->line('El residuo volvió a Borrador: puede corregirlo y volver a declararlo, o inactivarlo si ya no aplica.');
     }
 }

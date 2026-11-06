@@ -10,6 +10,7 @@ use App\Models\SubgestorGestorRelationship;
 use App\Models\Organization;
 use App\Models\SecurityLog;
 use App\Models\UnCode;
+use App\Models\Waste;
 use App\Models\WasteStream;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -115,6 +116,19 @@ class BranchTreatmentController extends Controller
         $wasteStreamIds = array_values(array_filter((array) $request->input('waste_stream_ids', [])));
         $unCodeIds = array_values(array_filter((array) $request->input('un_code_ids', [])));
 
+        // Spec 006 (T027b): con `waste_id` la compatibilidad se calcula con las
+        // corrientes y códigos UN del propio residuo, SOLO si el actor puede
+        // verlo o es destinatario de una solicitud activa o asignada de él.
+        // Si no, `waste_id` se ignora (sin 403) y se usan las de la query. La
+        // respuesta nunca incluye datos del residuo.
+        $waste = $request->filled('waste_id') ? Waste::query()->find($request->integer('waste_id')) : null;
+
+        if ($waste !== null && $wasteStreamIds === [] && $unCodeIds === []
+            && (Gate::allows('view', $waste) || Gate::allows('viewFilesAsEvaluationRecipient', $waste))) {
+            $wasteStreamIds = $waste->wasteStreamAssignments()->pluck('waste_stream_id')->all();
+            $unCodeIds = $waste->wasteUnCodes()->pluck('un_code_id')->all();
+        }
+
         // Fase 2 (2026-08-15): `delegated_only=1` devuelve SOLO los tratamientos
         // sobre los que el actor puede registrar una evaluacion delegada --
         // Gestores DE REFERENCIA (no operan aqui) y, si el actor no es staff de
@@ -126,8 +140,27 @@ class BranchTreatmentController extends Controller
         $delegatedOnly = $request->boolean('delegated_only');
         $actor = $request->user();
 
+        // Spec 006 (FR-019/FR-020, T027b): `own_only=1` devuelve SOLO los
+        // tratamientos activos de la organización del actor -- lo que un
+        // Gestor puede asignar a una solicitud u ofrecer. La compatibilidad se
+        // sigue calculando contra las corrientes/códigos UN que mande el
+        // cliente y NUNCA excluye nada: es una recomendación, no un bloqueo
+        // (decisión del usuario, 2026-11-05).
+        $ownOnly = $request->boolean('own_only');
+
+        // Spec 006, T029b A2: fuera del personal de EcoLink ya no hay
+        // "exploración" abierta de los tratamientos de todos los Gestores: un
+        // Gestor pide los suyos (`own_only`) y un Subgestor los de sus Gestores
+        // externos vinculados (`delegated_only`).
+        if (! $actor->isPlatformStaff() && ! $ownOnly && ! $delegatedOnly) {
+            throw ValidationException::withMessages([
+                'own_only' => ['Indique own_only o delegated_only para consultar tratamientos disponibles.'],
+            ]);
+        }
+
         $branchTreatments = BranchTreatment::query()
             ->where('is_active', true)
+            ->when($ownOnly, fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
             ->whereHas('organization', fn ($query) => $query->withCapability('can_treat_waste'))
             ->when($delegatedOnly, function ($query) use ($actor) {
                 $query->whereHas('organization', fn ($query) => $query->whereHas(

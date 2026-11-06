@@ -98,6 +98,17 @@ class ServiceRequestController extends Controller
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
 
+        // Spec 006, T029b M2: al Generador no se le envía el id del Gestor que
+        // está detrás de su contraparte. La regla de destinatario único se
+        // resuelve en el servidor, así que el cliente no lo necesita.
+        if (! $actor->isPlatformStaff()) {
+            $serviceRequests->getCollection()->each(function (WasteServiceRequest $serviceRequest) use ($actor) {
+                if ($serviceRequest->organization_id === $actor->tenant_organization_id) {
+                    $this->maskGestorIdForGenerator($serviceRequest);
+                }
+            });
+        }
+
         return response()->json($serviceRequests);
     }
 
@@ -135,6 +146,8 @@ class ServiceRequestController extends Controller
             'requestedBy:id,username',
             'items.waste:id,name,code,organization_id',
             'items.wasteTreatmentApproval.organization:id,legal_name',
+            'items.wasteTreatmentApproval.forwardedByOrganization:id,legal_name',
+            'items.wasteTreatmentApproval.delegatedByOrganization:id,legal_name',
             'items.wasteTreatmentApproval.branchTreatment.treatment',
             'items.itemStatus',
             'items.measurementUnit',
@@ -151,6 +164,13 @@ class ServiceRequestController extends Controller
             [$serviceRequest->counterparty_organization_id, $serviceRequest->gestor_organization_id],
             true,
         );
+
+        // Spec 006 (FR-013): el Generador dueño ve a su contraparte (el
+        // Subgestor) como la organización de cada evaluación y como el Gestor
+        // de la cabecera, nunca al Gestor que evaluó a través de ella.
+        if (! $actor->isPlatformStaff() && $serviceRequest->organization_id === $actor->tenant_organization_id) {
+            $this->maskEvaluatorsForGenerator($serviceRequest);
+        }
 
         if ($actor->isPlatformStaff() || $serviceRequest->isAccessibleBy($actor) || $isDestination) {
             return response()->json(['service_request' => $serviceRequest]);
@@ -183,6 +203,45 @@ class ServiceRequestController extends Controller
         $payload['other_items_count'] = $otherItemsCount;
 
         return response()->json(['service_request' => $payload]);
+    }
+
+    /**
+     * Spec 006 (FR-013, research R6): proyección para el Generador. La
+     * organización de cada evaluación con intermediario pasa a ser el
+     * intermediario, y el Gestor de la cabecera pasa a ser la contraparte
+     * cuando son distintos. La base no cambia.
+     */
+    private function maskEvaluatorsForGenerator(WasteServiceRequest $serviceRequest): void
+    {
+        $counterparties = new CommercialCounterpartyService;
+
+        // T029b A2: mismo recorte que en la pestaña Tratamientos (solo
+        // `treatment {id, name}`, sin tratamiento de sede ni ids del Gestor).
+        foreach ($serviceRequest->items as $item) {
+            if ($item->wasteTreatmentApproval !== null) {
+                $counterparties->maskApprovalForGenerator($item->wasteTreatmentApproval);
+            }
+        }
+
+        if ($serviceRequest->counterparty_organization_id !== null
+            && $serviceRequest->counterparty_organization_id !== $serviceRequest->gestor_organization_id) {
+            $serviceRequest->setRelation('gestorOrganization', $serviceRequest->counterpartyOrganization);
+        }
+
+        $this->maskGestorIdForGenerator($serviceRequest);
+    }
+
+    /**
+     * T029b M2: el `gestor_organization_id` de la cabecera pasa a ser el de
+     * la contraparte cuando hay intermediario. Solo la respuesta; la base no
+     * cambia.
+     */
+    private function maskGestorIdForGenerator(WasteServiceRequest $serviceRequest): void
+    {
+        if ($serviceRequest->counterparty_organization_id !== null
+            && $serviceRequest->counterparty_organization_id !== $serviceRequest->gestor_organization_id) {
+            $serviceRequest->setAttribute('gestor_organization_id', $serviceRequest->counterparty_organization_id);
+        }
     }
 
     /**
@@ -297,10 +356,14 @@ class ServiceRequestController extends Controller
                 'waste.wasteCategory:id,name',
                 'branchTreatment.treatment:id,code,name',
                 'organization:id,legal_name',
+                'forwardedByOrganization:id,legal_name',
+                'delegatedByOrganization:id,legal_name',
             ])
             ->get()
             ->filter(fn (WasteTreatmentApproval $approval) => $approval->technical_status === 'APPROVED'
                 && $service->resolveForApproval($approval)['counterparty_organization_id'] === $counterpartyId);
+
+        $hidesEvaluator = ! $actor->isPlatformStaff();
 
         $wastes = $approvals
             ->groupBy('waste_id')
@@ -315,8 +378,18 @@ class ServiceRequestController extends Controller
                 ],
                 'approvals' => $group->map(fn (WasteTreatmentApproval $approval) => [
                     'id' => $approval->id,
-                    'gestor_organization_id' => $approval->organization_id,
-                    'gestor_name' => $approval->organization?->legal_name,
+                    // Spec 006, T029b M2: para el Generador, el id de su
+                    // contraparte, no el del Gestor que está detrás.
+                    'gestor_organization_id' => $hidesEvaluator
+                        ? (int) ($approval->delegated_by_organization_id ?? $approval->forwarded_by_organization_id ?? $approval->organization_id)
+                        : $approval->organization_id,
+                    // Spec 006 (FR-013): al Generador se le nombra su
+                    // contraparte (el Subgestor) y no el Gestor que evaluó a
+                    // través de él, igual que el id de arriba (T029b M2): la
+                    // regla de destinatario único se resuelve en el servidor.
+                    'gestor_name' => ($hidesEvaluator
+                        ? ($approval->delegatedByOrganization ?? $approval->forwardedByOrganization ?? $approval->organization)
+                        : $approval->organization)?->legal_name,
                     'treatment_name' => $approval->branchTreatment?->treatment?->name,
                 ])->values(),
             ])

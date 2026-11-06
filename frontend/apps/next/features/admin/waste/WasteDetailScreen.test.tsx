@@ -20,6 +20,8 @@ const downloadFileMock = vi.fn()
 const fetchFileObjectUrlMock = vi.fn()
 const uploadFileMock = vi.fn()
 const fetchWasteBranchesMock = vi.fn()
+const fetchEvaluationCounterpartiesMock = vi.fn()
+const createEvaluationRequestMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -43,6 +45,8 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchFileObjectUrl: (...args: unknown[]) => fetchFileObjectUrlMock(...args),
     uploadFile: (...args: unknown[]) => uploadFileMock(...args),
     fetchWasteBranches: (...args: unknown[]) => fetchWasteBranchesMock(...args),
+    fetchEvaluationCounterparties: (...args: unknown[]) => fetchEvaluationCounterpartiesMock(...args),
+    createEvaluationRequest: (...args: unknown[]) => createEvaluationRequestMock(...args),
   }
 })
 
@@ -152,7 +156,7 @@ function baseWaste(overrides: Partial<Record<string, unknown>> = {}) {
     created_by: { id: 1, username: 'admin' },
     updated_by: { id: 1, username: 'admin' },
     has_viable_treatment: false,
-    treatment_approval_mode: 'owner',
+    treatment_approval_mode: 'request',
     ...overrides,
   }
 }
@@ -305,6 +309,8 @@ describe('WasteDetailScreen', () => {
     fetchFileObjectUrlMock.mockReset()
     uploadFileMock.mockReset()
     fetchWasteBranchesMock.mockReset()
+    fetchEvaluationCounterpartiesMock.mockReset()
+    createEvaluationRequestMock.mockReset()
     pushMock.mockReset()
   })
 
@@ -537,29 +543,107 @@ describe('WasteDetailScreen', () => {
     expect(await screen.findByText(/Sin evaluaciones de tratamiento/i)).toBeInTheDocument()
   })
 
-  test('"Solicitar Evaluación" opens a dialog, lists available branch treatments and creates the request', async () => {
-    fetchAvailableBranchTreatmentsMock.mockResolvedValue({
-      branch_treatments: [
-        { id: 10, treatment_name: 'Incineración', organization_name: 'EcoGestor SAS', branch_name: 'Planta Norte', max_capacity: '5000.00', capacity_unit: 'KG' },
-      ],
+  // Spec 006 (FR-001 a FR-004): el Generador pide la evaluación a un Gestor o
+  // Subgestor vinculado, SIN escoger tratamiento -- lo asigna el Gestor.
+  describe('Solicitar Evaluación sin escoger tratamiento (spec 006)', () => {
+    function counterparties() {
+      return {
+        counterparties: [
+          { id: 3, legal_name: 'EcoTrata S.A.S.', tax_id: '900123456-1', role: 'GESTOR', has_active_request: false },
+          { id: 9, legal_name: 'Intermedia S.A.S.', tax_id: '800555111-2', role: 'SUBGESTOR', has_active_request: true },
+        ],
+      }
+    }
+
+    async function openDialog() {
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+      await screen.findByText(/Sin evaluaciones de tratamiento/i)
+      fireEvent.click(screen.getByRole('button', { name: 'Solicitar Evaluación' }))
+    }
+
+    test('el modal lista las contrapartes con razón social, NIT y papel, sin tratamientos', async () => {
+      fetchEvaluationCounterpartiesMock.mockResolvedValue(counterparties())
+      await openDialog()
+
+      const gestor = await screen.findByRole('option', { name: /EcoTrata S\.A\.S\./ })
+      expect(gestor).toHaveTextContent('900123456-1')
+      expect(gestor).toHaveTextContent('Gestor')
+      expect(screen.getByRole('option', { name: /Intermedia S\.A\.S\./ })).toHaveTextContent('Subgestor')
+      expect(fetchEvaluationCounterpartiesMock).toHaveBeenCalledWith(20)
+      expect(fetchAvailableBranchTreatmentsMock).not.toHaveBeenCalled()
+      expect(screen.queryByText(/Incineración|Planta/)).not.toBeInTheDocument()
     })
-    createWasteTreatmentApprovalRequestMock.mockResolvedValue({
-      treatment_approval: { id: 99, technical_status: 'PENDING', commercial_status: 'DRAFT' },
+
+    test('enviar llama a createEvaluationRequest con el residuo y el destinatario', async () => {
+      fetchEvaluationCounterpartiesMock.mockResolvedValue(counterparties())
+      createEvaluationRequestMock.mockResolvedValue({})
+      await openDialog()
+
+      fireEvent.click(await screen.findByRole('option', { name: /EcoTrata/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Enviar Solicitud' }))
+
+      await vi.waitFor(() => expect(createEvaluationRequestMock).toHaveBeenCalledWith(20, 3))
+      expect(createWasteTreatmentApprovalRequestMock).not.toHaveBeenCalled()
     })
 
-    render(<WasteDetailScreen wasteId={20} />)
-    await screen.findByText('Aceite Lubricante Usado')
-    fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    test('una contraparte con solicitud activa aparece deshabilitada', async () => {
+      fetchEvaluationCounterpartiesMock.mockResolvedValue(counterparties())
+      await openDialog()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Solicitar Evaluación' }))
+      const busy = await screen.findByRole('option', { name: /Intermedia/ })
+      expect(busy).toBeDisabled()
+      expect(busy).toHaveTextContent(/Ya tiene una solicitud activa/)
+    })
 
-    const option = await screen.findByRole('option', { name: /Incineración/ })
-    fireEvent.click(option)
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Solicitud' }))
+    test('muestra el 422 del backend', async () => {
+      fetchEvaluationCounterpartiesMock.mockResolvedValue(counterparties())
+      createEvaluationRequestMock.mockRejectedValue(
+        new ApiValidationError('Datos inválidos.', {
+          recipient_organization_id: ['Ya existe una solicitud activa para este destinatario.'],
+        })
+      )
+      await openDialog()
 
-    await vi.waitFor(() => {
-      expect(createWasteTreatmentApprovalRequestMock).toHaveBeenCalledWith(20, { branch_treatment_id: 10 })
+      fireEvent.click(await screen.findByRole('option', { name: /EcoTrata/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Enviar Solicitud' }))
+
+      expect(await screen.findByText('Ya existe una solicitud activa para este destinatario.')).toBeInTheDocument()
+    })
+
+    test('estado vacío: sin Gestores ni Subgestores vinculados', async () => {
+      fetchEvaluationCounterpartiesMock.mockResolvedValue({ counterparties: [] })
+      await openDialog()
+
+      expect(await screen.findByText(/No tiene Gestores ni Subgestores vinculados/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Enviar Solicitud' })).toBeDisabled()
+    })
+
+    // La pestaña Tratamientos muestra también las solicitudes pendientes (FR-018,
+    // `evaluating_organizations` de GET /wastes/{waste}).
+    test('la pestaña Tratamientos muestra las solicitudes pendientes y reenviadas', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'REV',
+          evaluating_organizations: [
+            { organization: { id: 3, legal_name: 'EcoTrata S.A.S.' }, role: 'GESTOR', stage: 'PENDING', since: '2026-11-06T10:00:00Z' },
+            { organization: { id: 9, legal_name: 'Intermedia S.A.S.' }, role: 'SUBGESTOR', stage: 'FORWARDED', since: '2026-11-06T11:00:00Z' },
+            { organization: { id: 4, legal_name: 'Ya Evalúa S.A.S.' }, role: 'GESTOR', stage: 'IN_EVALUATION', since: '2026-11-06T12:00:00Z' },
+          ],
+        }),
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+      const section = (await screen.findByText('Solicitudes pendientes')).closest('section') as HTMLElement
+      expect(within(section).getByText('EcoTrata S.A.S.')).toBeInTheDocument()
+      expect(within(section).getByText('Pendiente de asignar tratamiento')).toBeInTheDocument()
+      expect(within(section).getByText('Intermedia S.A.S.')).toBeInTheDocument()
+      expect(within(section).getByText('Reenviada')).toBeInTheDocument()
+      // Con evaluación en curso ya figura en la tabla de evaluaciones.
+      expect(within(section).queryByText('Ya Evalúa S.A.S.')).not.toBeInTheDocument()
     })
   })
 
@@ -698,31 +782,35 @@ describe('WasteDetailScreen', () => {
         'treatment_approvals.create',
       ],
     }
-    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ treatment_approval_mode: 'forward' }) })
+    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ treatment_approval_mode: null }) })
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
 
     expect(screen.getByRole('status')).toHaveTextContent(/viendo el residuo de un Generador cliente/i)
+    // Spec 006: reenvía desde la solicitud de evaluación, no desde el residuo.
+    expect(screen.getByRole('status')).not.toHaveTextContent(/reenviarlo/i)
     expect(screen.queryByRole('button', { name: 'Enviar a Revisión' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Inactivar' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Activar' })).not.toBeInTheDocument()
   })
 
-  test('Subgestor con SOLO treatment_approvals.create (sin wastes.update) puede reenviar -- botón dice "Reenviar a Gestor"', async () => {
+  // Spec 006: el modo `forward` desaparece del residuo; el Subgestor reenvía
+  // desde la solicitud de evaluación que recibió (etapa 2).
+  test('el Subgestor ya no ve "Reenviar a Gestor" en el residuo', async () => {
     currentUser = {
       id: 1,
       is_platform_staff: false,
       tenant_organization_id: 99,
       permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.create'],
     }
-    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ treatment_approval_mode: 'forward' }) })
+    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ treatment_approval_mode: null }) })
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
     await screen.findByText(/Sin evaluaciones de tratamiento/i)
 
-    expect(screen.getByRole('button', { name: 'Reenviar a Gestor' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reenviar a Gestor' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Solicitar Evaluación' })).not.toBeInTheDocument()
   })
 
@@ -749,7 +837,10 @@ describe('WasteDetailScreen', () => {
     expect(screen.queryByRole('button', { name: 'Reenviar a Gestor' })).not.toBeInTheDocument()
   })
 
-  test('"Ofrecer mi Tratamiento" opens a dialog, lists the Gestor\'s own branch treatments (fetchBranchTreatments, not fetchAvailableBranchTreatments) and creates the request', async () => {
+  // Spec 006, FR-019 (T027c): el Gestor ofrece un tratamiento PROPIO
+  // (`available?own_only=1`) viendo la compatibilidad como recomendación; un
+  // tratamiento que no coincide se puede ofrecer igual.
+  test('"Ofrecer mi Tratamiento" lista los tratamientos propios con su compatibilidad y permite ofrecer uno que no coincide', async () => {
     currentUser = {
       id: 1,
       is_platform_staff: false,
@@ -757,45 +848,12 @@ describe('WasteDetailScreen', () => {
       permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.create'],
     }
     fetchWasteMock.mockResolvedValue({ waste: baseWaste({ treatment_approval_mode: 'offer' }) })
-    fetchBranchTreatmentsMock.mockResolvedValue({
-      data: [
-        {
-          id: 55,
-          uuid: 'bt-55',
-          tenant_organization_id: 99,
-          organization_id: 99,
-          branch_id: 7,
-          treatment_id: 3,
-          internal_code: 'BT-55',
-          operational_name: 'Horno Propio',
-          max_capacity: '3000.00',
-          capacity_unit: 'KG',
-          daily_capacity: null,
-          monthly_capacity: null,
-          environmental_license_number: null,
-          valid_from: null,
-          valid_until: null,
-          requires_manual_approval: false,
-          allows_mixed_waste: false,
-          requires_weight_validation: true,
-          operational_status: 'ACTIVE',
-          observations: null,
-          is_active: true,
-          metadata: null,
-          created_at: '2026-07-01T00:00:00Z',
-          updated_at: '2026-07-01T00:00:00Z',
-          created_by: null,
-          updated_by: null,
-          treatment: { id: 3, code: 'INCIN', name: 'Incineración Propia' },
-          organization: { id: 99, legal_name: 'EcoGestor SAS' },
-          branch: { id: 7, name: 'Planta Norte' },
-        },
+    fetchAvailableBranchTreatmentsMock.mockResolvedValue({
+      branch_treatments: [
+        { id: 55, treatment_name: 'Incineración Propia', organization_name: 'EcoGestor SAS', branch_name: 'Planta Norte', max_capacity: '3000.00', capacity_unit: 'KG', compatibility: 'match' },
+        { id: 56, treatment_name: 'Compostaje Propio', organization_name: 'EcoGestor SAS', branch_name: 'Planta Sur', max_capacity: null, capacity_unit: 'KG', compatibility: 'mismatch' },
+        { id: 57, treatment_name: 'Coprocesamiento Propio', organization_name: 'EcoGestor SAS', branch_name: 'Planta Este', max_capacity: null, capacity_unit: 'KG', compatibility: 'unrestricted' },
       ],
-      current_page: 1,
-      last_page: 1,
-      total: 1,
-      per_page: 15,
-      kpis: { total: 1, active: 1, inactive: 0 },
     })
     createWasteTreatmentApprovalRequestMock.mockResolvedValue({
       treatment_approval: { id: 101, technical_status: 'PENDING', commercial_status: 'DRAFT' },
@@ -808,15 +866,20 @@ describe('WasteDetailScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Ofrecer mi Tratamiento' }))
 
-    const option = await screen.findByRole('option', { name: /Incineración Propia/ })
-    fireEvent.click(option)
+    expect(await screen.findByRole('option', { name: /Incineración Propia.*Compatible/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Coprocesamiento Propio.*Sin restricción/ })).toBeInTheDocument()
+    expect(
+      screen.getByText('Recomendación según las corrientes registradas en el tratamiento; no impide asignarlo')
+    ).toBeInTheDocument()
+    expect(fetchAvailableBranchTreatmentsMock).toHaveBeenCalledWith(expect.objectContaining({ ownOnly: true, wasteId: 20 }))
+    expect(fetchBranchTreatmentsMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('option', { name: /Compostaje Propio.*No coincide/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar Oferta' }))
 
     await vi.waitFor(() => {
-      expect(createWasteTreatmentApprovalRequestMock).toHaveBeenCalledWith(20, { branch_treatment_id: 55 })
+      expect(createWasteTreatmentApprovalRequestMock).toHaveBeenCalledWith(20, { branch_treatment_id: 56 })
     })
-    expect(fetchBranchTreatmentsMock).toHaveBeenCalled()
-    expect(fetchAvailableBranchTreatmentsMock).not.toHaveBeenCalled()
   })
 
   test('treatment_approval_mode=null (actor sin permiso de evaluación): no muestra botón de Solicitar/Reenviar/Ofrecer', async () => {
@@ -956,13 +1019,16 @@ describe('WasteDetailScreen', () => {
       })
     })
 
-    test('con el permiso se ofrece la acción y se registra con el resultado', async () => {
+    // Prueba en navegador (2026-11-06): lo decide el backend con
+    // `can_register_delegated_evaluation`; el Generador nunca escoge tratamiento.
+    test('con can_register_delegated_evaluation se ofrece la acción y se registra con el resultado', async () => {
       currentUser = {
         id: 1,
         is_platform_staff: true,
         permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.assign_delegated'],
         tenant_organization_id: 99,
       }
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ can_register_delegated_evaluation: true }) })
       createDelegatedTreatmentApprovalMock.mockResolvedValue({ treatment_approval: { id: 500 } })
 
       render(<WasteDetailScreen wasteId={20} />)
@@ -998,13 +1064,14 @@ describe('WasteDetailScreen', () => {
       )
     })
 
-    test('sin el permiso la acción no aparece', async () => {
+    test('sin can_register_delegated_evaluation la acción no aparece', async () => {
       currentUser = {
         id: 1,
         is_platform_staff: true,
         permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.evaluate'],
         tenant_organization_id: 99,
       }
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ can_register_delegated_evaluation: false }) })
 
       render(<WasteDetailScreen wasteId={20} />)
       await screen.findByText('Aceite Lubricante Usado')
@@ -1021,6 +1088,7 @@ describe('WasteDetailScreen', () => {
         permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.assign_delegated'],
         tenant_organization_id: 2,
       }
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ can_register_delegated_evaluation: true }) })
       fetchAvailableBranchTreatmentsMock.mockResolvedValue({ branch_treatments: [] })
 
       render(<WasteDetailScreen wasteId={20} />)
@@ -1030,6 +1098,22 @@ describe('WasteDetailScreen', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Registrar Evaluación Externa' }))
 
       expect(await screen.findByText(/No hay Gestores de referencia vinculados/i)).toBeInTheDocument()
+    })
+
+    test('el Generador dueño, aunque tenga el permiso, no lo ve si el backend no lo habilita', async () => {
+      currentUser = {
+        id: 1,
+        is_platform_staff: false,
+        permissions: ['wastes.read', 'treatment_approvals.read', 'treatment_approvals.assign_delegated'],
+        tenant_organization_id: 1,
+      }
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+      await screen.findByText(/Sin evaluaciones de tratamiento/i)
+
+      expect(screen.queryByRole('button', { name: 'Registrar Evaluación Externa' })).not.toBeInTheDocument()
     })
   })
 
@@ -1096,75 +1180,6 @@ describe('WasteDetailScreen', () => {
   // `WasteTreatmentApprovalController` mira corrientes ni códigos UN, así que
   // la misma asignación pasaba por API y era imposible por pantalla.
   // -----------------------------------------------------------------------
-  describe('compatibilidad como sugerencia', () => {
-    function conCompatibilidades() {
-      fetchAvailableBranchTreatmentsMock.mockResolvedValue({
-        branch_treatments: [
-          { id: 10, treatment_name: 'Incineración', organization_name: 'EcoGestor SAS', branch_name: 'Planta Norte', max_capacity: null, capacity_unit: 'KG', compatibility: 'match' },
-          { id: 11, treatment_name: 'Coprocesamiento', organization_name: 'EcoGestor SAS', branch_name: 'Planta Sur', max_capacity: null, capacity_unit: 'KG', compatibility: 'unrestricted' },
-          { id: 12, treatment_name: 'Compostaje', organization_name: 'EcoGestor SAS', branch_name: 'Planta Este', max_capacity: null, capacity_unit: 'KG', compatibility: 'mismatch' },
-        ],
-      })
-    }
-
-    async function abrirSelector() {
-      render(<WasteDetailScreen wasteId={20} />)
-      await screen.findByText('Aceite Lubricante Usado')
-      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-      await screen.findByText(/Sin evaluaciones de tratamiento/i)
-      fireEvent.click(screen.getByRole('button', { name: 'Solicitar Evaluación' }))
-    }
-
-    // El punto de todo el cambio: lo que no coincide SIGUE ofreciéndose.
-    test('ofrece también los que no coinciden con la corriente declarada', async () => {
-      conCompatibilidades()
-      await abrirSelector()
-
-      expect(await screen.findByRole('option', { name: /Incineración/ })).toBeInTheDocument()
-      expect(screen.getByRole('option', { name: /Compostaje/ })).toBeInTheDocument()
-    })
-
-    test('marca cuál coincide y cuál no', async () => {
-      conCompatibilidades()
-      await abrirSelector()
-
-      await screen.findByRole('option', { name: /Incineración/ })
-      expect(screen.getByText('Compatible')).toBeInTheDocument()
-      expect(screen.getByText('No coincide con la corriente declarada')).toBeInTheDocument()
-    })
-
-    // `unrestricted` = el tratamiento no declaró catálogo. Anunciarlo en cada
-    // fila sería ruido, y desde luego no debe leerse como incompatible.
-    test('no marca nada cuando el tratamiento no declaró catálogo', async () => {
-      conCompatibilidades()
-      await abrirSelector()
-
-      await screen.findByRole('option', { name: /Coprocesamiento/ })
-      expect(screen.getAllByText('Compatible')).toHaveLength(1)
-      expect(screen.getAllByText('No coincide con la corriente declarada')).toHaveLength(1)
-    })
-
-    test('se puede seleccionar y enviar uno que NO coincide', async () => {
-      conCompatibilidades()
-      createWasteTreatmentApprovalRequestMock.mockResolvedValue({ treatment_approval: { id: 900 } })
-      await abrirSelector()
-
-      fireEvent.click(await screen.findByRole('option', { name: /Compostaje/ }))
-      fireEvent.click(screen.getByRole('button', { name: 'Confirmar Solicitud' }))
-
-      await vi.waitFor(() =>
-        expect(createWasteTreatmentApprovalRequestMock).toHaveBeenCalledWith(20, { branch_treatment_id: 12 })
-      )
-    })
-
-    // El texto ya no puede prometer que solo se ofrecen compatibles.
-    test('el aviso dice que se puede elegir cualquiera', async () => {
-      conCompatibilidades()
-      await abrirSelector()
-
-      expect(await screen.findByText(/puedes elegir cualquiera/i)).toBeInTheDocument()
-    })
-  })
   // Spec 004, T028 (FR-014, SC-005): de qué preaprobado salió el residuo.
   describe('origen preaprobado (spec 004)', () => {
     test('muestra el preaprobado, el Gestor y que vino de la tarjeta "Residuo Preaprobado"', async () => {
@@ -1408,5 +1423,173 @@ describe('WasteDetailScreen', () => {
       expect(fetchWasteBranchesMock).toHaveBeenCalledWith(20)
       expect(screen.getByText('Aplica')).toBeInTheDocument()
     })
+  })
+  // Spec 006, FR-018 (T022b): con el residuo En Revisión, quién lo sigue evaluando.
+  describe('En evaluación por (spec 006, FR-018)', () => {
+    test('lista cada organización con su papel y su etapa', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'REV',
+          evaluating_organizations: [
+            { organization: { id: 3, legal_name: 'EcoTrata S.A.S.' }, role: 'GESTOR', stage: 'PENDING', since: '2026-11-06T10:00:00Z' },
+            { organization: { id: 9, legal_name: 'Intermedia S.A.S.' }, role: 'SUBGESTOR', stage: 'FORWARDED', since: '2026-11-06T11:00:00Z' },
+            { organization: { id: 4, legal_name: 'Evaluadora S.A.S.' }, role: 'GESTOR', stage: 'IN_EVALUATION', since: '2026-11-06T12:00:00Z' },
+          ],
+        }),
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      const block = screen.getByText('En evaluación por:').closest('div') as HTMLElement
+      expect(within(block).getByText('EcoTrata S.A.S.').closest('li')).toHaveTextContent(/Gestor.*Pendiente/)
+      expect(within(block).getByText('Intermedia S.A.S.').closest('li')).toHaveTextContent(/Subgestor.*Reenviada/)
+      expect(within(block).getByText('Evaluadora S.A.S.').closest('li')).toHaveTextContent(/Gestor.*En evaluación/)
+    })
+
+    test('para EcoLink muestra la cadena S → G', async () => {
+      currentUser = { id: 1, is_platform_staff: true, tenant_organization_id: null, permissions: ['wastes.read'] }
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'REV',
+          evaluating_organizations: [
+            {
+              organization: { id: 9, legal_name: 'Intermedia S.A.S.' },
+              role: 'SUBGESTOR',
+              stage: 'FORWARDED',
+              since: '2026-11-06T11:00:00Z',
+              forwarded_to: { id: 7, legal_name: 'Gestor Real S.A.S.' },
+            },
+          ],
+        }),
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(screen.getByText('Intermedia S.A.S. → Gestor Real S.A.S.')).toBeInTheDocument()
+    })
+
+    test('no aparece fuera de En Revisión ni sin organizaciones', async () => {
+      fetchWasteMock.mockResolvedValue({
+        waste: baseWaste({
+          status: 'DEC',
+          evaluating_organizations: [
+            { organization: { id: 3, legal_name: 'EcoTrata S.A.S.' }, role: 'GESTOR', stage: 'PENDING', since: '2026-11-06T10:00:00Z' },
+          ],
+        }),
+      })
+      const { unmount } = render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      expect(screen.queryByText('En evaluación por:')).not.toBeInTheDocument()
+      unmount()
+
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'REV', evaluating_organizations: [] }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      expect(screen.queryByText('En evaluación por:')).not.toBeInTheDocument()
+    })
+  })
+  // Spec 006, FR-013: del lado del Generador, un evento hecho por un Gestor que
+  // evalúa por intermediario llega con `actor: null` y `actor_organization` =
+  // el Subgestor. Se muestra la organización como autor; sin ninguno, "—".
+  describe('pestaña Actividad: autor del evento (spec 006, FR-013)', () => {
+    test('muestra el usuario, la organización cuando no hay usuario, o "—"', async () => {
+      fetchWasteActivityMock.mockResolvedValue({
+        data: [
+          { event_type: 'WASTE_DECLARED', description: 'Residuo declarado', actor: { id: 1, username: 'admin' }, actor_organization: null, created_at: '2026-11-06T10:00:00Z' },
+          { event_type: 'WASTE_EVALUATION_ASSIGNED', description: 'Tratamiento asignado', actor: null, actor_organization: { id: 9, legal_name: 'Intermedia S.A.S.' }, created_at: '2026-11-06T11:00:00Z' },
+          { event_type: 'WASTE_UPDATED', description: 'Evento del sistema', actor: null, actor_organization: null, created_at: '2026-11-06T12:00:00Z' },
+        ],
+        current_page: 1,
+        last_page: 1,
+        total: 3,
+        per_page: 15,
+      })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Actividad' }))
+
+      const declared = (await screen.findByText('Residuo declarado')).closest('li') as HTMLElement
+      expect(declared).toHaveTextContent('· admin')
+      const assigned = screen.getByText('Tratamiento asignado').closest('li') as HTMLElement
+      expect(assigned).toHaveTextContent('· Intermedia S.A.S.')
+      const system = screen.getByText('Evento del sistema').closest('li') as HTMLElement
+      expect(system).toHaveTextContent('· —')
+    })
+  })
+  // Corrección de seguridad A2 (spec 006, FR-013): con intermediario, el
+  // Generador recibe la evaluación sin `branch_treatment` ni
+  // `branch_treatment_id`; el tratamiento viene en `treatment` y la
+  // organización es el Subgestor.
+  describe('evaluación enmascarada para el Generador (A2)', () => {
+    function maskedApproval() {
+      const approval: Record<string, unknown> = {
+        ...approvalFixture(),
+        organization: { id: 9, legal_name: 'Intermedia S.A.S.' },
+        treatment: { id: 3, name: 'Incineración' },
+      }
+      delete approval.branch_treatment
+      delete approval.branch_treatment_id
+      delete approval.organization_id
+      return approval
+    }
+
+    test('la pestaña Tratamientos muestra el tratamiento y al Subgestor sin romperse', async () => {
+      fetchWasteTreatmentApprovalsMock.mockResolvedValue({
+        data: [maskedApproval()],
+        current_page: 1,
+        last_page: 1,
+        total: 1,
+        per_page: 15,
+      })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+      expect(await screen.findByText('Intermedia S.A.S.')).toBeInTheDocument()
+      expect(screen.getByText('Incineración')).toBeInTheDocument()
+      expect(screen.queryByText(/EcoGestor/)).not.toBeInTheDocument()
+    })
+
+    // La deduplicación de sugerencias ignora las evaluaciones sin `branch_treatment_id`.
+    test('las sugerencias preaprobadas siguen apareciendo aunque una evaluación venga enmascarada', async () => {
+      fetchWasteTreatmentApprovalsMock.mockResolvedValue({
+        data: [maskedApproval()],
+        current_page: 1,
+        last_page: 1,
+        total: 1,
+        per_page: 15,
+      })
+      fetchWastePreapprovedMatchesMock.mockResolvedValue({ matches: [detailMatch()] })
+
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+      expect(await screen.findByText('Tratamientos Preaprobados Detectados')).toBeInTheDocument()
+    })
+  })
+  // Prueba en navegador (2026-11-06): una solicitud PENDING a un Subgestor dice
+  // "Pendiente"; "Pendiente de asignar tratamiento" es solo para un Gestor.
+  test('Solicitudes pendientes: "Pendiente" para un Subgestor y "Pendiente de asignar tratamiento" para un Gestor', async () => {
+    fetchWasteMock.mockResolvedValue({
+      waste: baseWaste({
+        status: 'REV',
+        evaluating_organizations: [
+          { organization: { id: 9, legal_name: 'Intermedia S.A.S.' }, role: 'SUBGESTOR', stage: 'PENDING', since: '2026-11-06T10:00:00Z' },
+          { organization: { id: 3, legal_name: 'EcoTrata S.A.S.' }, role: 'GESTOR', stage: 'PENDING', since: '2026-11-06T10:00:00Z' },
+        ],
+      }),
+    })
+    render(<WasteDetailScreen wasteId={20} />)
+    await screen.findByText('Aceite Lubricante Usado')
+    fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
+
+    const section = (await screen.findByText('Solicitudes pendientes')).closest('section') as HTMLElement
+    const subgestor = within(section).getByText('Intermedia S.A.S.').closest('li') as HTMLElement
+    expect(within(subgestor).getByText('Pendiente')).toBeInTheDocument()
+    expect(subgestor).not.toHaveTextContent('Pendiente de asignar tratamiento')
+    const gestor = within(section).getByText('EcoTrata S.A.S.').closest('li') as HTMLElement
+    expect(within(gestor).getByText('Pendiente de asignar tratamiento')).toBeInTheDocument()
   })
 })

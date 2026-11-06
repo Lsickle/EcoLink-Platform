@@ -113,13 +113,18 @@ function gestorOrganization(): Organization
     return $organization->fresh();
 }
 
-// ---- storeForWaste(): el Generador elige un branch_treatment_id de un Gestor ----
+// ---- storeForWaste(): spec 006 (research R3) -- solo queda "Ofrecer mi tratamiento" del Gestor ----
+//
+// Antes estos tests usaban al Generador dueño, que elegía el tratamiento. Desde
+// la spec 006 el dueño pide la evaluación SIN tratamiento
+// (`WasteEvaluationRequestController`, FR-002) y quien ofrece por esta vía es
+// el Gestor vinculado; los casos de validación se conservan con ese actor.
 
-test('storeForWaste crea la solicitud con organization_id del GESTOR, nunca el del Generador', function () {
+test('storeForWaste crea la evaluación con organization_id del GESTOR, nunca el del Generador', function () {
     $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
 
-    $gestor = gestorOrganization();
+    $gestor = gestorOrganizationForRelationship($generatorOrganization->id);
     $branch = Branch::factory()->create(['organization_id' => $gestor->id]);
     $branchTreatment = BranchTreatment::factory()->create([
         'organization_id' => $gestor->id,
@@ -127,7 +132,7 @@ test('storeForWaste crea la solicitud con organization_id del GESTOR, nunca el d
         'treatment_id' => Treatment::factory()->create()->id,
     ]);
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $gestor->id);
 
     $response = $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
@@ -145,12 +150,17 @@ test('storeForWaste crea la solicitud con organization_id del GESTOR, nunca el d
 
 test('storeForWaste rechaza un branch_treatment_id de una organización que NO es GESTOR', function () {
     $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
 
+    // Vinculada como Gestor pero sin capacidad de tratar: ofrece su propio tratamiento.
     $nonGestorOrganization = Organization::factory()->create();
+    GeneratorGestorRelationship::query()->create([
+        'generator_organization_id' => $generatorOrganization->id, 'gestor_organization_id' => $nonGestorOrganization->id,
+        'authorized_at' => now(), 'is_active' => true,
+    ]);
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $nonGestorOrganization->id]);
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $nonGestorOrganization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
@@ -170,29 +180,40 @@ test('storeForWaste rechaza un branch_treatment_id de una organización SUBGESTO
         'is_active' => true,
     ]);
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $subgestorOrganization->id]);
+    GeneratorGestorRelationship::query()->create([
+        'generator_organization_id' => $generatorOrganization->id, 'gestor_organization_id' => $subgestorOrganization->id,
+        'authorized_at' => now(), 'is_active' => true,
+    ]);
+    $waste->forceFill(['status' => Waste::STATUS_DECLARED])->save();
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $subgestorOrganization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
     ])->assertUnprocessable()->assertJsonValidationErrors('branch_treatment_id');
 });
 
-test('storeForWaste exige wastes.update (dueño del residuo) Y treatment_approvals.create', function () {
+// Reemplaza "storeForWaste exige wastes.update (dueño del residuo) Y
+// treatment_approvals.create" y "storeForWaste directo (dueño del residuo)
+// deja forwarded_by_organization_id en NULL": el modo dueño se retiró.
+test('spec 006 R3: el dueño del residuo ya no crea evaluaciones por storeForWaste (403), aunque tenga todos los permisos', function () {
     $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
-    $gestor = gestorOrganization();
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
+    $gestor = gestorOrganizationForRelationship($generatorOrganization->id);
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    $onlyWasteUpdate = treatmentApprovalActor(['wastes.update'], $generatorOrganization->id);
-    $this->actingAs($onlyWasteUpdate)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
+    $owner = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $this->actingAs($owner)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
     ])->assertForbidden();
 
-    $onlyCreate = treatmentApprovalActor(['treatment_approvals.create'], $generatorOrganization->id);
-    $this->actingAs($onlyCreate)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
+    $staff = treatmentApprovalPlatformStaffActor(['wastes.update', 'treatment_approvals.create']);
+    $this->actingAs($staff)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
     ])->assertForbidden();
+
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse()
+        ->and($waste->fresh()->status)->toBe(Waste::STATUS_DECLARED);
 });
 
 test('storeForWaste rechaza si el actor NO es dueño del residuo (IDOR)', function () {
@@ -211,8 +232,8 @@ test('storeForWaste rechaza si el actor NO es dueño del residuo (IDOR)', functi
 
 test('storeForWaste rechaza una segunda solicitud activa duplicada (mismo waste_id + branch_treatment_id)', function () {
     $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
-    $gestor = gestorOrganization();
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
+    $gestor = gestorOrganizationForRelationship($generatorOrganization->id);
     $branch = Branch::factory()->create(['organization_id' => $gestor->id]);
     $branchTreatment = BranchTreatment::factory()->create([
         'organization_id' => $gestor->id,
@@ -220,7 +241,7 @@ test('storeForWaste rechaza una segunda solicitud activa duplicada (mismo waste_
         'treatment_id' => Treatment::factory()->create()->id,
     ]);
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
@@ -259,7 +280,10 @@ function subgestorOrganizationForRelationship(int $generatorOrganizationId): Org
     return $subgestor->fresh();
 }
 
-test('storeForWaste: un Subgestor con relación activa reenvía el residuo de su Generador cliente SIN necesitar wastes.update', function () {
+// Antes: "un Subgestor con relación activa reenvía el residuo de su
+// Generador cliente SIN necesitar wastes.update" (elegía el tratamiento). Spec
+// 006 FR-010: el Subgestor reenvía la SOLICITUD eligiendo solo el Gestor.
+test('spec 006 R3/FR-010: un Subgestor con relación activa ya no reenvía por storeForWaste (403)', function () {
     $generatorOrganization = Organization::factory()->create();
     // 'status' => 'DEC': la visibilidad/reenvío cruzado arranca en
     // "Declarado" (corrección 2026-08-12, ver `Waste::isForwardableBySubgestor()`).
@@ -269,18 +293,13 @@ test('storeForWaste: un Subgestor con relación activa reenvía el residuo de su
     $gestor = gestorOrganization();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    // Deliberadamente SOLO treatment_approvals.create, SIN wastes.update --
-    // el Subgestor nunca edita el residuo del Generador (ver WastePolicy::requestEvaluation()).
     $subgestorActor = treatmentApprovalActor(['treatment_approvals.create'], $subgestorOrganization->id);
 
-    $response = $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
+    $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
+    ])->assertForbidden();
 
-    $response->assertJsonPath('treatment_approval.organization_id', $gestor->id);
-
-    $approval = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->firstOrFail();
-    expect($approval->forwarded_by_organization_id)->toBe($subgestorOrganization->id);
+    expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse();
 });
 
 test('storeForWaste: un Subgestor SIN relación activa NO puede reenviar el residuo de un Generador ajeno', function () {
@@ -298,22 +317,6 @@ test('storeForWaste: un Subgestor SIN relación activa NO puede reenviar el resi
     ])->assertForbidden();
 
     expect(WasteTreatmentApproval::query()->where('waste_id', $waste->id)->exists())->toBeFalse();
-});
-
-test('storeForWaste directo (dueño del residuo) deja forwarded_by_organization_id en NULL', function () {
-    $generatorOrganization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id]);
-    $gestor = gestorOrganization();
-    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
-
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
-
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
-
-    $approval = WasteTreatmentApproval::query()->where('waste_id', $waste->id)->firstOrFail();
-    expect($approval->forwarded_by_organization_id)->toBeNull();
 });
 
 // ---- Corrección del modelo de negocio, 2026-08-12: el Gestor ofrece su propio tratamiento directo ----
@@ -398,11 +401,12 @@ test('show(): el Gestor evaluador NO ve waste.organization cuando la ruta fue IN
     $gestor = gestorOrganization();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    $subgestorActor = treatmentApprovalActor(['treatment_approvals.create'], $subgestorOrganization->id);
-    $created = $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
-    $approvalId = $created->json('treatment_approval.id');
+    // Evaluación reenviada por el Subgestor (fixture directo: desde la spec 006
+    // el reenvío ocurre sobre la solicitud, no por storeForWaste).
+    $approvalId = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatment->id,
+        'forwarded_by_organization_id' => $subgestorOrganization->id,
+    ])->id;
 
     $gestorActor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.evaluate'], $gestor->id);
     $response = $this->actingAs($gestorActor)->getJson("/api/admin/treatment-approvals/{$approvalId}")->assertOk();
@@ -417,11 +421,10 @@ test('show(): el Gestor evaluador SÍ ve waste.organization cuando la ruta fue D
     $gestor = gestorOrganization();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    $ownerActor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
-    $created = $this->actingAs($ownerActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
-    $approvalId = $created->json('treatment_approval.id');
+    // Evaluación directa (sin intermediario), fixture directo.
+    $approvalId = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatment->id,
+    ])->id;
 
     $gestorActor = treatmentApprovalActor(['treatment_approvals.read', 'treatment_approvals.evaluate'], $gestor->id);
     $response = $this->actingAs($gestorActor)->getJson("/api/admin/treatment-approvals/{$approvalId}")->assertOk();
@@ -437,10 +440,10 @@ test('show(): el DUEÑO del residuo y el Subgestor que reenvió SIGUEN viendo wa
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
     $subgestorActor = treatmentApprovalActor(['treatment_approvals.create', 'treatment_approvals.read'], $subgestorOrganization->id);
-    $created = $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
-    $approvalId = $created->json('treatment_approval.id');
+    $approvalId = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatment->id,
+        'forwarded_by_organization_id' => $subgestorOrganization->id,
+    ])->id;
 
     // El propio Subgestor que reenvió (acceso de solo lectura vía isAccessibleBy()).
     $this->actingAs($subgestorActor)->getJson("/api/admin/treatment-approvals/{$approvalId}")
@@ -461,11 +464,10 @@ test('index(): el Subgestor que reenvió conserva acceso de SOLO LECTURA a la ev
     $gestor = gestorOrganization();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    $subgestorActor = treatmentApprovalActor(['treatment_approvals.create'], $subgestorOrganization->id);
-    $created = $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatment->id,
-    ])->assertCreated();
-    $approvalId = $created->json('treatment_approval.id');
+    $approvalId = WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatment->id,
+        'forwarded_by_organization_id' => $subgestorOrganization->id,
+    ])->id;
 
     $readOnlySubgestorActor = treatmentApprovalActor(['treatment_approvals.read'], $subgestorOrganization->id);
     $this->actingAs($readOnlySubgestorActor)->getJson("/api/admin/treatment-approvals/{$approvalId}")->assertOk();
@@ -482,17 +484,17 @@ test('indexForWaste: el Subgestor ve SOLO las evaluaciones que él mismo reenvi�
     $gestorB = gestorOrganization();
     $branchTreatmentB = BranchTreatment::factory()->create(['organization_id' => $gestorB->id]);
 
-    // El Subgestor reenvía a Gestor A.
+    // El Subgestor reenvió a Gestor A (fixture directo, spec 006).
     $subgestorActor = treatmentApprovalActor(['treatment_approvals.create', 'treatment_approvals.read'], $subgestorOrganization->id);
-    $this->actingAs($subgestorActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatmentA->id,
-    ])->assertCreated();
+    WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestorA->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatmentA->id,
+        'forwarded_by_organization_id' => $subgestorOrganization->id,
+    ]);
 
-    // El propio Generador pide directamente a Gestor B (sin pasar por el Subgestor).
-    $ownerActor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
-    $this->actingAs($ownerActor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
-        'branch_treatment_id' => $branchTreatmentB->id,
-    ])->assertCreated();
+    // Evaluación directa de Gestor B (sin pasar por el Subgestor).
+    WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestorB->id, 'waste_id' => $waste->id, 'branch_treatment_id' => $branchTreatmentB->id,
+    ]);
 
     $response = $this->actingAs($subgestorActor)->getJson("/api/admin/wastes/{$waste->id}/treatment-approvals")->assertOk();
 
@@ -1465,7 +1467,9 @@ test('available() lista tratamientos ACTIVOS de organizaciones GESTOR SIN expone
 
     $inactiveBranchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id, 'is_active' => false]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $response = $this->actingAs($actor)->getJson('/api/admin/branch-treatments/available')->assertOk();
 
@@ -1484,7 +1488,9 @@ test('available() excluye tratamientos de organizaciones que NO son GESTOR', fun
     $nonGestorOrganization = Organization::factory()->create();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $nonGestorOrganization->id]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $response = $this->actingAs($actor)->getJson('/api/admin/branch-treatments/available')->assertOk();
 
@@ -1511,7 +1517,9 @@ test('available() clasifica por corriente en vez de esconder lo que no coincide'
     $nonMatchingBranchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
     $nonMatchingBranchTreatment->allowedWasteStreams()->sync([$otherStream->id]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $rows = collect($this->actingAs($actor)
         ->getJson("/api/admin/branch-treatments/available?waste_stream_ids[]={$matchingStream->id}")
@@ -1533,7 +1541,9 @@ test('available() trata un tratamiento SIN catálogo como sin restricción, no c
     $stream = WasteStream::factory()->create();
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $rows = collect($this->actingAs($actor)
         ->getJson("/api/admin/branch-treatments/available?waste_stream_ids[]={$stream->id}")
@@ -1558,7 +1568,9 @@ test('available() devuelve primero los compatibles y de últimos los que no coin
     $match = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
     $match->allowedWasteStreams()->sync([$matchingStream->id]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $orden = collect($this->actingAs($actor)
         ->getJson("/api/admin/branch-treatments/available?waste_stream_ids[]={$matchingStream->id}")
@@ -1579,7 +1591,9 @@ test('available() no penaliza el eje que el tratamiento dejó abierto', function
     $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $gestor->id]);
     $branchTreatment->allowedWasteStreams()->sync([$stream->id]);
 
-    $actor = treatmentApprovalActor();
+    // Spec 006, T029b A2: la exploración de los tratamientos de todos los Gestores
+    // (sin own_only ni delegated_only) queda solo para el personal de EcoLink.
+    $actor = treatmentApprovalPlatformStaffActor();
 
     $rows = collect($this->actingAs($actor)
         ->getJson("/api/admin/branch-treatments/available?waste_stream_ids[]={$stream->id}&un_code_ids[]={$unCode->id}")
@@ -1829,7 +1843,8 @@ test('storeForWaste mueve el residuo de Declarado a En Revisión', function () {
         'status' => Waste::STATUS_DECLARED,
     ]);
 
-    $gestor = gestorOrganization();
+    // Spec 006: por esta vía ofrece el Gestor vinculado (antes era el dueño).
+    $gestor = gestorOrganizationForRelationship($generatorOrganization->id);
     $branch = Branch::factory()->create(['organization_id' => $gestor->id]);
     $branchTreatment = BranchTreatment::factory()->create([
         'organization_id' => $gestor->id,
@@ -1837,7 +1852,7 @@ test('storeForWaste mueve el residuo de Declarado a En Revisión', function () {
         'treatment_id' => Treatment::factory()->create()->id,
     ]);
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/treatment-approvals", [
         'branch_treatment_id' => $branchTreatment->id,
@@ -2070,9 +2085,15 @@ test('NO se puede solicitar evaluación a un Gestor DE REFERENCIA', function () 
         'organization_id' => $generatorOrganization->id,
         'status' => Waste::STATUS_DECLARED,
     ]);
-    $branchTreatment = branchTreatmentFor(gestorOrganizationWithMode(false));
+    // Spec 006: un Gestor DE REFERENCIA vinculado que intenta ofrecer por esta vía.
+    $referenceGestor = gestorOrganizationWithMode(false);
+    GeneratorGestorRelationship::query()->create([
+        'generator_organization_id' => $generatorOrganization->id, 'gestor_organization_id' => $referenceGestor->id,
+        'authorized_at' => now(), 'is_active' => true,
+    ]);
+    $branchTreatment = branchTreatmentFor($referenceGestor);
 
-    $actor = treatmentApprovalActor(['wastes.update', 'treatment_approvals.create'], $generatorOrganization->id);
+    $actor = treatmentApprovalActor(['treatment_approvals.create'], $referenceGestor->id);
 
     // Se quedaría colgada para siempre: ese Gestor no tiene usuarios que
     // puedan entrar a resolverla, y el residuo quedaría atrapado en REV.

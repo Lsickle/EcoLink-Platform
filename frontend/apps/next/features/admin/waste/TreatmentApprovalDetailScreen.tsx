@@ -404,6 +404,8 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
   const permissions = user?.permissions ?? []
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   const isEvaluatingGestor = isPlatformStaff || detail.organization_id === user?.tenant_organization_id
+  // A2 (spec 006, FR-013): enmascarada para el Generador con intermediario.
+  const treatmentName = detail.treatment?.name ?? detail.branch_treatment?.treatment.name ?? '—'
   const isWasteOwnerSide = isPlatformStaff || detail.waste.organization_id === user?.tenant_organization_id
 
   const canEditTerms = isEvaluatingGestor && permissions.includes('treatment_approvals.update')
@@ -427,7 +429,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-xl">{detail.branch_treatment.treatment.name}</CardTitle>
+                <CardTitle className="text-xl">{treatmentName}</CardTitle>
                 <Badge variant={TECHNICAL_STATUS_BADGE_VARIANT[detail.technical_status]}>
                   {TECHNICAL_STATUS_LABELS[detail.technical_status]}
                 </Badge>
@@ -436,7 +438,9 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
                 </Badge>
               </div>
               <p className="text-sm text-muted-foreground">
-                {detail.organization.legal_name} · {detail.branch_treatment.branch.name}
+                {detail.organization.legal_name}
+                {/* A2: la sede del Gestor oculto no se muestra (ni siquiera "—"). */}
+                {detail.branch_treatment ? ` · ${detail.branch_treatment.branch.name}` : ''}
               </p>
             </div>
           </div>
@@ -575,7 +579,9 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
               <InfoField label={detail.waste.organization ? 'Organización Generadora' : 'Remitido por'}>
                 {detail.waste.organization?.legal_name ?? detail.forwarded_by_organization?.legal_name ?? '—'}
               </InfoField>
-              <InfoField label="Sede del Tratamiento">{detail.branch_treatment.branch.name}</InfoField>
+              {detail.branch_treatment && (
+                <InfoField label="Sede del Tratamiento">{detail.branch_treatment.branch.name}</InfoField>
+              )}
             </div>
 
             <div className="flex flex-col gap-2">

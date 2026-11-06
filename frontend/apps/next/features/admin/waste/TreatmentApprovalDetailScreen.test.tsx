@@ -346,4 +346,34 @@ describe('TreatmentApprovalDetailScreen', () => {
       expect(screen.getByText(/ya puede usarse en Solicitudes de Servicio/i)).toBeInTheDocument()
     })
   })
+  // Corrección de seguridad A2 (spec 006, FR-013): del lado del Generador, con
+  // intermediario, el backend no envía `branch_treatment`, `branch_treatment_id`,
+  // `organization_id` ni `*_approved_by`; envía `organization` = el Subgestor y
+  // `treatment: {id, name}`. La sede del Gestor oculto no se muestra.
+  test('evaluación enmascarada para el Generador: tratamiento desde `treatment`, sin sede', async () => {
+    currentUser = {
+      id: 9,
+      is_platform_staff: false,
+      permissions: ['treatment_approvals.read'],
+      tenant_organization_id: 1,
+    }
+    const masked: Record<string, unknown> = baseDetail({
+      organization: { id: 9, legal_name: 'Intermedia S.A.S.' },
+      treatment: { id: 3, name: 'Incineración' },
+    })
+    delete masked.branch_treatment
+    delete masked.branch_treatment_id
+    delete masked.organization_id
+    delete masked.technical_approved_by
+    delete masked.commercial_approved_by
+    fetchTreatmentApprovalMock.mockResolvedValue({ treatment_approval: masked })
+
+    render(<TreatmentApprovalDetailScreen treatmentApprovalId={5} />)
+
+    expect(await screen.findByText('Incineración')).toBeInTheDocument()
+    expect(screen.getAllByText(/Intermedia S\.A\.S\./).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Planta Norte')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sede del Tratamiento')).not.toBeInTheDocument()
+    expect(screen.queryByText(/EcoGestor/)).not.toBeInTheDocument()
+  })
 })

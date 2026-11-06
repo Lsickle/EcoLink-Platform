@@ -306,6 +306,15 @@ class FileController extends Controller
             return;
         }
 
+        // Spec 006 (research R8): el destinatario de una solicitud de
+        // evaluación de ESTE residuo lee sus archivos, aunque `view` no le deje
+        // ver el residuo (Gestor de un reenvío sin relación con el Generador).
+        // Solo lectura y solo este residuo: no abre `WastePolicy::view()`.
+        if ($ability === 'view' && $entity instanceof Waste && Gate::denies('view', $entity)
+            && Gate::allows('viewFilesAsEvaluationRecipient', $entity)) {
+            return;
+        }
+
         Gate::authorize($ability, $entity);
     }
 

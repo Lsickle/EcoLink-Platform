@@ -4,6 +4,8 @@ namespace App\Policies;
 
 use App\Models\User;
 use App\Models\Waste;
+use App\Models\WasteEvaluationRequest;
+use App\Models\WasteTreatmentApproval;
 
 /**
  * Núcleo del Módulo Residuos (declaración + clasificación). Acceso DUAL,
@@ -128,7 +130,8 @@ class WastePolicy
      *   - REV: solo un Gestor con una evaluación ACTIVA de este residuo
      *     (`waste_treatment_approvals.organization_id` = su organización,
      *     `is_active` = true), para que nadie interrumpa la evaluación de otro
-     *     Gestor.
+     *     Gestor. Spec 006: o el destinatario de una solicitud de evaluación
+     *     PENDIENTE de este residuo.
      *   - DEC (y cualquier otro estado, que el controlador rechaza con 422):
      *     cualquier Gestor con relación activa con el Generador
      *     (`Waste::isForwardableByGestor()`).
@@ -148,10 +151,23 @@ class WastePolicy
         }
 
         if ($waste->status === Waste::STATUS_IN_REVIEW) {
-            return $actor->tenant_organization_id !== null
-                && $waste->treatmentApprovals()
-                    ->where('organization_id', $actor->tenant_organization_id)
-                    ->where('is_active', true)
+            if ($actor->tenant_organization_id === null) {
+                return false;
+            }
+
+            // Spec 006 (edge case "Pedir corrección con una solicitud
+            // pendiente"): también el destinatario de una solicitud de
+            // evaluación PENDIENTE de este residuo, como con cualquier
+            // evaluación activa. En un reenvío S -> G la pide G (su hija está
+            // PENDING; la raíz de S queda FORWARDED).
+            return $waste->treatmentApprovals()
+                ->where('organization_id', $actor->tenant_organization_id)
+                ->where('is_active', true)
+                ->exists()
+                || WasteEvaluationRequest::query()
+                    ->where('waste_id', $waste->id)
+                    ->where('recipient_organization_id', $actor->tenant_organization_id)
+                    ->where('status', WasteEvaluationRequest::STATUS_PENDING)
                     ->exists();
         }
 
@@ -159,33 +175,85 @@ class WastePolicy
     }
 
     /**
-     * Ability DISTINTA de `update()` a propósito (cadena Generador ->
-     * Subgestor -> Gestor, 2026-08-09), pero que PRESERVA el requisito
-     * original para el lado dueño/directo (`wastes.update` +
-     * `treatment_approvals.create`, ya cubierto por test explícito) -- solo
-     * se relaja para el Subgestor que reenvía en nombre de otro, que nunca
-     * tiene (ni necesita) `wastes.update` sobre el residuo ajeno.
-     * Consumida por `WasteTreatmentApprovalController::storeForWaste()`.
+     * Spec 006 (FR-001/FR-002, research R3): el dueño del residuo (o EcoLink)
+     * PIDE la evaluación a una contraparte, sin escoger tratamiento
+     * (`WasteEvaluationRequestController`). Conserva el requisito original del
+     * lado dueño: `wastes.update` + `treatment_approvals.create`.
      *
-     * Corrección del modelo de negocio, 2026-08-12: se agrega
-     * `isForwardableByGestor()` como TERCER camino -- un Gestor con relación
-     * activa puede ofrecer su propio tratamiento sin ser el dueño ni un
-     * Subgestor reenviando. `storeForWaste()` distingue estos 3 casos para
-     * fijar `forwarded_by_organization_id` correctamente (NULL para el
-     * Gestor que ofrece directo -- no es un reenvío de un tercero) y para
-     * exigir que el `branch_treatment_id` elegido sea de su PROPIA
-     * organización.
+     * Antes esta ability cubría también al Subgestor que reenviaba eligiendo
+     * el tratamiento y al Gestor que ofrecía el suyo, todo por
+     * `storeForWaste()`. El reenvío del Subgestor pasó a la solicitud
+     * (FR-010) y "Ofrecer mi tratamiento" quedó en `offerTreatment()`.
      */
     public function requestEvaluation(User $actor, Waste $waste): bool
     {
-        if ($waste->isPreapprovedReference() || ! $actor->hasPermission('treatment_approvals.create')) {
+        return ! $waste->isPreapprovedReference()
+            && $actor->hasPermission('treatment_approvals.create')
+            && $actor->hasPermission('wastes.update')
+            && $waste->isAccessibleBy($actor);
+    }
+
+    /**
+     * Spec 006 (research R8): los ARCHIVOS del residuo para el destinatario de
+     * una solicitud de evaluación activa o asignada. Un Gestor que recibe un
+     * reenvío puede no tener relación con el Generador, así que `view()` no le
+     * deja ver el residuo; el detalle de la solicitud ya le muestra la lista de
+     * archivos. Es una ability aparte a propósito: NO abre `view()` (ni el
+     * resto del residuo), solo la lectura de sus archivos
+     * (`FileController::authorizeEntity()`).
+     */
+    public function viewFilesAsEvaluationRecipient(User $actor, Waste $waste): bool
+    {
+        return ! $waste->isPreapprovedReference()
+            && $actor->tenant_organization_id !== null
+            && $actor->hasPermission('treatment_approvals.read')
+            && WasteEvaluationRequest::query()
+                ->where('waste_id', $waste->id)
+                ->where('recipient_organization_id', $actor->tenant_organization_id)
+                ->where(fn ($query) => $query
+                    ->whereIn('status', WasteEvaluationRequest::ACTIVE_STATUSES)
+                    // Spec 006, T029b M4: con la solicitud ASSIGNED, solo
+                    // mientras la evaluación enlazada siga en curso: activa,
+                    // sin rechazo técnico y sin cancelación comercial.
+                    ->orWhere(fn ($query) => $query
+                        ->where('status', WasteEvaluationRequest::STATUS_ASSIGNED)
+                        ->whereHas('treatmentApproval', fn ($query) => $query
+                            ->where('is_active', true)
+                            ->where('technical_status_id', '!=', WasteTreatmentApproval::respelStatusIdForCode('TECH_REJECTED'))
+                            ->where('commercial_status_id', '!=', WasteTreatmentApproval::respelStatusIdForCode('COM_CANCELLED')))))
+                ->exists();
+    }
+
+    /**
+     * Spec 006 (FR-002, FR-020): registrar la evaluación de un Gestor externo
+     * (asignación delegada) escoge un tratamiento, así que nunca lo hace el
+     * Generador dueño del residuo. Solo el personal de EcoLink o un Subgestor
+     * con relación activa con el Generador, con
+     * `treatment_approvals.assign_delegated`. Alimenta
+     * `can_register_delegated_evaluation` en `WasteController::show()`.
+     */
+    public function registerDelegatedEvaluation(User $actor, Waste $waste): bool
+    {
+        if ($waste->isPreapprovedReference() || ! $actor->hasPermission('treatment_approvals.assign_delegated')) {
             return false;
         }
 
-        if ($waste->isAccessibleBy($actor)) {
-            return $actor->hasPermission('wastes.update');
-        }
+        return $actor->isPlatformStaff()
+            || (! $waste->isAccessibleBy($actor) && $waste->isForwardableBySubgestor($actor));
+    }
 
-        return $waste->isForwardableBySubgestor($actor) || $waste->isForwardableByGestor($actor);
+    /**
+     * "Ofrecer mi tratamiento" (corrección del modelo de negocio, 2026-08-12;
+     * sin cambios por la spec 006, FR-017): un Gestor con relación activa con
+     * el Generador ofrece un tratamiento de SU PROPIA organización. Es el
+     * único modo que queda en `WasteTreatmentApprovalController::storeForWaste()`
+     * (research R3); el dueño y el Subgestor reciben 403 ahí.
+     */
+    public function offerTreatment(User $actor, Waste $waste): bool
+    {
+        return ! $waste->isPreapprovedReference()
+            && $actor->hasPermission('treatment_approvals.create')
+            && ! $waste->isAccessibleBy($actor)
+            && $waste->isForwardableByGestor($actor);
     }
 }

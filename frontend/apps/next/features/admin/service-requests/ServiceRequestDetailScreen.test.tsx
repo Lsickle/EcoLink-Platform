@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ServiceRequestDetailScreen } from './ServiceRequestDetailScreen'
 
@@ -459,5 +459,38 @@ describe('ServiceRequestDetailScreen', () => {
       await screen.findByText('SR-1-ABCDEFGH')
       expect(screen.queryByRole('button', { name: 'Reabrir Solicitud' })).not.toBeInTheDocument()
     })
+  })
+  // Corrección de seguridad A2 (spec 006, FR-013): para el Generador con
+  // intermediario, `items.*.waste_treatment_approval` llega sin
+  // `branch_treatment`, con `treatment` y `organization` = el Subgestor.
+  test('el Generador ve un ítem con evaluación enmascarada (Subgestor, sin branch_treatment)', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.update', 'service_requests.cancel'], tenant_organization_id: 1 }
+    const base = baseServiceRequest()
+    const [item] = base.items as Record<string, unknown>[]
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: {
+        ...base,
+        items: [
+          {
+            ...item,
+            waste_treatment_approval: {
+              id: 100,
+              organization: { id: 9, legal_name: 'Intermedia S.A.S.' },
+              treatment: { id: 3, name: 'Coprocesamiento' },
+            },
+          },
+        ],
+      },
+    })
+
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+
+    await screen.findByText('SR-1-ABCDEFGH')
+    // El destinatario de la cabecera puede ser otra organización; aquí solo
+    // importa lo que dice la fila del ítem.
+    const row = screen.getByText('Aceite Lubricante Usado').closest('tr') as HTMLElement
+    expect(within(row).getByText('Coprocesamiento')).toBeInTheDocument()
+    expect(within(row).getByText('Intermedia S.A.S.')).toBeInTheDocument()
+    expect(within(row).queryByText('EcoGestor SAS')).not.toBeInTheDocument()
   })
 })

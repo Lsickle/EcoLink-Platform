@@ -1858,8 +1858,13 @@ CREATE TABLE waste_treatment_approvals (
   waste_id BIGINT NOT NULL,
   branch_treatment_id BIGINT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
-  commercial_status VARCHAR(30) NOT NULL DEFAULT DRAFT,
-  technical_status VARCHAR(30) NOT NULL DEFAULT PENDING,
+  -- ACTUALIZADO spec 006 (R9, 2026-11-05) contra la base real: los estados NO son VARCHAR, son FK
+  -- a `respel_statuses` (item 17/D-WF-02); `technical_status`/`commercial_status` existen solo como
+  -- atributos virtuales del modelo (WasteTreatmentApproval) que resuelven estas FK.
+  technical_status_id BIGINT NOT NULL,      -- FK respel_statuses (PENDING/APPROVED/REJECTED/...)
+  commercial_status_id BIGINT NOT NULL,     -- FK respel_statuses (DRAFT/QUOTED/NEGOTIATING/APPROVED/REJECTED/CANCELLED)
+  forwarded_by_organization_id BIGINT NULL, -- Subgestor que reenvió (cadena Generador -> Subgestor -> Gestor, 2026-08-09)
+  delegated_by_organization_id BIGINT NULL, -- quien registró la evaluación de un Gestor DE REFERENCIA (Fase 2, 2026-08-15)
   unit_price DECIMAL(14,2) NULL,
   currency VARCHAR(10) NOT NULL DEFAULT COP,
   billing_unit VARCHAR(20) NOT NULL DEFAULT KG,
@@ -1878,18 +1883,24 @@ CREATE TABLE waste_treatment_approvals (
   commercial_approved_by BIGINT NULL,
   valid_from DATE NULL,
   valid_until DATE NULL,
+  detailed_notes TEXT NULL,                 -- ACTUALIZADO spec 006 (R9): existe en la base real
   is_active BOOLEAN NOT NULL DEFAULT true,
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ NULL
 );
-  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
-  -- FK organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
-  -- FK waste_id -> wastes.id  ON DELETE CASCADE  ON UPDATE CASCADE
-  -- FK branch_treatment_id -> branch_treatments.id  ON DELETE RESTRICT  ON UPDATE CASCADE
-  -- FK technical_approved_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
-  -- FK commercial_approved_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
+  -- Invariantes (spec 006, R1): `organization_id` es SIEMPRE el Gestor evaluador y
+  -- `branch_treatment_id` es NOT NULL -- toda evaluación nace con tratamiento. La solicitud sin
+  -- tratamiento vive en `waste_evaluation_requests`.
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  (base real; el diccionario decía también ON UPDATE CASCADE)
+  -- FK organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK waste_id -> wastes.id  ON DELETE RESTRICT  (base real; el diccionario decía CASCADE)
+  -- FK branch_treatment_id -> branch_treatments.id  ON DELETE RESTRICT
+  -- FK technical_status_id, commercial_status_id -> respel_statuses.id  ON DELETE RESTRICT
+  -- FK forwarded_by_organization_id, delegated_by_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK technical_approved_by -> users.id  ON DELETE SET NULL
+  -- FK commercial_approved_by -> users.id  ON DELETE SET NULL
   --
   -- **D-R08 — "Características especiales": las marca el GESTOR, no el Generador** (2026-08-13,
   -- confirmado por el usuario). Corrige el supuesto de L-32, que las trataba como atributos
@@ -1908,6 +1919,40 @@ CREATE TABLE waste_treatment_approvals (
   --   - Efecto colateral resuelto: `wastes.requires_sds` gobernaba la zona de carga de la ficha SDS
   --     del Paso 4 del wizard. Como el Gestor evalúa DESPUÉS de declarar, condicionarla habría hecho
   --     desaparecer esa carga -- la ficha pasa a ser SIEMPRE visible y OPCIONAL para el Generador.
+
+-- waste_evaluation_requests: Solicitudes de evaluación de un residuo a un Gestor o Subgestor (NUEVO spec 006, 2026-11-05)
+--   El Generador pide la evaluación a una contraparte (Gestor directo o Subgestor) SIN escoger
+--   tratamiento (FR-001/FR-002). Quien asigna el tratamiento es el Gestor destinatario; al asignar se
+--   crea la `waste_treatment_approvals` existente y la solicitud queda enlazada (R1, R2).
+--   Reenvío Subgestor -> Gestor = fila hija con `parent_request_id` (FR-010).
+--   Estados: PENDING | FORWARDED | ASSIGNED | DECLINED (ASSIGNED y DECLINED son finales).
+CREATE TABLE waste_evaluation_requests (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  waste_id BIGINT NOT NULL,
+  requested_by_organization_id BIGINT NOT NULL,   -- Generador (raíz) o Subgestor (reenvío)
+  recipient_organization_id BIGINT NOT NULL,      -- Gestor o Subgestor destinatario
+  recipient_role VARCHAR(20) NOT NULL,            -- GESTOR | SUBGESTOR
+  parent_request_id BIGINT NULL,                  -- reenvío S->G: apunta a la solicitud de S
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING',  -- PENDING | FORWARDED | ASSIGNED | DECLINED
+  waste_treatment_approval_id BIGINT NULL,        -- se llena al asignar (o al registrar la delegada)
+  decline_reason TEXT NULL,
+  declined_by BIGINT NULL,
+  declined_at TIMESTAMPTZ NULL,
+  created_by BIGINT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- UNIQUE (waste_id, recipient_organization_id) WHERE status IN ('PENDING','FORWARDED')   -- FR-004
+  -- INDEX (recipient_organization_id, status), INDEX (requested_by_organization_id), INDEX (parent_request_id)
+  -- FK waste_id -> wastes.id  ON DELETE CASCADE
+  -- FK requested_by_organization_id, recipient_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK parent_request_id -> waste_evaluation_requests.id  ON DELETE CASCADE
+  -- FK waste_treatment_approval_id -> waste_treatment_approvals.id  ON DELETE SET NULL
+  -- FK declined_by, created_by -> users.id  ON DELETE SET NULL
+  -- "Trabajo de evaluación activo" de un residuo (R4) = solicitudes PENDING/FORWARDED + evaluaciones
+  -- `is_active` con estado técnico distinto de REJECTED: el residuo vuelve a Declarado solo sin
+  -- trabajo activo ni tratamiento viable.
 
 -- waste_treatment_executions: Ejecución real tratamientos ambientales
 CREATE TABLE waste_treatment_executions (

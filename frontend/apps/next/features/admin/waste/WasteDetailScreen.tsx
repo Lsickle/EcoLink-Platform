@@ -22,11 +22,12 @@ import {
   ApiValidationError,
   activateWaste,
   createDelegatedTreatmentApproval,
+  createEvaluationRequest,
   createWasteTreatmentApprovalRequest,
   deactivateWaste,
   downloadFile,
   fetchAvailableBranchTreatments,
-  fetchBranchTreatments,
+  fetchEvaluationCounterparties,
   fetchFileObjectUrl,
   fetchWaste,
   fetchWasteActivity,
@@ -42,9 +43,11 @@ import {
   type AdminTreatmentApprovalForWaste,
   type AdminWasteDetail,
   type AvailableBranchTreatment,
-  type TreatmentCompatibility,
+  type EvaluationCounterparty,
+  type EvaluationCounterpartyRole,
+  type EvaluatingOrganizationStage,
   type PreapprovedTreatmentMatch,
-  type RoleActivityEvent,
+  type WasteActivityEvent,
   type TreatmentApprovalCommercialStatus,
   type TreatmentApprovalTechnicalStatus,
   type WasteFilesByCategory,
@@ -60,6 +63,7 @@ import { WasteStatusBadge } from './WasteStatusBadge'
 import { SDS_INVALID_FILE_MESSAGE, isValidSdsFile } from './PreapprovedSdsField'
 import { PREAPPROVED_CHOSEN_MESSAGE, PREAPPROVED_INHERITED_MESSAGE } from './preapprovedMessages'
 import { WasteBranchesPanel } from './WasteBranchesPanel'
+import { COMPATIBILITY_RECOMMENDATION_HINT, CompatibilityBadge } from './CompatibilityBadge'
 
 const FILE_CATEGORY_LABELS: Record<string, string> = {
   WASTE_PHOTO: 'Fotografías',
@@ -228,49 +232,12 @@ function ImageEvidenceThumbnail({ file }: { file: AdminFile }) {
   )
 }
 
-// Compatibilidad del tratamiento con las corrientes/códigos UN del residuo.
-//
-// SUGIERE, no restringe (decisión del usuario, 2026-08-18). Hasta hoy el
-// backend EXCLUÍA de `available()` lo que no coincidía, y como este selector es
-// la única vía para elegir, esa ayuda terminaba comportándose como una regla --
-// una que el backend nunca tuvo: ninguna validación de
-// `WasteTreatmentApprovalController` mira corrientes ni códigos UN, así que la
-// misma asignación pasaba por API y era imposible por pantalla.
-//
-// `unrestricted` no lleva distintivo a propósito: el tratamiento simplemente no
-// declaró catálogo, y anunciarlo en cada fila sería ruido.
-function CompatibilityBadge({ compatibility }: { compatibility?: TreatmentCompatibility }) {
-  if (compatibility === 'match') {
-    return (
-      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-        Compatible
-      </span>
-    )
-  }
-
-  if (compatibility === 'mismatch') {
-    return (
-      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-        No coincide con la corriente declarada
-      </span>
-    )
-  }
-
-  return null
-}
-
-// El modo `offer` trae los tratamientos del catálogo PROPIO del Gestor
-// (`fetchBranchTreatments()`), que no calcula compatibilidad -- de ahí que el
-// campo sea opcional aquí y no en `AvailableBranchTreatment`.
-type SelectableTreatment = Omit<AvailableBranchTreatment, 'compatibility'> & {
-  compatibility?: TreatmentCompatibility
-}
-
-// "Solicitar Evaluación" -- explora tratamientos de sede de Gestores
-// (GET /admin/branch-treatments/available) y confirma la elección, que ES la
-// invitación (POST .../treatment-approvals). La lista viene ordenada por
-// compatibilidad: los que coinciden con las corrientes Y/A y códigos UN del
-// residuo primero, los que no, al final -- pero todos se muestran.
+// "Ofrecer mi Tratamiento" (2026-08-12): el Gestor con relación comercial
+// activa ofrece uno de sus propios tratamientos habilitados
+// (`available?own_only=1`, spec 006 FR-019: con la compatibilidad como
+// recomendación, sin bloquear), POST .../treatment-approvals. Desde la spec 006
+// es el ÚNICO uso de este diálogo: el dueño ya no elige tratamiento (ver
+// `EvaluationRequestDialog`) y el Subgestor reenvía desde la solicitud.
 function TreatmentApprovalRequestDialog({
   open,
   onOpenChange,
@@ -278,7 +245,6 @@ function TreatmentApprovalRequestDialog({
   wasteStreamIds,
   unCodeIds,
   onCreated,
-  mode,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -286,17 +252,8 @@ function TreatmentApprovalRequestDialog({
   wasteStreamIds: number[]
   unCodeIds: number[]
   onCreated: () => void
-  // Cadena Generador -> Subgestor -> Gestor (2026-08-09) + Gestor con
-  // relación comercial activa ofreciendo su propio tratamiento
-  // (2026-08-12, ver `Waste::treatment_approval_mode`): mismo diálogo/
-  // mismo endpoint (POST .../treatment-approvals) -- solo cambia el
-  // título/descripción/botón, y en el caso 'offer' además la FUENTE de
-  // opciones (catálogo propio del Gestor vía `fetchBranchTreatments()` en
-  // vez del catálogo cruzado de cualquier Gestor vía
-  // `fetchAvailableBranchTreatments()`).
-  mode: 'owner' | 'forward' | 'offer'
 }) {
-  const [options, setOptions] = useState<SelectableTreatment[]>([])
+  const [options, setOptions] = useState<AvailableBranchTreatment[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -306,32 +263,12 @@ function TreatmentApprovalRequestDialog({
     if (!open) return
     setIsLoading(true)
     setError(null)
-    if (mode === 'offer') {
-      fetchBranchTreatments({ perPage: 100 })
-        .then((result) =>
-          setOptions(
-            result.data
-              .filter((branchTreatment) => branchTreatment.is_active)
-              .map((branchTreatment) => ({
-                id: branchTreatment.id,
-                treatment_name: branchTreatment.treatment?.name ?? '—',
-                organization_name: branchTreatment.organization?.legal_name ?? '—',
-                branch_name: branchTreatment.branch?.name ?? '—',
-                max_capacity: branchTreatment.max_capacity,
-                capacity_unit: branchTreatment.capacity_unit,
-              }))
-          )
-        )
-        .catch(() => setOptions([]))
-        .finally(() => setIsLoading(false))
-      return
-    }
-    fetchAvailableBranchTreatments({ wasteStreamIds, unCodeIds })
+    fetchAvailableBranchTreatments({ ownOnly: true, wasteId, wasteStreamIds, unCodeIds })
       .then((result) => setOptions(result.branch_treatments))
       .catch(() => setOptions([]))
       .finally(() => setIsLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode])
+  }, [open])
 
   async function handleConfirm() {
     if (!selectedId) return
@@ -349,19 +286,10 @@ function TreatmentApprovalRequestDialog({
     }
   }
 
-  const dialogTitle =
-    mode === 'forward'
-      ? 'Reenviar Residuo a un Gestor'
-      : mode === 'offer'
-        ? 'Ofrecer mi Tratamiento'
-        : 'Solicitar Evaluación de Tratamiento'
+  const dialogTitle = 'Ofrecer mi Tratamiento'
   const dialogDescription =
-    mode === 'forward'
-      ? 'Los que coinciden con las corrientes/códigos UN del residuo van primero, pero puedes elegir cualquiera. Estás reenviando en nombre de tu Generador cliente -- el Gestor evaluará la solicitud sin conocer su identidad.'
-      : mode === 'offer'
-        ? 'Estás ofreciendo uno de tus propios tratamientos habilitados para este residuo del Generador vinculado.'
-        : 'Los que coinciden con las corrientes/códigos UN del residuo van primero, pero puedes elegir cualquiera. Esta elección es la invitación -- el Gestor evaluará la solicitud.'
-  const confirmLabel = isSubmitting ? 'Enviando…' : mode === 'forward' ? 'Confirmar Reenvío' : mode === 'offer' ? 'Confirmar Oferta' : 'Confirmar Solicitud'
+    'Estás ofreciendo uno de tus propios tratamientos habilitados para este residuo del Generador vinculado.'
+  const confirmLabel = isSubmitting ? 'Enviando…' : 'Confirmar Oferta'
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -370,6 +298,7 @@ function TreatmentApprovalRequestDialog({
           <DialogTitle>{dialogTitle}</DialogTitle>
           <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>
+        <p className="text-xs text-muted-foreground">{COMPATIBILITY_RECOMMENDATION_HINT}</p>
         {isLoading ? (
           <EcoLinkSpinner />
         ) : options.length === 0 ? (
@@ -421,6 +350,156 @@ function TreatmentApprovalRequestDialog({
   )
 }
 
+const COUNTERPARTY_ROLE_LABELS: Record<EvaluationCounterpartyRole, string> = {
+  GESTOR: 'Gestor',
+  SUBGESTOR: 'Subgestor',
+}
+
+// "Solicitar Evaluación" (spec 006, FR-001 a FR-004): el Generador elige a QUIÉN
+// pedirle la evaluación entre sus Gestores y Subgestores con relación activa,
+// SIN escoger tratamiento ni sede -- el tratamiento lo asigna el Gestor. Una
+// contraparte con solicitud activa para este residuo no se puede volver a elegir.
+function EvaluationRequestDialog({
+  open,
+  onOpenChange,
+  wasteId,
+  onCreated,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  wasteId: number | string
+  onCreated: () => void
+}) {
+  const [counterparties, setCounterparties] = useState<EvaluationCounterparty[]>([])
+  const [isLoading, setIsLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setIsLoading(true)
+    setLoadError(null)
+    setError(null)
+    setSelectedId(null)
+    fetchEvaluationCounterparties(wasteId)
+      .then((result) => {
+        if (!cancelled) setCounterparties(result.counterparties)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setCounterparties([])
+        setLoadError(err instanceof Error ? err.message : 'Error inesperado.')
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, wasteId])
+
+  async function handleConfirm() {
+    if (!selectedId) return
+    setIsSubmitting(true)
+    setError(null)
+    try {
+      await createEvaluationRequest(wasteId, selectedId)
+      setSelectedId(null)
+      onCreated()
+      onOpenChange(false)
+    } catch (err) {
+      setError(errorMessage(err, 'recipient_organization_id'))
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Solicitar Evaluación</DialogTitle>
+          <DialogDescription>
+            Elija a qué Gestor o Subgestor vinculado le pide la evaluación. El tratamiento lo asigna quien la recibe.
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading ? (
+          <EcoLinkSpinner />
+        ) : loadError ? (
+          <p className="text-sm text-destructive" role="alert">
+            {loadError}
+          </p>
+        ) : counterparties.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No tiene Gestores ni Subgestores vinculados. Para pedir una evaluación necesita una relación comercial
+            activa con al menos uno.
+          </p>
+        ) : (
+          <ul role="listbox" aria-label="Destinatario de la solicitud" className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+            {counterparties.map((counterparty) => {
+              const isSelected = selectedId === counterparty.id
+              return (
+                <li key={counterparty.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    disabled={counterparty.has_active_request}
+                    className={`flex w-full flex-col items-start rounded-lg border p-2 text-left text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isSelected ? 'border-primary bg-primary/5' : 'border-border'
+                    }`}
+                    onClick={() => setSelectedId(counterparty.id)}
+                  >
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium">{counterparty.legal_name}</span>
+                      <Badge variant="secondary">{COUNTERPARTY_ROLE_LABELS[counterparty.role]}</Badge>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      NIT {counterparty.tax_id}
+                      {counterparty.has_active_request ? ' · Ya tiene una solicitud activa para este residuo' : ''}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {error && (
+          <p className="text-sm text-destructive" role="alert">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancelar
+          </Button>
+          <Button disabled={!selectedId || isSubmitting} onClick={handleConfirm}>
+            {isSubmitting ? 'Enviando…' : 'Enviar Solicitud'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// Etiquetas cortas del encabezado "En evaluación por:" (spec 006, FR-018).
+const EVALUATING_STAGE_SHORT_LABELS: Record<EvaluatingOrganizationStage, string> = {
+  PENDING: 'Pendiente',
+  FORWARDED: 'Reenviada',
+  IN_EVALUATION: 'En evaluación',
+}
+
+// "Pendiente de asignar tratamiento" solo aplica a un Gestor: un Subgestor no
+// asigna, reenvía (prueba en navegador, 2026-11-06). Mismo criterio que
+// `evaluationRequestStatusLabel()` del panel de solicitudes.
+function evaluatingStageLabel(stage: EvaluatingOrganizationStage, role: EvaluationCounterpartyRole): string {
+  if (stage === 'PENDING') return role === 'GESTOR' ? 'Pendiente de asignar tratamiento' : 'Pendiente'
+  return stage === 'FORWARDED' ? 'Reenviada' : 'En evaluación'
+}
+
 // Registrar la evaluación de un Gestor DE REFERENCIA (Fase 2, 2026-08-15).
 // Ese Gestor la resolvió en SU propia plataforma y no tiene usuarios aquí:
 // esto solo deja constancia del resultado, por eso el residuo queda
@@ -429,13 +508,18 @@ function TreatmentApprovalRequestDialog({
 // El selector pide `delegatedOnly` para ofrecer únicamente Gestores de
 // referencia que el actor pueda usar -- un Subgestor solo ve los que tenga
 // vinculados.
-function DelegatedTreatmentApprovalDialog({
+//
+// Spec 006: también lo usa el detalle de una solicitud de evaluación
+// (EvaluationRequestDetailScreen) para el Subgestor; ahí pasa
+// `evaluationRequestId` y el backend deja la solicitud ASSIGNED.
+export function DelegatedTreatmentApprovalDialog({
   open,
   onOpenChange,
   wasteId,
   wasteStreamIds,
   unCodeIds,
   onCreated,
+  evaluationRequestId,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -443,6 +527,7 @@ function DelegatedTreatmentApprovalDialog({
   wasteStreamIds: number[]
   unCodeIds: number[]
   onCreated: () => void
+  evaluationRequestId?: number
 }) {
   const [options, setOptions] = useState<AvailableBranchTreatment[]>([])
   const [isLoading, setIsLoading] = useState(false)
@@ -470,6 +555,7 @@ function DelegatedTreatmentApprovalDialog({
       await createDelegatedTreatmentApproval(wasteId, {
         branch_treatment_id: selectedId,
         technical_notes: technicalNotes.trim(),
+        ...(evaluationRequestId != null ? { evaluation_request_id: evaluationRequestId } : {}),
       })
       setSelectedId(null)
       setTechnicalNotes('')
@@ -492,6 +578,7 @@ function DelegatedTreatmentApprovalDialog({
             Clasificado y la trazabilidad registrará que el tratamiento se asignó por delegación.
           </DialogDescription>
         </DialogHeader>
+        <p className="text-xs text-muted-foreground">{COMPATIBILITY_RECOMMENDATION_HINT}</p>
 
         {isLoading ? (
           <EcoLinkSpinner label='Cargando tratamientos…' />
@@ -608,7 +695,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   const [sdsReplaceError, setSdsReplaceError] = useState<string | null>(null)
   const [sdsReplaceMessage, setSdsReplaceMessage] = useState<string | null>(null)
 
-  const [activityEvents, setActivityEvents] = useState<RoleActivityEvent[]>([])
+  const [activityEvents, setActivityEvents] = useState<WasteActivityEvent[]>([])
   const [activityLoaded, setActivityLoaded] = useState(false)
   const [activityLoading, setActivityLoading] = useState(false)
   const [activityError, setActivityError] = useState<string | null>(null)
@@ -764,7 +851,15 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
       ])
       setTreatmentApprovals(approvalsResult.data)
       setPreapprovedMatches(matchesResult.matches)
-      setWaste((current) => (current ? { ...current, status: wasteResult.waste.status } : current))
+      setWaste((current) =>
+        current
+          ? {
+              ...current,
+              status: wasteResult.waste.status,
+              evaluating_organizations: wasteResult.waste.evaluating_organizations,
+            }
+          : current
+      )
     } catch (error) {
       setApprovalsError(error instanceof Error ? error.message : 'Error inesperado.')
     }
@@ -882,9 +977,9 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
     waste.waste_type?.code !== 'PREAPPROVED' &&
     (isPlatformStaff || isOwner)
   const canEditWaste = isOwner || isPlatformStaff
-  // 'owner' (dueño/platform staff), 'forward' (Subgestor reenviando a un
-  // Gestor externo), 'offer' (Gestor con relación comercial activa
-  // ofreciendo uno de sus propios tratamientos habilitados), null (el
+  // Spec 006: 'request' (dueño/platform staff, pide la evaluación a un Gestor o
+  // Subgestor sin escoger tratamiento), 'offer' (Gestor con relación comercial
+  // activa ofreciendo uno de sus propios tratamientos habilitados), null (el
   // actor puede VER el residuo pero no solicitar evaluación) -- ver
   // `WasteController::show()`/`WastePolicy::requestEvaluation()`. El
   // backend YA gatea el permiso `treatment_approvals.create` al calcularlo.
@@ -908,10 +1003,16 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
     permissions.includes('wastes.update') &&
     (['DEC', 'REV', 'CLS'].includes(waste.status) || (isPlatformStaff && ['APR', 'SUS'].includes(waste.status)))
   const canRequestTreatmentApproval = treatmentApprovalMode !== null
+  const pendingEvaluationRequests = (waste.evaluating_organizations ?? []).filter(
+    (entry) => entry.stage === 'PENDING' || entry.stage === 'FORWARDED'
+  )
   // Fase 2: registrar la evaluacion de un Gestor DE REFERENCIA. Permiso
   // propio, fuera de `GESTOR_ONLY_CODES`: lo ejercen EcoLink y los
   // Subgestores, que no tratan residuos ellos mismos.
-  const canAssignDelegated = permissions.includes('treatment_approvals.assign_delegated')
+  // Prueba en navegador (2026-11-06): lo decide el backend con
+  // `can_register_delegated_evaluation` -- el Generador nunca escoge
+  // tratamiento, así que el permiso solo no basta.
+  const canAssignDelegated = waste.can_register_delegated_evaluation === true
   // APR <-> SUS: exclusivo del staff de EcoLink CON el permiso. Doble barrera,
   // igual que en el backend (`assertPlatformStaffCanSuspend()`): un
   // ADMINISTRADOR de organizacion tiene `wastes.suspend` en el catalogo base y
@@ -930,7 +1031,13 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   // Se omite la sugerencia si el residuo YA tiene una evaluación (de
   // cualquier estado) para ese `branch_treatment_id` -- evita duplicar la
   // tarjeta de un match ya solicitado.
-  const requestedBranchTreatmentIds = new Set(treatmentApprovals.map((approval) => approval.branch_treatment_id))
+  // A2: una evaluación enmascarada (intermediario) no trae `branch_treatment_id`
+  // y no cuenta para la deduplicación.
+  const requestedBranchTreatmentIds = new Set(
+    treatmentApprovals
+      .map((approval) => approval.branch_treatment_id)
+      .filter((id): id is number => id != null)
+  )
   const visiblePreapprovedMatches = preapprovedMatches.filter(
     (match) => !requestedBranchTreatmentIds.has(match.branch_treatment.id)
   )
@@ -993,9 +1100,34 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
             <p className="rounded-lg border border-border bg-muted/40 p-2.5 text-sm text-muted-foreground" role="status">
               {treatmentApprovalMode === 'offer'
                 ? 'Estás viendo el residuo de un Generador cliente vinculado. Puedes consultarlo y ofrecer uno de tus propios tratamientos -- no puedes editarlo.'
-                : 'Estás viendo el residuo de un Generador cliente. Puedes consultarlo y reenviarlo a un Gestor -- no puedes editarlo.'}
+                : 'Estás viendo el residuo de un Generador cliente. Puedes consultarlo -- no puedes editarlo. Las solicitudes de evaluación que recibas se atienden desde Evaluaciones de Tratamiento.'}
               {canReject ? ' Si no cumple, puedes rechazarlo indicando el motivo.' : ''}
             </p>
+          )}
+          {/* Spec 006, FR-018: quién sigue evaluando el residuo En Revisión.
+              El backend solo envía `evaluating_organizations` al dueño y al
+              personal de EcoLink; al Generador le muestra la contraparte
+              visible, y a EcoLink la cadena real (`forwarded_to`). */}
+          {waste.status === 'REV' && (waste.evaluating_organizations?.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border p-2.5 text-sm">
+              <p className="font-medium">En evaluación por:</p>
+              <ul className="flex flex-col gap-1">
+                {waste.evaluating_organizations!.map((entry) => (
+                  <li
+                    key={`${entry.organization.id}-${entry.forwarded_to?.id ?? ''}-${entry.stage}`}
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    <span className="font-medium">
+                      {entry.forwarded_to
+                        ? `${entry.organization.legal_name} → ${entry.forwarded_to.legal_name}`
+                        : entry.organization.legal_name}
+                    </span>
+                    <span className="text-muted-foreground">· {COUNTERPARTY_ROLE_LABELS[entry.role]} ·</span>
+                    <Badge variant="outline">{EVALUATING_STAGE_SHORT_LABELS[entry.stage]}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           {waste.status === 'SUS' && (
             <p className="rounded-lg bg-destructive/10 p-2.5 text-sm" role="status">
@@ -1285,15 +1417,40 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                       )}
                       {canRequestTreatmentApproval && (
                         <Button size="sm" onClick={() => setIsRequestDialogOpen(true)}>
-                          {treatmentApprovalMode === 'forward'
-                            ? 'Reenviar a Gestor'
-                            : treatmentApprovalMode === 'offer'
-                              ? 'Ofrecer mi Tratamiento'
-                              : 'Solicitar Evaluación'}
+                          {treatmentApprovalMode === 'offer' ? 'Ofrecer mi Tratamiento' : 'Solicitar Evaluación'}
                         </Button>
                       )}
                     </div>
                   </div>
+
+                  {/* Spec 006 (FR-018): solicitudes que todavía no tienen
+                      evaluación -- pendientes o reenviadas. Las que ya están
+                      "En evaluación" figuran en la tabla de abajo. */}
+                  {pendingEvaluationRequests.length > 0 && (
+                    <section className="flex flex-col gap-2 rounded-lg border border-border p-3" aria-label="Solicitudes pendientes">
+                      <h4 className="text-sm font-semibold">Solicitudes pendientes</h4>
+                      <ul className="flex flex-col gap-1.5">
+                        {pendingEvaluationRequests.map((entry) => (
+                          <li
+                            key={`${entry.organization.id}-${entry.stage}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                          >
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium">{entry.organization.legal_name}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {COUNTERPARTY_ROLE_LABELS[entry.role]}
+                                {entry.forwarded_to ? ` → ${entry.forwarded_to.legal_name}` : ''}
+                              </span>
+                            </span>
+                            <span className="flex items-center gap-2">
+                              <Badge variant="outline">{evaluatingStageLabel(entry.stage, entry.role)}</Badge>
+                              <span className="text-xs text-muted-foreground">desde {formatDate(entry.since)}</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
 
                   {approvalsError && (
                     <p className="text-sm text-destructive" role="alert">
@@ -1326,7 +1483,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                             >
                               <TableCell>{approval.organization.legal_name}</TableCell>
                               <TableCell className="text-muted-foreground">
-                                {approval.branch_treatment.treatment.name}
+                                {approval.treatment?.name ?? approval.branch_treatment?.treatment.name ?? '—'}
                               </TableCell>
                               <TableCell>
                                 <Badge variant={TECHNICAL_STATUS_BADGE_VARIANT[approval.technical_status]}>
@@ -1353,15 +1510,23 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                     </div>
                   )}
 
-                  <TreatmentApprovalRequestDialog
-                    open={isRequestDialogOpen}
-                    onOpenChange={setIsRequestDialogOpen}
-                    wasteId={wasteId}
-                    wasteStreamIds={wasteStreamIds}
-                    unCodeIds={unCodeIds}
-                    onCreated={refreshTreatmentApprovals}
-                    mode={treatmentApprovalMode ?? 'owner'}
-                  />
+                  {treatmentApprovalMode === 'offer' ? (
+                    <TreatmentApprovalRequestDialog
+                      open={isRequestDialogOpen}
+                      onOpenChange={setIsRequestDialogOpen}
+                      wasteId={wasteId}
+                      wasteStreamIds={wasteStreamIds}
+                      unCodeIds={unCodeIds}
+                      onCreated={refreshTreatmentApprovals}
+                    />
+                  ) : (
+                    <EvaluationRequestDialog
+                      open={isRequestDialogOpen}
+                      onOpenChange={setIsRequestDialogOpen}
+                      wasteId={wasteId}
+                      onCreated={refreshTreatmentApprovals}
+                    />
+                  )}
 
                   <DelegatedTreatmentApprovalDialog
                     open={isDelegatedDialogOpen}
@@ -1399,7 +1564,10 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                       <p className="text-sm">{event.description}</p>
                       <p className="text-xs text-muted-foreground">
                         {formatDate(event.created_at)}
-                        {event.actor ? ` · ${event.actor.username}` : ''}
+                        {/* Spec 006, FR-013: sin usuario (Gestor que evalúa por
+                            intermediario, visto por el Generador) se muestra la
+                            organización que el backend deja ver; sin ninguna, "—". */}
+                        {` · ${event.actor?.username ?? event.actor_organization?.legal_name ?? '—'}`}
                       </p>
                     </li>
                   ))}

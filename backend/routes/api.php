@@ -51,6 +51,7 @@ use App\Http\Controllers\Api\Admin\WasteController;
 use App\Http\Controllers\Api\Admin\WasteOperationalStatusController;
 use App\Http\Controllers\Api\Admin\WastePreapprovedSourceController;
 use App\Http\Controllers\Api\Admin\WasteStreamController;
+use App\Http\Controllers\Api\Admin\WasteEvaluationRequestController;
 use App\Http\Controllers\Api\Admin\WasteTreatmentApprovalController;
 use App\Http\Controllers\Api\Admin\WasteTypeController;
 use App\Http\Controllers\Api\Admin\WorkflowController;
@@ -458,6 +459,14 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Fase 2: registrar la evaluacion de un Gestor DE REFERENCIA, que la
         // resolvio fuera de la plataforma. Mismo rate limit que la solicitud normal.
         Route::post('wastes/{waste}/delegated-treatment-approvals', [WasteTreatmentApprovalController::class, 'storeDelegatedForWaste'])->name('wastes.delegated-treatment-approvals.store')->middleware('throttle:treatment-approval-request');
+        // Spec 006: el Generador pide la evaluación a una contraparte sin escoger tratamiento.
+        Route::get('wastes/{waste}/evaluation-counterparties', [WasteEvaluationRequestController::class, 'counterparties'])->name('wastes.evaluation-counterparties');
+        Route::post('wastes/{waste}/evaluation-requests', [WasteEvaluationRequestController::class, 'store'])->name('wastes.evaluation-requests.store')->middleware('throttle:treatment-approval-request');
+        Route::get('evaluation-requests', [WasteEvaluationRequestController::class, 'index'])->name('evaluation-requests.index');
+        Route::get('evaluation-requests/{evaluationRequest}', [WasteEvaluationRequestController::class, 'show'])->name('evaluation-requests.show');
+        Route::post('evaluation-requests/{evaluationRequest}/assign-treatment', [WasteEvaluationRequestController::class, 'assignTreatment'])->name('evaluation-requests.assign-treatment')->middleware('throttle:treatment-approval-request');
+        Route::post('evaluation-requests/{evaluationRequest}/forward', [WasteEvaluationRequestController::class, 'forward'])->name('evaluation-requests.forward')->middleware('throttle:treatment-approval-request');
+        Route::post('evaluation-requests/{evaluationRequest}/decline', [WasteEvaluationRequestController::class, 'decline'])->name('evaluation-requests.decline')->middleware('throttle:treatment-approval-request');
 
         // Preaprobación automática ("Tratamiento Preaprobado Detectado").
         // Hallazgo B2 (especialista-seguridad, 2026-11-04): solo ids numéricos

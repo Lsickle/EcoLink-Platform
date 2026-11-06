@@ -1471,7 +1471,10 @@ test('pending_evaluation filtra sobre TODO el listado antes de paginar, no solo 
         ->and($returnedIds->intersect($evaluatedIds))->toBeEmpty();
 });
 
-test('show expone treatment_approval_mode: owner para el dueño, forward para el Subgestor, offer para el Gestor', function () {
+// Spec 006 (research R3, contracts/api.md): antes owner/forward/offer. El
+// dueño ya no elige tratamiento (abre el modal de contrapartes: `request`) y el
+// Subgestor reenvía sobre su solicitud, no desde el residuo (`null`).
+test('spec 006 R3: show expone treatment_approval_mode: request para el dueño, null para el Subgestor, offer para el Gestor', function () {
     $generatorOrganization = Organization::factory()->create();
     $subgestorOrganization = Organization::factory()->create();
     $gestorOrganization = Organization::factory()->create();
@@ -1484,9 +1487,13 @@ test('show expone treatment_approval_mode: owner para el dueño, forward para el
     $subgestor = wasteActor(['wastes.read', 'treatment_approvals.create'], $subgestorOrganization->id);
     $gestor = wasteActor(['wastes.read', 'treatment_approvals.create'], $gestorOrganization->id);
 
-    $this->actingAs($owner)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', 'owner');
-    $this->actingAs($subgestor)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', 'forward');
+    $this->actingAs($owner)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', 'request');
+    $this->actingAs($subgestor)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', null);
     $this->actingAs($gestor)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', 'offer');
+
+    // Sin permiso para solicitar, el dueño tampoco tiene modo.
+    $reader = wasteActor(['wastes.read'], $generatorOrganization->id);
+    $this->actingAs($reader)->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.treatment_approval_mode', null);
 });
 
 // Un residuo retirado de circulacion no debe volver a ofrecerse a un Gestor.

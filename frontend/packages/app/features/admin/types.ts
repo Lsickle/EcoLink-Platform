@@ -371,6 +371,14 @@ export type RoleActivityEvent = {
   created_at: string
 }
 
+// GET /api/admin/wastes/{waste}/activity -- spec 006, FR-013: del lado del
+// Generador, un evento hecho por un Gestor que evalúa por intermediario llega
+// con `actor: null` y `actor_organization` = el Subgestor (no se identifica
+// al Gestor ni a su usuario).
+export type WasteActivityEvent = RoleActivityEvent & {
+  actor_organization?: { id: number; legal_name: string } | null
+}
+
 // ---- Actividad de usuario (GET /api/admin/users/{id}/activity) ----------
 // Cierre de brecha con Figma (lote 2026-07-14). Mismo shape EXACTO que
 // RoleActivityEvent (ver UserManagementController::activity()) -- se
@@ -2063,7 +2071,20 @@ export type AdminWasteDetail = Omit<
   created_by: AdminActorRef | null
   updated_by: AdminActorRef | null
   has_viable_treatment: boolean
-  treatment_approval_mode: 'owner' | 'forward' | 'offer' | null
+  // Spec 006 (contracts/api.md `GET /wastes/{waste}`): `request` = dueño o
+  // personal de EcoLink, solicita la evaluación a un Gestor/Subgestor sin
+  // escoger tratamiento; `offer` = Gestor vinculado ofrece su tratamiento;
+  // `null` = solo lectura. El modo `forward` desaparece del residuo: el
+  // Subgestor reenvía desde la solicitud de evaluación.
+  treatment_approval_mode: 'request' | 'offer' | null
+  // Spec 006, FR-018: quién sigue evaluando el residuo (solo dueño y personal
+  // de EcoLink; para otros actores no se envía). Para el Generador, una cadena
+  // S -> G aparece como S; EcoLink además recibe `forwarded_to`.
+  evaluating_organizations?: EvaluatingOrganization[]
+  // Prueba en navegador (2026-11-06): si el actor puede "Registrar Evaluación
+  // Externa" (delegada) sobre este residuo. Lo calcula el backend; el
+  // Generador nunca la ve. Ausente = false.
+  can_register_delegated_evaluation?: boolean
   // 2026-11-05: si el actor puede rechazar el residuo (personal de EcoLink o
   // Gestor con relación activa con el Generador, con `wastes.reject`, residuo
   // en DEC o REV). Lo calcula `GET /api/admin/wastes/{id}`; ausente = false.
@@ -2071,6 +2092,83 @@ export type AdminWasteDetail = Omit<
   // Spec 004 (contracts/api.md `GET wastes/{waste}`): de qué preaprobado y
   // Gestor salió el residuo. Opcional porque solo `show()` lo serializa.
   preapproved_source?: PreapprovedSource | null
+}
+
+// ---- Spec 006: solicitudes de evaluación ----------------------------------
+// Formas de specs/006-solicitar-evaluacion-gestor/contracts/api.md.
+
+export type EvaluationCounterpartyRole = 'GESTOR' | 'SUBGESTOR'
+
+// GET /wastes/{waste}/evaluation-counterparties (FR-001): sin tratamientos ni sedes.
+export type EvaluationCounterparty = {
+  id: number
+  legal_name: string
+  tax_id: string
+  role: EvaluationCounterpartyRole
+  has_active_request: boolean
+}
+
+export type EvaluationRequestStatus = 'PENDING' | 'FORWARDED' | 'ASSIGNED' | 'DECLINED'
+
+// Solicitud serializada (contracts/api.md, "Formas de respuesta", fijadas el
+// 2026-11-05). `requested_by_organization` es null cuando el backend le oculta
+// el Generador al destinatario (R8).
+export type WasteEvaluationRequest = {
+  id: number
+  uuid: string
+  waste_id: number
+  status: EvaluationRequestStatus
+  recipient_role: EvaluationCounterpartyRole
+  parent_request_id: number | null
+  waste_treatment_approval_id: number | null
+  decline_reason: string | null
+  declined_at: string | null
+  created_at: string
+  waste: { id: number; code: string | null; name: string }
+  requested_by_organization: { id: number; legal_name: string } | null
+  recipient_organization: { id: number; legal_name: string }
+}
+
+// Lo calcula el backend para el actor; el cliente no deduce permisos.
+export type EvaluationRequestAbilities = {
+  can_assign: boolean
+  can_forward: boolean
+  can_decline: boolean
+  can_register_delegated: boolean
+}
+
+// GET /evaluation-requests/{id}: con los datos técnicos del residuo
+// (corrientes, códigos UN, características, cantidades, archivos). Revisión de
+// código (B2): una solicitud DECLINED trae el residuo reducido a
+// {id, code, name}, así que los datos técnicos son opcionales.
+export type WasteEvaluationRequestDetail = Omit<WasteEvaluationRequest, 'waste'> & {
+  waste: {
+    id: number
+    code: string | null
+    name: string
+    description?: string | null
+    status?: WasteStatus
+    quantity?: string | null
+    organization?: { id: number; legal_name: string } | null
+    waste_category?: { id: number; name: string } | null
+    physical_state?: { id: number; name: string } | null
+    measurement_unit?: { id: number; code: string; name: string } | null
+    generation_frequency?: { id: number; name: string } | null
+    waste_stream_assignments?: AdminWasteStreamAssignment[]
+    waste_un_codes?: AdminWasteUnCodeAssignment[]
+    waste_hazard_characteristics?: AdminWasteHazardCharacteristicAssignment[]
+    files?: { id: number; original_filename: string; file_category: string }[]
+  }
+}
+
+export type EvaluatingOrganizationStage = 'PENDING' | 'FORWARDED' | 'IN_EVALUATION'
+
+export type EvaluatingOrganization = {
+  organization: { id: number; legal_name: string }
+  role: EvaluationCounterpartyRole
+  stage: EvaluatingOrganizationStage
+  since: string
+  forwarded_to?: { id: number; legal_name: string }
 }
 
 // Spec 004: origen preaprobado resumido (`Waste::preapprovedSourceSummary()`).
@@ -2356,9 +2454,20 @@ export type AdminTreatmentApproval = {
 // Gestor). A diferencia de `AdminTreatmentApproval` (index() general), aquí
 // `branch_treatment` SIEMPRE viene con `treatment`/`branch` completos (ver
 // `WasteTreatmentApprovalController::indexForWaste()`).
-export type AdminTreatmentApprovalForWaste = Omit<AdminTreatmentApproval, 'organization' | 'branch_treatment'> & {
+// Corrección de seguridad A2 (spec 006, FR-013): si el actor es del lado del
+// Generador y la evaluación tiene intermediario (Subgestor), el backend NO
+// envía `branch_treatment`, `branch_treatment_id`, `organization_id` ni
+// `*_approved_by`; envía `organization` = el Subgestor y `treatment: {id, name}`.
+// El nombre del tratamiento sale de `treatment?.name ?? branch_treatment?.treatment.name`.
+export type AdminTreatmentApprovalForWaste = Omit<
+  AdminTreatmentApproval,
+  'organization' | 'branch_treatment' | 'branch_treatment_id' | 'organization_id'
+> & {
   organization: { id: number; legal_name: string }
-  branch_treatment: TreatmentApprovalBranchTreatmentRef
+  organization_id?: number
+  branch_treatment_id?: number
+  branch_treatment?: TreatmentApprovalBranchTreatmentRef
+  treatment?: { id: number; name: string }
 }
 
 // GET /api/admin/wastes/{waste}/preapproved-matches -- desde el ajuste de
@@ -2375,11 +2484,21 @@ export type PreapprovedTreatmentMatch = PreapprovedCatalogItem
 // documentado en el resumen del lote: el Gestor evaluador no tiene forma de
 // consultarlas por otra vía, `WastePolicy::view()` bloquea el acceso
 // cruzado a `GET /admin/wastes/{id}`).
+// Ver la nota A2 de `AdminTreatmentApprovalForWaste`: la misma máscara aplica aquí.
 export type AdminTreatmentApprovalDetail = Omit<
   AdminTreatmentApproval,
-  'organization' | 'waste' | 'branch_treatment' | 'technical_approved_by' | 'commercial_approved_by'
+  | 'organization'
+  | 'waste'
+  | 'branch_treatment'
+  | 'branch_treatment_id'
+  | 'organization_id'
+  | 'technical_approved_by'
+  | 'commercial_approved_by'
 > & {
   organization: { id: number; legal_name: string }
+  organization_id?: number
+  branch_treatment_id?: number
+  treatment?: { id: number; name: string }
   waste: TreatmentApprovalWasteRef & {
     // Cadena Generador -> Subgestor -> Gestor (2026-08-09): `null` (NO
     // ausente) cuando el actor es el Gestor evaluador y la ruta fue
@@ -2395,9 +2514,9 @@ export type AdminTreatmentApprovalDetail = Omit<
     waste_un_codes: AdminWasteUnCodeAssignment[]
     waste_hazard_characteristics: AdminWasteHazardCharacteristicAssignment[]
   }
-  branch_treatment: TreatmentApprovalBranchTreatmentRef
-  technical_approved_by: AdminActorRef | null
-  commercial_approved_by: AdminActorRef | null
+  branch_treatment?: TreatmentApprovalBranchTreatmentRef
+  technical_approved_by?: AdminActorRef | null
+  commercial_approved_by?: AdminActorRef | null
   // Cadena Generador -> Subgestor -> Gestor (2026-08-09): ver
   // `AdminTreatmentApproval.forwarded_by_organization` (heredado vía Omit,
   // no redeclarado aquí -- el tipo base ya lo cubre).
@@ -2876,10 +2995,13 @@ export type AdminServiceRequestItem = {
   created_at: string
   updated_at: string
   waste?: { id: number; name: string; code: string | null; organization_id: number }
+  // A2 (spec 006, FR-013): para el Generador con intermediario no viene
+  // `branch_treatment`; viene `treatment` y `organization` = el Subgestor.
   waste_treatment_approval?: {
     id: number
     organization: { id: number; legal_name: string }
-    branch_treatment: { id: number; treatment: { id: number; name: string } | null } | null
+    branch_treatment?: { id: number; treatment: { id: number; name: string } | null } | null
+    treatment?: { id: number; name: string }
   } | null
   item_status?: AdminServiceItemStatus
   measurement_unit?: AdminMeasurementUnit | null
@@ -4088,7 +4210,10 @@ export type AdminSubgestorGestorRelationship = {
   created_at: string
   updated_at: string
   subgestor_organization?: { id: number; legal_name: string }
-  gestor_organization?: { id: number; legal_name: string }
+  // `is_reference_gestor` (spec 006, PENDIENTE en el backend): el Gestor no
+  // opera en EcoLink y solo admite la evaluación externa (delegada). Hoy el
+  // listado solo carga `id,legal_name`.
+  gestor_organization?: { id: number; legal_name: string; is_reference_gestor?: boolean }
 }
 
 export type CreateSubgestorGestorRelationshipPayload = {
@@ -4105,6 +4230,9 @@ export type CreateSubgestorGestorRelationshipPayload = {
 export type CreateDelegatedTreatmentApprovalPayload = {
   branch_treatment_id: number
   technical_notes: string
+  // Spec 006 (contracts/api.md): si viene, enlaza la solicitud de evaluación
+  // del Subgestor y la deja ASSIGNED.
+  evaluation_request_id?: number
 }
 
 // Carga Masiva de Generadores (CSV) por Subgestor/Gestor -- autoservicio

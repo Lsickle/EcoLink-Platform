@@ -5,6 +5,12 @@ import type {
   AdminBranchTreatment,
   AdminBranchTreatmentDetail,
   AdminBranchWaste,
+  WasteActivityEvent,
+  EvaluationCounterparty,
+  EvaluationRequestStatus,
+  WasteEvaluationRequest,
+  WasteEvaluationRequestDetail,
+  EvaluationRequestAbilities,
   WasteBranchesResponse,
   BranchWastesResponse,
   AdminBranchType,
@@ -2205,7 +2211,7 @@ export async function syncWasteHazardCharacteristics(
 export async function fetchWasteActivity(
   wasteId: number | string,
   params: { page?: number; perPage?: number } = {}
-): Promise<Paginated<RoleActivityEvent>> {
+): Promise<Paginated<WasteActivityEvent>> {
   const query = buildQuery({ page: params.page, per_page: params.perPage })
   return apiFetch(`/api/admin/wastes/${wasteId}/activity${query}`)
 }
@@ -2385,12 +2391,24 @@ export async function fetchAvailableBranchTreatments(
   // que el actor puede registrar una evaluación delegada. Para un Subgestor,
   // además, solo los que tenga vinculados. Sin él, el selector ofrecería
   // Gestores que el backend rechaza con 422.
-  params: { wasteStreamIds?: number[]; unCodeIds?: number[]; delegatedOnly?: boolean } = {}
+  //
+  // `ownOnly` (spec 006, FR-019): solo los tratamientos activos de la
+  // organización del actor (Gestor que asigna u ofrece), con `compatibility`
+  // calculada contra el residuo (`wasteId` o corrientes/UN) y sin excluir nada.
+  params: {
+    wasteStreamIds?: number[]
+    unCodeIds?: number[]
+    delegatedOnly?: boolean
+    ownOnly?: boolean
+    wasteId?: number | string
+  } = {}
 ): Promise<{ branch_treatments: AvailableBranchTreatment[] }> {
   const query = new URLSearchParams()
   for (const id of params.wasteStreamIds ?? []) query.append('waste_stream_ids[]', String(id))
   for (const id of params.unCodeIds ?? []) query.append('un_code_ids[]', String(id))
   if (params.delegatedOnly) query.append('delegated_only', '1')
+  if (params.ownOnly) query.append('own_only', '1')
+  if (params.wasteId !== undefined) query.append('waste_id', String(params.wasteId))
   const qs = query.toString()
   return apiFetch(`/api/admin/branch-treatments/available${qs ? `?${qs}` : ''}`)
 }
@@ -2404,6 +2422,91 @@ export async function fetchWasteTreatmentApprovals(
 ): Promise<Paginated<AdminTreatmentApprovalForWaste>> {
   const query = buildQuery({ page: params.page, per_page: params.perPage })
   return apiFetch(`/api/admin/wastes/${wasteId}/treatment-approvals${query}`)
+}
+
+// ---- Spec 006: solicitudes de evaluación (contracts/api.md) ---------------
+
+// Modal "Solicitar Evaluación" del Generador (FR-001): Gestores y Subgestores
+// con relación activa, sin tratamientos ni sedes.
+export async function fetchEvaluationCounterparties(
+  wasteId: number | string
+): Promise<{ counterparties: EvaluationCounterparty[] }> {
+  return apiFetch(`/api/admin/wastes/${wasteId}/evaluation-counterparties`)
+}
+
+// FR-002 a FR-005: solo el destinatario; el residuo pasa a En Revisión.
+export async function createEvaluationRequest(
+  wasteId: number | string,
+  recipientOrganizationId: number
+): Promise<{ evaluation_request: WasteEvaluationRequest }> {
+  return apiFetch(`/api/admin/wastes/${wasteId}/evaluation-requests`, {
+    method: 'POST',
+    body: JSON.stringify({ recipient_organization_id: recipientOrganizationId }),
+  })
+}
+
+// Recibidas (soy destinatario) o enviadas (las pedí yo; para el Generador va
+// enmascarado). Paginado plano, `per_page` acotado a 100 en el backend.
+// `wasteId` filtra dentro del alcance del actor.
+export async function fetchEvaluationRequests(params: {
+  scope: 'received' | 'sent'
+  status?: EvaluationRequestStatus
+  wasteId?: number | string
+  page?: number
+  perPage?: number
+}): Promise<Paginated<WasteEvaluationRequest>> {
+  const query = buildQuery({
+    scope: params.scope,
+    status: params.status,
+    waste_id: params.wasteId,
+    page: params.page,
+    per_page: params.perPage,
+  })
+  return apiFetch(`/api/admin/evaluation-requests${query}`)
+}
+
+// `abilities` las calcula el backend para el actor (can_assign, ...).
+export async function fetchEvaluationRequest(
+  id: number | string
+): Promise<{ evaluation_request: WasteEvaluationRequestDetail; abilities: EvaluationRequestAbilities }> {
+  // `no-store`: tras una acción se vuelve a pedir y nunca debe salir de la
+  // caché HTTP del navegador (prueba en navegador, 2026-11-06).
+  return apiFetch(`/api/admin/evaluation-requests/${id}`, { cache: 'no-store' })
+}
+
+// FR-010: el Subgestor destinatario reenvía a un Gestor vinculado que opera en
+// EcoLink (sin tratamiento). La raíz queda FORWARDED y nace una hija PENDING.
+export async function forwardEvaluationRequest(
+  id: number | string,
+  gestorOrganizationId: number
+): Promise<{ evaluation_request: WasteEvaluationRequest }> {
+  return apiFetch(`/api/admin/evaluation-requests/${id}/forward`, {
+    method: 'POST',
+    body: JSON.stringify({ gestor_organization_id: gestorOrganizationId }),
+  })
+}
+
+// FR-014: el destinatario declina con motivo obligatorio (máx. 1000).
+export async function declineEvaluationRequest(
+  id: number | string,
+  reason: string
+): Promise<{ evaluation_request: WasteEvaluationRequest }> {
+  return apiFetch(`/api/admin/evaluation-requests/${id}/decline`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
+}
+
+// FR-007: el Gestor destinatario asigna un tratamiento propio; crea la
+// evaluación y la solicitud pasa a ASSIGNED.
+export async function assignEvaluationRequestTreatment(
+  id: number | string,
+  branchTreatmentId: number
+): Promise<{ evaluation_request: WasteEvaluationRequest; treatment_approval: { id: number } }> {
+  return apiFetch(`/api/admin/evaluation-requests/${id}/assign-treatment`, {
+    method: 'POST',
+    body: JSON.stringify({ branch_treatment_id: branchTreatmentId }),
+  })
 }
 
 // POST /api/admin/wastes/{waste}/treatment-approvals -- el dueño del

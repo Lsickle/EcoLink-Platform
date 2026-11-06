@@ -113,9 +113,9 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <NetworkIcon />,
         permission: "generator_gestor_relationships.read",
       },
-      // Vínculo Subgestor -> Gestor (2026-08-15).
+      // Vínculo Subgestor -> Gestor (2026-08-15). "Externos" desde la spec 006 (FR-016).
       {
-        title: "Gestores Vinculados",
+        title: "Gestores Externos Vinculados",
         url: "/admin/subgestor-gestor-relationships",
         icon: <NetworkIcon />,
         permission: "subgestor_gestor_relationships.read",
