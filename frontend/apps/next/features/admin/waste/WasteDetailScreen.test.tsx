@@ -333,6 +333,18 @@ describe('WasteDetailScreen', () => {
     expect(screen.queryByText(/Sede Principal/)).not.toBeInTheDocument()
   })
 
+  // Pedido del usuario (2026-11-05): peso promedio y fecha de generación ya
+  // no se capturan (wizard ni carga masiva, commit 19dccb3), así que la
+  // pestaña General tampoco los muestra.
+  test('la pestaña General no muestra Peso Promedio ni Fecha de Generación', async () => {
+    render(<WasteDetailScreen wasteId={20} />)
+
+    await screen.findByText('Aceite Lubricante Usado')
+    expect(screen.getByText('Frecuencia de Generación')).toBeInTheDocument()
+    expect(screen.queryByText('Peso Promedio')).not.toBeInTheDocument()
+    expect(screen.queryByText('Fecha de Generación')).not.toBeInTheDocument()
+  })
+
   test('shows "Enviar a Revisión" when status=DEC and actor has wastes.review', async () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')

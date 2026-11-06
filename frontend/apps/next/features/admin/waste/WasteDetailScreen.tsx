@@ -1110,12 +1110,6 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                   {waste.quantity != null ? `${waste.quantity} ${waste.measurement_unit.code}` : '—'}
                 </InfoField>
                 <InfoField label="Frecuencia de Generación">{waste.generation_frequency?.name ?? '—'}</InfoField>
-                <InfoField label="Fecha de Generación">
-                  {waste.generation_date ? formatDate(waste.generation_date) : '—'}
-                </InfoField>
-                <InfoField label="Peso Promedio">
-                  {waste.average_weight != null ? `${waste.average_weight} ${waste.measurement_unit.code}` : '—'}
-                </InfoField>
                 <InfoField label="Referencia Interna">{waste.internal_reference ?? '—'}</InfoField>
                 <InfoField label="Descripción Técnica">{waste.description ?? '—'}</InfoField>
                 <InfoField label="Observaciones Operativas">{waste.operational_notes ?? '—'}</InfoField>
