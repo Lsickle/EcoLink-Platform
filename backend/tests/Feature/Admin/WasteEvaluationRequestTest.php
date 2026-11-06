@@ -1730,6 +1730,28 @@ test('T029b B4: el motivo con Markdown no se convierte en enlace en los correos'
     }
 });
 
+// Revisión de seguridad automática (2026-11-06): no solo el motivo; el
+// nombre/código del residuo y los nombres de organizaciones también los
+// escribe un usuario y llegan al correo de OTRA organización.
+test('T029b B4: nombres de residuo y de organizaciones con Markdown no se convierten en enlace en ningún correo', function () {
+    $evil = '[clic](http://phishing.example/y) **x**';
+    $waste = Waste::factory()->create(['name' => "Aceite {$evil}", 'code' => "RES-{$evil}"]);
+    $user = User::factory()->create();
+
+    foreach ([
+        new WasteEvaluationRequestedNotification($waste, "Org {$evil}", isForward: true),
+        new WasteEvaluationAssignedNotification($waste, "Gestor {$evil}", "Trat {$evil}"),
+        new WasteEvaluationDeclinedNotification($waste, "Gestor {$evil}", 'motivo', isForward: false),
+        new WasteRejectedNotification($waste, "Gestor {$evil}", 'motivo'),
+    ] as $notification) {
+        $html = (string) $notification->toMail($user)->render();
+
+        expect($html)->not->toContain('href="http://phishing.example/y"')
+            ->and($html)->not->toContain('<strong>x</strong>')
+            ->and($html)->toContain('phishing.example');
+    }
+});
+
 test('T029b B6: la base rechaza un estado o un papel inválidos y no deja borrar un residuo con solicitudes', function () {
     ['waste' => $waste, 'request' => $request] = werPendingRequestToGestor();
 

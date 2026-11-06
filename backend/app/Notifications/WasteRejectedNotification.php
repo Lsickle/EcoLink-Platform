@@ -42,14 +42,12 @@ class WasteRejectedNotification extends Notification implements ShouldQueue
 
     public function toMail(object $notifiable): MailMessage
     {
-        $wasteLabel = $this->waste->code !== null
-            ? "\"{$this->waste->name}\" ({$this->waste->code})"
-            : "\"{$this->waste->name}\"";
+        $wasteLabel = $this->escapedWasteLabel($this->waste);
 
         return (new MailMessage)
             ->subject("Le pidieron corregir el residuo {$this->waste->name}")
             ->greeting('Hola,')
-            ->line("{$this->requestedBy} pidió corregir el residuo {$wasteLabel}.")
+            ->line($this->escapeMarkdown($this->requestedBy)." pidió corregir el residuo {$wasteLabel}.")
             ->line('Motivo: '.$this->escapeMarkdown($this->reason))
             ->line('El residuo volvió a Borrador: puede corregirlo y volver a declararlo, o inactivarlo si ya no aplica.');
     }

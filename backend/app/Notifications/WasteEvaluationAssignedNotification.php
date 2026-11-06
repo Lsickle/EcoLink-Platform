@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Waste;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -15,7 +16,7 @@ use Illuminate\Notifications\Notification;
  */
 class WasteEvaluationAssignedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use EscapesMarkdown, Queueable;
 
     public function __construct(
         private readonly Waste $waste,
@@ -33,17 +34,15 @@ class WasteEvaluationAssignedNotification extends Notification implements Should
 
     public function toMail(object $notifiable): MailMessage
     {
-        $wasteLabel = $this->waste->code !== null
-            ? "\"{$this->waste->name}\" ({$this->waste->code})"
-            : "\"{$this->waste->name}\"";
+        $wasteLabel = $this->escapedWasteLabel($this->waste);
 
         $message = (new MailMessage)
             ->subject("Tratamiento asignado: {$this->waste->name}")
             ->greeting('Hola,')
-            ->line("{$this->gestorName} asignó un tratamiento al residuo {$wasteLabel} que usted le reenvió.");
+            ->line($this->escapeMarkdown($this->gestorName)." asignó un tratamiento al residuo {$wasteLabel} que usted le reenvió.");
 
         if ($this->treatmentName !== null) {
-            $message->line("Tratamiento: {$this->treatmentName}");
+            $message->line('Tratamiento: '.$this->escapeMarkdown($this->treatmentName));
         }
 
         return $message->line('La evaluación sigue su curso: falta la aprobación técnica y la final.');

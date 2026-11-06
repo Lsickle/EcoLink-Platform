@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Waste;
+use App\Notifications\Concerns\EscapesMarkdown;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -16,7 +17,7 @@ use Illuminate\Notifications\Notification;
  */
 class WasteEvaluationRequestedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use EscapesMarkdown, Queueable;
 
     public function __construct(
         private readonly Waste $waste,
@@ -34,15 +35,13 @@ class WasteEvaluationRequestedNotification extends Notification implements Shoul
 
     public function toMail(object $notifiable): MailMessage
     {
-        $wasteLabel = $this->waste->code !== null
-            ? "\"{$this->waste->name}\" ({$this->waste->code})"
-            : "\"{$this->waste->name}\"";
+        $wasteLabel = $this->escapedWasteLabel($this->waste);
         $verb = $this->isForward ? 'le reenvió' : 'le solicitó';
 
         return (new MailMessage)
             ->subject("Nueva solicitud de evaluación: {$this->waste->name}")
             ->greeting('Hola,')
-            ->line("{$this->requesterName} {$verb} la evaluación del residuo {$wasteLabel}.")
+            ->line($this->escapeMarkdown($this->requesterName)." {$verb} la evaluación del residuo {$wasteLabel}.")
             ->line('Entre a EcoLink, revise el residuo y asigne el tratamiento viable, o decline la solicitud indicando el motivo.');
     }
 }

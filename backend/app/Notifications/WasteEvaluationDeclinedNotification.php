@@ -36,9 +36,7 @@ class WasteEvaluationDeclinedNotification extends Notification implements Should
 
     public function toMail(object $notifiable): MailMessage
     {
-        $wasteLabel = $this->waste->code !== null
-            ? "\"{$this->waste->name}\" ({$this->waste->code})"
-            : "\"{$this->waste->name}\"";
+        $wasteLabel = $this->escapedWasteLabel($this->waste);
         $next = $this->isForward
             ? 'Puede reenviar la solicitud a otro de sus Gestores vinculados o declinarla ante el Generador.'
             : 'Puede pedir la evaluación a otro Gestor o Subgestor vinculado.';
@@ -46,7 +44,7 @@ class WasteEvaluationDeclinedNotification extends Notification implements Should
         return (new MailMessage)
             ->subject("Solicitud de evaluación declinada: {$this->waste->name}")
             ->greeting('Hola,')
-            ->line("{$this->recipientName} declinó la evaluación del residuo {$wasteLabel}.")
+            ->line($this->escapeMarkdown($this->recipientName)." declinó la evaluación del residuo {$wasteLabel}.")
             ->line('Motivo: '.$this->escapeMarkdown($this->reason))
             ->line($next);
     }
