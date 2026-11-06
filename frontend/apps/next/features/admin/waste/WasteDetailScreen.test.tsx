@@ -8,8 +8,6 @@ const suspendWasteMock = vi.fn()
 const reactivateWasteMock = vi.fn()
 const fetchWasteFilesMock = vi.fn()
 const fetchWasteActivityMock = vi.fn()
-const startReviewWasteMock = vi.fn()
-const classifyWasteMock = vi.fn()
 const rejectWasteMock = vi.fn()
 const fetchWasteTreatmentApprovalsMock = vi.fn()
 const fetchWastePreapprovedMatchesMock = vi.fn()
@@ -33,8 +31,6 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     reactivateWaste: (...args: unknown[]) => reactivateWasteMock(...args),
     fetchWasteFiles: (...args: unknown[]) => fetchWasteFilesMock(...args),
     fetchWasteActivity: (...args: unknown[]) => fetchWasteActivityMock(...args),
-    startReviewWaste: (...args: unknown[]) => startReviewWasteMock(...args),
-    classifyWaste: (...args: unknown[]) => classifyWasteMock(...args),
     rejectWaste: (...args: unknown[]) => rejectWasteMock(...args),
     fetchWasteTreatmentApprovals: (...args: unknown[]) => fetchWasteTreatmentApprovalsMock(...args),
     fetchWastePreapprovedMatches: (...args: unknown[]) => fetchWastePreapprovedMatchesMock(...args),
@@ -298,8 +294,6 @@ describe('WasteDetailScreen', () => {
     fetchWasteMock.mockReset()
     fetchWasteFilesMock.mockReset()
     fetchWasteActivityMock.mockReset()
-    startReviewWasteMock.mockReset()
-    classifyWasteMock.mockReset()
     rejectWasteMock.mockReset()
     fetchWasteTreatmentApprovalsMock.mockReset()
     fetchWastePreapprovedMatchesMock.mockReset()
@@ -345,38 +339,56 @@ describe('WasteDetailScreen', () => {
     expect(screen.queryByText('Fecha de Generación')).not.toBeInTheDocument()
   })
 
-  test('shows "Enviar a Revisión" when status=DEC and actor has wastes.review', async () => {
-    render(<WasteDetailScreen wasteId={20} />)
-    await screen.findByText('Aceite Lubricante Usado')
-    expect(screen.getByRole('button', { name: 'Enviar a Revisión' })).toBeInTheDocument()
-  })
+  // Decisión del usuario (2026-11-05): el estado del residuo lo gobierna la
+  // evaluación del Gestor de forma automática. "Enviar a Revisión" y
+  // "Clasificar" desaparecen (el backend quita sus rutas) y "Rechazar" depende
+  // solo de `can_reject`, que calcula el backend (personal de EcoLink o Gestor
+  // con relación activa, con `wastes.reject`, residuo en DEC o REV).
+  describe('transiciones manuales del residuo (2026-11-05)', () => {
+    test('el dueño del residuo con wastes.reject y can_reject false no ve "Rechazar" ni "Enviar a Revisión"', async () => {
+      fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'DEC', can_reject: false }) })
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
 
-  test('hides "Clasificar" when status is not REV', async () => {
-    render(<WasteDetailScreen wasteId={20} />)
-    await screen.findByText('Aceite Lubricante Usado')
-    expect(screen.queryByRole('button', { name: 'Clasificar' })).not.toBeInTheDocument()
-  })
+      expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Enviar a Revisión' })).not.toBeInTheDocument()
+    })
 
-  test('shows "Clasificar" when status=REV and actor has wastes.classify', async () => {
-    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'REV' }) })
-    render(<WasteDetailScreen wasteId={20} />)
-    await screen.findByText('Aceite Lubricante Usado')
-    expect(screen.getByRole('button', { name: 'Clasificar' })).toBeInTheDocument()
-  })
+    test('sin can_reject en la respuesta tampoco se ofrece "Rechazar"', async () => {
+      render(<WasteDetailScreen wasteId={20} />)
+      await screen.findByText('Aceite Lubricante Usado')
 
-  test('calls startReviewWaste when "Enviar a Revisión" is clicked', async () => {
-    startReviewWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'REV' }) })
-    render(<WasteDetailScreen wasteId={20} />)
-    await screen.findByText('Aceite Lubricante Usado')
+      expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument()
+    })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Enviar a Revisión' }))
+    test('"Enviar a Revisión" y "Clasificar" no aparecen nunca, ni para el personal de EcoLink', async () => {
+      currentUser = {
+        id: 1,
+        is_platform_staff: true,
+        tenant_organization_id: null,
+        permissions: ['wastes.read', 'wastes.update', 'wastes.review', 'wastes.classify', 'wastes.reject'],
+      }
+      for (const status of ['DEC', 'REV']) {
+        fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status, can_reject: true }) })
+        const { unmount } = render(<WasteDetailScreen wasteId={20} />)
+        await screen.findByText('Aceite Lubricante Usado')
 
-    await vi.waitFor(() => {
-      expect(startReviewWasteMock).toHaveBeenCalledWith(20)
+        expect(screen.queryByRole('button', { name: 'Enviar a Revisión' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Clasificar' })).not.toBeInTheDocument()
+        unmount()
+      }
     })
   })
 
-  test('rejecting requires a reason and calls rejectWaste', async () => {
+  // Gestor con relación activa: el backend devuelve `can_reject: true`.
+  test('con can_reject true (Gestor vinculado) se puede rechazar con motivo obligatorio', async () => {
+    currentUser = {
+      id: 5,
+      is_platform_staff: false,
+      tenant_organization_id: 2,
+      permissions: ['wastes.read', 'wastes.reject', 'treatment_approvals.read'],
+    }
+    fetchWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'REV', can_reject: true, treatment_approval_mode: 'offer' }) })
     rejectWasteMock.mockResolvedValue({ waste: baseWaste({ status: 'BR' }) })
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')

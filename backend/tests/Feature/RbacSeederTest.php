@@ -196,7 +196,9 @@ test('OPERACIONES queda con wastes.*/treatment_approvals.read+create/relaciones 
 
     expect($codes)->toBe(collect([
         'wastes.read', 'wastes.create', 'wastes.update', 'wastes.activate', 'wastes.deactivate',
-        'wastes.submit', 'wastes.review', 'wastes.classify', 'wastes.reject',
+        // SIN `wastes.reject` (WF-WST-014, decisión 2026-11-05): pedir
+        // corrección es del Gestor (ADMINISTRADOR y TECNICO_AMBIENTAL).
+        'wastes.submit', 'wastes.review', 'wastes.classify',
         'treatment_approvals.read', 'treatment_approvals.create',
         // Decisión del usuario (2026-10-12, hallazgo de seguridad): SIN los dos
         // `.create` -- junto con `contacts.read` permitían autoasignarse una
@@ -236,6 +238,8 @@ test('TECNICO_AMBIENTAL queda con GESTOR_ONLY_CODES de evaluación más las Soli
         'treatment_approvals.read', 'treatment_approvals.update', 'treatment_approvals.evaluate',
         'preapproved_wastes.read', 'preapproved_wastes.manage',
         'service_requests.read', 'service_requests.evaluate',
+        // WF-WST-014 (decisión 2026-11-05): el técnico del Gestor pide corrección.
+        'wastes.reject',
     ])->sort()->values()->all());
 
     // Los de Solicitudes NO entran al conjunto exclusivo de Gestor.
@@ -435,7 +439,7 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
         expect($actor->hasPermission($code))->toBeTrue();
     }
 
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(30);
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(29);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
@@ -447,8 +451,8 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(32)
-        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(30);
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(31)
+        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(29);
 });
 
 test('ADMINISTRADOR queda con los permisos de auditoría (audit.read/audit.export) -- confirmado explícitamente por el usuario 2026-07-14', function () {
@@ -484,6 +488,28 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
         ->and(Role::query()->count())->toBe(4)
         ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(133)
         ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(24)
-        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(30)
-        ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(7);
+        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(29)
+        ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(8);
+});
+
+// WF-WST-014 (decisión 2026-11-05): pedir corrección pasa al lado Gestor. Una
+// base ya sembrada con `wastes.reject` activo en OPERACIONES lo pierde (fila
+// desactivada, no borrada) y TECNICO_AMBIENTAL lo gana.
+test('WF-WST-014 (decisión 2026-11-05): tras el seeder, TECNICO_AMBIENTAL tiene wastes.reject y OPERACIONES ya no, aunque lo tuviera', function () {
+    $operaciones = Role::query()->where('code', 'OPERACIONES')->firstOrFail();
+    $tecnicoAmbiental = Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail();
+    $rejectId = Permission::query()->where('code', 'wastes.reject')->value('id');
+
+    // Estado viejo: OPERACIONES con wastes.reject activo.
+    RolePermission::query()->updateOrCreate(
+        ['role_id' => $operaciones->id, 'permission_id' => $rejectId],
+        ['is_active' => true],
+    );
+
+    $this->seed(RolePermissionSeeder::class);
+
+    $row = RolePermission::query()->where('role_id', $operaciones->id)->where('permission_id', $rejectId)->sole();
+    expect($row->is_active)->toBeFalse()
+        ->and($row->deleted_at)->toBeNull()
+        ->and($tecnicoAmbiental->permissions()->wherePivot('is_active', true)->pluck('code')->all())->toContain('wastes.reject');
 });

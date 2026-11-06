@@ -32,7 +32,7 @@ use Illuminate\Support\Facades\DB;
 // `waste_hazard_characteristics` (ver WasteController::syncHazardCharacteristics()).
 // `status`/`last_classification_review_at` tampoco están en el Fillable --
 // se gestionan exclusivamente vía los endpoints de transición de workflow
-// (submit/startReview/classify/reject), nunca vía store()/update().
+// (submit/reject) y la evaluación del Gestor, nunca vía store()/update().
 #[Fillable([
     'tenant_organization_id', 'organization_id', 'branch_id', 'waste_category_id',
     'code', 'name', 'description', 'waste_type_id', 'is_template', 'is_preapproved',

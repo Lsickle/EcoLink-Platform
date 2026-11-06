@@ -434,8 +434,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('wastes/{waste}/deactivate', [WasteController::class, 'deactivate'])->name('wastes.deactivate');
         Route::get('wastes/{waste}/activity', [WasteController::class, 'activity'])->name('wastes.activity');
         Route::post('wastes/{waste}/submit', [WasteController::class, 'submit'])->name('wastes.submit');
-        Route::post('wastes/{waste}/start-review', [WasteController::class, 'startReview'])->name('wastes.start-review');
-        Route::post('wastes/{waste}/classify', [WasteController::class, 'classify'])->name('wastes.classify');
+        // `start-review` y `classify` (transiciones manuales DEC->REV y
+        // REV->CLS) se retiraron (decisión 2026-11-05): desde la del
+        // 2026-08-14 esas transiciones las dispara la evaluación del Gestor
+        // (WasteEvaluationStatusService::syncWasteStatus).
         Route::post('wastes/{waste}/reject', [WasteController::class, 'reject'])->name('wastes.reject');
         Route::post('wastes/{waste}/suspend', [WasteController::class, 'suspend'])->name('wastes.suspend');
         Route::post('wastes/{waste}/reactivate', [WasteController::class, 'reactivate'])->name('wastes.reactivate');

@@ -2064,6 +2064,10 @@ export type AdminWasteDetail = Omit<
   updated_by: AdminActorRef | null
   has_viable_treatment: boolean
   treatment_approval_mode: 'owner' | 'forward' | 'offer' | null
+  // 2026-11-05: si el actor puede rechazar el residuo (personal de EcoLink o
+  // Gestor con relación activa con el Generador, con `wastes.reject`, residuo
+  // en DEC o REV). Lo calcula `GET /api/admin/wastes/{id}`; ausente = false.
+  can_reject?: boolean
   // Spec 004 (contracts/api.md `GET wastes/{waste}`): de qué preaprobado y
   // Gestor salió el residuo. Opcional porque solo `show()` lo serializa.
   preapproved_source?: PreapprovedSource | null

@@ -21,7 +21,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   ApiValidationError,
   activateWaste,
-  classifyWaste,
   createDelegatedTreatmentApproval,
   createWasteTreatmentApprovalRequest,
   deactivateWaste,
@@ -36,7 +35,6 @@ import {
   fetchWasteTreatmentApprovals,
   reactivateWaste,
   rejectWaste,
-  startReviewWaste,
   suspendWaste,
   usePreapprovedTreatmentMatch,
   uploadFile,
@@ -792,32 +790,6 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
     }
   }
 
-  async function handleStartReview() {
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { waste: updated } = await startReviewWaste(wasteId)
-      setWaste((current) => (current ? { ...current, status: updated.status } : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'status'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
-  async function handleClassify() {
-    setTransitionError(null)
-    setIsTransitioning(true)
-    try {
-      const { waste: updated } = await classifyWaste(wasteId)
-      setWaste((current) => (current ? { ...current, status: updated.status } : current))
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'status'))
-    } finally {
-      setIsTransitioning(false)
-    }
-  }
-
   async function handleConfirmReject() {
     setTransitionError(null)
     setIsTransitioning(true)
@@ -917,9 +889,12 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
   // `WasteController::show()`/`WastePolicy::requestEvaluation()`. El
   // backend YA gatea el permiso `treatment_approvals.create` al calcularlo.
   const treatmentApprovalMode = waste.treatment_approval_mode
-  const canReview = canEditWaste && permissions.includes('wastes.review')
-  const canClassify = canEditWaste && permissions.includes('wastes.classify')
-  const canReject = canEditWaste && permissions.includes('wastes.reject')
+  // Decisión del usuario (2026-11-05): el estado lo gobierna la evaluación del
+  // Gestor de forma automática -- ya no hay "Enviar a Revisión" ni
+  // "Clasificar". "Rechazar" lo decide el backend con `can_reject` (personal
+  // de EcoLink o Gestor con relación activa, con `wastes.reject`, residuo en
+  // DEC o REV); el cliente no lo deduce de permisos ni de la propiedad.
+  const canReject = waste.can_reject === true
   // Solo en Borrador. Antes también aceptaba `RCH`, un estado que ninguna
   // transición del backend produce. Y una vez Aprobado la correccion va por
   // soporte de EcoLink, porque el residuo ya arrastra solicitudes y
@@ -989,17 +964,9 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                 Editar en el Asistente
               </Button>
             )}
-            {waste.status === 'DEC' && canReview && (
-              <Button size="sm" disabled={isTransitioning} onClick={handleStartReview}>
-                Enviar a Revisión
-              </Button>
-            )}
-            {waste.status === 'REV' && canClassify && (
-              <Button size="sm" disabled={isTransitioning} onClick={handleClassify}>
-                Clasificar
-              </Button>
-            )}
-            {(waste.status === 'DEC' || waste.status === 'REV') && canReject && !isRejecting && (
+            {/* El estado se revisa también aquí: tras rechazar, el residuo pasa
+                a BR en pantalla sin volver a pedir `can_reject`. */}
+            {canReject && (waste.status === 'DEC' || waste.status === 'REV') && !isRejecting && (
               <Button variant="outline" size="sm" disabled={isTransitioning} onClick={() => setIsRejecting(true)}>
                 Rechazar
               </Button>
@@ -1025,8 +992,9 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
           {!canEditWaste && (
             <p className="rounded-lg border border-border bg-muted/40 p-2.5 text-sm text-muted-foreground" role="status">
               {treatmentApprovalMode === 'offer'
-                ? 'Estás viendo el residuo de un Generador cliente vinculado. Solo puedes consultarlo y ofrecer uno de tus propios tratamientos -- no puedes editarlo, clasificarlo ni rechazarlo.'
-                : 'Estás viendo el residuo de un Generador cliente. Solo puedes consultarlo y reenviarlo a un Gestor -- no puedes editarlo, clasificarlo ni rechazarlo.'}
+                ? 'Estás viendo el residuo de un Generador cliente vinculado. Puedes consultarlo y ofrecer uno de tus propios tratamientos -- no puedes editarlo.'
+                : 'Estás viendo el residuo de un Generador cliente. Puedes consultarlo y reenviarlo a un Gestor -- no puedes editarlo.'}
+              {canReject ? ' Si no cumple, puedes rechazarlo indicando el motivo.' : ''}
             </p>
           )}
           {waste.status === 'SUS' && (

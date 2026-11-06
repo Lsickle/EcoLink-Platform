@@ -2140,15 +2140,8 @@ export async function submitWaste(id: number | string): Promise<SubmitWasteRespo
   return apiFetch(`/api/admin/wastes/${id}/submit`, { method: 'POST' })
 }
 
-// DEC -> REV.
-export async function startReviewWaste(id: number | string): Promise<{ waste: AdminWaste }> {
-  return apiFetch(`/api/admin/wastes/${id}/start-review`, { method: 'POST' })
-}
-
-// REV -> CLS.
-export async function classifyWaste(id: number | string): Promise<{ waste: AdminWaste }> {
-  return apiFetch(`/api/admin/wastes/${id}/classify`, { method: 'POST' })
-}
+// Sin startReviewWaste()/classifyWaste() desde el 2026-11-05: el estado del
+// residuo lo gobierna la evaluación del Gestor y el backend quitó esas rutas.
 
 // DEC|REV -> BR (reversible).
 export async function rejectWaste(id: number | string, payload: RejectWastePayload): Promise<{ waste: AdminWaste }> {

@@ -8,6 +8,7 @@ use App\Models\File;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\MeasurementUnit;
+use App\Models\Organization;
 use App\Models\SecurityLog;
 use App\Models\UnCode;
 use App\Models\Waste;
@@ -15,6 +16,8 @@ use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
+use App\Notifications\WasteRejectedNotification;
+use App\Services\OrganizationNotifier;
 use App\Services\PreapprovedTreatmentInheritanceService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -37,7 +40,7 @@ use Illuminate\Validation\ValidationException;
  * configurable, confirmado por el usuario): BR (Borrador, inicial) -> DEC
  * (Declarado) -> REV (En Revisión) -> CLS (Clasificado); RCH (Rechazado,
  * reversible a BR desde DEC o REV). Endpoints dedicados
- * (submit/startReview/classify/reject), cada uno gateado por su PROPIO
+ * (submit/reject), cada uno gateado por su PROPIO
  * permiso (`wastes.submit`/`.review`/`.classify`/`.reject`) -- a diferencia
  * de activate()/deactivate() (que SÍ siguen el patrón doble-permiso ya
  * establecido: `Gate::authorize('update', ...)` + el permiso específico).
@@ -191,6 +194,12 @@ class WasteController extends Controller
         }
         $waste->treatment_approval_mode = $treatmentApprovalMode;
 
+        // WF-WST-014 (decisión 2026-11-05): si el actor puede pedir corrección
+        // ahora mismo, para que el frontend no duplique la regla. Mismo
+        // patrón que `treatment_approval_mode`.
+        $waste->can_reject = Gate::allows('reject', $waste)
+            && in_array($waste->status, [Waste::STATUS_DECLARED, Waste::STATUS_IN_REVIEW], true);
+
         // Spec 004, FR-014: de qué preaprobado salió el residuo (se conserva
         // después de declarar). Forma en contracts/api.md. Solo para el lado
         // dueño o EcoLink (/code-review punto 5, mismo criterio que A1): un
@@ -293,7 +302,7 @@ class WasteController extends Controller
 
         // El estado operativo (is_active) se gestiona vía
         // activate()/deactivate(); el workflow de declaración (status) vía
-        // submit()/startReview()/classify()/reject() -- ninguno editable
+        // submit()/reject() y la evaluación del Gestor -- ninguno editable
         // aquí, mismo criterio granular que el resto del proyecto.
         unset($data['is_active']);
 
@@ -501,63 +510,15 @@ class WasteController extends Controller
     }
 
     /**
-     * DEC -> REV. Accesible a cualquier usuario con `wastes.review` DENTRO
-     * de la misma organización dueña del residuo (o platform staff) -- no es
-     * un rol nuevo, es el mismo actor que declaró revisando sus propios
-     * datos antes de clasificar.
-     */
-    public function startReview(Request $request, Waste $waste)
-    {
-        Gate::authorize('startReview', $waste);
-
-        if ($waste->status !== Waste::STATUS_DECLARED) {
-            throw ValidationException::withMessages([
-                'status' => ['Solo se puede iniciar revisión desde el estado Declarado.'],
-            ]);
-        }
-
-        $waste->forceFill(['status' => Waste::STATUS_IN_REVIEW, 'updated_by' => $request->user()->id])->save();
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_REVIEW_STARTED', 'SUCCESS',
-            "Revisión iniciada para el residuo '{$waste->name}'.", $request->user(),
-            ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id],
-        );
-
-        return response()->json(['waste' => $waste->fresh()]);
-    }
-
-    /**
-     * REV -> CLS. Fija `last_classification_review_at = now()`.
-     */
-    public function classify(Request $request, Waste $waste)
-    {
-        Gate::authorize('classify', $waste);
-
-        if ($waste->status !== Waste::STATUS_IN_REVIEW) {
-            throw ValidationException::withMessages([
-                'status' => ['Solo se puede clasificar un residuo en estado En Revisión.'],
-            ]);
-        }
-
-        $waste->forceFill([
-            'status' => Waste::STATUS_CLASSIFIED,
-            'last_classification_review_at' => now(),
-            'updated_by' => $request->user()->id,
-        ])->save();
-
-        $this->logSecurityEvent(
-            $request, 'WASTE_CLASSIFIED', 'SUCCESS',
-            "Residuo '{$waste->name}' clasificado.", $request->user(),
-            ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id],
-        );
-
-        return response()->json(['waste' => $waste->fresh()]);
-    }
-
-    /**
-     * DEC|REV -> BR (reversible). Guarda `reason` en `security_logs`
-     * (metadata).
+     * WF-WST-014, pedir corrección: DEC|REV -> BR (reversible). Guarda
+     * `reason` en `security_logs` (metadata). Quién puede hacerlo lo decide
+     * `WastePolicy::reject()` (decisión 2026-11-05: el Gestor vinculado y el
+     * personal de EcoLink, ya no el dueño).
+     *
+     * `startReview()` (DEC->REV) y `classify()` (REV->CLS) se retiraron
+     * (decisión 2026-11-05): desde la del 2026-08-14 esas transiciones las
+     * dispara la evaluación del Gestor (`WasteEvaluationStatusService::
+     * syncWasteStatus()`).
      */
     public function reject(Request $request, Waste $waste)
     {
@@ -579,6 +540,21 @@ class WasteController extends Controller
             $request, 'WASTE_REJECTED', 'SUCCESS',
             "Residuo '{$waste->name}' rechazado: {$data['reason']}", $request->user(),
             ['waste_id' => $waste->id, 'organization_id' => $waste->organization_id, 'reason' => $data['reason']],
+        );
+
+        // WF-WST-014 (decisión 2026-11-05): aviso al Generador DESPUÉS de la
+        // transición, mismo orden que `ServiceRequestApprovalService`: si algo
+        // falla antes, no se avisa de algo que no ocurrió. Lo reciben quienes
+        // pueden corregir el residuo (`wastes.update`).
+        $actor = $request->user();
+        $requestedBy = $actor->isPlatformStaff()
+            ? 'EcoLink'
+            : (Organization::query()->find($actor->tenant_organization_id)?->legal_name ?? 'El Gestor');
+
+        OrganizationNotifier::notify(
+            $waste->organization_id,
+            'wastes.update',
+            new WasteRejectedNotification($waste->fresh(), $requestedBy, $data['reason']),
         );
 
         return response()->json(['waste' => $waste->fresh()]);

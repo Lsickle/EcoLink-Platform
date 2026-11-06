@@ -216,7 +216,10 @@ class RolePermissionSeeder extends Seeder
      */
     private const OPERACIONES_PERMISSION_CODES = [
         'wastes.read', 'wastes.create', 'wastes.update', 'wastes.activate', 'wastes.deactivate',
-        'wastes.submit', 'wastes.review', 'wastes.classify', 'wastes.reject',
+        // SIN `wastes.reject` (WF-WST-014, decisión 2026-11-05): pedir
+        // corrección pasó al Gestor (ADMINISTRADOR y TECNICO_AMBIENTAL). Ver
+        // `OPERACIONES_RETIRED_PERMISSION_CODES`.
+        'wastes.submit', 'wastes.review', 'wastes.classify',
         'treatment_approvals.read', 'treatment_approvals.create',
         // Cadena Generador -> Subgestor -> Gestor (confirmado por
         // stakeholders reales, 2026-08-09): OPERACIONES es el rol
@@ -275,6 +278,10 @@ class RolePermissionSeeder extends Seeder
     private const OPERACIONES_RETIRED_PERMISSION_CODES = [
         'generator_subgestor_relationships.create',
         'generator_gestor_relationships.create',
+        // WF-WST-014 (decisión 2026-11-05): desde ese día el dueño del
+        // residuo ya no pide corrección, y dejarlo aquí habilitaría también
+        // a un usuario OPERACIONES de una organización Gestor.
+        'wastes.reject',
     ];
 
     /**
@@ -300,6 +307,10 @@ class RolePermissionSeeder extends Seeder
         // junto a `evaluate` porque sin ver la solicitud no hay nada que
         // evaluar.
         'service_requests.read', 'service_requests.evaluate',
+        // WF-WST-014 (decisión 2026-11-05): pedir corrección (DEC|REV -> BR)
+        // es del lado evaluador. `WastePolicy::reject()` exige además ser el
+        // Gestor vinculado (y, en REV, el que tiene la evaluación activa).
+        'wastes.reject',
     ];
 
     public function run(): void

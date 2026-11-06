@@ -24,6 +24,7 @@ use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WasteType;
+use App\Notifications\WasteRejectedNotification;
 use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -35,6 +36,7 @@ use Database\Seeders\WorkflowSeeder;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 
 // Núcleo del Módulo Residuos (declaración + clasificación). Acceso DUAL,
 // mismo patrón exacto que Sedes/Vehículos/Tratamientos por Sede -- ver
@@ -105,8 +107,7 @@ test('todos los endpoints devuelven 403 sin el permiso wastes.* correspondiente'
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/deactivate")->assertForbidden();
     $this->actingAs($actor)->getJson("/api/admin/wastes/{$waste->id}/activity")->assertForbidden();
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")->assertForbidden();
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")->assertForbidden();
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/classify")->assertForbidden();
+    // start-review/classify se retiraron (decisión 2026-11-05): ver el test de 404.
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])->assertForbidden();
 });
 
@@ -349,7 +350,7 @@ test('activate/deactivate togglean is_active', function () {
         ->assertJsonPath('waste.is_active', true);
 });
 
-// ---- Workflow: submit()/startReview()/classify()/reject() ----
+// ---- Workflow: submit()/reject() (start-review/classify retirados, decisión 2026-11-05) ----
 
 // Ficha de seguridad (SDS) vigente del residuo (FileController: categoría SDS,
 // máx. 1 activa por residuo).
@@ -898,8 +899,7 @@ function wasteWriteEndpoints(): array
         'activate' => ['post', '/activate', []],
         'deactivate' => ['post', '/deactivate', []],
         'submit' => ['post', '/submit', []],
-        'start-review' => ['post', '/start-review', []],
-        'classify' => ['post', '/classify', []],
+        // start-review/classify se retiraron (decisión 2026-11-05).
         'reject' => ['post', '/reject', ['reason' => 'x']],
         'waste-streams' => ['put', '/waste-streams', ['waste_stream_ids' => []]],
         'un-codes' => ['put', '/un-codes', ['un_code_ids' => []]],
@@ -1112,7 +1112,9 @@ test('submit rechaza si el residuo NO está en Borrador', function () {
 
 // ---- business_role: SIN restricción -- cualquier rol de negocio declara y clasifica ----
 
-test('una organización SUBGESTOR (transporta pero no trata residuos) declara y clasifica un residuo igual que cualquier otra', function () {
+// Antes también clasificaba por start-review/classify; desde la decisión del
+// 2026-11-05 la clasificación la dispara la evaluación del Gestor (2026-08-14).
+test('una organización SUBGESTOR (transporta pero no trata residuos) declara un residuo igual que cualquier otra', function () {
     $this->seed(WasteTypeSeeder::class);
     $this->seed(MeasurementUnitSeeder::class);
     $this->seed(WasteOperationalStatusSeeder::class);
@@ -1150,10 +1152,6 @@ test('una organización SUBGESTOR (transporta pero no trata residuos) declara y 
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/submit")
         ->assertOk()->assertJsonPath('waste.status', 'DEC');
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")
-        ->assertOk()->assertJsonPath('waste.status', 'REV');
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/classify")
-        ->assertOk()->assertJsonPath('waste.status', 'CLS');
 });
 
 test('una organización COMERCIALIZADOR (sin ningún flag de capacidad) también puede declarar un residuo', function () {
@@ -1248,7 +1246,7 @@ test('un Subgestor con relación activa NO puede editar/clasificar/rechazar el r
     $actor = wasteActor([...WASTE_ALL_PERMISSIONS, ...WASTE_WORKFLOW_PERMISSIONS], $subgestorOrganization->id);
 
     $this->actingAs($actor)->putJson("/api/admin/wastes/{$waste->id}", ['name' => 'Editado por Subgestor'])->assertForbidden();
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")->assertForbidden();
+    // WF-WST-014 (decisión 2026-11-05): pedir corrección es del Gestor, no del Subgestor.
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])->assertForbidden();
 });
 
@@ -1351,7 +1349,9 @@ test('un Gestor CON relación activa NO puede ver un residuo que sigue en Borrad
     expect(collect($response->json('data'))->pluck('id'))->not->toContain($waste->id);
 });
 
-test('un Gestor con relación activa NO puede editar/clasificar/rechazar el residuo de su Generador cliente -- solo VER/ofrecer tratamiento', function () {
+// Antes también probaba que no podía rechazar; desde la decisión del
+// 2026-11-05 (WF-WST-014) sí puede pedir corrección -- ver los tests de reject.
+test('un Gestor con relación activa NO puede editar el residuo de su Generador cliente -- solo VER/ofrecer tratamiento', function () {
     $generatorOrganization = Organization::factory()->create();
     $gestorOrganization = Organization::factory()->create();
     wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
@@ -1360,8 +1360,6 @@ test('un Gestor con relación activa NO puede editar/clasificar/rechazar el resi
     $actor = wasteActor([...WASTE_ALL_PERMISSIONS, ...WASTE_WORKFLOW_PERMISSIONS], $gestorOrganization->id);
 
     $this->actingAs($actor)->putJson("/api/admin/wastes/{$waste->id}", ['name' => 'Editado por Gestor'])->assertForbidden();
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")->assertForbidden();
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])->assertForbidden();
 });
 
 test('index() de un Gestor incluye los residuos de sus Generadores clientes, además de los suyos propios', function () {
@@ -1514,49 +1512,21 @@ test('un residuo Suspendido ya no es reenviable, pero uno Aprobado si', function
         ->and($suspended->isForwardableBySubgestor($subgestor))->toBeFalse();
 });
 
-test('startReview transiciona DEC->REV', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'DEC']);
+// startReview/classify (DEC->REV, REV->CLS manuales) se eliminaron junto con
+// sus rutas (decisión 2026-11-05): ver el test de 404. Desde la decisión del
+// 2026-08-14 esas transiciones las dispara la evaluación del Gestor.
 
-    $actor = wasteActor(['wastes.review'], $organization->id);
+// WF-WST-014 (decisión 2026-11-05): el actor es el Gestor vinculado; antes
+// estos tests usaban al dueño del residuo.
+test('WF-WST-014: reject revierte DEC o REV a BR y guarda la razón en security_logs', function () {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => 'REV']);
+    // En REV, solo el Gestor que lo está evaluando (ajuste 2026-11-05).
+    wasteActiveEvaluation($waste, $gestorOrganization);
 
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")
-        ->assertOk()
-        ->assertJsonPath('waste.status', 'REV');
-
-    expect(SecurityLog::query()->where('event_type', 'WASTE_REVIEW_STARTED')->exists())->toBeTrue();
-});
-
-test('startReview rechaza si el residuo no está Declarado', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'BR']);
-
-    $actor = wasteActor(['wastes.review'], $organization->id);
-
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")
-        ->assertUnprocessable()
-        ->assertJsonValidationErrors('status');
-});
-
-test('classify transiciona REV->CLS y fija last_classification_review_at', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'REV']);
-
-    $actor = wasteActor(['wastes.classify'], $organization->id);
-
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/classify")
-        ->assertOk()
-        ->assertJsonPath('waste.status', 'CLS');
-
-    expect($waste->fresh()->last_classification_review_at)->not->toBeNull();
-    expect(SecurityLog::query()->where('event_type', 'WASTE_CLASSIFIED')->exists())->toBeTrue();
-});
-
-test('reject revierte DEC o REV a BR y guarda la razón en security_logs', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'REV']);
-
-    $actor = wasteActor(['wastes.reject'], $organization->id);
+    $actor = wasteActor(['wastes.reject'], $gestorOrganization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/reject", [
         'reason' => 'Documentación incompleta',
@@ -1567,30 +1537,29 @@ test('reject revierte DEC o REV a BR y guarda la razón en security_logs', funct
         ->and($log->metadata['reason'])->toBe('Documentación incompleta');
 });
 
-test('reject exige el motivo (reason)', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => 'DEC']);
+test('WF-WST-014: reject exige el motivo (reason)', function () {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => 'DEC']);
 
-    $actor = wasteActor(['wastes.reject'], $organization->id);
+    $actor = wasteActor(['wastes.reject'], $gestorOrganization->id);
 
     $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/reject", [])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('reason');
 });
 
-test('workflow: submit/startReview/classify/reject NO requieren wastes.update, solo su propio permiso', function () {
-    $organization = Organization::factory()->create();
-    $waste = Waste::factory()->create([
-        'organization_id' => $organization->id,
-        'status' => 'DEC',
-        'quantity' => 10,
-        'generation_date' => now()->toDateString(),
-    ]);
+test('workflow: reject NO requiere wastes.update, solo wastes.reject (WF-WST-014)', function () {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => 'DEC']);
 
-    $actor = wasteActor(['wastes.review'], $organization->id);
-
-    // Sin wastes.update, SÍ puede iniciar revisión con solo wastes.review.
-    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}/start-review")->assertOk();
+    // Sin wastes.update, SÍ puede pedir corrección con solo wastes.reject.
+    $this->actingAs(wasteActor(['wastes.reject'], $gestorOrganization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Corregir cantidad'])
+        ->assertOk();
 });
 
 // ---- Características especiales: las marca el Gestor, no el Generador ----
@@ -2213,4 +2182,231 @@ test('next-code exige permiso de crear residuos', function () {
     $actor = wasteActor(['wastes.read'], $organization->id);
 
     $this->actingAs($actor)->getJson('/api/admin/wastes/next-code')->assertForbidden();
+});
+
+// ---- Flujo del residuo: el actor de las transiciones es el Gestor (decisión 2026-11-05) ----
+//
+// Desde la decisión del 2026-08-14 el estado del residuo lo gobierna la
+// evaluación del Gestor de forma automática (WasteEvaluationStatusService::
+// syncWasteStatus: DEC->REV al iniciar una evaluación, REV->CLS con la
+// aprobación técnica, CLS->APR con la final). Las transiciones manuales
+// start-review y classify eran del flujo viejo y solo las podía usar el dueño,
+// al revés del diagrama canónico (WF-WST-002/003): se retiran.
+
+test('decisión 2026-11-05: las rutas manuales start-review y classify ya no existen (404)', function (string $suffix) {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_DECLARED]);
+    $actor = wastePlatformStaffActor([...WASTE_ALL_PERMISSIONS, ...WASTE_WORKFLOW_PERMISSIONS]);
+
+    $this->actingAs($actor)->postJson("/api/admin/wastes/{$waste->id}{$suffix}")->assertNotFound();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_DECLARED);
+})->with(['start-review' => '/start-review', 'classify' => '/classify']);
+
+// WF-WST-014 (pedir corrección, DEC|REV -> BR): lo hacen el Gestor con relación
+// activa con el Generador y el personal de EcoLink, no el dueño (decisión
+// 2026-11-05).
+// En REV ahora se exige además una evaluación activa propia (ajuste del
+// 2026-11-05, ver los tests de "según el estado" más abajo).
+test('WF-WST-014 (decisión 2026-11-05): un Gestor con relación activa devuelve a Borrador un residuo Declarado, aunque no lo esté evaluando', function (string $status) {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => $status]);
+
+    $this->actingAs(wasteActor(['wastes.reject'], $gestorOrganization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Falta la ficha técnica'])
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DRAFT);
+
+    $log = SecurityLog::query()->where('event_type', 'WASTE_REJECTED')->sole();
+    expect($log->metadata['reason'])->toBe('Falta la ficha técnica');
+})->with([Waste::STATUS_DECLARED]);
+
+test('WF-WST-014 (decisión 2026-11-05): un Gestor SIN relación activa con el Generador no puede devolver el residuo (403)', function () {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
+
+    $this->actingAs(wasteActor(['wastes.reject'], $gestorOrganization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])
+        ->assertForbidden();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_DECLARED);
+});
+
+test('WF-WST-014 (decisión 2026-11-05): el admin del Generador dueño, aun con wastes.reject, ya no puede devolver su propio residuo (403)', function () {
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_DECLARED]);
+
+    $this->actingAs(wasteActor([...WASTE_ALL_PERMISSIONS, 'wastes.reject'], $organization->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])
+        ->assertForbidden();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_DECLARED);
+});
+
+test('WF-WST-014 (decisión 2026-11-05): el personal de EcoLink devuelve a Borrador el residuo de cualquier organización', function () {
+    $waste = Waste::factory()->create(['status' => Waste::STATUS_IN_REVIEW]);
+
+    $this->actingAs(wastePlatformStaffActor(['wastes.reject']))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Revisión de EcoLink'])
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DRAFT);
+});
+
+test('WF-WST-014 (decisión 2026-11-05): show expone can_reject solo para quien puede devolver el residuo y en Declarado o En Revisión', function () {
+    $generatorOrganization = Organization::factory()->create();
+    $gestorOrganization = Organization::factory()->create();
+    wasteGestorRelationship($generatorOrganization->id, $gestorOrganization->id);
+    $declared = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_DECLARED]);
+    $classified = Waste::factory()->create(['organization_id' => $generatorOrganization->id, 'status' => Waste::STATUS_CLASSIFIED]);
+
+    $gestor = wasteActor(['wastes.read', 'wastes.reject'], $gestorOrganization->id);
+    $owner = wasteActor(['wastes.read', 'wastes.reject'], $generatorOrganization->id);
+
+    $this->actingAs($gestor)->getJson("/api/admin/wastes/{$declared->id}")->assertOk()->assertJsonPath('waste.can_reject', true);
+    $this->actingAs($gestor)->getJson("/api/admin/wastes/{$classified->id}")->assertOk()->assertJsonPath('waste.can_reject', false);
+    $this->actingAs($owner)->getJson("/api/admin/wastes/{$declared->id}")->assertOk()->assertJsonPath('waste.can_reject', false);
+});
+
+// ---- WF-WST-014 según el estado (ajuste del usuario, 2026-11-05) ----
+//
+// DEC: cualquier Gestor con relación activa. REV: solo el Gestor que tiene una
+// evaluación ACTIVA de ese residuo, para que nadie interrumpa la evaluación de
+// otro Gestor. EcoLink siempre.
+
+/**
+ * Evaluación ACTIVA del residuo por `$gestor` (`waste_treatment_approvals`).
+ */
+function wasteActiveEvaluation(Waste $waste, Organization $gestor): WasteTreatmentApproval
+{
+    return WasteTreatmentApproval::factory()->create([
+        'organization_id' => $gestor->id,
+        'waste_id' => $waste->id,
+        'is_active' => true,
+    ]);
+}
+
+/**
+ * Generador con un residuo En Revisión y dos Gestores vinculados: el primero lo
+ * evalúa, el segundo no.
+ *
+ * @return array{waste: Waste, evaluator: Organization, other: Organization, generator: Organization}
+ */
+function wasteInReviewWithTwoGestors(): array
+{
+    $generator = Organization::factory()->create();
+    $evaluator = Organization::factory()->create();
+    $other = Organization::factory()->create();
+    wasteGestorRelationship($generator->id, $evaluator->id);
+    wasteGestorRelationship($generator->id, $other->id);
+    $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_IN_REVIEW]);
+    wasteActiveEvaluation($waste, $evaluator);
+
+    return compact('waste', 'evaluator', 'other', 'generator');
+}
+
+test('WF-WST-014 (ajuste 2026-11-05): en REV, el Gestor con una evaluación activa del residuo lo devuelve a Borrador', function () {
+    ['waste' => $waste, 'evaluator' => $evaluator] = wasteInReviewWithTwoGestors();
+
+    $this->actingAs(wasteActor(['wastes.reject'], $evaluator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Falta caracterización'])
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DRAFT);
+});
+
+test('WF-WST-014 (ajuste 2026-11-05): en REV, otro Gestor vinculado sin evaluación propia no puede devolverlo (403)', function () {
+    ['waste' => $waste, 'other' => $other] = wasteInReviewWithTwoGestors();
+
+    $this->actingAs(wasteActor(['wastes.reject'], $other->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])
+        ->assertForbidden();
+
+    expect($waste->fresh()->status)->toBe(Waste::STATUS_IN_REVIEW);
+});
+
+test('WF-WST-014 (ajuste 2026-11-05): en REV, una evaluación INACTIVA del Gestor no le permite devolverlo (403)', function () {
+    ['waste' => $waste, 'evaluator' => $evaluator] = wasteInReviewWithTwoGestors();
+    WasteTreatmentApproval::query()->where('waste_id', $waste->id)->update(['is_active' => false]);
+
+    $this->actingAs(wasteActor(['wastes.reject'], $evaluator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'x'])
+        ->assertForbidden();
+});
+
+test('WF-WST-014 (ajuste 2026-11-05): en DEC, un Gestor vinculado sin evaluación propia sí lo devuelve', function () {
+    ['waste' => $waste, 'other' => $other] = wasteInReviewWithTwoGestors();
+    $waste->forceFill(['status' => Waste::STATUS_DECLARED])->save();
+
+    $this->actingAs(wasteActor(['wastes.reject'], $other->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Corregir cantidad'])
+        ->assertOk()
+        ->assertJsonPath('waste.status', Waste::STATUS_DRAFT);
+});
+
+test('WF-WST-014 (ajuste 2026-11-05): can_reject en REV coincide con la regla para los dos Gestores', function () {
+    ['waste' => $waste, 'evaluator' => $evaluator, 'other' => $other] = wasteInReviewWithTwoGestors();
+
+    $this->actingAs(wasteActor(['wastes.read', 'wastes.reject'], $evaluator->id))
+        ->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.can_reject', true);
+    $this->actingAs(wasteActor(['wastes.read', 'wastes.reject'], $other->id))
+        ->getJson("/api/admin/wastes/{$waste->id}")->assertOk()->assertJsonPath('waste.can_reject', false);
+});
+
+// ---- Correo al Generador al pedir corrección (WF-WST-014, decisión 2026-11-05) ----
+
+test('WF-WST-014 (decisión 2026-11-05): pedir corrección avisa por correo a los usuarios del Generador con wastes.update, y no a los demás', function () {
+    Notification::fake();
+    ['waste' => $waste, 'evaluator' => $evaluator, 'generator' => $generator] = wasteInReviewWithTwoGestors();
+    $editor = wasteActor(['wastes.update'], $generator->id);
+    $reader = wasteActor(['wastes.read'], $generator->id);
+    $gestorEditor = wasteActor(['wastes.update'], $evaluator->id);
+
+    $this->actingAs(wasteActor(['wastes.reject'], $evaluator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Falta la hoja de seguridad'])
+        ->assertOk();
+
+    Notification::assertSentTo($editor, WasteRejectedNotification::class);
+    Notification::assertNotSentTo($reader, WasteRejectedNotification::class);
+    Notification::assertNotSentTo($gestorEditor, WasteRejectedNotification::class);
+});
+
+test('WF-WST-014 (decisión 2026-11-05): el correo de corrección incluye residuo, código, quién la pidió, el motivo y que volvió a Borrador', function () {
+    Notification::fake();
+    ['waste' => $waste, 'evaluator' => $evaluator, 'generator' => $generator] = wasteInReviewWithTwoGestors();
+    $evaluator->forceFill(['legal_name' => 'EcoTrata S.A.S.'])->save();
+    $waste->forceFill(['name' => 'Aceite usado', 'code' => 'RES-0042'])->save();
+    $editor = wasteActor(['wastes.update'], $generator->id);
+
+    $this->actingAs(wasteActor(['wastes.reject'], $evaluator->id))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Falta la hoja de seguridad'])
+        ->assertOk();
+
+    Notification::assertSentTo($editor, WasteRejectedNotification::class, function (WasteRejectedNotification $notification) use ($editor) {
+        $mail = $notification->toMail($editor);
+        $text = implode("\n", [$mail->subject, ...$mail->introLines, ...$mail->outroLines]);
+
+        return str_contains($text, 'Aceite usado')
+            && str_contains($text, 'RES-0042')
+            && str_contains($text, 'EcoTrata S.A.S.')
+            && str_contains($text, 'Falta la hoja de seguridad')
+            && str_contains($text, 'Borrador')
+            && str_contains($text, 'inactivarlo');
+    });
+});
+
+test('WF-WST-014 (decisión 2026-11-05): si la corrección la pide el personal de EcoLink, el correo dice "EcoLink"', function () {
+    Notification::fake();
+    $generator = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_DECLARED]);
+    $editor = wasteActor(['wastes.update'], $generator->id);
+
+    $this->actingAs(wastePlatformStaffActor(['wastes.reject']))
+        ->postJson("/api/admin/wastes/{$waste->id}/reject", ['reason' => 'Revisión de plataforma'])
+        ->assertOk();
+
+    Notification::assertSentTo($editor, WasteRejectedNotification::class, function (WasteRejectedNotification $notification) use ($editor) {
+        return str_contains(implode("\n", $notification->toMail($editor)->introLines), 'EcoLink');
+    });
 });

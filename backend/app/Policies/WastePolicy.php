@@ -13,9 +13,9 @@ use App\Models\Waste;
  * `Waste::isAccessibleBy()`. SIN restricción de business_role (confirmado
  * por el usuario: "cualquier rol de negocio puede registrar residuos").
  *
- * Las transiciones de workflow (submit/startReview/classify/reject) tienen
+ * Las transiciones de workflow (submit/reject) tienen
  * su PROPIO método de Policy, cada uno gateado por su permiso dedicado
- * (`wastes.submit`/`.review`/`.classify`/`.reject`) + accesibilidad -- NO
+ * (`wastes.submit`/`.reject`) -- NO
  * requieren además `wastes.update`, a diferencia de `activate()`/
  * `deactivate()` (que sí siguen el patrón doble-permiso ya establecido en
  * `VehiclePolicy`/`BranchTreatmentPolicy` vía el método `update()`).
@@ -24,7 +24,7 @@ use App\Models\Waste;
  * reales, 2026-08-09): `view()` se extiende con
  * `Waste::isForwardableBySubgestor()` -- un Subgestor con relación activa
  * puede VER el residuo de su Generador cliente para decidir si reenviarlo,
- * pero `update()`/`submit()`/`startReview()`/`classify()`/`reject()` NO se
+ * pero `update()`/`submit()` NO se
  * tocan (siguen exigiendo `isAccessibleBy()` a secas) -- el Subgestor nunca
  * edita/clasifica/rechaza el residuo de un Generador ajeno. Ver
  * `requestEvaluation()` abajo para la ability de reenvío en sí.
@@ -36,13 +36,14 @@ use App\Models\Waste;
  * de inmediato para cualquier Gestor/Subgestor vinculado, sin que nadie
  * tenga que "solicitar evaluación" primero. Igual que con el Subgestor,
  * `update()`/`submit()`/etc. NO se tocan -- el Gestor puede ver y ofrecer su
- * propio tratamiento (`requestEvaluation()`), nunca editar/clasificar el
- * residuo ajeno.
+ * propio tratamiento (`requestEvaluation()`), nunca editar el residuo ajeno.
+ * Excepción (decisión 2026-11-05, WF-WST-014): el Gestor vinculado SÍ puede
+ * pedir corrección (`reject()`, DEC|REV -> BR); el dueño ya no.
  *
  * Residuos PREAPPROVED (/code-review de la spec 004, 2026-11-04): toda
  * habilidad de ESCRITURA (`update` -- y con ella activate/deactivate, los
  * tres sync de clasificación, la sugerencia y el origen preaprobado --,
- * `submit`, `startReview`, `classify`, `reject`, `requestEvaluation`)
+ * `submit`, `reject`, `requestEvaluation`)
  * deniega sobre un residuo de referencia del Gestor: ese residuo solo se
  * modifica por `PreapprovedWasteController`, bajo `PreapprovedWastePolicy`
  * (que no pasa por esta clase, igual que `FileController::authorizeEntity()`).
@@ -117,19 +118,44 @@ class WastePolicy
         return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.submit') && $waste->isAccessibleBy($actor);
     }
 
-    public function startReview(User $actor, Waste $waste): bool
-    {
-        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.review') && $waste->isAccessibleBy($actor);
-    }
-
-    public function classify(User $actor, Waste $waste): bool
-    {
-        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.classify') && $waste->isAccessibleBy($actor);
-    }
-
+    /**
+     * WF-WST-014, pedir corrección (DEC|REV -> BR). Decisiones del 2026-11-05:
+     * la pide quien evalúa, no quien declara; el dueño del residuo ya NO
+     * puede, aunque tenga `wastes.reject`. Coherente con la decisión del
+     * 2026-08-14 (el estado lo gobierna la evaluación del Gestor).
+     *
+     * Según el estado (ajuste del mismo día):
+     *   - REV: solo un Gestor con una evaluación ACTIVA de este residuo
+     *     (`waste_treatment_approvals.organization_id` = su organización,
+     *     `is_active` = true), para que nadie interrumpa la evaluación de otro
+     *     Gestor.
+     *   - DEC (y cualquier otro estado, que el controlador rechaza con 422):
+     *     cualquier Gestor con relación activa con el Generador
+     *     (`Waste::isForwardableByGestor()`).
+     *   - El personal de EcoLink siempre.
+     *
+     * `startReview()`/`classify()` se retiraron el 2026-11-05 junto con sus
+     * endpoints manuales.
+     */
     public function reject(User $actor, Waste $waste): bool
     {
-        return ! $waste->isPreapprovedReference() && $actor->hasPermission('wastes.reject') && $waste->isAccessibleBy($actor);
+        if ($waste->isPreapprovedReference() || ! $actor->hasPermission('wastes.reject')) {
+            return false;
+        }
+
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        if ($waste->status === Waste::STATUS_IN_REVIEW) {
+            return $actor->tenant_organization_id !== null
+                && $waste->treatmentApprovals()
+                    ->where('organization_id', $actor->tenant_organization_id)
+                    ->where('is_active', true)
+                    ->exists();
+        }
+
+        return $waste->isForwardableByGestor($actor);
     }
 
     /**
