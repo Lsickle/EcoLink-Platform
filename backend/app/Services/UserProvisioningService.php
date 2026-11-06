@@ -86,6 +86,7 @@ class UserProvisioningService
             // como `approve()` sin duplicar el chequeo en los dos
             // controllers.
             self::assertRolesAccessibleBy($data['role_ids'], $actor);
+            self::assertOrganizationInActorScope(isset($data['organization_id']) ? (int) $data['organization_id'] : null, $actor);
 
             $person = Person::query()->create([
                 'document_type' => $data['document_type'],
@@ -271,6 +272,23 @@ class UserProvisioningService
         }
 
         return $actor->tenant_organization_id;
+    }
+
+    /**
+     * Hallazgo A1 (especialista-seguridad, revisión de la spec 007): defensa
+     * en profundidad del mismo chequeo que `UserManagementController::
+     * organizationScopeRule()` -- quien no es staff de EcoLink solo asocia
+     * el usuario nuevo a su propia organización (o a ninguna).
+     */
+    private static function assertOrganizationInActorScope(?int $organizationId, User $actor): void
+    {
+        if ($organizationId === null || $actor->isPlatformStaff() || $organizationId === $actor->tenant_organization_id) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'organization_id' => ['Solo puede asociar el usuario a su propia organización.'],
+        ]);
     }
 
     /**

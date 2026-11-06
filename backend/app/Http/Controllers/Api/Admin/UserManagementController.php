@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Admin;
 
+use Closure;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Role;
@@ -11,6 +12,7 @@ use App\Models\UserInvitation;
 use App\Models\UserRole;
 use App\Models\UserStatus;
 use App\Services\PasswordResetOtpService;
+use App\Services\LinkedGeneratorOrganizationPresenter;
 use App\Services\UserProvisioningService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -172,7 +174,7 @@ class UserManagementController extends Controller
             // confirmada: una organización SUSPENDIDA/INACTIVA (`is_active
             // = false`, pero no eliminada) SÍ puede recibirlo -- no se exige
             // `is_active = true` a propósito.
-            'organization_id' => ['nullable', 'integer', Rule::exists('organizations', 'id')->whereNull('deleted_at')],
+            'organization_id' => ['nullable', 'integer', Rule::exists('organizations', 'id')->whereNull('deleted_at'), $this->organizationScopeRule($request->user())],
         ]);
 
         // Punto de reutilización (ver docblock de clase): el bloque
@@ -244,7 +246,7 @@ class UserManagementController extends Controller
         return response()->json(['message' => 'Invitación reenviada.']);
     }
 
-    public function show(Request $request, User $user)
+    public function show(Request $request, User $user, LinkedGeneratorOrganizationPresenter $linkedGeneratorPresenter)
     {
         Gate::authorize('view', $user);
 
@@ -286,8 +288,25 @@ class UserManagementController extends Controller
             );
         }
 
+        $payload = $user->toArray();
+
+        // Hallazgo A1, punto 3 (especialista-seguridad, revisión de la spec
+        // 007): quien ve al usuario por un vínculo activo con su Generador
+        // (no staff, otro tenant -- ver UserPolicy::view()) recibe la
+        // organización con el mismo recorte que `OrganizationController::
+        // show()` le da a ese actor, más los atributos que usa la ficha del
+        // usuario. El mismo tenant y el staff siguen recibiendo la ficha
+        // completa.
+        $actor = $request->user();
+        if ($user->organization && ! $actor->isPlatformStaff() && ! $actor->isSameTenantAs($user)) {
+            $payload['organization'] = $linkedGeneratorPresenter->present($user->organization) + [
+                'primary_business_role' => $user->organization->primary_business_role,
+                'can_view_organization' => $user->organization->can_view_organization,
+            ];
+        }
+
         return response()->json([
-            'user' => $user,
+            'user' => $payload,
         ]);
     }
 
@@ -306,7 +325,7 @@ class UserManagementController extends Controller
             'first_name' => ['sometimes', 'string', 'max:100'],
             'last_name' => ['sometimes', 'string', 'max:100'],
             // Hallazgo Medio (especialista-seguridad, 2026-08-08): ver store() -- mismo criterio.
-            'organization_id' => ['sometimes', 'nullable', 'integer', Rule::exists('organizations', 'id')->whereNull('deleted_at')],
+            'organization_id' => ['sometimes', 'nullable', 'integer', Rule::exists('organizations', 'id')->whereNull('deleted_at'), $this->organizationScopeRule($request->user())],
         ]);
 
         $before = $user->only(['email', 'organization_id']);
@@ -607,5 +626,29 @@ class UserManagementController extends Controller
         ]);
 
         return response()->json($logs);
+    }
+
+    /**
+     * Hallazgo A1 (especialista-seguridad, revisión de la spec 007): un
+     * actor que NO es staff de EcoLink solo puede dejar `users.organization_id`
+     * en null o en su propia organización (`tenant_organization_id`).
+     * Apuntarlo a otra organización hacía que `AuthController::me()` y
+     * `show()` serializaran la ficha de una organización ajena. La jerarquía
+     * matriz-hija va por `organizations.parent_organization_id` (RN-188), no
+     * por este campo. El staff conserva el comportamiento anterior (incluido
+     * el alta del primer admin de una organización cliente, ver
+     * `UserProvisioningService::resolveTenantOrganizationId()`).
+     */
+    private function organizationScopeRule(User $actor): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) use ($actor): void {
+            if ($value === null || $actor->isPlatformStaff()) {
+                return;
+            }
+
+            if ((int) $value !== $actor->tenant_organization_id) {
+                $fail('Solo puede asociar el usuario a su propia organización.');
+            }
+        };
     }
 }

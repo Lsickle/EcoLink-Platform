@@ -1,5 +1,33 @@
 import { describe, expect, test } from 'vitest'
-import { isItemVisibleForOrganization, orderOrganizationItems } from './sidebar-visibility'
+import { isItemVisibleForOrganization, legacyLinkListRedirect, orderOrganizationItems } from './sidebar-visibility'
+
+// Decisión del usuario (post spec 007): las tres listas viejas quedan solo
+// para staff; un no-staff va a la entrada equivalente de su perspectiva.
+describe('legacyLinkListRedirect', () => {
+  test.each([
+    // generator-gestor-relationships
+    ['generator_gestor', ['GESTOR'], '/admin/linked-organizations/generadores'],
+    ['generator_gestor', ['GENERATOR'], '/admin/linked-organizations/gestores'],
+    ['generator_gestor', ['GENERATOR', 'GESTOR'], '/admin/linked-organizations/generadores'],
+    ['generator_gestor', ['SUBGESTOR'], '/'],
+    ['generator_gestor', [], '/'],
+    // generator-subgestor-relationships
+    ['generator_subgestor', ['SUBGESTOR'], '/admin/linked-organizations/generadores'],
+    ['generator_subgestor', ['GENERATOR'], '/admin/linked-organizations/subgestores'],
+    ['generator_subgestor', ['GENERATOR', 'SUBGESTOR'], '/admin/linked-organizations/generadores'],
+    ['generator_subgestor', ['GESTOR'], '/'],
+    ['generator_subgestor', [], '/'],
+    // subgestor-gestor-relationships
+    ['subgestor_gestor', ['SUBGESTOR'], '/admin/linked-organizations/gestores'],
+    ['subgestor_gestor', ['GESTOR'], '/admin/linked-organizations/subgestores'],
+    ['subgestor_gestor', ['GESTOR', 'SUBGESTOR'], '/admin/linked-organizations/gestores'],
+    ['subgestor_gestor', ['GENERATOR'], '/'],
+    ['subgestor_gestor', ['TRANSPORTER'], '/'],
+    ['subgestor_gestor', [], '/'],
+  ] as const)('%s con roles %j -> %s', (list, roles, expected) => {
+    expect(legacyLinkListRedirect(list, [...roles])).toBe(expected)
+  })
+})
 
 // Spec 007 (research R4): visibilidad del menú por audiencia (staff/tenant) y
 // por rol organizacional activo; orden de las entradas de vínculos por rol

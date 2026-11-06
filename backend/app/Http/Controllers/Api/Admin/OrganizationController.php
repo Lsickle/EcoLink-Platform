@@ -16,6 +16,7 @@ use App\Models\SecurityLog;
 use App\Models\TransportSchedule;
 use App\Models\User;
 use App\Policies\TransportSchedulePolicy;
+use App\Services\LinkedGeneratorOrganizationPresenter;
 use App\Services\TaxIdNormalizer;
 use Database\Seeders\PlatformOrganizationSeeder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -37,7 +38,7 @@ use Illuminate\Validation\ValidationException;
  * `users()` YA NO son exclusivos de platform staff -- un Subgestor/Gestor
  * con relación ACTIVA hacia un Generador (`User::
  * hasActiveGeneratorRelationshipWith()`) también puede consultarlos, con un
- * payload reducido en `show()` (ver `transformLinkedGeneratorOrganization()`
+ * payload reducido en `show()` (ver `LinkedGeneratorOrganizationPresenter::present()`
  * más abajo). El resto de los métodos de esta clase siguen exclusivos de
  * platform staff sin cambios.
  *
@@ -178,7 +179,7 @@ class OrganizationController extends Controller
     /**
      * Pedido explícito del usuario, 2026-08-11: un Subgestor/Gestor con
      * relación ACTIVA hacia este Generador puede consultarlo, pero SOLO un
-     * subconjunto acotado de campos -- `transformLinkedGeneratorOrganization()`
+     * subconjunto acotado de campos -- `LinkedGeneratorOrganizationPresenter::present()`
      * más abajo, deliberadamente SIN `billing_email`/`support_email`/
      * `risk_level`/`storage_quota_gb`/`storage_used_gb`/`economic_activity_*`/
      * `environmental_*`/`contract_expiration_date`/`customer_since`/
@@ -187,14 +188,14 @@ class OrganizationController extends Controller
      * comercial entre las dos empresas. El staff de plataforma sigue
      * recibiendo el detalle completo, sin cambios.
      */
-    public function show(Request $request, Organization $organization)
+    public function show(Request $request, Organization $organization, LinkedGeneratorOrganizationPresenter $linkedGeneratorPresenter)
     {
         $actor = $request->user();
 
         if (! $actor->isPlatformStaff()) {
             abort_unless($actor->hasActiveGeneratorRelationshipWith($organization->id), 403, 'No tiene acceso a esta organización.');
 
-            return response()->json(['organization' => $this->transformLinkedGeneratorOrganization($organization)]);
+            return response()->json(['organization' => $linkedGeneratorPresenter->present($organization)]);
         }
 
         $organization->load([
@@ -457,7 +458,7 @@ class OrganizationController extends Controller
      *     fuera licencia ambiental, capacidades operativas y campos de
      *     auditoría: son información interna del Generador, no de la
      *     relación comercial (mismo criterio de recorte que
-     *     `transformLinkedGeneratorOrganization()`).
+     *     `LinkedGeneratorOrganizationPresenter::present()`).
      *
      * No se abre `BranchController::index()` para esto a propósito: ese
      * listado filtra por `tenant_organization_id` y dejarlo pasar
@@ -537,7 +538,7 @@ class OrganizationController extends Controller
             // Se omiten deliberadamente documento de identidad, fecha de
             // nacimiento, género, dirección y cualquier otro campo de
             // `people` -- confirmado con el usuario, 2026-08-14, mismo
-            // criterio de recorte que `transformLinkedGeneratorOrganization()`.
+            // criterio de recorte que `LinkedGeneratorOrganizationPresenter::present()`.
             $contacts->getCollection()->transform(fn (Person $person) => [
                 'id' => $person->id,
                 'full_name' => $person->full_name,
@@ -1417,41 +1418,6 @@ class OrganizationController extends Controller
             : null;
 
         return $data;
-    }
-
-    /**
-     * Subconjunto acotado para un Subgestor/Gestor con relación ACTIVA hacia
-     * este Generador -- ver AVISO en `show()`. Carga sus propias relaciones
-     * (no reutiliza el eager-load de `show()` para platform staff, que trae
-     * `createdBy` y conteos que este camino no necesita).
-     */
-    private function transformLinkedGeneratorOrganization(Organization $organization): array
-    {
-        $organization->load([
-            'status',
-            'businessRoles' => fn ($query) => $query->wherePivot('is_active', true),
-            'primaryBranch.municipality',
-            'primaryBranch.department',
-        ]);
-
-        return [
-            'id' => $organization->id,
-            'legal_name' => $organization->legal_name,
-            'trade_name' => $organization->trade_name,
-            'tax_id' => $organization->tax_id,
-            'tax_id_type' => $organization->tax_id_type,
-            'email' => $organization->email,
-            'phone' => $organization->phone,
-            'website' => $organization->website,
-            'status' => $organization->status,
-            'type' => $organization->businessRoles->pluck('name')->values()->all(),
-            'primary_branch' => $organization->primaryBranch
-                ? [
-                    'municipality' => $organization->primaryBranch->municipality,
-                    'department' => $organization->primaryBranch->department,
-                ]
-                : null,
-        ];
     }
 
     /**

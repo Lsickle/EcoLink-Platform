@@ -314,7 +314,10 @@ test('store: platform staff crea un usuario con organization_id de un cliente ->
         ->and($user->tenant_organization_id)->not->toBe($platformOrg->id);
 });
 
-test('store: admin de tenant normal (no platform staff) con organization_id de OTRA organización -> tenant_organization_id sigue siendo el del actor (aislamiento intacto)', function () {
+// Hallazgo A1 (especialista-seguridad, revisión de la spec 007): antes este
+// caso se aceptaba (201) dejando el tenant del actor pero `organization_id`
+// en la organización ajena; ahora se rechaza con 422 y no se crea nada.
+test('A1: store -- admin de tenant normal (no platform staff) con organization_id de OTRA organización -> 422, no crea el usuario', function () {
     $orgA = Organization::factory()->create();
     $orgB = Organization::factory()->create();
 
@@ -324,11 +327,10 @@ test('store: admin de tenant normal (no platform staff) con organization_id de O
     $this->actingAs($actor)->postJson('/api/admin/users', validUserPayload([
         'role_ids' => [$role->id],
         'organization_id' => $orgB->id,
-    ]))->assertCreated();
+    ]))->assertUnprocessable()
+        ->assertJsonValidationErrors('organization_id');
 
-    $user = User::query()->where('username', 'carlos.perez')->firstOrFail();
-    expect($user->tenant_organization_id)->toBe($orgA->id)
-        ->and($user->tenant_organization_id)->not->toBe($orgB->id);
+    expect(User::query()->where('username', 'carlos.perez')->exists())->toBeFalse();
 });
 
 test('store: platform staff SIN organization_id -> tenant_organization_id sigue siendo el tenant del actor (Plataforma), sin cambios', function () {
@@ -1009,9 +1011,11 @@ test('store rechaza organization_id de una organización SOFT-DELETED (422)', fu
 });
 
 test('store SÍ acepta organization_id de una organización INACTIVA (is_active=false) pero no eliminada', function () {
-    $actor = actingAsWithPermission(['users.create']);
-    $role = Role::factory()->create();
+    // Hallazgo A1 (spec 007): un admin que no es staff solo puede asociar a
+    // su propia organización, así que el actor pertenece a la inactiva.
     $inactiveOrg = Organization::factory()->create(['is_active' => false]);
+    $actor = actingAsWithPermission(['users.create'], $inactiveOrg->id);
+    $role = Role::factory()->create();
 
     $this->actingAs($actor)->postJson('/api/admin/users', validUserPayload([
         'role_ids' => [$role->id],
@@ -1098,3 +1102,142 @@ test('activity sigue respondiendo 422 (aislamiento cross-tenant) para un admin d
 
     $this->actingAs($actor)->getJson("/api/admin/users/{$target->id}/activity")->assertUnprocessable();
 });
+
+// ---- Hallazgo A1 (especialista-seguridad, revisión de la spec 007) ----
+// Un admin de tenant (no staff) solo puede dejar `users.organization_id` en
+// null o en SU PROPIA organización: apuntarlo a otra hacía que `me()`
+// serializara la ficha completa de una organización ajena. La jerarquía
+// matriz-hija va por `organizations.parent_organization_id` (RN-188), no por
+// este campo. El staff de EcoLink conserva el comportamiento actual.
+
+test('A1: update -- un admin de tenant no puede apuntar organization_id de otro usuario a otra organización (422)', function () {
+    $orgA = Organization::factory()->create();
+    $orgB = Organization::factory()->create();
+    $target = User::factory()->create(['tenant_organization_id' => $orgA->id, 'organization_id' => $orgA->id]);
+    $actor = actingAsWithPermission(['users.update'], $orgA->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$target->id}", ['organization_id' => $orgB->id])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('organization_id');
+
+    expect($target->fresh()->organization_id)->toBe($orgA->id);
+});
+
+test('A1: update -- un admin de tenant no puede apuntarse a sí mismo a otra organización (422)', function () {
+    $orgA = Organization::factory()->create();
+    $orgB = Organization::factory()->create();
+    $actor = actingAsWithPermission(['users.update'], $orgA->id);
+    $actor->forceFill(['organization_id' => null])->save();
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$actor->id}", ['organization_id' => $orgB->id])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('organization_id');
+
+    expect($actor->fresh()->organization_id)->toBeNull();
+});
+
+test('A1: update -- un admin de tenant sí puede dejar organization_id en su propia organización o en null', function (bool $own) {
+    $orgA = Organization::factory()->create();
+    $target = User::factory()->create(['tenant_organization_id' => $orgA->id, 'organization_id' => $own ? null : $orgA->id]);
+    $actor = actingAsWithPermission(['users.update'], $orgA->id);
+    $value = $own ? $orgA->id : null;
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$target->id}", ['organization_id' => $value])->assertOk();
+
+    expect($target->fresh()->organization_id)->toBe($value);
+})->with(['propia organización' => [true], 'null' => [false]]);
+
+test('A1: update -- el staff de EcoLink puede fijar cualquier organization_id', function () {
+    $platformOrg = Organization::factory()->create(['is_platform_tenant' => true]);
+    $clientOrg = Organization::factory()->create();
+    $target = User::factory()->create(['tenant_organization_id' => $platformOrg->id]);
+    $actor = actingAsWithPermission(['users.update'], $platformOrg->id);
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$target->id}", ['organization_id' => $clientOrg->id])->assertOk();
+
+    expect($target->fresh()->organization_id)->toBe($clientOrg->id);
+});
+
+test('A1: store -- un admin de tenant sí puede crear con organization_id propio o null', function (bool $own) {
+    $orgA = Organization::factory()->create();
+    $actor = actingAsWithPermission(['users.create'], $orgA->id);
+    $role = Role::factory()->create();
+
+    $this->actingAs($actor)->postJson('/api/admin/users', validUserPayload([
+        'role_ids' => [$role->id],
+        'organization_id' => $own ? $orgA->id : null,
+    ]))->assertCreated();
+
+    $user = User::query()->where('username', 'carlos.perez')->firstOrFail();
+    expect($user->organization_id)->toBe($own ? $orgA->id : null)
+        ->and($user->tenant_organization_id)->toBe($orgA->id);
+})->with(['propia organización' => [true], 'null' => [false]]);
+
+// ---- Hallazgo A1, punto 3 (especialista-seguridad, revisión de la spec 007) ----
+// Un Gestor/Subgestor con vínculo activo puede VER al usuario de un Generador,
+// pero la organización de ese usuario viaja con el mismo recorte que
+// `GET /api/admin/organizations/{id}` le da a ese actor
+// (`LinkedGeneratorOrganizationPresenter`), no con la ficha completa.
+
+const A1_RESTRICTED_ORGANIZATION_FIELDS = ['billing_email', 'risk_level', 'contract_expiration_date', 'observations'];
+
+function a1GeneratorWithUser(): array
+{
+    $generator = Organization::factory()->create([
+        'legal_name' => 'Generador A1 S.A.S.',
+        'trade_name' => 'Generador A1',
+        'billing_email' => 'facturas@generador-a1.example.com',
+        'risk_level' => 'alto',
+        'contract_expiration_date' => now()->addYear()->toDateString(),
+        'observations' => 'Dato interno del Generador',
+    ]);
+    $role = BusinessRole::factory()->create(['name' => 'Generador A1 tipo']);
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $generator->id, 'business_role_id' => $role->id, 'is_active' => true, 'assigned_at' => now(),
+    ]);
+    $target = User::factory()->create(['tenant_organization_id' => $generator->id, 'organization_id' => $generator->id]);
+
+    return [$generator, $target];
+}
+
+test('A1: show -- un Gestor/Subgestor vinculado recibe la organización recortada, con los campos que usa la pantalla', function () {
+    [$generator, $target] = a1GeneratorWithUser();
+    $subgestor = Organization::factory()->create();
+    GeneratorSubgestorRelationship::factory()->create([
+        'generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id,
+    ]);
+    $actor = actingAsWithPermission(['users.read'], $subgestor->id);
+
+    $organization = $this->actingAs($actor)->getJson("/api/admin/users/{$target->id}")
+        ->assertOk()
+        ->json('user.organization');
+
+    foreach (A1_RESTRICTED_ORGANIZATION_FIELDS as $field) {
+        expect($organization)->not->toHaveKey($field);
+    }
+
+    expect($organization)->toMatchArray([
+        'id' => $generator->id,
+        'legal_name' => 'Generador A1 S.A.S.',
+        'trade_name' => 'Generador A1',
+        'type' => ['Generador A1 tipo'],
+        'primary_business_role' => 'Generador A1 tipo',
+        'can_view_organization' => true,
+    ]);
+});
+
+test('A1: show -- el mismo tenant y el staff siguen recibiendo la ficha completa', function (bool $staff) {
+    [$generator, $target] = a1GeneratorWithUser();
+    $tenantId = $staff
+        ? Organization::factory()->create(['is_platform_tenant' => true])->id
+        : $generator->id;
+    $actor = actingAsWithPermission(['users.read'], $tenantId);
+
+    $organization = $this->actingAs($actor)->getJson("/api/admin/users/{$target->id}")
+        ->assertOk()
+        ->json('user.organization');
+
+    expect($organization)->toHaveKeys(A1_RESTRICTED_ORGANIZATION_FIELDS)
+        ->and($organization['observations'])->toBe('Dato interno del Generador')
+        ->and($organization['type'])->toBe(['Generador A1 tipo']);
+})->with(['mismo tenant' => [false], 'staff' => [true]]);

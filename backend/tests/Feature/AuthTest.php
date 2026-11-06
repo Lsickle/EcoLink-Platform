@@ -707,3 +707,33 @@ test('cambio de password vía token bearer (móvil) NO dispara OtherDeviceLogout
 
     Event::assertNotDispatched(OtherDeviceLogout::class);
 });
+
+// Hallazgo A1 (especialista-seguridad, revisión de la spec 007): la sesión
+// solo lleva lo mínimo de la organización del usuario. La ficha completa
+// (NIT, contactos, facturación, riesgo, contrato, observaciones) se consulta
+// en su propio endpoint, con su propia autorización.
+test('A1 GET /api/user lleva la organización del usuario solo con id y legal_name', function () {
+    $organization = Organization::factory()->create([
+        'legal_name' => 'Organización Mínima S.A.S.',
+        'tax_id' => '900123456',
+        'email' => 'contacto@minima.example.com',
+        'phone' => '6015550000',
+        'billing_email' => 'facturas@minima.example.com',
+        'observations' => 'Dato interno',
+    ]);
+
+    createActiveUser(['tenant_organization_id' => $organization->id, 'organization_id' => $organization->id]);
+
+    $login = $this->postJson('/api/login', [
+        'login' => 'ana.gomez',
+        'password' => 'Passw0rd123',
+        'device_name' => 'iphone-de-ana',
+    ])->assertOk();
+
+    $organizationJson = $this->withHeader('Authorization', "Bearer {$login->json('token')}")
+        ->getJson('/api/user')
+        ->assertOk()
+        ->json('user.organization');
+
+    expect($organizationJson)->toBe(['id' => $organization->id, 'legal_name' => 'Organización Mínima S.A.S.']);
+});

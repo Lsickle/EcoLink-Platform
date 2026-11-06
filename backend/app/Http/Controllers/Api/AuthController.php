@@ -189,7 +189,12 @@ class AuthController extends Controller
      */
     public function me(Request $request)
     {
-        $user = $request->user()->load('person', 'organization', 'roles');
+        // Hallazgo A1 (especialista-seguridad, revisión de la spec 007): la
+        // sesión lleva solo `id` y `legal_name` de la organización del
+        // usuario -- nunca su ficha completa (NIT, contactos, facturación,
+        // riesgo, contrato, observaciones). El frontend no usa más de la
+        // sesión; la ficha se consulta en su endpoint, con su autorización.
+        $user = $request->user()->load('person', 'organization:id,legal_name', 'roles');
         // Spec 007, hallazgo M1 (especialista-seguridad, T027): los datos de
         // organización que gobiernan el menú salen del TENANT del usuario --
         // la misma organización que usan las políticas y el endpoint

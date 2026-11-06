@@ -63,3 +63,29 @@ export function orderOrganizationItems<T extends { url: string }>(items: T[], pr
   let next = 0
   return items.map((item) => (order.includes(item.url) ? linked[next++]! : item))
 }
+
+// Decisión del usuario (post spec 007, commit 5a2056a): las tres listas
+// completas de vínculos son solo para el personal de EcoLink. Un usuario
+// no-staff que llega a una de ellas va a la entrada equivalente de su
+// perspectiva según los roles ACTIVOS de su organización; si no aplica
+// ninguna, al inicio. El primer rol de cada regla es el del proveedor.
+export type LegacyLinkList = 'generator_gestor' | 'generator_subgestor' | 'subgestor_gestor'
+
+const LEGACY_LINK_LIST_TARGETS: Record<LegacyLinkList, [role: string, url: string][]> = {
+  generator_gestor: [
+    ['GESTOR', LINKED_ORGANIZATIONS_URLS.generadores],
+    ['GENERATOR', LINKED_ORGANIZATIONS_URLS.gestores],
+  ],
+  generator_subgestor: [
+    ['SUBGESTOR', LINKED_ORGANIZATIONS_URLS.generadores],
+    ['GENERATOR', LINKED_ORGANIZATIONS_URLS.subgestores],
+  ],
+  subgestor_gestor: [
+    ['SUBGESTOR', LINKED_ORGANIZATIONS_URLS.gestores],
+    ['GESTOR', LINKED_ORGANIZATIONS_URLS.subgestores],
+  ],
+}
+
+export function legacyLinkListRedirect(list: LegacyLinkList, businessRoles: string[]): string {
+  return LEGACY_LINK_LIST_TARGETS[list].find(([role]) => businessRoles.includes(role))?.[1] ?? '/'
+}
