@@ -909,3 +909,28 @@ test('un residuo preaprobado creado por store() SÍ aparece en preapprovedMatche
 
     expect(collect($response->json('matches'))->pluck('branch_treatment.id'))->toContain($branchTreatment->id);
 });
+
+// ---- ECO-416 (decisión del usuario 2026-11-06): `wastes.branch_id` se elimina ----
+
+test('ECO-416: store y update de un preaprobado ignoran branch_id, aunque sea de otra organización', function () {
+    $organization = gestorOrganizationForPreapproved();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $branchTreatment = BranchTreatment::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $foreignBranch = Branch::factory()->create();
+    $actor = preapprovedWasteActor(['preapproved_wastes.manage'], $organization->id);
+
+    $id = $this->actingAs($actor)->postJson('/api/admin/preapproved-wastes', [
+        'name' => 'Preaprobado con sede ajena',
+        'branch_id' => $foreignBranch->id,
+        'waste_stream_ids' => [WasteStream::factory()->create()->id],
+        'hazard_characteristic_ids' => [HazardCharacteristic::factory()->create()->id],
+        'approval' => ['branch_treatment_id' => $branchTreatment->id],
+    ])->assertCreated()->json('waste.id');
+
+    $this->actingAs($actor)->putJson("/api/admin/preapproved-wastes/{$id}", [
+        'name' => 'Preaprobado renombrado',
+        'branch_id' => $foreignBranch->id,
+    ])->assertOk();
+
+    expect(Waste::query()->find($id)->name)->toBe('Preaprobado renombrado');
+});

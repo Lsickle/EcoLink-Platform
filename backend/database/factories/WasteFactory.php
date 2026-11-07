@@ -22,7 +22,6 @@ class WasteFactory extends Factory
     {
         return [
             'organization_id' => Organization::factory(),
-            'branch_id' => null,
             'waste_category_id' => WasteCategory::factory(),
             'code' => null,
             'name' => fake()->unique()->words(3, true),

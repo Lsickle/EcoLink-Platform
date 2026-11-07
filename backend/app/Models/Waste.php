@@ -35,7 +35,7 @@ use Illuminate\Support\Facades\DB;
 // se gestionan exclusivamente vía los endpoints de transición de workflow
 // (submit/reject) y la evaluación del Gestor, nunca vía store()/update().
 #[Fillable([
-    'tenant_organization_id', 'organization_id', 'branch_id', 'waste_category_id',
+    'tenant_organization_id', 'organization_id', 'waste_category_id',
     'code', 'name', 'description', 'waste_type_id', 'is_template', 'is_preapproved',
     'preapproved_by_organization_id', 'requires_characterization', 'requires_sds',
     'physical_state_id', 'measurement_unit_id', 'average_weight', 'generation_frequency_id',
@@ -176,10 +176,6 @@ class Waste extends Model
         return $this->belongsTo(Organization::class);
     }
 
-    public function branch(): BelongsTo
-    {
-        return $this->belongsTo(Branch::class);
-    }
 
     public function wasteCategory(): BelongsTo
     {

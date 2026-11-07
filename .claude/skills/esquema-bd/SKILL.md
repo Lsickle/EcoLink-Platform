@@ -2126,7 +2126,7 @@ CREATE TABLE wastes (
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
   tenant_organization_id BIGINT NULL,
   organization_id BIGINT NOT NULL,
-  branch_id BIGINT NULL, -- OBSOLETA para residuos de Generador (spec 005, FR-022, 2026-11-05): no se escribe ni se lee; un residuo aplica en todas las sedes salvo exclusión en branch_waste_exclusions. Se conserva por el catálogo de preaprobados; su eliminación queda como deuda (R4)
+  -- ELIMINADA (ECO-416, 2026-11-06): branch_id. Obsoleta desde la spec 005 (FR-022); un residuo aplica en todas las sedes salvo exclusión en branch_waste_exclusions. Se borró sin conservar el valor viejo.
   waste_stream_id BIGINT NOT NULL,
   code VARCHAR(50) NULL UNIQUE,
   name VARCHAR(255) NOT NULL,
@@ -2157,7 +2157,6 @@ CREATE TABLE wastes (
 );
   -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK organization_id -> organizations.id  ON DELETE RESTRICT  ON UPDATE CASCADE
-  -- FK branch_id -> branches.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK waste_stream_id -> waste_streams.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK preapproved_by_organization_id -> organizations.id  ON DELETE SET NULL  ON UPDATE CASCADE
   -- FK preapproved_source_approval_id -> waste_treatment_approvals.id  ON DELETE SET NULL  (índice; spec 004)

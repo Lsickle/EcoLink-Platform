@@ -2003,7 +2003,6 @@ export type AdminWaste = {
   uuid: string
   tenant_organization_id: number | null
   organization_id: number
-  branch_id: number | null
   waste_category_id: number | null
   code: string | null
   name: string
@@ -2045,7 +2044,6 @@ export type AdminWaste = {
   created_by: number | null
   updated_by: number | null
   organization?: { id: number; legal_name: string }
-  branch?: { id: number; name: string } | null
   waste_category?: { id: number; code: string; name: string } | null
   // Spec 008 (contracts/api.md): lo envían `GET /wastes` y `GET /wastes/{id}`.
   // Opcional porque otros endpoints que devuelven `AdminWaste` no lo serializan.
@@ -2057,11 +2055,9 @@ export type AdminWaste = {
 // clasificación y `created_by`/`updated_by` ({id, username}).
 export type AdminWasteDetail = Omit<
   AdminWaste,
-  'organization' | 'branch' | 'waste_category' | 'created_by' | 'updated_by'
+  'organization' | 'waste_category' | 'created_by' | 'updated_by'
 > & {
   organization: { id: number; legal_name: string }
-  // Obsoleta para residuos de Generador (spec 005, FR-022): el backend ya no la envía.
-  branch?: { id: number; name: string } | null
   waste_category: AdminWasteCategory | null
   waste_type: AdminWasteType
   physical_state: AdminPhysicalState | null
@@ -2252,7 +2248,6 @@ export type WasteKpis = {
 // ignora/fuerza siempre (nace en 'BR', ver docblock del controller).
 export type CreateWastePayload = {
   organization_id?: number
-  branch_id?: number
   waste_category_id?: number
   code?: string
   name: string
@@ -2788,7 +2783,6 @@ export type AdminPreapprovedWasteDetail = Omit<
 // `hazard_characteristics`).
 export type CreatePreapprovedWastePayload = {
   organization_id?: number
-  branch_id?: number
   waste_category_id?: number
   code?: string
   name: string

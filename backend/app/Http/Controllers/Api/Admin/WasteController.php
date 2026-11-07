@@ -1039,10 +1039,8 @@ class WasteController extends Controller
 
         return [
             // Spec 005 (FR-015/FR-022, research R4): `branch_id` ya no se
-            // acepta. Fuera de las reglas, si llega se ignora y no se guarda;
-            // la columna se conserva sin uso para residuos de Generador (su
-            // eliminación queda como deuda). `PreapprovedWasteController` la
-            // sigue validando a propósito (fuera de alcance).
+            // acepta; si llega se ignora. ECO-416 (2026-11-06): la columna
+            // `wastes.branch_id` se eliminó.
             'waste_category_id' => ['sometimes', 'nullable', 'integer', 'exists:waste_categories,id'],
             // RN-047: al crear, vacío = el modelo asigna el consecutivo
             // (`Waste::booted()`); al editar, si viene, no puede quedar vacío.

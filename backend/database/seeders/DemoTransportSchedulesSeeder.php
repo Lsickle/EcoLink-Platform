@@ -243,7 +243,6 @@ class DemoTransportSchedulesSeeder extends Seeder
                 $waste = Waste::query()->where('organization_id', $generator->id)->where('code', $wasteCode)->first()
                     ?? Waste::factory()->create([
                         'organization_id' => $generator->id,
-                        'branch_id' => $branch->id,
                         'code' => $wasteCode,
                     ]);
 

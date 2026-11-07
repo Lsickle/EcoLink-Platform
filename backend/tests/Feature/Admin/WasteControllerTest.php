@@ -280,10 +280,10 @@ test('spec 005 FR-022: update ignora branch_id y no lo guarda', function () {
     expect($waste->fresh()->branch_id)->toBeNull();
 });
 
+// ECO-416: ya no hay columna `wastes.branch_id`; el dato viejo no existe.
 test('spec 005 FR-022: index y show ya no devuelven la sede vieja del residuo', function () {
     $organization = Organization::factory()->create();
-    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
-    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
     $actor = wasteActor(['wastes.read'], $organization->id);
 
     $index = $this->actingAs($actor)->getJson('/api/admin/wastes')->assertOk();
@@ -296,8 +296,9 @@ test('spec 005 FR-022: index y show ya no devuelven la sede vieja del residuo', 
 test('spec 005 FR-022: index ya no filtra por branch_id', function () {
     $organization = Organization::factory()->create();
     $branch = Branch::factory()->create(['organization_id' => $organization->id]);
-    // Dato viejo: un residuo con sede guardada antes de la spec 005 (se ignora).
-    $withOldBranch = Waste::factory()->create(['organization_id' => $organization->id, 'branch_id' => $branch->id]);
+    // ECO-416: antes había un residuo con sede guardada (dato viejo); la
+    // columna ya no existe, el filtro `branch_id` se sigue ignorando.
+    $withOldBranch = Waste::factory()->create(['organization_id' => $organization->id]);
     $withoutBranch = Waste::factory()->create(['organization_id' => $organization->id]);
 
     $ids = $this->actingAs(wasteActor(['wastes.read'], $organization->id))
@@ -618,7 +619,6 @@ test('spec 005 FR-016: submit declara sin sede y el residuo aplica en todas las 
     $branches = Branch::factory()->count(2)->create(['organization_id' => $organization->id]);
     $waste = Waste::factory()->create([
         'organization_id' => $organization->id,
-        'branch_id' => null,
         'quantity' => 100,
         'generation_date' => now()->toDateString(),
     ]);
@@ -2424,4 +2424,10 @@ test('WF-WST-014 (decisión 2026-11-05): si la corrección la pide el personal d
     Notification::assertSentTo($editor, WasteRejectedNotification::class, function (WasteRejectedNotification $notification) use ($editor) {
         return str_contains(implode("\n", $notification->toMail($editor)->introLines), 'EcoLink');
     });
+});
+
+// ECO-416 (decisión del usuario 2026-11-06): la columna obsoleta desde la
+// spec 005 se elimina sin conservar el valor viejo.
+test('ECO-416: la tabla wastes ya no tiene la columna branch_id', function () {
+    expect(\Illuminate\Support\Facades\Schema::hasColumn('wastes', 'branch_id'))->toBeFalse();
 });

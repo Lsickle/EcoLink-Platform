@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
-use App\Models\Branch;
 use App\Models\BranchTreatment;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
@@ -212,10 +211,6 @@ class PreapprovedWasteController extends Controller
 
         $this->assertOrganizationCanTreatWaste($organizationId);
 
-        if (! empty($data['branch_id'])) {
-            $this->assertBranchBelongsToOrganization($data['branch_id'], $organizationId);
-        }
-
         $branchTreatment = BranchTreatment::query()->findOrFail($data['approval']['branch_treatment_id']);
         $this->assertBranchTreatmentBelongsToOrganization($branchTreatment, $organizationId);
 
@@ -366,10 +361,6 @@ class PreapprovedWasteController extends Controller
         );
 
         $data = $request->validate($rules);
-
-        if (array_key_exists('branch_id', $data) && $data['branch_id'] !== null) {
-            $this->assertBranchBelongsToOrganization($data['branch_id'], $waste->organization_id);
-        }
 
         // RN-041 / D-R01 (corrección 2026-11-05) y RN-044 al editar: el
         // preaprobado no tiene paso de declarar, así que la regla vale aquí.
@@ -578,7 +569,8 @@ class PreapprovedWasteController extends Controller
         $required = $sometimes ? 'sometimes' : 'required';
 
         return [
-            'branch_id' => ['sometimes', 'nullable', 'integer', 'exists:branches,id'],
+            // ECO-416: `wastes.branch_id` ya no existe; si llega se ignora,
+            // mismo criterio que `WasteController` desde la spec 005.
             'waste_category_id' => ['sometimes', 'nullable', 'integer', 'exists:waste_categories,id'],
             'code' => ['sometimes', 'nullable', 'string', 'max:50'],
             'name' => [$required, 'string', 'max:255'],
@@ -659,20 +651,6 @@ class PreapprovedWasteController extends Controller
                 Rule::exists('branch_treatments', 'id')->where('is_active', true)->whereNull('deleted_at'),
             ],
         ];
-    }
-
-    /**
-     * Mismo helper conceptual que `WasteController::assertBranchBelongsToOrganization()`.
-     */
-    private function assertBranchBelongsToOrganization(int $branchId, ?int $organizationId): void
-    {
-        $branch = Branch::withTrashed()->find($branchId);
-
-        if ($branch && (int) $branch->organization_id !== (int) $organizationId) {
-            throw ValidationException::withMessages([
-                'branch_id' => ['La sede indicada no pertenece a la organización del residuo preaprobado.'],
-            ]);
-        }
     }
 
     /**
