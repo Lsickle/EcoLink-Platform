@@ -125,7 +125,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     ...(visiblePlatformItems.length > 0 ? [{ key: "PLATAFORMA", items: visiblePlatformItems }] : []),
     ...(visibleSystemCatalogItems.length > 0 ? [{ key: "CATALOGOS_SISTEMA", items: visibleSystemCatalogItems }] : []),
   ]
-  const activeSectionKey = accordionSections.find((section) => findActiveItem(section.items, pathname))?.key ?? null
+  // Un SOLO ítem activo entre todas las secciones (el de `url` más largo que
+  // matchea): "/admin/unload-requests/agenda" (Logística) también empieza por
+  // "/admin/unload-requests" (Servicios), y elegir por sección resaltaba
+  // ambos y abría la sección equivocada (bug visto 2026-11-07, spec 010).
+  const activeUrl = findActiveItem(accordionSections.flatMap((section) => section.items), pathname)?.url ?? null
+  const activeSectionKey = accordionSections.find((section) => section.items.some((item) => item.url === activeUrl))?.key ?? null
 
   // Misma sección auto-desplegada al navegar a ella (ver nav-main.tsx),
   // ahora a nivel global: ajuste de estado durante el render, no en un
@@ -161,6 +166,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             label={group.label}
             colorVar={group.colorVar}
             isOpen={openSection === group.code}
+            activeUrl={activeUrl}
             onOpenChange={(open) => setOpenSection(open ? group.code : null)}
           />
         ))}
@@ -170,6 +176,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             label="Plataforma"
             colorVar="--sidebar-group-plataforma"
             isOpen={openSection === "PLATAFORMA"}
+            activeUrl={activeUrl}
             onOpenChange={(open) => setOpenSection(open ? "PLATAFORMA" : null)}
           />
         )}
@@ -179,6 +186,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             label="Catálogos del Sistema"
             colorVar="--sidebar-group-catalogos-sistema"
             isOpen={openSection === "CATALOGOS_SISTEMA"}
+            activeUrl={activeUrl}
             onOpenChange={(open) => setOpenSection(open ? "CATALOGOS_SISTEMA" : null)}
           />
         )}

@@ -670,3 +670,41 @@ describe('AppSidebar -- acordeón: abrir una sección pliega la otra', () => {
     expect(screen.queryByText('Residuos', { selector: 'span' })).not.toBeInTheDocument()
   })
 })
+
+// Bug visto en el navegador (2026-11-07): "/admin/unload-requests/agenda"
+// también empieza por "/admin/unload-requests", y cada grupo elegía su ítem
+// activo por separado -- se resaltaba "Solicitudes de Descargue" (Servicios)
+// y se abría esa sección en vez de "Calendario de Recepciones" (Logística).
+describe('AppSidebar -- un solo ítem activo entre todos los grupos', () => {
+  test('en el calendario de recepciones se resalta el calendario, no las solicitudes de descargue', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['unload_requests.read', 'plant_reception_schedules.read'],
+      organization_enabled_sidebar_modules: ['SERVICIOS', 'LOGISTICA'],
+    }
+    mockPathname = '/admin/unload-requests/agenda'
+    renderSidebar()
+
+    const calendar = screen.getByText('Calendario de Recepciones').closest('a')
+    expect(calendar).toHaveAttribute('data-active')
+    // Servicios queda cerrada (se abre la sección del ítem activo); si se
+    // renderizara, "Solicitudes de Descargue" no debe estar resaltado.
+    const unloadRequests = screen.queryByText('Solicitudes de Descargue')?.closest('a')
+    if (unloadRequests) expect(unloadRequests).not.toHaveAttribute('data-active')
+    expect(document.querySelectorAll('a[data-active]')).toHaveLength(1)
+  })
+
+  test('en el listado de solicitudes de descargue se resalta ese ítem', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['unload_requests.read', 'plant_reception_schedules.read'],
+      organization_enabled_sidebar_modules: ['SERVICIOS', 'LOGISTICA'],
+    }
+    mockPathname = '/admin/unload-requests/5'
+    renderSidebar()
+
+    expect(screen.getByText('Solicitudes de Descargue').closest('a')).toHaveAttribute('data-active')
+  })
+})

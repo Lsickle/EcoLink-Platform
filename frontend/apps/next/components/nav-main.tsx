@@ -63,6 +63,7 @@ export function NavMain({
   colorVar,
   isOpen,
   onOpenChange,
+  activeUrl,
 }: {
   items: {
     title: string
@@ -90,9 +91,14 @@ export function NavMain({
   // opcionales solo para el grupo "Inicio" (sin `label`), que no los usa.
   isOpen?: boolean
   onOpenChange?: (open: boolean) => void
+  // `url` del único ítem activo de TODO el sidebar, calculado por el padre
+  // entre todas las secciones (ver app-sidebar.tsx). `undefined` (grupo
+  // "Inicio") = cálculo local; `null` = ningún ítem de este grupo.
+  activeUrl?: string | null
 }) {
   const pathname = usePathname()
-  const activeItem = findActiveItem(items, pathname)
+  const activeItem =
+    activeUrl === undefined ? findActiveItem(items, pathname) : items.find((item) => item.url === activeUrl)
 
   const menu = (
     <SidebarMenu>
