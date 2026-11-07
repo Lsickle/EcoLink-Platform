@@ -232,6 +232,16 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <PackageSearchIcon />,
         permission: "unload_requests.read",
       },
+      // Spec 010 (decisión 4): el Calendario de Recepciones reemplaza la
+      // "Agenda de Recepciones en Planta"; la ruta se conserva. Vive en
+      // Servicios, junto a las solicitudes que programa (pedido del usuario,
+      // 2026-11-07; antes estaba en Logística).
+      {
+        title: "Calendario de Recepciones",
+        url: "/admin/unload-requests/agenda",
+        icon: <CalendarClockIcon />,
+        permission: "plant_reception_schedules.read",
+      },
     ],
   },
   {
@@ -285,14 +295,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/manifest-loads",
         icon: <FileSignatureIcon />,
         permission: "manifest_loads.read",
-      },
-      // Spec 010 (decisión 4): el Calendario de Recepciones reemplaza la
-      // "Agenda de Recepciones en Planta"; la ruta se conserva.
-      {
-        title: "Calendario de Recepciones",
-        url: "/admin/unload-requests/agenda",
-        icon: <CalendarClockIcon />,
-        permission: "plant_reception_schedules.read",
       },
       // Módulo Manifiesto de Descargue, Fase 5 (última fase del plan).
       {

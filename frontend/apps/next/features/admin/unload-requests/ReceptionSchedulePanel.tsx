@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { CalendarDaysIcon } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -243,11 +244,16 @@ export function ReceptionSchedulePanel({
     </form>
   )
 
-  const calendarLink = isReceivingSide ? (
-    <Link href="/admin/unload-requests/agenda" className={buttonVariants({ variant: 'link', size: 'sm' })}>
+  // Acceso al calendario (pedido del usuario, 2026-11-07): botón junto a las
+  // acciones de la cita para quien la gestiona; para la planta sin permiso de
+  // gestionar se queda en el encabezado de la tarjeta.
+  const calendarButton = (size: 'sm' | 'default') => (
+    <Link href="/admin/unload-requests/agenda" className={buttonVariants({ variant: 'outline', size })}>
+      <CalendarDaysIcon />
       Abrir en el calendario
     </Link>
-  ) : null
+  )
+  const calendarLink = isReceivingSide && !canManage ? calendarButton('sm') : null
 
   if (!visibleSchedule) {
     return (
@@ -263,10 +269,11 @@ export function ReceptionSchedulePanel({
           <p className="text-sm text-muted-foreground">La planta receptora todavía no ha notificado la cita de recepción.</p>
         )}
         {canManage && (isEditing ? form : (
-          <div>
+          <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={openForm}>
               Programar cita
             </Button>
+            {calendarButton('sm')}
           </div>
         ))}
       </PanelCard>
@@ -288,9 +295,12 @@ export function ReceptionSchedulePanel({
           onRemove={handleRemove}
           onResolved={() => onChanged()}
           extraActions={
-            <Button variant="outline" onClick={openForm}>
-              Editar horario
-            </Button>
+            <>
+              <Button variant="outline" onClick={openForm}>
+                Editar horario
+              </Button>
+              {calendarButton('default')}
+            </>
           }
         />
       )}

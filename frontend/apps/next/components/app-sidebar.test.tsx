@@ -708,3 +708,22 @@ describe('AppSidebar -- un solo ítem activo entre todos los grupos', () => {
     expect(screen.getByText('Solicitudes de Descargue').closest('a')).toHaveAttribute('data-active')
   })
 })
+
+// Pedido del usuario (2026-11-07): el calendario de recepciones vive en
+// "Servicios", justo debajo de "Solicitudes de Descargue" (spec 010).
+describe('AppSidebar -- Calendario de Recepciones en Servicios', () => {
+  test('aparece en Servicios, después de Solicitudes de Descargue, y no en Logística', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['unload_requests.read', 'plant_reception_schedules.read'],
+      organization_enabled_sidebar_modules: ['SERVICIOS'],
+    }
+    mockPathname = '/admin/unload-requests'
+    renderSidebar()
+
+    const unload = screen.getByText('Solicitudes de Descargue').closest('li')
+    const calendar = screen.getByText('Calendario de Recepciones').closest('li')
+    expect(unload?.nextElementSibling).toBe(calendar)
+  })
+})

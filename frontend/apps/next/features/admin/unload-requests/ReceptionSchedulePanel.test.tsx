@@ -420,6 +420,25 @@ describe('ReceptionSchedulePanel (spec 010, T029)', () => {
       expect(screen.getByRole('link', { name: 'Abrir en el calendario' })).toHaveAttribute('href', '/admin/unload-requests/agenda')
     })
 
+    // Pedido del usuario (2026-11-07): el acceso al calendario se ve como un
+    // botón junto a "Programar cita", no como un enlace suelto en el encabezado.
+    test('sin cita, "Abrir en el calendario" es un botón junto a "Programar cita"', () => {
+      renderPanel({ schedule: null })
+
+      const calendar = screen.getByRole('link', { name: 'Abrir en el calendario' })
+      const program = screen.getByRole('button', { name: 'Programar cita' })
+      expect(calendar.parentElement).toBe(program.parentElement)
+      expect(calendar.className).toMatch(/border/)
+    })
+
+    test('con cita, "Abrir en el calendario" va junto a las acciones de la cita', () => {
+      renderPanel({ schedule: schedule() })
+
+      const calendar = screen.getByRole('link', { name: 'Abrir en el calendario' })
+      const edit = screen.getByRole('button', { name: 'Editar horario' })
+      expect(calendar.parentElement).toBe(edit.parentElement)
+    })
+
     test('sin permiso para gestionar, la planta ve la cita sin acciones', () => {
       renderPanel({ schedule: schedule(), canManage: false })
 
