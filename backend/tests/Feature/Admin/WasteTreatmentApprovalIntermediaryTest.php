@@ -1008,3 +1008,91 @@ test('M4: si rechazó el Subgestor, el Generador sí ve su motivo en la Activida
 
     expect($generatorLogs->firstWhere('event_type', 'WASTE_RETURNED_TO_DECLARED')['description'] ?? '')->toContain('Motivo del Subgestor');
 });
+
+// ---- Decisión del usuario 2026-11-06: "Evaluaciones de Residuos" también para el Generador dueño ----
+
+function imIndex($test, User $actor, string $query = ''): \Illuminate\Support\Collection
+{
+    return collect($test->actingAs($actor)->getJson('/api/admin/treatment-approvals'.$query)->assertOk()->json('data'));
+}
+
+test('índice: el Generador ve las evaluaciones de sus residuos (directa y de cadena) enmascaradas, con viewer_perspective OWNER', function () {
+    ['generator' => $generator, 'gestor' => $gestor, 'subgestor' => $subgestor, 'waste' => $waste, 'approval' => $chain] = imChainWithTerms();
+    $gestor->forceFill(['legal_name' => 'Gestor Oculto de la Cadena S.A.S.'])->save();
+    $chain->forceFill(['metadata' => ['preapproved_match_source_id' => 987654]])->save();
+    $directGestor = imGestor();
+    $direct = WasteTreatmentApproval::factory()->create(['organization_id' => $directGestor->id, 'waste_id' => $waste->id]);
+    $foreign = WasteTreatmentApproval::factory()->create(['organization_id' => imGestor()->id]);
+
+    $response = $this->actingAs(imActor(['treatment_approvals.read'], $generator->id))->getJson('/api/admin/treatment-approvals')->assertOk();
+    $rows = collect($response->json('data'));
+
+    expect($rows->pluck('id')->all())->toContain($chain->id)->toContain($direct->id)->not->toContain($foreign->id);
+
+    $chainRow = $rows->firstWhere('id', $chain->id);
+    expect($chainRow['viewer_perspective'])->toBe('OWNER')
+        ->and($chainRow['organization']['id'])->toBe($subgestor->id)
+        ->and($chainRow['technical_status'])->toBe('PENDING')
+        ->and($chainRow['technical_stage'])->toBe('INTERMEDIARY')
+        ->and($chainRow['commercial_status'])->toBe('NEGOTIATING')
+        ->and((float) $chainRow['unit_price'])->toBe(555.55)
+        ->and($chainRow['can_evaluate_technical'])->toBeFalse()
+        ->and($chainRow['can_evaluate_commercial'])->toBeFalse()
+        ->and(array_key_exists('metadata', $chainRow))->toBeFalse()
+        ->and(array_key_exists('organization_id', $chainRow))->toBeFalse();
+
+    $json = json_encode($response->json());
+    expect($json)->not->toContain('Gestor Oculto de la Cadena S.A.S.')
+        ->not->toContain('"organization_id":'.$gestor->id)
+        ->not->toContain('"id":'.$gestor->id.',')
+        ->not->toContain('111.11')
+        ->not->toContain('987654');
+
+    $directRow = $rows->firstWhere('id', $direct->id);
+    expect($directRow['viewer_perspective'])->toBe('OWNER')
+        ->and($directRow['organization']['id'])->toBe($directGestor->id);
+});
+
+test('índice: Gestor, Subgestor y EcoLink conservan su vista, con su viewer_perspective', function () {
+    ['gestor' => $gestor, 'subgestor' => $subgestor, 'approval' => $approval] = imChainWithTerms();
+
+    $gestorRow = imIndex($this, imActor(['treatment_approvals.read'], $gestor->id))->firstWhere('id', $approval->id);
+    $subgestorRow = imIndex($this, imActor(['treatment_approvals.read'], $subgestor->id))->firstWhere('id', $approval->id);
+    $staffRow = imIndex($this, imPlatformActor(['treatment_approvals.read']))->firstWhere('id', $approval->id);
+
+    expect($gestorRow['viewer_perspective'])->toBe('GESTOR')
+        ->and($gestorRow['technical_status'])->toBe('APPROVED')
+        ->and($gestorRow['commercial_status'])->toBe('APPROVED')
+        ->and($subgestorRow['viewer_perspective'])->toBe('INTERMEDIARY')
+        ->and($subgestorRow['intermediary_commercial_status'])->toBe('NEGOTIATING')
+        ->and($staffRow['viewer_perspective'])->toBe('STAFF')
+        ->and($staffRow['organization']['id'])->toBe($gestor->id);
+});
+
+test('índice: una organización dueña del residuo y evaluadora de la fila la ve como GESTOR', function () {
+    $organization = imGestor();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id, 'status' => Waste::STATUS_IN_REVIEW]);
+    $approval = WasteTreatmentApproval::factory()->create(['organization_id' => $organization->id, 'waste_id' => $waste->id]);
+
+    $row = imIndex($this, imActor(['treatment_approvals.read', 'treatment_approvals.evaluate'], $organization->id))->firstWhere('id', $approval->id);
+
+    expect($row['viewer_perspective'])->toBe('GESTOR')
+        ->and($row['can_evaluate_technical'])->toBeTrue();
+});
+
+test('índice: para el Generador los filtros usan los estados combinados y la comercial de su contraparte', function () {
+    ['generator' => $generator, 'waste' => $waste, 'approval' => $chain] = imChainWithTerms();
+    $direct = WasteTreatmentApproval::factory()->create([
+        'organization_id' => imGestor()->id, 'waste_id' => $waste->id,
+        'technical_status' => 'APPROVED', 'commercial_status' => 'NEGOTIATING',
+    ]);
+    $actor = imActor(['treatment_approvals.read'], $generator->id);
+
+    // La cadena tiene la técnica del Gestor APPROVED pero para el Generador está PENDING.
+    expect(imIndex($this, $actor, '?technical_status=APPROVED')->pluck('id')->all())->toBe([$direct->id])
+        ->and(imIndex($this, $actor, '?technical_status=PENDING')->pluck('id')->all())->toBe([$chain->id])
+        // La comercial del Gestor de la cadena es APPROVED; la del Subgestor, NEGOTIATING.
+        ->and(imIndex($this, $actor, '?commercial_status=APPROVED')->pluck('id')->all())->toBe([])
+        ->and(imIndex($this, $actor, '?commercial_status=NEGOTIATING')->pluck('id')->sort()->values()->all())->toBe(collect([$chain->id, $direct->id])->sort()->values()->all())
+        ->and(imIndex($this, $actor, '?waste_id='.$waste->id)->count())->toBe(2);
+});

@@ -80,6 +80,18 @@ class TreatmentApprovalPresenter
     }
 
     /**
+     * Decisión del usuario 2026-11-06: perspectiva expuesta en el índice de
+     * evaluaciones (`viewer_perspective`) para que el frontend sepa qué
+     * columnas mostrar: STAFF | GESTOR | INTERMEDIARY | OWNER.
+     */
+    public function viewerPerspective(WasteTreatmentApproval $approval, User $actor): string
+    {
+        $perspective = $this->perspectiveFor($approval, $actor);
+
+        return $perspective === self::PERSPECTIVE_GENERATOR ? 'OWNER' : $perspective;
+    }
+
+    /**
      * Agrega `can_*` y `pending_technical`, u oculta lo que no le toca al actor.
      */
     public function present(WasteTreatmentApproval $approval, User $actor): void

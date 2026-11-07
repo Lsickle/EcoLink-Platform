@@ -2433,6 +2433,7 @@ export type AdminTreatmentApproval = {
   id: number
   uuid: string
   tenant_organization_id: number | null
+  // Ausentes en las filas enmascaradas para el dueño del residuo (OWNER).
   organization_id: number
   waste_id: number
   branch_treatment_id: number
@@ -2496,7 +2497,17 @@ export type AdminTreatmentApproval = {
   can_evaluate_intermediary_commercial?: boolean
   // FR-014: aprobaciones técnicas que faltan (aviso "Falta la aprobación técnica…").
   pending_technical?: TreatmentApprovalPendingTechnical[]
+  // Decisión del usuario (2026-11-06): `GET /treatment-approvals` incluye
+  // también las evaluaciones de los residuos propios (perspectiva `OWNER`),
+  // enmascaradas como en el detalle: `organization` = contraparte que evalúa
+  // (el Subgestor si lo hubo, nunca el Gestor), sin `branch_treatment` ni
+  // `organization_id`, y con `treatment: {id, name}`. Opcional mientras el
+  // backend no lo envíe.
+  viewer_perspective?: TreatmentApprovalViewerPerspective
+  treatment?: { id: number; name: string }
 }
+
+export type TreatmentApprovalViewerPerspective = 'OWNER' | 'GESTOR' | 'INTERMEDIARY' | 'STAFF'
 
 // GET /api/admin/wastes/{waste}/treatment-approvals -- perspectiva del
 // DUEÑO DEL RESIDUO (ve todas las evaluaciones que generó, de cualquier

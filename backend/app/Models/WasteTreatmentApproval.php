@@ -259,6 +259,41 @@ class WasteTreatmentApproval extends Model
                 ->orWhere('intermediary_technical_status_id', $approvedId));
     }
 
+    /**
+     * Filtro por el estado técnico que VE el Generador dueño (R6): en una
+     * cadena, la técnica combinada; en una directa, la del Gestor.
+     */
+    public function scopeOwnerTechnicalStatusCode(Builder $query, string $shortCode): Builder
+    {
+        $id = fn (string $code) => static::respelStatusIdForCode(self::TECHNICAL_PREFIX.$code);
+        $approved = $id('APPROVED');
+        $rejected = $id('REJECTED');
+
+        return $query->where(fn (Builder $query) => $query
+            ->where(fn (Builder $query) => $query->whereNull('intermediary_technical_status_id')->technicalStatusCode($shortCode))
+            ->orWhere(fn (Builder $query) => $query->whereNotNull('intermediary_technical_status_id')->where(match ($shortCode) {
+                'APPROVED' => fn (Builder $query) => $query->where('technical_status_id', $approved)->where('intermediary_technical_status_id', $approved),
+                'REJECTED' => fn (Builder $query) => $query->where('technical_status_id', $rejected)->orWhere('intermediary_technical_status_id', $rejected),
+                'PENDING' => fn (Builder $query) => $query->where('technical_status_id', '!=', $rejected)
+                    ->where('intermediary_technical_status_id', '!=', $rejected)
+                    ->whereNot(fn (Builder $query) => $query->where('technical_status_id', $approved)->where('intermediary_technical_status_id', $approved)),
+                default => fn (Builder $query) => $query->whereRaw('1 = 0'),
+            })));
+    }
+
+    /**
+     * Filtro por la comercial que VE el Generador dueño (R6): la del
+     * Subgestor si hubo intermediario, la del Gestor si es directa.
+     */
+    public function scopeOwnerCommercialStatusCode(Builder $query, string $shortCode): Builder
+    {
+        $id = static::respelStatusIdForCode(self::COMMERCIAL_PREFIX.$shortCode);
+
+        return $query->where(fn (Builder $query) => $query
+            ->where(fn (Builder $query) => $query->whereNull('intermediary_commercial_status_id')->where('commercial_status_id', $id))
+            ->orWhere('intermediary_commercial_status_id', $id));
+    }
+
     public function technicalRespelStatus(): BelongsTo
     {
         return $this->belongsTo(RespelStatus::class, 'technical_status_id');

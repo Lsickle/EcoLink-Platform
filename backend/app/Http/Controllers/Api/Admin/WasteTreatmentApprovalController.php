@@ -105,28 +105,58 @@ class WasteTreatmentApprovalController extends Controller
         $commercialStatus = $request->input('commercial_status');
         $wasteId = $request->input('waste_id');
 
-        // Spec 008 (T029, hallazgo F1): el Subgestor ve además las que
-        // reenvió o registró por delegación, para dar su técnica y su
-        // comercial.
+        $tenantId = $actor->tenant_organization_id;
+
+        // Lado evaluador de la fila: Gestor, o Subgestor que reenvió o
+        // registró por delegación (spec 008, T029/F1).
+        $evaluatorSide = fn ($query) => $query
+            ->where('organization_id', $tenantId)
+            ->orWhere('forwarded_by_organization_id', $tenantId)
+            ->orWhere('delegated_by_organization_id', $tenantId);
+
+        // Decisión del usuario 2026-11-06: el Generador también ve aquí las
+        // evaluaciones de los residuos de SU organización (proyectadas con la
+        // máscara del Generador). Una fila en la que además es evaluador se
+        // ve como evaluador (GESTOR > INTERMEDIARY > OWNER).
+        // `IS DISTINCT FROM`: las columnas del intermediario suelen ser NULL y
+        // un NOT (... OR NULL) descartaría la fila.
+        $ownerOnly = fn ($query) => $query
+            ->whereRaw('organization_id IS DISTINCT FROM ?', [$tenantId])
+            ->whereRaw('forwarded_by_organization_id IS DISTINCT FROM ?', [$tenantId])
+            ->whereRaw('delegated_by_organization_id IS DISTINCT FROM ?', [$tenantId])
+            ->whereHas('waste', fn ($query) => $query->where('organization_id', $tenantId));
+
         $approvals = WasteTreatmentApproval::query()
             ->when(! $actor->isPlatformStaff(), fn ($query) => $query->where(fn ($query) => $query
-                ->where('organization_id', $actor->tenant_organization_id)
-                ->orWhere('forwarded_by_organization_id', $actor->tenant_organization_id)
-                ->orWhere('delegated_by_organization_id', $actor->tenant_organization_id)))
+                ->where(fn ($query) => $evaluatorSide($query))
+                ->orWhereHas('waste', fn ($query) => $query->where('organization_id', $tenantId))))
             ->when($search, function ($query) use ($search) {
                 $query->whereHas('waste', function ($query) use ($search) {
                     $query->where('name', 'ILIKE', "%{$search}%")->orWhere('code', 'ILIKE', "%{$search}%");
                 });
             })
-            ->when($technicalStatus, fn ($query) => $query->technicalStatusCode($technicalStatus))
-            ->when($commercialStatus, fn ($query) => $query->commercialStatusCode($commercialStatus))
+            // Para las filas del Generador, los filtros de estado usan lo que
+            // él ve: la técnica combinada y la comercial de su contraparte.
+            ->when($technicalStatus, fn ($query) => $actor->isPlatformStaff()
+                ? $query->technicalStatusCode($technicalStatus)
+                : $query->where(fn ($query) => $query
+                    ->where(fn ($query) => $query->where(fn ($query) => $evaluatorSide($query))->technicalStatusCode($technicalStatus))
+                    ->orWhere(fn ($query) => $ownerOnly($query)->ownerTechnicalStatusCode($technicalStatus))))
+            ->when($commercialStatus, fn ($query) => $actor->isPlatformStaff()
+                ? $query->commercialStatusCode($commercialStatus)
+                : $query->where(fn ($query) => $query
+                    ->where(fn ($query) => $query->where(fn ($query) => $evaluatorSide($query))->commercialStatusCode($commercialStatus))
+                    ->orWhere(fn ($query) => $ownerOnly($query)->ownerCommercialStatusCode($commercialStatus))))
             ->when($wasteId, fn ($query) => $query->where('waste_id', $wasteId))
             ->with([
                 'organization:id,legal_name',
                 'waste:id,name,code,organization_id,status',
                 'waste.organization:id,legal_name',
                 'forwardedByOrganization:id,legal_name',
+                // Proyección del Generador sin una consulta por fila.
+                'delegatedByOrganization:id,legal_name',
                 'branchTreatment:id,operational_name,branch_id,treatment_id',
+                'branchTreatment.treatment:id,name',
             ])
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
@@ -141,6 +171,7 @@ class WasteTreatmentApprovalController extends Controller
 
             // Spec 008 (T018/T025): capacidades y campos por perspectiva.
             $presenter->present($approval, $actor);
+            $approval->setAttribute('viewer_perspective', $presenter->viewerPerspective($approval, $actor));
         });
 
         return response()->json($approvals);

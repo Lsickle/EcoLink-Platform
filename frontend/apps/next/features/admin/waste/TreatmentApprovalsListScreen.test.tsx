@@ -241,4 +241,104 @@ describe('TreatmentApprovalsListScreen', () => {
       expect(cellOf(rowOf('Aceite Lubricante Usado'), 'Evaluación técnica')).toHaveTextContent('En evaluación del Subgestor')
     })
   })
+
+  // Decisión del usuario (2026-11-06): el Generador ve aquí las evaluaciones de
+  // sus residuos, enmascaradas como en el detalle (organización = contraparte,
+  // nunca el Gestor de una cadena). Cada fila trae `viewer_perspective`.
+  describe('perspectiva del dueño del residuo (viewer_perspective)', () => {
+    function rowOf(name: string) {
+      return screen.getByText(name).closest('tr') as HTMLElement
+    }
+
+    function cellOf(row: HTMLElement, header: string) {
+      const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+      const index = headers.indexOf(header)
+      expect(index).toBeGreaterThanOrEqual(0)
+      return within(row).getAllByRole('cell')[index]
+    }
+
+    // Fila tal como la recibe el Generador: sin branch_treatment ni
+    // organization_id, con `treatment` y la contraparte en `organization`.
+    function ownerRow(overrides: Partial<Record<string, unknown>> = {}) {
+      const row: Record<string, unknown> = {
+        ...approvalsPage().data[0],
+        id: 8,
+        viewer_perspective: 'OWNER',
+        waste: { id: 30, name: 'Lodos Propios', code: 'RES-0030', organization_id: 1, organization: { id: 1, legal_name: 'Immetal SAS' } },
+        treatment: { id: 3, name: 'Incineración' },
+        can_evaluate_technical: false,
+        can_evaluate_commercial: false,
+        ...overrides,
+      }
+      delete row.branch_treatment
+      delete row.branch_treatment_id
+      delete row.organization_id
+      return row
+    }
+
+    test('OWNER directa: la columna muestra quién evalúa, no la propia organización', async () => {
+      fetchTreatmentApprovalsMock.mockResolvedValue({ ...emptyPage, data: [ownerRow()], total: 1 })
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Lodos Propios')
+      const row = rowOf('Lodos Propios')
+
+      expect(cellOf(row, 'Contraparte')).toHaveTextContent('Evaluado por: EcoGestor SAS')
+      expect(row).not.toHaveTextContent('Immetal SAS')
+      expect(cellOf(row, 'Tratamiento')).toHaveTextContent(/^Incineración$/)
+      expect(row).not.toHaveTextContent(/undefined|null|#/)
+
+      fireEvent.click(screen.getByText('Lodos Propios'))
+      expect(pushMock).toHaveBeenCalledWith('/admin/treatment-approvals/8')
+    })
+
+    test('OWNER de cadena: muestra al Subgestor y "En evaluación del Subgestor"', async () => {
+      fetchTreatmentApprovalsMock.mockResolvedValue({
+        ...emptyPage,
+        data: [
+          ownerRow({
+            organization: { id: 9, legal_name: 'LogVerde SAS' },
+            technical_status: 'PENDING',
+            technical_stage: 'INTERMEDIARY',
+            commercial_status: 'NEGOTIATING',
+          }),
+        ],
+        total: 1,
+      })
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Lodos Propios')
+      const row = rowOf('Lodos Propios')
+
+      expect(cellOf(row, 'Contraparte')).toHaveTextContent('Evaluado por: LogVerde SAS')
+      expect(row).not.toHaveTextContent('EcoGestor SAS')
+      expect(cellOf(row, 'Evaluación técnica')).toHaveTextContent('En evaluación del Subgestor')
+      expect(cellOf(row, 'Evaluación comercial')).toHaveTextContent('En Negociación')
+    })
+
+    test('GESTOR sin cambios: "Organización Generadora" con el nombre del Generador', async () => {
+      const page = approvalsPage()
+      fetchTreatmentApprovalsMock.mockResolvedValue({ ...page, data: [{ ...page.data[0], viewer_perspective: 'GESTOR' }] })
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+      const row = rowOf('Aceite Lubricante Usado')
+
+      expect(screen.queryByRole('columnheader', { name: 'Contraparte' })).not.toBeInTheDocument()
+      expect(cellOf(row, 'Organización Generadora')).toHaveTextContent(/^Immetal SAS$/)
+      expect(cellOf(row, 'Tratamiento')).toHaveTextContent('Horno 1')
+      expect(cellOf(row, 'Tratamiento')).toHaveTextContent('EcoGestor SAS')
+    })
+
+    test('página mixta: cada fila rotula su contraparte', async () => {
+      const page = approvalsPage()
+      fetchTreatmentApprovalsMock.mockResolvedValue({
+        ...emptyPage,
+        data: [{ ...page.data[0], viewer_perspective: 'GESTOR' }, ownerRow()],
+        total: 2,
+      })
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Lodos Propios')
+
+      expect(cellOf(rowOf('Aceite Lubricante Usado'), 'Contraparte')).toHaveTextContent('Generador: Immetal SAS')
+      expect(cellOf(rowOf('Lodos Propios'), 'Contraparte')).toHaveTextContent('Evaluado por: EcoGestor SAS')
+    })
+  })
 })

@@ -45,6 +45,14 @@ const commercialFilterOptions = [
   ...COMMERCIAL_STATUSES.map((status) => ({ value: status, label: COMMERCIAL_STATUS_LABELS[status] })),
 ]
 
+// Nombre del tratamiento: las filas OWNER traen `treatment` (enmascaradas, sin
+// `branch_treatment`); las del Gestor, `branch_treatment.operational_name`.
+function treatmentName(approval: AdminTreatmentApproval): string {
+  if (approval.treatment?.name) return approval.treatment.name
+  if (approval.branch_treatment?.operational_name) return approval.branch_treatment.operational_name
+  return approval.branch_treatment_id != null ? `Tratamiento #${approval.branch_treatment_id}` : '—'
+}
+
 function treatmentApprovalPrice(approval: AdminTreatmentApproval): string {
   return approval.unit_price != null ? `${approval.unit_price} ${approval.currency}/${approval.billing_unit}` : '—'
 }
@@ -151,6 +159,15 @@ export function TreatmentApprovalsListScreen() {
     )
   }
 
+  // Decisión del usuario (2026-11-06): el Generador ve aquí las evaluaciones
+  // de sus residuos (`viewer_perspective: 'OWNER'`). Para él "Organización
+  // Generadora" sería la propia, así que la columna pasa a "Contraparte" y
+  // muestra quién evalúa. Si la página mezcla perspectivas (organización con
+  // varios roles), cada fila rotula su contraparte ("Evaluado por" /
+  // "Generador" / "Remitido por") para que no se confundan. Sin filas OWNER
+  // la columna queda como antes.
+  const hasOwnerRows = approvals.some((approval) => approval.viewer_perspective === 'OWNER')
+
   const rangeStart = total === 0 ? 0 : (page - 1) * PER_PAGE + 1
   const rangeEnd = Math.min(page * PER_PAGE, total)
 
@@ -220,7 +237,7 @@ export function TreatmentApprovalsListScreen() {
             <TableHeader>
               <TableRow>
                 <TableHead>Residuo</TableHead>
-                <TableHead>Organización Generadora</TableHead>
+                <TableHead>{hasOwnerRows ? 'Contraparte' : 'Organización Generadora'}</TableHead>
                 <TableHead>Tratamiento</TableHead>
                 <TableHead>Evaluación técnica</TableHead>
                 <TableHead>Evaluación comercial</TableHead>
@@ -248,17 +265,25 @@ export function TreatmentApprovalsListScreen() {
                     </button>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
-                    {approval.forwarded_by_organization ? (
+                    {approval.viewer_perspective === 'OWNER' ? (
+                      <span>Evaluado por: {approval.organization?.legal_name ?? '—'}</span>
+                    ) : approval.forwarded_by_organization ? (
                       <span title="El Generador reenvió este residuo a través de un Subgestor -- su identidad no se expone en esta pantalla.">
                         Remitido por: {approval.forwarded_by_organization.legal_name}
                       </span>
                     ) : (
-                      (approval.waste?.organization?.legal_name ?? '—')
+                      <span>
+                        {hasOwnerRows ? 'Generador: ' : ''}
+                        {approval.waste?.organization?.legal_name ?? '—'}
+                      </span>
                     )}
                   </TableCell>
                   <TableCell>
-                    <div>{approval.branch_treatment?.operational_name ?? `Tratamiento #${approval.branch_treatment_id}`}</div>
-                    <div className="text-xs text-muted-foreground">{approval.organization?.legal_name ?? '—'}</div>
+                    <div>{treatmentName(approval)}</div>
+                    {/* En OWNER la organización ya figura como contraparte. */}
+                    {approval.viewer_perspective !== 'OWNER' && (
+                      <div className="text-xs text-muted-foreground">{approval.organization?.legal_name ?? '—'}</div>
+                    )}
                   </TableCell>
                   <TableCell>
                     {approval.intermediary_technical_status != null ? (
