@@ -249,3 +249,93 @@ describe('PlantReceptionSchedulePanel', () => {
     expect(screen.queryByRole('button', { name: 'Confirmar' })).not.toBeInTheDocument()
   })
 })
+
+// Spec 009, decisión 14: el Subgestor de la US3 va del lado que pide, como el
+// Generador. Confirma lo que propone el lado receptor, no lo de su propio lado.
+describe('PlantReceptionSchedulePanel -- lado de quien mira (spec 009)', () => {
+  beforeEach(() => {
+    fetchBranchLocationsMock.mockResolvedValue({ data: [], current_page: 1, last_page: 1, total: 0, per_page: 100 })
+  })
+
+  afterEach(() => {
+    fetchBranchLocationsMock.mockReset()
+  })
+
+  function renderPanel(
+    schedule: AdminPlantReceptionSchedule,
+    viewer: { side: 'REQUESTING' | 'RECEIVING' | 'STAFF'; userId: number; sameOrganizationOnBothSides?: boolean }
+  ) {
+    render(
+      <PlantReceptionSchedulePanel
+        unloadRequestId={12}
+        unloadRequestStatusCode="APPROVED"
+        receivingBranchId={3}
+        schedule={schedule}
+        canManage
+        viewer={{ sameOrganizationOnBothSides: false, ...viewer }}
+        onChanged={vi.fn()}
+      />
+    )
+  }
+
+  test('labels a proposal by the Subgestor as "Subgestor"', () => {
+    renderPanel(baseSchedule({ proposed_by_role: 'INTERMEDIARY', proposed_by_user: null }), { side: 'RECEIVING', userId: 2 })
+
+    expect(screen.getByText('Subgestor')).toBeInTheDocument()
+  })
+
+  test('the Subgestor confirms what the receiving Gestor proposed', () => {
+    renderPanel(baseSchedule({ proposed_by_role: 'RECEPTION_COORDINATOR', proposed_by_user_id: 2 }), { side: 'REQUESTING', userId: 31 })
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Contraproponer' })).toBeInTheDocument()
+  })
+
+  test.each(['GENERATOR', 'INTERMEDIARY', 'LOGISTICS_COORDINATOR'])(
+    'the requesting side does not confirm a proposal by %s, but can counter-propose',
+    (role) => {
+      renderPanel(baseSchedule({ proposed_by_role: role, proposed_by_user_id: 50 }), { side: 'REQUESTING', userId: 31 })
+
+      expect(screen.queryByRole('button', { name: 'Confirmar' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Contraproponer' })).toBeInTheDocument()
+      expect(screen.getByText(/Debe confirmarla la otra parte/)).toBeInTheDocument()
+    }
+  )
+
+  test('the receiving side confirms what the Subgestor proposed', () => {
+    renderPanel(baseSchedule({ proposed_by_role: 'INTERMEDIARY', proposed_by_user_id: 31 }), { side: 'RECEIVING', userId: 2 })
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
+  })
+
+  test('nobody confirms their own counter-proposal', () => {
+    renderPanel(
+      baseSchedule({
+        status: 'COUNTER_PROPOSED',
+        counter_proposed_by: 31,
+        counter_proposed_date: '2026-07-24',
+        counter_proposed_start_at: '2026-07-24T07:00:00Z',
+        counter_proposed_end_at: '2026-07-24T09:00:00Z',
+      }),
+      { side: 'REQUESTING', userId: 31 }
+    )
+
+    expect(screen.queryByRole('button', { name: 'Confirmar' })).not.toBeInTheDocument()
+  })
+
+  test('with the same organization on both sides, only the proposing user is blocked', () => {
+    renderPanel(baseSchedule({ proposed_by_role: 'RECEPTION_COORDINATOR', proposed_by_user_id: 2 }), {
+      side: 'RECEIVING',
+      userId: 3,
+      sameOrganizationOnBothSides: true,
+    })
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
+  })
+
+  test('platform staff always sees Confirmar', () => {
+    renderPanel(baseSchedule({ proposed_by_role: 'GENERATOR', proposed_by_user_id: 50 }), { side: 'STAFF', userId: 9 })
+
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument()
+  })
+})

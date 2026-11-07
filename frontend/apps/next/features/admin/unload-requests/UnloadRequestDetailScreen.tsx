@@ -6,6 +6,7 @@ import { PackageSearchIcon } from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogContent,
+  AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
@@ -21,6 +22,7 @@ import {
   ApiValidationError,
   approveUnloadRequest,
   createManifestUnload,
+  deleteUnloadRequest,
   fetchUnloadRequest,
   rejectUnloadRequest,
   submitUnloadRequest,
@@ -30,7 +32,7 @@ import { formatDate } from 'app/features/admin/formatDate'
 import { createManifestUnloadSchema } from 'app/features/admin/schemas'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { ContactSearchSelect } from '../ContactSearchSelect'
-import { PlantReceptionSchedulePanel } from './PlantReceptionSchedulePanel'
+import { PlantReceptionSchedulePanel, type ReceptionScheduleViewer } from './PlantReceptionSchedulePanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 function errorMessage(error: unknown, key: string): string {
@@ -52,9 +54,18 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
 const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   DRAFT: 'secondary',
   SUBMITTED: 'outline',
+  INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
 }
+
+// Mismo acento que el listado para "Pendiente del Gestor" (spec 009, FR-021).
+const STATUS_BADGE_CLASS: Record<string, string> = {
+  INTERMEDIARY_APPROVED: 'border-amber-400 text-amber-800 dark:border-amber-600 dark:text-amber-200',
+}
+
+// Estados en los que hay una decisión pendiente (spec 009, data-model.md).
+const DECIDABLE_STATUSES = ['SUBMITTED', 'INTERMEDIARY_APPROVED']
 
 /**
  * Detalle de `unload_requests` (Fase 4 "Cita de Recepción en Planta
@@ -76,7 +87,7 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
  * plan (2026-07-20, sin frame de Figma confirmado para esta acción propia --
  * ver resumen del lote): "Generar Manifiesto de Descargue" gateado por
  * `manifest_unloads.create` + ser dueño de la sede Receptora (mismo criterio
- * `isReceivingOwner` de abajo) + la solicitud `APPROVED` + la franja de
+ * `scheduleSide === 'RECEIVING'` de abajo, o personal de EcoLink) + la solicitud `APPROVED` + la franja de
  * recepción activa ya `CONFIRMED` (ver
  * `ManifestUnloadController::assertUnloadRequestReadyForUnload()` -- esta SÍ
  * es una precondición impuesta por el backend, a diferencia del `CONF` de
@@ -106,6 +117,10 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
   const [rejectionReason, setRejectionReason] = useState('')
   const [rejectError, setRejectError] = useState<string | null>(null)
   const [isRejecting, setIsRejecting] = useState(false)
+
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   const [manifestDialogOpen, setManifestDialogOpen] = useState(false)
   const [receiverPersonId, setReceiverPersonId] = useState<number | null>(null)
@@ -184,6 +199,21 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
     }
   }
 
+  // Spec 009 (FR-018): solo el Borrador se elimina (soft delete en el servidor).
+  async function handleConfirmDelete() {
+    setDeleteError(null)
+    setIsDeleting(true)
+    try {
+      await deleteUnloadRequest(unloadRequestId)
+      setConfirmingDelete(false)
+      router.push('/admin/unload-requests')
+    } catch (error) {
+      setDeleteError(errorMessage(error, 'unload_request_status'))
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   function resetManifestForm() {
     setReceiverPersonId(null)
     setReceiverPersonLabel(null)
@@ -247,20 +277,56 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   const permissions = user?.permissions ?? []
   const isCarrierOwner = isPlatformStaff || (detail.carrier_organization_id !== null && detail.carrier_organization_id === user?.tenant_organization_id)
-  const isReceivingOwner = isPlatformStaff || detail.receiving_branch.organization_id === user?.tenant_organization_id
   const statusCode = detail.unload_request_status.code
 
-  const canSubmit = isCarrierOwner && permissions.includes('unload_requests.update') && statusCode === 'DRAFT'
-  const canDecide = isReceivingOwner && permissions.includes('unload_requests.decide') && statusCode === 'SUBMITTED'
+  // Policy `manage`: enviar, editar y eliminar (spec 009, FR-018) el Borrador.
+  const canManageDraft = isCarrierOwner && permissions.includes('unload_requests.update') && statusCode === 'DRAFT'
+  // Spec 009: decide quien indica el servidor (`pending_decider_organization_id`):
+  // la receptora en un paso; en dos pasos, primero el destinatario (Subgestor) y
+  // luego la receptora (Gestor). El personal de EcoLink conserva su acceso.
+  const isPendingDecider =
+    isPlatformStaff ||
+    (detail.pending_decider_organization_id != null &&
+      detail.pending_decider_organization_id === user?.tenant_organization_id)
+  const canDecide =
+    isPendingDecider && permissions.includes('unload_requests.decide') && DECIDABLE_STATUSES.includes(statusCode)
 
   const statusBadgeVariant = STATUS_BADGE_VARIANT[statusCode] || 'outline'
-  const canManageSchedule = permissions.includes('plant_reception_schedules.manage')
+  // Spec 009 (decisión 14): lado de la cita, espejo de
+  // `UnloadRequest::receptionScheduleSideOf()`. El Subgestor destinatario de
+  // dos pasos (sede de otra organización) va del lado que pide.
+  const receivingOrganizationId = detail.receiving_branch.organization_id
+  const tenantId = user?.tenant_organization_id ?? null
+  const scheduleSide: ReceptionScheduleViewer['side'] | null = isPlatformStaff
+    ? 'STAFF'
+    : tenantId == null
+      ? null
+      : receivingOrganizationId === tenantId
+        ? 'RECEIVING'
+        : detail.carrier_organization_id === tenantId
+          ? 'REQUESTING'
+          : detail.target_organization_id != null &&
+              detail.target_organization_id !== receivingOrganizationId &&
+              detail.target_organization_id === tenantId
+            ? 'REQUESTING'
+            : null
+  const scheduleViewer: ReceptionScheduleViewer | undefined =
+    scheduleSide && user
+      ? {
+          side: scheduleSide,
+          userId: user.id,
+          sameOrganizationOnBothSides:
+            detail.carrier_organization_id != null && detail.carrier_organization_id === receivingOrganizationId,
+        }
+      : undefined
+  // Policy `proposeOn`/`manage`: permiso y estar en uno de los dos lados.
+  const canManageSchedule = permissions.includes('plant_reception_schedules.manage') && scheduleSide !== null
   // Ver AVISO completo en el docblock del componente -- a diferencia del
   // `CONF` de "Generar Manifiesto de Cargue" (decisión propia de aquel
   // lote), esta precondición SÍ la impone el backend
   // (`assertUnloadRequestReadyForUnload()`).
   const canCreateManifestUnload =
-    isReceivingOwner &&
+    (scheduleSide === 'RECEIVING' || scheduleSide === 'STAFF') &&
     permissions.includes('manifest_unloads.create') &&
     statusCode === 'APPROVED' &&
     detail.active_reception_schedule?.status === 'CONFIRMED'
@@ -276,7 +342,9 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-xl">{detail.request_number}</CardTitle>
-                <Badge variant={statusBadgeVariant}>{detail.unload_request_status.name}</Badge>
+                <Badge variant={statusBadgeVariant} className={STATUS_BADGE_CLASS[statusCode]}>
+                  {detail.unload_request_status.name}
+                </Badge>
               </div>
               <p className="text-sm text-muted-foreground">
                 {detail.receiving_branch.name}
@@ -285,7 +353,17 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {canSubmit && (
+            {canManageDraft && (
+              <>
+                <Button size="sm" variant="outline" onClick={() => router.push(`/admin/unload-requests/${detail.id}/edit`)}>
+                  Editar
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setConfirmingDelete(true)}>
+                  Eliminar
+                </Button>
+              </>
+            )}
+            {canManageDraft && (
               <Button size="sm" disabled={isSubmitting} onClick={handleSubmit}>
                 {isSubmitting ? 'Enviando…' : 'Enviar'}
               </Button>
@@ -375,12 +453,26 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
       <Card>
         <CardContent className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
+            <InfoField label="Destinatario">{detail.target_organization?.legal_name ?? '—'}</InfoField>
             <InfoField label="Sede Receptora">{detail.receiving_branch.name}</InfoField>
+            <InfoField label="Sede de Origen">{detail.origin_branch?.name ?? '—'}</InfoField>
             <InfoField label="Modalidad">
               {detail.service_modality === 'SELF_TRANSPORT' ? 'Autotransporte' : 'Recolección'}
             </InfoField>
             <InfoField label="Programación de Transporte">{detail.transport_schedule?.schedule_number ?? '—'}</InfoField>
             <InfoField label="Vehículo">{detail.vehicle?.plate_number ?? '—'}</InfoField>
+            <InfoField label="Conductor">
+              {detail.transport_personnel?.person.full_name ?? '—'}
+            </InfoField>
+            {detail.assistant_personnel && (
+              <InfoField label="Auxiliar">{detail.assistant_personnel.person.full_name}</InfoField>
+            )}
+            {/* Spec 009, US3 (FR-020/FR-021): primer paso de la aprobación en dos pasos. */}
+            {detail.intermediary_decided_at && (
+              <InfoField label="Primer paso aprobado por">
+                {`${detail.target_organization?.legal_name ?? 'Destinatario'} · ${formatDate(detail.intermediary_decided_at)}`}
+              </InfoField>
+            )}
             <InfoField label="Fecha Estimada de Llegada">
               {detail.estimated_arrival_at ? formatDate(detail.estimated_arrival_at) : '—'}
             </InfoField>
@@ -434,10 +526,35 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
         receivingBranchId={detail.receiving_branch.id}
         schedule={detail.active_reception_schedule}
         canManage={canManageSchedule}
+        viewer={scheduleViewer}
         onChanged={() => {
           reload()
         }}
       />
+
+      <AlertDialog open={confirmingDelete} onOpenChange={(open) => !open && setConfirmingDelete(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Eliminar solicitud {detail.request_number}</AlertDialogTitle>
+            <AlertDialogDescription>
+              El Borrador dejará de aparecer en el listado. Esta acción no se puede deshacer desde la pantalla.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteError && (
+            <p className="text-sm text-destructive" role="alert">
+              {deleteError}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <Button variant="outline" disabled={isDeleting} onClick={() => setConfirmingDelete(false)}>
+              Cancelar
+            </Button>
+            <Button variant="destructive" disabled={isDeleting} onClick={handleConfirmDelete}>
+              {isDeleting ? 'Eliminando…' : 'Eliminar solicitud'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={rejecting} onOpenChange={(open) => !open && setRejecting(false)}>
         <AlertDialogContent>

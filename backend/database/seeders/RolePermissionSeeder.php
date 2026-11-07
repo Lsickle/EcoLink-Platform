@@ -258,6 +258,13 @@ class RolePermissionSeeder extends Seeder
         'unload_requests.read', 'unload_requests.decide',
         // Bilateral: la planta también propone/contrapropone/confirma la franja.
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
+        // Spec 009 (decisión del usuario, 2026-11-07): el panel de la cita de
+        // recepción deja escoger el muelle y OPERACIONES recibía 403. Solo
+        // LECTURA -- crear y editar muelles sigue siendo de ADMINISTRADOR --
+        // y solo de su organización (`BranchLocationController::index()`
+        // filtra por la organización de la sede; `view()` por
+        // `BranchLocation::isAccessibleBy()`).
+        'branch_locations.read',
         // Completo: crea, inspecciona, genera, firma como receptor, cierra y
         // cancela el manifiesto de descargue.
         'manifest_unloads.read', 'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.sign', 'manifest_unloads.cancel',

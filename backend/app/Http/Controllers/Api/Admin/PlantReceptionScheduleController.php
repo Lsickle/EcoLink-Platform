@@ -78,7 +78,10 @@ class PlantReceptionScheduleController extends Controller
 
                 $query->where(function ($query) use ($actor) {
                     $query->whereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
-                        ->orWhereHas('unloadRequest', fn ($query) => $query->where('carrier_organization_id', $actor->tenant_organization_id));
+                        // Spec 009 (decisión 14): el Subgestor destinatario
+                        // de la US3 también gestiona la cita de su solicitud.
+                        ->orWhereHas('unloadRequest', fn ($query) => $query->where('carrier_organization_id', $actor->tenant_organization_id)
+                            ->orWhere('target_organization_id', $actor->tenant_organization_id));
                 });
             })
             ->when($data['date_from'] ?? null, fn ($query, $dateFrom) => $query->whereDate('scheduled_date', '>=', $dateFrom))

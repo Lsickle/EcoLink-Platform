@@ -8,7 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
 import { fetchUnloadRequests, type AdminUnloadRequest } from 'app/features/admin/api'
-import { useRequireAuth } from 'app/provider/auth'
+import { formatDate } from 'app/features/admin/formatDate'
+import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 const PER_PAGE = 15
@@ -16,11 +17,13 @@ const SEARCH_DEBOUNCE_MS = 300
 const allFilterValue = 'all'
 
 // `unload_request_statuses.code` reales sembrados (`UnloadRequestStatusSeeder`,
-// D-PRG-02) -- grafo grueso de 4 estados, sin agregado por ítems.
+// D-PRG-02) -- grafo grueso, sin agregado por ítems. Spec 009 suma
+// `INTERMEDIARY_APPROVED` ("Pendiente del Gestor", FR-021).
 const STATUS_FILTER_OPTIONS = [
   { value: allFilterValue, label: 'Todos' },
   { value: 'DRAFT', label: 'Borrador' },
   { value: 'SUBMITTED', label: 'Enviada' },
+  { value: 'INTERMEDIARY_APPROVED', label: 'Pendiente del Gestor' },
   { value: 'APPROVED', label: 'Aprobada' },
   { value: 'REJECTED', label: 'Rechazada' },
 ]
@@ -28,12 +31,19 @@ const STATUS_FILTER_OPTIONS = [
 const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   DRAFT: 'secondary',
   SUBMITTED: 'outline',
+  INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
 }
 
 function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {
   return (code && STATUS_BADGE_VARIANT[code]) || 'outline'
+}
+
+// "Pendiente del Gestor" comparte variante con "Enviada"; un acento ámbar la
+// distingue de un vistazo (FR-021: de quién depende la solicitud).
+const STATUS_BADGE_CLASS: Record<string, string> = {
+  INTERMEDIARY_APPROVED: 'border-amber-400 text-amber-800 dark:border-amber-600 dark:text-amber-200',
 }
 
 /**
@@ -53,7 +63,10 @@ function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' |
  */
 export function UnloadRequestsListScreen() {
   const router = useRouter()
+  const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('unload_requests.read')
+  // FR-002 (spec 009): el botón solo con permiso de creación.
+  const canCreate = (user?.permissions ?? []).includes('unload_requests.create')
 
   const [unloadRequests, setUnloadRequests] = useState<AdminUnloadRequest[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -145,6 +158,9 @@ export function UnloadRequestsListScreen() {
             </SelectContent>
           </Select>
         </div>
+        {canCreate && (
+          <Button onClick={() => router.push('/admin/unload-requests/new')}>Nueva solicitud de descargue</Button>
+        )}
       </div>
 
       {loadError && (
@@ -161,17 +177,19 @@ export function UnloadRequestsListScreen() {
             <TableHeader>
               <TableRow>
                 <TableHead>Número</TableHead>
+                <TableHead>Destinatario</TableHead>
                 <TableHead>Sede Receptora</TableHead>
                 <TableHead>Transportador</TableHead>
                 <TableHead>Programación</TableHead>
                 <TableHead>Modalidad</TableHead>
+                <TableHead>Fecha</TableHead>
                 <TableHead>Estado</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {unloadRequests.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">
+                  <TableCell colSpan={8} className="text-center text-muted-foreground">
                     No hay solicitudes de descargue que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -187,6 +205,9 @@ export function UnloadRequestsListScreen() {
                       {unloadRequest.request_number}
                     </Button>
                   </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {unloadRequest.target_organization?.legal_name ?? '—'}
+                  </TableCell>
                   <TableCell className="text-muted-foreground">{unloadRequest.receiving_branch?.name ?? '—'}</TableCell>
                   <TableCell className="text-muted-foreground">
                     {unloadRequest.carrier_organization?.legal_name ?? '—'}
@@ -197,8 +218,12 @@ export function UnloadRequestsListScreen() {
                   <TableCell className="text-muted-foreground">
                     {unloadRequest.service_modality === 'SELF_TRANSPORT' ? 'Autotransporte' : 'Recolección'}
                   </TableCell>
+                  <TableCell className="text-muted-foreground">{formatDate(unloadRequest.created_at)}</TableCell>
                   <TableCell>
-                    <Badge variant={statusBadgeVariant(unloadRequest.unload_request_status?.code)}>
+                    <Badge
+                      variant={statusBadgeVariant(unloadRequest.unload_request_status?.code)}
+                      className={STATUS_BADGE_CLASS[unloadRequest.unload_request_status?.code ?? '']}
+                    >
                       {unloadRequest.unload_request_status?.name ?? '—'}
                     </Badge>
                   </TableCell>

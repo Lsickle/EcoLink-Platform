@@ -6,6 +6,7 @@ const fetchUnloadRequestMock = vi.fn()
 const submitUnloadRequestMock = vi.fn()
 const approveUnloadRequestMock = vi.fn()
 const rejectUnloadRequestMock = vi.fn()
+const deleteUnloadRequestMock = vi.fn()
 const fetchBranchLocationsMock = vi.fn()
 const confirmPlantReceptionScheduleMock = vi.fn()
 const createManifestUnloadMock = vi.fn()
@@ -20,6 +21,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     submitUnloadRequest: (...args: unknown[]) => submitUnloadRequestMock(...args),
     approveUnloadRequest: (...args: unknown[]) => approveUnloadRequestMock(...args),
     rejectUnloadRequest: (...args: unknown[]) => rejectUnloadRequestMock(...args),
+    deleteUnloadRequest: (...args: unknown[]) => deleteUnloadRequestMock(...args),
     fetchBranchLocations: (...args: unknown[]) => fetchBranchLocationsMock(...args),
     confirmPlantReceptionSchedule: (...args: unknown[]) => confirmPlantReceptionScheduleMock(...args),
     createManifestUnload: (...args: unknown[]) => createManifestUnloadMock(...args),
@@ -67,8 +69,16 @@ function baseUnloadRequest(overrides: Partial<Record<string, unknown>> = {}) {
     transport_schedule: { id: 9, schedule_number: 'PRG-1-ABCDEFGH', organization_id: 1 },
     origin_branch: { id: 2, name: 'Bodega Central', organization_id: 1 },
     carrier_organization: { id: 1, legal_name: 'Transportes ABC S.A.S.' },
-    vehicle: { id: 5, plate_number: 'ABC123' },
-    transport_personnel: { id: 6, person: { id: 7, first_name: 'Juan', last_name: 'Pérez' } },
+    vehicle: { id: 5, plate_number: 'ABC123', vehicle_type_id: 1, operational_status: 'ACTIVE', vehicle_type: { id: 1, name: 'Camión' } },
+    transport_personnel: {
+      id: 6,
+      person_id: 7,
+      license_number: 'C2-1',
+      license_category: 'C2',
+      license_expiration_date: '2027-01-01',
+      has_hazmat_permit: true,
+      person: { id: 7, full_name: 'Juan Pérez', document_type: 'CC', document_number: '123' },
+    },
     items: [
       {
         id: 100,
@@ -85,6 +95,11 @@ function baseUnloadRequest(overrides: Partial<Record<string, unknown>> = {}) {
       },
     ],
     active_reception_schedule: null,
+    // Spec 009: en SUBMITTED de un paso decide la organización receptora (2).
+    target_organization_id: 2,
+    target_organization: { id: 2, legal_name: 'EcoGestor SAS' },
+    pending_decider_organization_id: 2,
+    intermediary_decided_at: null,
     ...overrides,
   }
 }
@@ -101,7 +116,12 @@ describe('UnloadRequestDetailScreen', () => {
     submitUnloadRequestMock.mockReset()
     approveUnloadRequestMock.mockReset()
     rejectUnloadRequestMock.mockReset()
-    fetchBranchLocationsMock.mockReset()
+    deleteUnloadRequestMock.mockReset()
+    // `mockClear` (no `mockReset`): este afterEach corre antes del desmontaje
+    // de Testing Library y el efecto de `PlantReceptionSchedulePanel` puede
+    // llamar a `fetchBranchLocations` en ese hueco; sin respuesta, `.then`
+    // revienta y el fallo cae en un test al azar.
+    fetchBranchLocationsMock.mockClear()
     confirmPlantReceptionScheduleMock.mockReset()
     createManifestUnloadMock.mockReset()
     searchContactsMock.mockReset()
@@ -220,6 +240,219 @@ describe('UnloadRequestDetailScreen', () => {
     await screen.findByText('SOL-1-ABCDEFGH')
 
     expect(await screen.findByRole('button', { name: '+ Programar Recepción' })).toBeInTheDocument()
+  })
+
+  // Spec 009, US1 (T029).
+  test('shows the target organization, the origin branch and the driver', async () => {
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByText('Destinatario')).toBeInTheDocument()
+    expect(screen.getByText('EcoGestor SAS')).toBeInTheDocument()
+    expect(screen.getByText('Sede de Origen')).toBeInTheDocument()
+    expect(screen.getByText('Bodega Central')).toBeInTheDocument()
+    expect(screen.getByText('Conductor')).toBeInTheDocument()
+    expect(screen.getByText('Juan Pérez')).toBeInTheDocument()
+  })
+
+  const draftStatus = { id: 1, code: 'DRAFT', name: 'Borrador', is_final: false }
+  const carrierEditor = {
+    id: 1,
+    is_platform_staff: false,
+    permissions: ['unload_requests.read', 'unload_requests.update'],
+    tenant_organization_id: 1,
+  }
+
+  test('shows Editar and Eliminar to the carrier in DRAFT', async () => {
+    currentUser = carrierEditor
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest({ unload_request_status: draftStatus }) })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }))
+    expect(pushMock).toHaveBeenCalledWith('/admin/unload-requests/12/edit')
+    expect(screen.getByRole('button', { name: 'Eliminar' })).toBeInTheDocument()
+  })
+
+  test('hides Editar and Eliminar outside DRAFT', async () => {
+    currentUser = carrierEditor
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument()
+  })
+
+  test('hides Editar and Eliminar from the receiving organization in DRAFT', async () => {
+    currentUser = { ...carrierEditor, id: 2, tenant_organization_id: 2 }
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest({ unload_request_status: draftStatus }) })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument()
+  })
+
+  test('deletes the draft after confirming and goes back to the list', async () => {
+    currentUser = carrierEditor
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest({ unload_request_status: draftStatus }) })
+    deleteUnloadRequestMock.mockResolvedValue(undefined)
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar' }))
+    expect(deleteUnloadRequestMock).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar solicitud' }))
+
+    await waitFor(() => expect(deleteUnloadRequestMock).toHaveBeenCalledWith(12))
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/unload-requests'))
+  })
+
+  test('hides Aprobar and Rechazar from the receiving organization when it is not the pending decider', async () => {
+    currentUser = { id: 2, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 2 }
+    // Dos pasos, primer paso: decide el destinatario (Subgestor 30), no la receptora (2).
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({ target_organization_id: 30, pending_decider_organization_id: 30 }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument()
+  })
+
+  test('shows Aprobar and Rechazar to the pending decider in INTERMEDIARY_APPROVED', async () => {
+    currentUser = { id: 2, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 2 }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        target_organization_id: 30,
+        pending_decider_organization_id: 2,
+        unload_request_status: { id: 5, code: 'INTERMEDIARY_APPROVED', name: 'Pendiente del Gestor', is_final: false },
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByText('Pendiente del Gestor')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Aprobar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rechazar' })).toBeInTheDocument()
+  })
+
+  // Spec 009, US3 (T041): aprobación en dos pasos.
+  const intermediaryApproved = {
+    target_organization_id: 30,
+    target_organization: { id: 30, legal_name: 'SubGestor SAS' },
+    pending_decider_organization_id: 2,
+    unload_request_status: { id: 5, code: 'INTERMEDIARY_APPROVED', name: 'Pendiente del Gestor', is_final: false },
+    intermediary_decided_at: '2026-11-07T15:30:00Z',
+  }
+
+  test('shows who approved the first step while pending the Gestor', async () => {
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest(intermediaryApproved) })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByText('Pendiente del Gestor')).toBeInTheDocument()
+    expect(screen.getByText('Primer paso aprobado por')).toBeInTheDocument()
+    // Sin usuario (T044e): la organización del destinatario y la fecha.
+    expect(screen.getByText(/^SubGestor SAS · /)).toBeInTheDocument()
+  })
+
+  test('hides the first-step approver on single-step requests', async () => {
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByText('Primer paso aprobado por')).not.toBeInTheDocument()
+  })
+
+  test('the Subgestor decides the first step; the receiving Gestor does not', async () => {
+    const firstStep = baseUnloadRequest({
+      target_organization_id: 30,
+      target_organization: { id: 30, legal_name: 'SubGestor SAS' },
+      pending_decider_organization_id: 30,
+    })
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: firstStep })
+
+    currentUser = { id: 31, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 30 }
+    const { unmount } = render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+    expect(screen.getByRole('button', { name: 'Aprobar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rechazar' })).toBeInTheDocument()
+    unmount()
+
+    currentUser = { id: 2, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 2 }
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument()
+  })
+
+  test('the Subgestor no longer decides once pending the Gestor', async () => {
+    currentUser = { id: 31, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 30 }
+    fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest(intermediaryApproved) })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rechazar' })).not.toBeInTheDocument()
+  })
+
+  // Spec 009, T054: auxiliar en el detalle.
+  test('shows the assistant when there is one', async () => {
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        assistant_personnel_id: 8,
+        assistant_personnel: {
+          id: 8,
+          person_id: 9,
+          license_number: null,
+          license_category: null,
+          license_expiration_date: null,
+          has_hazmat_permit: false,
+          person: { id: 9, full_name: 'Ana Gómez', document_type: 'CC', document_number: '456' },
+        },
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByText('Auxiliar')).toBeInTheDocument()
+    expect(screen.getByText('Ana Gómez')).toBeInTheDocument()
+  })
+
+  // Spec 009, decisión 14: la cita la gestionan solo los dos lados de la solicitud.
+  test('the Subgestor of a two-step request can schedule the reception', async () => {
+    currentUser = { id: 31, is_platform_staff: false, permissions: ['unload_requests.read', 'plant_reception_schedules.manage'], tenant_organization_id: 30 }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        target_organization_id: 30,
+        target_organization: { id: 30, legal_name: 'SubGestor SAS' },
+        pending_decider_organization_id: null,
+        unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(await screen.findByRole('button', { name: '+ Programar Recepción' })).toBeInTheDocument()
+  })
+
+  test('an organization on neither side does not see the reception actions', async () => {
+    currentUser = { id: 70, is_platform_staff: false, permissions: ['unload_requests.read', 'plant_reception_schedules.manage'], tenant_organization_id: 77 }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({ unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false } }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: '+ Programar Recepción' })).not.toBeInTheDocument()
+  })
+
+  test('platform staff keeps Aprobar while a decision is pending', async () => {
+    currentUser = { id: 9, is_platform_staff: true, permissions: ['unload_requests.read', 'unload_requests.decide'], tenant_organization_id: 99 }
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByRole('button', { name: 'Aprobar' })).toBeInTheDocument()
   })
 
   test('shows the load error message when fetching fails', async () => {

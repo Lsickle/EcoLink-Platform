@@ -3779,9 +3779,12 @@ export type UpdateBranchLocationPayload = {
 // (dueño de `receiving_branch_id`) aprueba/rechaza. Grafo de 4 estados
 // (`unload_request_statuses`, sin agregado por ítems): Draft->(submit)->
 // Submitted->(approve)->Approved / ->(reject)->Rejected.
+// Spec 009: estado nuevo `INTERMEDIARY_APPROVED` ("Pendiente del Gestor") en
+// la aprobación de dos pasos (destinatario Subgestor, receptora de su Gestor):
+// Submitted->(approve Subgestor)->IntermediaryApproved->(approve Gestor)->Approved.
 export type AdminUnloadRequestStatus = {
   id: number
-  code: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED'
+  code: 'DRAFT' | 'SUBMITTED' | 'INTERMEDIARY_APPROVED' | 'APPROVED' | 'REJECTED'
   name: string
   sort_order: number
   is_initial: boolean
@@ -3803,6 +3806,9 @@ export type AdminUnloadRequest = {
   carrier_organization_id: number | null
   vehicle_id: number | null
   transport_personnel_id: number | null
+  // Spec 009, T054 (decisión 13, FR-014a): auxiliar opcional, mismo catálogo
+  // `transport_personnel` que el conductor y distinto de él.
+  assistant_personnel_id?: number | null
   service_modality: 'COLLECTION' | 'SELF_TRANSPORT'
   estimated_arrival_at: string | null
   priority: string
@@ -3811,9 +3817,18 @@ export type AdminUnloadRequest = {
   is_active: boolean
   created_at: string
   updated_at: string
+  // Spec 009 (data-model.md): destinatario escogido por el Generador (Gestor o
+  // Subgestor). NULL en las solicitudes que nacen de una programación (D-PRG-13).
+  target_organization_id?: number | null
+  intermediary_decided_at?: string | null
+  // Campo calculado por el backend (`pendingDeciderOrganizationId()`): la
+  // organización que decide el paso actual; NULL fuera de SUBMITTED /
+  // INTERMEDIARY_APPROVED. El frontend lo usa para mostrar aprobar/rechazar.
+  pending_decider_organization_id?: number | null
   unload_request_status?: AdminUnloadRequestStatus
   receiving_branch?: { id: number; name: string; organization_id: number }
   carrier_organization?: { id: number; legal_name: string } | null
+  target_organization?: { id: number; legal_name: string } | null
   transport_schedule?: { id: number; schedule_number: string } | null
 }
 
@@ -3849,7 +3864,9 @@ export type AdminPlantReceptionSchedule = {
   scheduled_date: string
   scheduled_start_at: string
   scheduled_end_at: string
-  proposed_by_role: 'LOGISTICS_COORDINATOR' | 'GENERATOR' | 'RECEPTION_COORDINATOR'
+  // `INTERMEDIARY` (spec 009, decisión 14): el Subgestor destinatario de una
+  // solicitud de dos pasos, del lado que pide (como el Generador).
+  proposed_by_role: 'LOGISTICS_COORDINATOR' | 'GENERATOR' | 'INTERMEDIARY' | 'RECEPTION_COORDINATOR'
   proposed_by_user_id: number
   proposed_at: string
   counter_proposed_date: string | null
@@ -3905,6 +3922,26 @@ export type AdminPlantReceptionScheduleAgendaRow = AdminPlantReceptionSchedule &
   }
 }
 
+// Formas reducidas que `UnloadRequestController::show()` devuelve para el
+// vehículo y el personal de transporte (spec 009, decisión 15).
+export type UnloadRequestVehicle = {
+  id: number
+  plate_number: string
+  vehicle_type_id: number | null
+  operational_status: string | null
+  vehicle_type: { id: number; name: string } | null
+}
+
+export type UnloadRequestPersonnel = {
+  id: number
+  person_id: number
+  license_number: string | null
+  license_category: string | null
+  license_expiration_date: string | null
+  has_hazmat_permit: boolean
+  person: { id: number; full_name: string; document_type: string | null; document_number: string | null }
+}
+
 // GET /api/admin/unload-requests/{id} -- ver `UnloadRequestController::show()`.
 // A diferencia de la fila de `index()`, TODAS las relaciones vienen SIEMPRE
 // eager-cargadas.
@@ -3918,9 +3955,15 @@ export type AdminUnloadRequestDetail = Omit<
   transport_schedule: { id: number; schedule_number: string; organization_id: number } | null
   origin_branch: { id: number; name: string; organization_id: number } | null
   carrier_organization: { id: number; legal_name: string } | null
-  vehicle: { id: number; plate_number: string } | null
-  transport_personnel: { id: number; person: { id: number; first_name: string; last_name: string } } | null
+  // Spec 009 (decisión 15, T044b, Ley 1581): forma reducida -- del vehículo
+  // solo placa, tipo y estado; del personal solo licencia y nombre/documento.
+  vehicle: UnloadRequestVehicle | null
+  transport_personnel: UnloadRequestPersonnel | null
+  // Spec 009, T054 (FR-014a).
+  assistant_personnel?: UnloadRequestPersonnel | null
   items: AdminUnloadRequestItem[]
+  // Spec 009 (T044e): ya no viaja quién aprobó el primer paso, solo
+  // `intermediary_decided_at` (en `AdminUnloadRequest`).
   // "Vigente" -- ver `UnloadRequest::activeReceptionSchedule()`. NULL si
   // todavía no se ha propuesto ninguna franja para esta solicitud.
   active_reception_schedule: AdminPlantReceptionSchedule | null
@@ -3932,25 +3975,72 @@ export type AdminUnloadRequestDetail = Omit<
 // mayoría de las filas nacen automáticamente al confirmar una
 // `transport_schedule` (D-PRG-13) -- este payload cubre solo el caso
 // excepcional.
+//
+// Spec 009 (contracts/api.md): el Generador escoge el destinatario
+// (`target_organization_id`). `service_modality` ya no se manda: toda
+// creación manual nace `SELF_TRANSPORT` (R5). `carrier_organization_id` solo
+// lo respeta el backend para personal de EcoLink. Vehículo y conductor pueden
+// ir en NULL en el Borrador; el envío los exige (FR-017). Mismo cuerpo para
+// `PUT unload-requests/{id}` (`updateUnloadRequest`).
 export type CreateUnloadRequestPayload = {
+  target_organization_id: number
   receiving_branch_id: number
-  origin_branch_id?: number
-  vehicle_id?: number
-  transport_personnel_id?: number
-  service_modality?: 'COLLECTION' | 'SELF_TRANSPORT'
-  estimated_arrival_at?: string
+  origin_branch_id: number
+  vehicle_id?: number | null
+  transport_personnel_id?: number | null
+  // Spec 009, T054 (FR-014a): opcional también para enviar.
+  assistant_personnel_id?: number | null
+  estimated_arrival_at?: string | null
   priority?: string
   carrier_organization_id?: number
   items: Array<{
     waste_id: number
     requested_quantity: number
     unit_of_measure?: string
-    packaging_type?: string
+    packaging_type?: string | null
   }>
 }
 
+export type UpdateUnloadRequestPayload = CreateUnloadRequestPayload
+
 export type RejectUnloadRequestPayload = {
   rejection_reason: string
+}
+
+// GET /api/admin/unload-requests/counterparties (spec 009) -- destinatarios
+// posibles del Generador. `cartera_blocked` (FR-016a): el formulario lo
+// muestra y explica, el backend rechaza guardar/enviar.
+export type UnloadRequestCounterparty = {
+  id: number
+  legal_name: string
+  tax_id: string
+  role: 'GESTOR' | 'SUBGESTOR'
+  cartera_blocked: boolean
+}
+
+export type UnloadRequestReceivingBranch = {
+  id: number
+  name: string
+  address: string | null
+  municipality: { id: number; name: string } | null
+  department: { id: number; name: string } | null
+}
+
+// GET /api/admin/unload-requests/receiving-branches?target_organization_id=
+// (spec 009) -- sedes receptoras agrupadas por organización. Con un Subgestor
+// destinatario viene su propio grupo (`is_target: true`) y uno por cada Gestor
+// con vínculo activo (excepción a la spec 006, solo aquí).
+export type UnloadRequestReceivingBranchGroup = {
+  organization: { id: number; legal_name: string; role: 'GESTOR' | 'SUBGESTOR'; is_target: boolean }
+  branches: UnloadRequestReceivingBranch[]
+}
+
+// GET /api/admin/unload-requests/eligible-wastes (spec 009) -- misma forma
+// que `service-requests/eligible-wastes` pero sin el id de la evaluación (el
+// ítem de descargue no lo guarda): solo los nombres de tratamiento.
+export type UnloadRequestEligibleWaste = {
+  waste: { id: number; name: string; code: string | null; waste_category: { id: number; name: string } | null }
+  treatments: string[]
 }
 
 // POST .../reception-schedule -- ver `PlantReceptionScheduleController::propose()`.

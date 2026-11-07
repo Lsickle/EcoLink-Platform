@@ -218,6 +218,9 @@ test('OPERACIONES queda con wastes.*/treatment_approvals.read+create/relaciones 
         // coordina la cita de recepción y gestiona el manifiesto de descargue.
         'unload_requests.read', 'unload_requests.decide',
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
+        // Spec 009 (decisión del usuario, 2026-11-07): solo lectura de los
+        // muelles, para escoger el muelle en el panel de la cita.
+        'branch_locations.read',
         'manifest_unloads.read', 'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.sign', 'manifest_unloads.cancel',
         // Selector de `receiver_person_id` (firmante receptor del manifiesto).
         'contacts.read',
@@ -439,7 +442,8 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
         expect($actor->hasPermission($code))->toBeTrue();
     }
 
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(29);
+    // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`.
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(30);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
@@ -451,8 +455,9 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(31)
-        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(29);
+    // 32 filas / 30 activas desde la spec 009 (2026-11-07): + `branch_locations.read`.
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(32)
+        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(30);
 });
 
 test('ADMINISTRADOR queda con los permisos de auditoría (audit.read/audit.export) -- confirmado explícitamente por el usuario 2026-07-14', function () {
@@ -488,7 +493,8 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
         ->and(Role::query()->count())->toBe(4)
         ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(133)
         ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(24)
-        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(29)
+        // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`.
+        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(30)
         ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(8);
 });
 

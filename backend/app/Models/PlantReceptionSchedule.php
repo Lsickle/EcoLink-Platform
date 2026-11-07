@@ -46,6 +46,13 @@ class PlantReceptionSchedule extends Model
 
     public const ROLE_RECEPTION_COORDINATOR = 'RECEPTION_COORDINATOR';
 
+    /**
+     * Spec 009 (decisión 14): el Subgestor destinatario de una solicitud de
+     * dos pasos, que actúa del lado del Generador sin registrarse como él.
+     * `proposed_by_role` es VARCHAR(30) sin CHECK: no requiere migración.
+     */
+    public const ROLE_INTERMEDIARY = 'INTERMEDIARY';
+
     protected function casts(): array
     {
         return [

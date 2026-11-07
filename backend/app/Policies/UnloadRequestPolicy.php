@@ -39,8 +39,9 @@ class UnloadRequestPolicy
     }
 
     /**
-     * Cubre `submit()` -- solo el lado TRANSPORTADOR (dueño de
-     * `carrier_organization_id`) puede enviar su propia solicitud.
+     * Cubre `submit()`, `update()` y `destroy()` (spec 009, FR-018) -- solo
+     * el lado TRANSPORTADOR (dueño de `carrier_organization_id`) puede
+     * enviar, editar o eliminar su propia solicitud.
      */
     public function manage(User $actor, UnloadRequest $unloadRequest): bool
     {
@@ -49,12 +50,29 @@ class UnloadRequestPolicy
     }
 
     /**
-     * Cubre `approve()`/`reject()` -- SOLO la organización RECEPTORA
-     * (dueña de `receiving_branch_id`) decide.
+     * Cubre `approve()`/`reject()` -- decide la organización del PASO ACTUAL
+     * (spec 009, data-model.md, `UnloadRequest::pendingDeciderOrganizationId()`):
+     *   - en un paso (solicitudes automáticas, o destinatario dueño de la
+     *     sede): la organización RECEPTORA, como hasta ahora (FR-019, FR-026);
+     *   - en dos pasos (US3): primero el destinatario (Subgestor) y después la
+     *     receptora (Gestor) (FR-020).
+     *
+     * En un estado sin decisión pendiente (Borrador, Aprobada, Rechazada) se
+     * conserva la receptora, para que el controlador siga respondiendo 422
+     * "estado incorrecto" en vez de 403.
      */
     public function decide(User $actor, UnloadRequest $unloadRequest): bool
     {
-        return $actor->hasPermission('unload_requests.decide')
-            && ($actor->isPlatformStaff() || $unloadRequest->receivingOrganizationId() === $actor->tenant_organization_id);
+        if (! $actor->hasPermission('unload_requests.decide')) {
+            return false;
+        }
+
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        $deciderOrganizationId = $unloadRequest->pendingDeciderOrganizationId() ?? $unloadRequest->receivingOrganizationId();
+
+        return $deciderOrganizationId !== null && $deciderOrganizationId === $actor->tenant_organization_id;
     }
 }

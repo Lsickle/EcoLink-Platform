@@ -254,6 +254,12 @@ class PlantReceptionScheduleService
             return PlantReceptionSchedule::ROLE_RECEPTION_COORDINATOR;
         }
 
+        // Spec 009 (decisión 14): el Subgestor destinatario de la US3 se
+        // registra con su propio rol, nunca como Generador.
+        if ($unloadRequest->isIntermediaryActor($actor)) {
+            return PlantReceptionSchedule::ROLE_INTERMEDIARY;
+        }
+
         if ($unloadRequest->service_modality === UnloadRequest::MODALITY_SELF_TRANSPORT) {
             return PlantReceptionSchedule::ROLE_GENERATOR;
         }
@@ -318,9 +324,23 @@ class PlantReceptionScheduleService
             return;
         }
 
-        $lastProposingOrganizationId = User::query()->find($lastProposerUserId)?->tenant_organization_id;
+        // Spec 009 (decisión 14, T044a): la "otra parte" es el otro LADO de la
+        // cita, no solo otra organización. El Generador y el Subgestor de la
+        // US3 están del mismo lado: ninguno confirma lo que propuso el otro.
+        $unloadRequest = $schedule->unloadRequest()->firstOrFail();
+        $lastProposer = User::query()->find($lastProposerUserId);
+        $lastProposerSide = $lastProposer === null ? null : $unloadRequest->receptionScheduleSideOf($lastProposer);
+        $actorSide = $unloadRequest->receptionScheduleSideOf($actor);
 
-        if ($lastProposingOrganizationId !== null && $lastProposingOrganizationId === $actor->tenant_organization_id) {
+        if ($lastProposerSide !== null && $lastProposerSide === $actorSide) {
+            throw ValidationException::withMessages([
+                'confirmed_by' => ['No puede confirmar esta franja: está del mismo lado que quien realizó la última propuesta o contrapropuesta vigente. Debe confirmarla la otra parte.'],
+            ]);
+        }
+
+        // Respaldo del criterio original: misma organización, aunque no se
+        // haya podido resolver el lado.
+        if ($lastProposer?->tenant_organization_id !== null && $lastProposer->tenant_organization_id === $actor->tenant_organization_id) {
             throw ValidationException::withMessages([
                 'confirmed_by' => ['No puede confirmar esta franja: pertenece a la misma organización que realizó la última propuesta o contrapropuesta vigente. Debe confirmarla la otra parte.'],
             ]);

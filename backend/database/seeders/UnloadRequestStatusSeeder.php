@@ -9,7 +9,8 @@ use Illuminate\Database\Seeder;
 /**
  * Catálogo BASE "unload_request_statuses" (Fase 4 "Cita de Recepción en
  * Planta", D-PRG-02) -- grafo grueso confirmado por esta tarea: Draft ->
- * Submitted -> Approved/Rejected (4 filas, sin agregado por ítems, mismo
+ * Submitted -> Approved/Rejected, más `INTERMEDIARY_APPROVED` de la spec 009
+ * (aprobación en dos pasos, R3) (5 filas, sin agregado por ítems, mismo
  * espíritu que `ServiceRequestWorkflowSeeder` pero mucho más simple -- ver
  * `UnloadRequestWorkflowSeeder`).
  *
@@ -25,8 +26,11 @@ class UnloadRequestStatusSeeder extends Seeder
     private const STATUSES = [
         'DRAFT' => ['Borrador', 1, true, false],
         'SUBMITTED' => ['Enviada', 2, false, false],
-        'APPROVED' => ['Aprobada', 3, false, true],
-        'REJECTED' => ['Rechazada', 4, false, true],
+        // Spec 009 (R3, FR-021): primer paso aprobado por el Subgestor,
+        // pendiente de que el Gestor dueño de la sede receptora confirme.
+        'INTERMEDIARY_APPROVED' => ['Pendiente del Gestor', 3, false, false],
+        'APPROVED' => ['Aprobada', 4, false, true],
+        'REJECTED' => ['Rechazada', 5, false, true],
     ];
 
     public function run(): void

@@ -138,3 +138,60 @@ test('index() acota el listado a las sedes de la organización actora', function
 
     expect($response->json('total'))->toBe(2);
 });
+
+// ---- Spec 009 (decisión del usuario, 2026-11-07): OPERACIONES lee los muelles ----
+// El panel de la cita de recepción deja escoger el muelle; el rol de la planta
+// receptora (OPERACIONES) recibía 403. Solo LECTURA y solo de su organización.
+
+function blOperacionesActor(int $tenantOrganizationId): User
+{
+    $actor = User::factory()->create(['tenant_organization_id' => $tenantOrganizationId]);
+    UserRole::query()->create([
+        'user_id' => $actor->id,
+        'role_id' => Role::query()->where('code', 'OPERACIONES')->firstOrFail()->id,
+        'is_active' => true,
+    ]);
+
+    return $actor;
+}
+
+test('spec 009: OPERACIONES lista los muelles de una sede de su organización', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $own = BranchLocation::factory()->create(['branch_id' => $branch->id]);
+    $actor = blOperacionesActor($organization->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/branch-locations?branch_id={$branch->id}")
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $own->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/branch-locations/{$own->id}")->assertOk();
+});
+
+test('spec 009: OPERACIONES no ve los muelles de otra organización', function () {
+    $organization = Organization::factory()->create();
+    $foreignOrganization = Organization::factory()->create();
+    $foreignBranch = Branch::factory()->create(['organization_id' => $foreignOrganization->id]);
+    $foreign = BranchLocation::factory()->create(['branch_id' => $foreignBranch->id]);
+    $actor = blOperacionesActor($organization->id);
+
+    $this->actingAs($actor)->getJson("/api/admin/branch-locations?branch_id={$foreignBranch->id}")
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+
+    $this->actingAs($actor)->getJson("/api/admin/branch-locations/{$foreign->id}")->assertForbidden();
+});
+
+test('spec 009: OPERACIONES no crea ni edita muelles (solo lectura)', function () {
+    $organization = Organization::factory()->create();
+    $branch = Branch::factory()->create(['organization_id' => $organization->id]);
+    $own = BranchLocation::factory()->create(['branch_id' => $branch->id]);
+    $actor = blOperacionesActor($organization->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/branch-locations', [
+        'branch_id' => $branch->id, 'code' => 'M99', 'name' => 'Muelle 99',
+    ])->assertForbidden();
+
+    $this->actingAs($actor)->putJson("/api/admin/branch-locations/{$own->id}", ['name' => 'Otro'])->assertForbidden();
+});

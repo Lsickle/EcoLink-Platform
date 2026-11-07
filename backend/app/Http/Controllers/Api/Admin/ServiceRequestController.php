@@ -5,10 +5,8 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
-use App\Models\BranchWasteExclusion;
 use App\Models\CancellationReason;
 use App\Models\Organization;
-use App\Models\OrganizationCarteraStatus;
 use App\Models\ServiceItemStatus;
 use App\Models\ServiceStatus;
 use App\Models\Waste;
@@ -21,6 +19,7 @@ use App\Services\CommercialCounterpartyService;
 use App\Services\TreatmentApprovalPresenter;
 use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
+use App\Services\WasteEligibilityService;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -354,26 +353,11 @@ class ServiceRequestController extends Controller
         }
 
         $counterpartyId = (int) $data['counterparty_organization_id'];
-        $service = new CommercialCounterpartyService;
 
-        $approvals = WasteTreatmentApproval::query()
-            ->where('is_active', true)
-            ->whereHas('waste', fn ($query) => $query
-                ->where('organization_id', $organizationId)
-                ->where('status', Waste::STATUS_APPROVED)
-                ->when($branchId !== null, fn ($query) => $query->appliesToBranch($branchId)))
-            ->with([
-                'waste:id,name,code,organization_id,waste_category_id',
-                'waste.wasteCategory:id,name',
-                'branchTreatment.treatment:id,code,name',
-                'organization:id,legal_name',
-                'forwardedByOrganization:id,legal_name',
-                'delegatedByOrganization:id,legal_name',
-            ])
-            ->get()
-            // Spec 008 (FR-007, R9): técnicamente completa.
-            ->filter(fn (WasteTreatmentApproval $approval) => $approval->isTechnicallyComplete()
-                && $service->resolveForApproval($approval)['counterparty_organization_id'] === $counterpartyId);
+        // Spec 009 (R6): la regla vive en el servicio compartido con la
+        // solicitud de descargue; mismo resultado que antes (spec 008 FR-007,
+        // spec 005 FR-011).
+        $approvals = (new WasteEligibilityService)->eligibleApprovals((int) $organizationId, $counterpartyId, $branchId);
 
         $hidesEvaluator = ! $actor->isPlatformStaff();
 
@@ -958,14 +942,8 @@ class ServiceRequestController extends Controller
      */
     private function assertCarteraNotBlocked(int $generatorOrganizationId, int $gestorOrganizationId, int $itemIndex): void
     {
-        $carteraStatus = OrganizationCarteraStatus::query()
-            ->where('generator_organization_id', $generatorOrganizationId)
-            ->where('gestor_organization_id', $gestorOrganizationId)
-            ->where('is_active', true)
-            ->with('carteraStatus')
-            ->first();
-
-        if ($carteraStatus !== null && $carteraStatus->blocksNewRequests()) {
+        // Spec 009 (R6): la consulta vive en `WasteEligibilityService`.
+        if ((new WasteEligibilityService)->carteraBlocks($generatorOrganizationId, $gestorOrganizationId)) {
             throw ValidationException::withMessages([
                 "items.{$itemIndex}.waste_treatment_approval_id" => ['No es posible crear solicitudes para este Gestor: el estado de cartera actual las bloquea.'],
             ]);
@@ -999,39 +977,15 @@ class ServiceRequestController extends Controller
     }
 
     /**
-     * Una sola consulta a `branch_waste_exclusions` por solicitud, no una por
-     * ítem (plan, Performance Goals). Devuelve un error `items.{i}.waste_id`
-     * por cada ítem cuyo residuo está excluido, nombrando residuo y sede.
+     * Spec 009 (R6): la consulta vive en `WasteEligibilityService`, compartida
+     * con la solicitud de descargue; mismos mensajes que antes.
      *
      * @param  array<int, Waste>  $wastesByIndex  índice del ítem => residuo
      * @return array<string, list<string>>
      */
     private function branchExclusionErrors(int $branchId, array $wastesByIndex): array
     {
-        if ($wastesByIndex === []) {
-            return [];
-        }
-
-        $excludedWasteIds = BranchWasteExclusion::query()
-            ->where('branch_id', $branchId)
-            ->whereIn('waste_id', collect($wastesByIndex)->pluck('id')->unique()->values()->all())
-            ->pluck('waste_id')
-            ->all();
-
-        if ($excludedWasteIds === []) {
-            return [];
-        }
-
-        $branchName = Branch::withTrashed()->find($branchId)?->name;
-        $errors = [];
-
-        foreach ($wastesByIndex as $index => $waste) {
-            if (in_array($waste->id, $excludedWasteIds, true)) {
-                $errors["items.{$index}.waste_id"] = ["El residuo «{$waste->name}» está excluido de la sede «{$branchName}»."];
-            }
-        }
-
-        return $errors;
+        return (new WasteEligibilityService)->branchExclusionErrors($branchId, $wastesByIndex);
     }
 
     /**

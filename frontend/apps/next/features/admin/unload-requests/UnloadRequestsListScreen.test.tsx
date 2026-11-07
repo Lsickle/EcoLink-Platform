@@ -17,7 +17,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-let currentUser: { id: number; is_platform_staff: boolean; permissions: string[] } | null = {
+let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; tenant_organization_id?: number } | null = {
   id: 1,
   is_platform_staff: false,
   permissions: ['unload_requests.read'],
@@ -58,6 +58,8 @@ function unloadRequestsPage(overrides: Partial<Record<string, unknown>> = {}) {
         receiving_branch: { id: 3, name: 'Planta Norte', organization_id: 2 },
         carrier_organization: { id: 1, legal_name: 'Transportes ABC S.A.S.' },
         transport_schedule: { id: 9, schedule_number: 'PRG-1-ABCDEFGH' },
+        target_organization_id: 2,
+        target_organization: { id: 2, legal_name: 'EcoGestor SAS' },
       },
     ],
     total: 1,
@@ -108,6 +110,47 @@ describe('UnloadRequestsListScreen', () => {
     fireEvent.click(screen.getByText('SOL-1-ABCDEFGH'))
 
     expect(pushMock).toHaveBeenCalledWith('/admin/unload-requests/12')
+  })
+
+  // Spec 009, US1 (T028).
+  test('shows the "Destinatario" column with the target organization', async () => {
+    render(<UnloadRequestsListScreen />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByRole('columnheader', { name: 'Destinatario' })).toBeInTheDocument()
+    expect(screen.getByText('EcoGestor SAS')).toBeInTheDocument()
+  })
+
+  test('hides "Nueva solicitud de descargue" without unload_requests.create', async () => {
+    render(<UnloadRequestsListScreen />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Nueva solicitud de descargue' })).not.toBeInTheDocument()
+  })
+
+  test('shows "Nueva solicitud de descargue" with unload_requests.create and navigates to the form', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.create'] }
+    render(<UnloadRequestsListScreen />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva solicitud de descargue' }))
+
+    expect(pushMock).toHaveBeenCalledWith('/admin/unload-requests/new')
+  })
+
+  test('the status filter includes "Pendiente del Gestor"', async () => {
+    render(<UnloadRequestsListScreen />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+    fetchUnloadRequestsMock.mockClear()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    const option = await screen.findByRole('option', { name: 'Pendiente del Gestor' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+
+    expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'INTERMEDIARY_APPROVED' }))
   })
 
   test('shows an empty message when there are no results', async () => {

@@ -2,6 +2,7 @@
 
 use App\Models\Branch;
 use App\Models\BusinessRole;
+use App\Models\GeneratorGestorRelationship;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationContact;
@@ -19,6 +20,7 @@ use App\Models\WorkflowLog;
 use App\Services\UnloadRequestAutomationService;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestStatusSeeder;
+use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -68,6 +70,7 @@ beforeEach(function () {
     $this->seed(ManifestStatusSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestWorkflowSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
 });
 
 /**
@@ -167,20 +170,48 @@ function urConfirmedScheduleFixture(Organization $generator, Organization $gesto
 }
 
 /**
- * Creación MANUAL "anticipada" (D-RCP) + envío -- `$carrierOrganization`
- * crea/envía, `$receivingBranch` puede pertenecer a CUALQUIER organización
- * (sin la restricción de `TransportScheduleController::store()`), mismo
- * criterio explícito de esta tarea ("caso anticipada").
+ * Spec 009 (R5, T021): la creación manual pasa a ser SOLO autotransporte. El
+ * transportador es la organización del actor, que escoge un destinatario con
+ * vínculo activo (`target_organization_id`), una sede receptora de ese
+ * destinatario, su sede de origen y residuos elegibles para él. Este helper
+ * arma lo mínimo: vínculo `$carrier` -> dueño de `$receivingBranch` y un
+ * residuo de `$carrier` aprobado por ese dueño.
+ */
+function urSelfTransportPayload(Organization $carrier, Branch $receivingBranch, array $overrides = []): array
+{
+    ensureGeneratorBusinessRole($carrier);
+
+    $receiverId = $receivingBranch->organization_id;
+
+    GeneratorGestorRelationship::query()->firstOrCreate([
+        'generator_organization_id' => $carrier->id,
+        'gestor_organization_id' => $receiverId,
+    ]);
+
+    $waste = Waste::factory()->create(['status' => Waste::STATUS_APPROVED, 'organization_id' => $carrier->id]);
+    WasteTreatmentApproval::factory()->viable()->create(['organization_id' => $receiverId, 'waste_id' => $waste->id]);
+
+    return array_replace([
+        'target_organization_id' => $receiverId,
+        'receiving_branch_id' => $receivingBranch->id,
+        'origin_branch_id' => Branch::factory()->create(['organization_id' => $carrier->id])->id,
+        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100, 'unit_of_measure' => 'KG']],
+    ], $overrides);
+}
+
+/**
+ * Creación MANUAL en autotransporte (spec 009) + envío -- `$carrierOrganization`
+ * crea/envía con su propio vehículo y conductor (obligatorios para enviar,
+ * FR-017); decide la organización dueña de `$receivingBranch`.
  */
 function urManualSubmittedRequestFixture(Organization $carrierOrganization, Branch $receivingBranch): UnloadRequest
 {
-    $waste = Waste::factory()->create();
     $actor = urActor(['unload_requests.create', 'unload_requests.update'], $carrierOrganization->id);
 
-    $response = test()->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = test()->actingAs($actor)->postJson('/api/admin/unload-requests', urSelfTransportPayload($carrierOrganization, $receivingBranch, [
+        'vehicle_id' => Vehicle::factory()->create(['organization_id' => $carrierOrganization->id])->id,
+        'transport_personnel_id' => TransportPersonnel::factory()->create(['organization_id' => $carrierOrganization->id])->id,
+    ]))->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
@@ -318,43 +349,37 @@ test('el índice único parcial unload_requests_active_unique rechaza una segund
     ]))->toThrow(UniqueConstraintViolationException::class);
 });
 
-// ---- store(): creación manual "anticipada" (D-RCP) ----
+// ---- store(): creación manual, solo autotransporte (spec 009, R5) ----
 
-test('store() crea una unload_request manual en DRAFT (caso anticipada, sin manifest_load_id/transport_schedule_id)', function () {
+test('store() crea una unload_request manual en DRAFT y SELF_TRANSPORT (spec 009 R5, sin manifest_load_id/transport_schedule_id)', function () {
+    $generator = urGeneratorOrganization();
     $gestor = urGestorOrganization();
     $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
-    $actor = urActor(['unload_requests.create'], $gestor->id);
+    $payload = urSelfTransportPayload($generator, $receivingBranch);
+    $waste = Waste::query()->findOrFail($payload['items'][0]['waste_id']);
+    $actor = urActor(['unload_requests.create'], $generator->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [
-            ['waste_id' => $waste->id, 'requested_quantity' => 100, 'unit_of_measure' => 'KG'],
-        ],
-    ])->assertCreated();
+    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', $payload)->assertCreated();
 
     $response->assertJsonPath('unload_request.unload_request_status.code', 'DRAFT')
-        ->assertJsonPath('unload_request.carrier_organization_id', $gestor->id)
+        ->assertJsonPath('unload_request.service_modality', UnloadRequest::MODALITY_SELF_TRANSPORT)
+        ->assertJsonPath('unload_request.carrier_organization_id', $generator->id)
+        ->assertJsonPath('unload_request.target_organization_id', $gestor->id)
         ->assertJsonPath('unload_request.manifest_load_id', null)
         ->assertJsonPath('unload_request.transport_schedule_id', null)
         ->assertJsonPath('unload_request.items.0.waste_id', $waste->id);
 });
 
 test('store() rechaza (422) un vehicle_id que NO pertenece a la organización actora', function () {
-    $gestor = urGestorOrganization();
+    $generator = urGeneratorOrganization();
     $foreignGestor = urGestorOrganization();
-    $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
+    $receivingBranch = Branch::factory()->create(['organization_id' => urGestorOrganization()->id]);
     $foreignVehicle = Vehicle::factory()->create(['organization_id' => $foreignGestor->id]);
-    $actor = urActor(['unload_requests.create'], $gestor->id);
+    $actor = urActor(['unload_requests.create'], $generator->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
+    $this->actingAs($actor)->postJson('/api/admin/unload-requests', urSelfTransportPayload($generator, $receivingBranch, [
         'vehicle_id' => $foreignVehicle->id,
-        'items' => [
-            ['waste_id' => $waste->id, 'requested_quantity' => 100],
-        ],
-    ])->assertUnprocessable()->assertJsonValidationErrors('vehicle_id');
+    ]))->assertUnprocessable()->assertJsonValidationErrors('vehicle_id');
 });
 
 // Decisión del usuario (2026-10-12): la solicitud manual aplica la MISMA regla
@@ -363,9 +388,8 @@ test('store() rechaza (422) un vehicle_id que NO pertenece a la organización ac
 // vínculo ACTIVO en `organization_contacts`. La validación vieja solo miraba
 // pertenencia, con `withTrashed()` y dejando pasar si no encontraba el registro.
 test('store() rechaza (422) un transport_personnel_id que no es asignable', function (string $reason, string $messageFragment) {
-    $gestor = urGestorOrganization();
-    $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
+    $gestor = urGeneratorOrganization();
+    $receivingBranch = Branch::factory()->create(['organization_id' => urGestorOrganization()->id]);
     $actor = urActor(['unload_requests.create'], $gestor->id);
 
     $personnel = TransportPersonnel::factory()->create([
@@ -390,11 +414,9 @@ test('store() rechaza (422) un transport_personnel_id que no es asignable', func
         $personnel->delete();
     }
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
+    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', urSelfTransportPayload($gestor, $receivingBranch, [
         'transport_personnel_id' => $personnel->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertUnprocessable()->assertJsonValidationErrors('transport_personnel_id');
+    ]))->assertUnprocessable()->assertJsonValidationErrors('transport_personnel_id');
 
     expect($response->json('errors.transport_personnel_id.0'))->toContain('conductor')->toContain($messageFragment)
         ->and(UnloadRequest::query()->count())->toBe(0);
@@ -406,17 +428,14 @@ test('store() rechaza (422) un transport_personnel_id que no es asignable', func
 ]);
 
 test('store() acepta un transport_personnel_id activo y con vínculo ACTIVO con la organización actora', function () {
-    $gestor = urGestorOrganization();
-    $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
-    $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
-    $actor = urActor(['unload_requests.create'], $gestor->id);
+    $generator = urGeneratorOrganization();
+    $receivingBranch = Branch::factory()->create(['organization_id' => urGestorOrganization()->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $generator->id]);
+    $actor = urActor(['unload_requests.create'], $generator->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
+    $this->actingAs($actor)->postJson('/api/admin/unload-requests', urSelfTransportPayload($generator, $receivingBranch, [
         'transport_personnel_id' => $personnel->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated()->assertJsonPath('unload_request.transport_personnel_id', $personnel->id);
+    ]))->assertCreated()->assertJsonPath('unload_request.transport_personnel_id', $personnel->id);
 });
 
 test('store() rechaza (403) un actor sin el permiso unload_requests.create', function () {
@@ -450,16 +469,12 @@ test('submit() transiciona DRAFT->SUBMITTED y escribe un WorkflowLog', function 
 });
 
 test('submit() rechaza (403) un actor que NO pertenece a la organización transportadora (anti-IDOR)', function () {
-    $gestor = urGestorOrganization();
+    $gestor = urGeneratorOrganization();
     $foreignGestor = urGestorOrganization();
-    $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
+    $receivingBranch = Branch::factory()->create(['organization_id' => urGestorOrganization()->id]);
     $actor = urActor(['unload_requests.create'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', urSelfTransportPayload($gestor, $receivingBranch))->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
     $foreignActor = urActor(['unload_requests.update'], $foreignGestor->id);
@@ -610,14 +625,12 @@ test('approve() rechaza (403) a un actor OPERACIONES de una organización que NO
 });
 
 test('submit() sigue siendo del lado transportador: OPERACIONES de la organización transportadora recibe 403', function () {
-    $carrier = urGestorOrganization();
+    $carrier = urGeneratorOrganization();
     $receivingBranch = Branch::factory()->create(['organization_id' => urGestorOrganization()->id]);
-    $waste = Waste::factory()->create();
 
-    $response = $this->actingAs(actorWithSeededRoles(['LOGÍSTICA'], $carrier->id))->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = $this->actingAs(actorWithSeededRoles(['LOGÍSTICA'], $carrier->id))
+        ->postJson('/api/admin/unload-requests', urSelfTransportPayload($carrier, $receivingBranch))
+        ->assertCreated();
 
     $this->actingAs(actorWithSeededRoles(['OPERACIONES'], $carrier->id))
         ->postJson("/api/admin/unload-requests/{$response->json('unload_request.id')}/submit")
@@ -625,17 +638,18 @@ test('submit() sigue siendo del lado transportador: OPERACIONES de la organizaci
 });
 
 test('approve() rechaza (422) una solicitud que todavía NO está SUBMITTED', function () {
+    // Spec 009 (R5): el transportador ya no puede ser la planta receptora en
+    // la creación manual; la receptora intenta aprobar el Borrador.
+    $carrier = urGeneratorOrganization();
     $gestor = urGestorOrganization();
     $receivingBranch = Branch::factory()->create(['organization_id' => $gestor->id]);
-    $waste = Waste::factory()->create();
-    $actor = urActor(['unload_requests.create', 'unload_requests.decide'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = $this->actingAs(urActor(['unload_requests.create'], $carrier->id))
+        ->postJson('/api/admin/unload-requests', urSelfTransportPayload($carrier, $receivingBranch))
+        ->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
+    $actor = urActor(['unload_requests.decide'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/approve")
         ->assertUnprocessable()->assertJsonValidationErrors('unload_request_status');

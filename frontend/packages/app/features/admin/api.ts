@@ -74,6 +74,7 @@ import type {
   AdminUnCodeDetail,
   AdminUnloadRequest,
   AdminUnloadRequestDetail,
+  AdminUnloadRequestStatus,
   AdminServiceRequest,
   AdminServiceRequestDetail,
   AdminSidebarModule,
@@ -164,6 +165,10 @@ import type {
   RejectTreatmentApprovalIntermediaryPayload,
   RejectTreatmentApprovalTechnicalPayload,
   RejectUnloadRequestPayload,
+  UnloadRequestCounterparty,
+  UnloadRequestEligibleWaste,
+  UnloadRequestReceivingBranchGroup,
+  UpdateUnloadRequestPayload,
   RejectWastePayload,
   ReschedulePlantReceptionSchedulePayload,
   RoleActivityEvent,
@@ -3326,13 +3331,14 @@ export async function updateBranchLocation(
 // `UnloadRequestController::index()`). `receivingBranchId` (cierre del gap
 // N+1 de `PlantReceptionAgendaScreen.tsx`, 2026-07-20): el backend lo ignora
 // en silencio si no se manda (sin filtro por sede), mismo criterio que el
-// resto de filtros opcionales de este archivo.
+// resto de filtros opcionales de este archivo. Spec 009: `status` acepta
+// además `INTERMEDIARY_APPROVED`, y el destinatario también ve sus filas.
 export async function fetchUnloadRequests(
   params: {
     page?: number
     perPage?: number
     search?: string
-    status?: string
+    status?: AdminUnloadRequestStatus['code'] | (string & {})
     receivingBranchId?: number | string
   } = {}
 ): Promise<Paginated<AdminUnloadRequest>> {
@@ -3350,12 +3356,71 @@ export async function fetchUnloadRequest(id: number | string): Promise<{ unload_
   return apiFetch(`/api/admin/unload-requests/${id}`)
 }
 
+// GET /api/admin/unload-requests/counterparties (spec 009, FR-003) --
+// destinatarios del Generador. `organizationId` solo para personal de EcoLink.
+export async function fetchUnloadRequestCounterparties(
+  params: { organizationId?: number | string } = {}
+): Promise<{ counterparties: UnloadRequestCounterparty[] }> {
+  return apiFetch(`/api/admin/unload-requests/counterparties${buildQuery({ organization_id: params.organizationId })}`)
+}
+
+// GET /api/admin/unload-requests/receiving-branches (spec 009, FR-004–006) --
+// 422 si el destinatario no está entre los `counterparties`.
+// `organizationId` solo cuenta para el personal de EcoLink (la organización
+// generadora por la que actúa); para un tenant el backend usa la suya.
+export async function fetchUnloadRequestReceivingBranches(
+  targetOrganizationId: number | string,
+  options: { organizationId?: number | string } = {}
+): Promise<{ groups: UnloadRequestReceivingBranchGroup[] }> {
+  return apiFetch(
+    `/api/admin/unload-requests/receiving-branches${buildQuery({
+      target_organization_id: targetOrganizationId,
+      organization_id: options.organizationId,
+    })}`
+  )
+}
+
+// GET /api/admin/unload-requests/eligible-wastes (spec 009, FR-009/FR-010) --
+// `receivingBranchId` opcional: si la sede es de otra organización que el
+// destinatario (dos pasos), el backend aplica además el filtro de cadena.
+export async function fetchUnloadRequestEligibleWastes(params: {
+  targetOrganizationId: number | string
+  originBranchId: number | string
+  receivingBranchId?: number | string
+  // Solo para el personal de EcoLink (ver fetchUnloadRequestReceivingBranches).
+  organizationId?: number | string
+}): Promise<{ wastes: UnloadRequestEligibleWaste[] }> {
+  const query = buildQuery({
+    target_organization_id: params.targetOrganizationId,
+    origin_branch_id: params.originBranchId,
+    receiving_branch_id: params.receivingBranchId,
+    organization_id: params.organizationId,
+  })
+  return apiFetch(`/api/admin/unload-requests/eligible-wastes${query}`)
+}
+
 // POST /api/admin/unload-requests -- creación MANUAL, caso "anticipada"
-// (D-RCP). Nace en Draft, requiere `submitUnloadRequest()` explícito.
+// (D-RCP). Nace en Draft y SELF_TRANSPORT (spec 009, R5); requiere
+// `submitUnloadRequest()` explícito.
 export async function createUnloadRequest(
   payload: CreateUnloadRequestPayload
 ): Promise<{ unload_request: AdminUnloadRequest }> {
   return apiFetch('/api/admin/unload-requests', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+// PUT /api/admin/unload-requests/{id} (spec 009) -- solo en Draft; mismo
+// cuerpo y reglas que `store`, reemplaza los ítems. 422 fuera de Borrador.
+export async function updateUnloadRequest(
+  id: number | string,
+  payload: UpdateUnloadRequestPayload
+): Promise<{ unload_request: AdminUnloadRequest }> {
+  return apiFetch(`/api/admin/unload-requests/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+}
+
+// DELETE /api/admin/unload-requests/{id} (spec 009) -- solo en Draft, soft
+// delete, 204.
+export async function deleteUnloadRequest(id: number | string): Promise<void> {
+  await apiFetch(`/api/admin/unload-requests/${id}`, { method: 'DELETE' })
 }
 
 // POST .../submit -- Draft -> Submitted (lado transportador).
@@ -3363,7 +3428,9 @@ export async function submitUnloadRequest(id: number | string): Promise<{ unload
   return apiFetch(`/api/admin/unload-requests/${id}/submit`, { method: 'POST' })
 }
 
-// POST .../approve -- Submitted -> Approved (lado receptor).
+// POST .../approve -- Submitted -> Approved (lado receptor). Spec 009, dos
+// pasos: Submitted -> IntermediaryApproved (Subgestor destinatario) ->
+// Approved (Gestor receptor). Decide `pending_decider_organization_id`.
 export async function approveUnloadRequest(id: number | string): Promise<{ unload_request: { id: number } }> {
   return apiFetch(`/api/admin/unload-requests/${id}/approve`, { method: 'POST' })
 }

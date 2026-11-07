@@ -5,11 +5,14 @@ use App\Models\BranchLocation;
 use App\Models\Organization;
 use App\Models\PlantReceptionSchedule;
 use App\Models\UnloadRequest;
+use App\Models\UnloadRequestItem;
+use App\Models\UnloadRequestStatus;
 use App\Models\User;
 use App\Models\Waste;
 use App\Models\WorkflowLog;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestStatusSeeder;
+use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -42,6 +45,7 @@ beforeEach(function () {
     $this->seed(ManifestStatusSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestWorkflowSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
 });
 
 /**
@@ -84,10 +88,9 @@ function prsApprovedRequestFixture(): array
     $carrierActor = prsActor(['unload_requests.create', 'unload_requests.update', 'plant_reception_schedules.manage', 'plant_reception_schedules.read'], $carrier->id);
     $receiverActor = prsActor(['unload_requests.decide', 'plant_reception_schedules.manage', 'plant_reception_schedules.read'], $receiver->id);
 
-    $response = test()->actingAs($carrierActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = test()->actingAs($carrierActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload(
+        $carrier, $receivingBranch, $waste, selfTransportResources($carrier),
+    ))->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
@@ -117,14 +120,26 @@ function prsSameOrganizationApprovedRequestFixture(): array
     $submitterActor = prsActor(['unload_requests.create', 'unload_requests.update', 'plant_reception_schedules.manage', 'plant_reception_schedules.read'], $organization->id);
     $approverActor = prsActor(['unload_requests.decide', 'plant_reception_schedules.manage', 'plant_reception_schedules.read'], $organization->id);
 
-    $response = test()->actingAs($submitterActor)->postJson('/api/admin/unload-requests', [
+    // Spec 009 (R5): una solicitud de recolección (Modalidad 1) ya no se crea
+    // a mano; nace Enviada al confirmar la programación (D-PRG-13). Se arma
+    // igual que la automatización y se aprueba por la API, como antes.
+    $unloadRequest = UnloadRequest::factory()->create([
+        'tenant_organization_id' => $organization->id,
+        'carrier_organization_id' => $organization->id,
         'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+        'service_modality' => UnloadRequest::MODALITY_COLLECTION,
+        'unload_request_status_id' => UnloadRequestStatus::query()->where('code', 'SUBMITTED')->value('id'),
+    ]);
+    UnloadRequestItem::query()->create([
+        'tenant_organization_id' => $organization->id,
+        'unload_request_id' => $unloadRequest->id,
+        'waste_id' => $waste->id,
+        'requested_quantity' => 100,
+        'unit_of_measure' => 'KG',
+        'line_number' => 1,
+        'is_active' => true,
+    ]);
 
-    $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
-
-    test()->actingAs($submitterActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/submit")->assertOk();
     test()->actingAs($approverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/approve")->assertOk();
 
     return [$unloadRequest->fresh(), $organization, $submitterActor, $approverActor];
@@ -164,10 +179,7 @@ test('propose() rechaza (422) sobre una unload_request que NO está Aprobada (RN
 
     $carrierActor = prsActor(['unload_requests.create', 'plant_reception_schedules.manage'], $carrier->id);
 
-    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload($carrier, $receivingBranch, $waste))->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
@@ -607,19 +619,17 @@ test('index() sobre la MISMA sede receptora: un actor del transportador A ve SOL
     $carrierBActor = prsActor(['unload_requests.create', 'unload_requests.update', 'plant_reception_schedules.manage', 'plant_reception_schedules.read'], $carrierB->id);
     $receiverActor = prsActor(['unload_requests.decide', 'plant_reception_schedules.manage'], $receiver->id);
 
-    $responseA = test()->actingAs($carrierAActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $responseA = test()->actingAs($carrierAActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload(
+        $carrierA, $receivingBranch, $waste, selfTransportResources($carrierA),
+    ))->assertCreated();
     $unloadRequestA = UnloadRequest::query()->findOrFail($responseA->json('unload_request.id'));
     test()->actingAs($carrierAActor)->postJson("/api/admin/unload-requests/{$unloadRequestA->id}/submit")->assertOk();
     test()->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequestA->id}/approve")->assertOk();
     test()->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequestA->id}/reception-schedule", prsSlotPayload())->assertCreated();
 
-    $responseB = test()->actingAs($carrierBActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $responseB = test()->actingAs($carrierBActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload(
+        $carrierB, $receivingBranch, Waste::factory()->create(), selfTransportResources($carrierB),
+    ))->assertCreated();
     $unloadRequestB = UnloadRequest::query()->findOrFail($responseB->json('unload_request.id'));
     test()->actingAs($carrierBActor)->postJson("/api/admin/unload-requests/{$unloadRequestB->id}/submit")->assertOk();
     test()->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequestB->id}/approve")->assertOk();

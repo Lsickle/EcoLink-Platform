@@ -43,6 +43,7 @@ function formatDateTime(value: string): string {
 const ROLE_LABELS: Record<string, string> = {
   LOGISTICS_COORDINATOR: 'Coordinador Logístico (transportador)',
   GENERATOR: 'Generador (autotransporte)',
+  INTERMEDIARY: 'Subgestor',
   RECEPTION_COORDINATOR: 'Coordinador de Recepción (planta)',
 }
 
@@ -195,12 +196,42 @@ function ScheduleSlotSummary({
  * (Card + badges de estado + diálogos de formulario) ya usado en el resto de
  * este módulo.
  */
+/**
+ * Lado de la cita de quien mira (spec 009, decisión 14). Espejo de
+ * `UnloadRequest::receptionScheduleSideOf()`: REQUESTING = transportador o
+ * Subgestor destinatario de dos pasos; RECEIVING = dueño de la sede receptora.
+ */
+export type ReceptionScheduleViewer = {
+  side: 'REQUESTING' | 'RECEIVING' | 'STAFF'
+  userId: number
+  sameOrganizationOnBothSides: boolean
+}
+
+const REQUESTING_ROLES = ['LOGISTICS_COORDINATOR', 'GENERATOR', 'INTERMEDIARY']
+
+/**
+ * `true` si la UI sabe que quien mira hizo (o está del lado de) la última
+ * propuesta vigente, y por tanto no puede confirmarla. Espejo de
+ * `PlantReceptionScheduleService::assertActorIsOppositeSideOfLastProposal()`;
+ * el backend sigue siendo la autoridad. Con una contrapropuesta solo se
+ * conoce el usuario (`counter_proposed_by`), no su lado.
+ */
+function isViewerLastProposer(schedule: AdminPlantReceptionSchedule, viewer: ReceptionScheduleViewer): boolean {
+  if (viewer.side === 'STAFF') return false
+  const lastProposerUserId = schedule.status === 'COUNTER_PROPOSED' ? schedule.counter_proposed_by : schedule.proposed_by_user_id
+  if (lastProposerUserId != null && lastProposerUserId === viewer.userId) return true
+  if (viewer.sameOrganizationOnBothSides || schedule.status !== 'PROPOSED') return false
+  const proposerSide = REQUESTING_ROLES.includes(schedule.proposed_by_role) ? 'REQUESTING' : 'RECEIVING'
+  return proposerSide === viewer.side
+}
+
 export function PlantReceptionSchedulePanel({
   unloadRequestId,
   unloadRequestStatusCode,
   receivingBranchId,
   schedule,
   canManage,
+  viewer,
   onChanged,
 }: {
   unloadRequestId: number | string
@@ -208,6 +239,8 @@ export function PlantReceptionSchedulePanel({
   receivingBranchId: number
   schedule: AdminPlantReceptionSchedule | null
   canManage: boolean
+  // Opcional: sin él, el panel no filtra por lado (comportamiento anterior).
+  viewer?: ReceptionScheduleViewer
   onChanged: () => void
 }) {
   const [dockLocations, setDockLocations] = useState<AdminBranchLocation[]>([])
@@ -411,6 +444,8 @@ export function PlantReceptionSchedulePanel({
   }
 
   const canCounterProposeOrConfirm = canManage && ['PROPOSED', 'COUNTER_PROPOSED'].includes(schedule.status)
+  const confirmBlockedForViewer = viewer != null && isViewerLastProposer(schedule, viewer)
+  const canConfirm = canCounterProposeOrConfirm && !confirmBlockedForViewer
   const canReschedule = canManage && schedule.status === 'CONFIRMED'
 
   return (
@@ -491,9 +526,15 @@ export function PlantReceptionSchedulePanel({
                   </form>
                 </DialogContent>
               </Dialog>
-              <Button size="sm" disabled={isConfirming} onClick={handleConfirm}>
-                {isConfirming ? 'Confirmando…' : 'Confirmar'}
-              </Button>
+              {canConfirm ? (
+                <Button size="sm" disabled={isConfirming} onClick={handleConfirm}>
+                  {isConfirming ? 'Confirmando…' : 'Confirmar'}
+                </Button>
+              ) : (
+                <p className="self-center text-xs text-muted-foreground">
+                  La última propuesta es de tu lado. Debe confirmarla la otra parte.
+                </p>
+              )}
             </>
           )}
           {canReschedule && (

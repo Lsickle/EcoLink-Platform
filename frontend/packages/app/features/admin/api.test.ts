@@ -118,3 +118,131 @@ describe('acciones del Subgestor sobre una evaluación de tratamiento (spec 008)
     expect('approveTreatmentApprovalFinal' in api).toBe(false)
   })
 })
+
+// Spec 009 (contracts/api.md, T026): el Generador crea su propia solicitud de
+// descargue. Endpoints de apoyo al formulario + editar/borrar el Borrador.
+describe('Solicitudes de Descargue del Generador (spec 009)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, {}))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    const parsed = new URL(String(url))
+    return { path: parsed.pathname, search: parsed.searchParams, init: (init ?? {}) as RequestInit }
+  }
+
+  test('fetchUnloadRequestCounterparties hace GET a …/counterparties', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestCounterparties()
+
+    const { path, search, init } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/counterparties')
+    expect(search.has('organization_id')).toBe(false)
+    expect(init.method ?? 'GET').toBe('GET')
+  })
+
+  test('fetchUnloadRequestCounterparties pasa organization_id (personal de EcoLink)', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestCounterparties({ organizationId: 4 })
+
+    expect(lastCall().search.get('organization_id')).toBe('4')
+  })
+
+  test('fetchUnloadRequestReceivingBranches manda target_organization_id', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestReceivingBranches(12)
+
+    const { path, search } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/receiving-branches')
+    expect(search.get('target_organization_id')).toBe('12')
+  })
+
+  test('fetchUnloadRequestEligibleWastes manda destinatario, origen y receptora', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestEligibleWastes({ targetOrganizationId: 12, originBranchId: 3, receivingBranchId: 5 })
+
+    const { path, search } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/eligible-wastes')
+    expect(search.get('target_organization_id')).toBe('12')
+    expect(search.get('origin_branch_id')).toBe('3')
+    expect(search.get('receiving_branch_id')).toBe('5')
+  })
+
+  test('fetchUnloadRequestEligibleWastes omite receiving_branch_id si no viene', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestEligibleWastes({ targetOrganizationId: 12, originBranchId: 3 })
+
+    expect(lastCall().search.has('receiving_branch_id')).toBe(false)
+  })
+
+  test('fetchUnloadRequestReceivingBranches manda organization_id para el personal de EcoLink', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestReceivingBranches(12, { organizationId: 2 })
+
+    expect(lastCall().search.get('organization_id')).toBe('2')
+  })
+
+  test('fetchUnloadRequestEligibleWastes manda organization_id para el personal de EcoLink', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequestEligibleWastes({ targetOrganizationId: 12, originBranchId: 3, organizationId: 2 })
+
+    expect(lastCall().search.get('organization_id')).toBe('2')
+  })
+
+  const payload = {
+    target_organization_id: 12,
+    receiving_branch_id: 5,
+    origin_branch_id: 3,
+    vehicle_id: null,
+    transport_personnel_id: null,
+    estimated_arrival_at: '2026-11-10T08:00:00-05:00',
+    priority: 'NORMAL',
+    items: [{ waste_id: 7, requested_quantity: 120.5, unit_of_measure: 'KG', packaging_type: 'Caneca' }],
+  }
+
+  test('createUnloadRequest envía target_organization_id en el cuerpo', async () => {
+    const api = await import('./api')
+    await api.createUnloadRequest(payload)
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual(payload)
+  })
+
+  test('updateUnloadRequest hace PUT a …/{id} con el mismo cuerpo que store', async () => {
+    const api = await import('./api')
+    await api.updateUnloadRequest(9, payload)
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/9')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(String(init.body))).toEqual(payload)
+  })
+
+  test('deleteUnloadRequest hace DELETE a …/{id} y acepta 204', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(204))
+    const api = await import('./api')
+    await api.deleteUnloadRequest(9)
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/9')
+    expect(init.method).toBe('DELETE')
+  })
+
+  test('fetchUnloadRequests acepta el estado INTERMEDIARY_APPROVED', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequests({ status: 'INTERMEDIARY_APPROVED' })
+
+    expect(lastCall().search.get('status')).toBe('INTERMEDIARY_APPROVED')
+  })
+})

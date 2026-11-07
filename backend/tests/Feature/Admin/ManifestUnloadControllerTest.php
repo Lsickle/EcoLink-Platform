@@ -21,6 +21,7 @@ use App\Models\WorkflowLog;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestLoadWorkflowSeeder;
 use Database\Seeders\ManifestStatusSeeder;
+use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\ManifestUnloadWorkflowSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -58,6 +59,7 @@ beforeEach(function () {
     $this->seed(ManifestUnloadWorkflowSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestWorkflowSeeder::class);
+    $this->seed(MeasurementUnitSeeder::class);
 });
 
 /**
@@ -122,12 +124,10 @@ function muApprovedUnloadRequestFixture(): array
         'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.cancel',
     ], $receiver->id);
 
-    $response = test()->actingAs($carrierActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
+    $response = test()->actingAs($carrierActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload($carrier, $receivingBranch, $waste, [
         'vehicle_id' => $vehicle->id,
         'transport_personnel_id' => $personnel->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    ]))->assertCreated();
 
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
@@ -272,10 +272,7 @@ test('store rechaza (422) una unload_request que NO está Aprobada', function ()
     $receiverActor = muActor(['manifest_unloads.create'], $receiver->id);
     $receiverPerson = muPersonInOrganization($receiver->id);
 
-    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload($carrier, $receivingBranch, $waste))->assertCreated();
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
     // Todavía en DRAFT.
@@ -297,12 +294,10 @@ test('store rechaza (422) una unload_request Aprobada pero SIN una plant_recepti
     $receiverActor = muActor(['unload_requests.decide', 'manifest_unloads.create'], $receiver->id);
     $receiverPerson = muPersonInOrganization($receiver->id);
 
-    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', [
-        'receiving_branch_id' => $receivingBranch->id,
+    $response = $this->actingAs($carrierActor)->postJson('/api/admin/unload-requests', selfTransportUnloadRequestPayload($carrier, $receivingBranch, $waste, [
         'vehicle_id' => $vehicle->id,
         'transport_personnel_id' => $personnel->id,
-        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100]],
-    ])->assertCreated();
+    ]))->assertCreated();
     $unloadRequest = UnloadRequest::query()->findOrFail($response->json('unload_request.id'));
 
     $this->actingAs($carrierActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/submit")->assertOk();

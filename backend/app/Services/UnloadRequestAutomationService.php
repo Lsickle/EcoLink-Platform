@@ -107,21 +107,23 @@ class UnloadRequestAutomationService
             return DB::transaction(function () use ($transportSchedule, $actor, $carrierOrganizationId, $serviceModality, $manifestLoadId, $submittedStatusId) {
                 $unloadRequest = new UnloadRequest;
                 $unloadRequest->fill([
-                    'tenant_organization_id' => $carrierOrganizationId,
                     'request_number' => self::generateRequestNumber($carrierOrganizationId),
                     'receiving_branch_id' => $transportSchedule->destination_branch_id,
-                    'manifest_load_id' => $manifestLoadId,
-                    'transport_schedule_id' => $transportSchedule->id,
                     'origin_branch_id' => $transportSchedule->source_branch_id,
-                    'carrier_organization_id' => $carrierOrganizationId,
                     'vehicle_id' => $transportSchedule->vehicle_id,
                     'transport_personnel_id' => $transportSchedule->transport_personnel_id,
-                    'service_modality' => $serviceModality,
                     'estimated_arrival_at' => $transportSchedule->planned_arrival_at,
                     'priority' => $transportSchedule->priority,
                     'is_active' => true,
                 ]);
+                // Spec 009 (T044e): estos campos salieron de $fillable de
+                // `UnloadRequest`; se asignan igual que antes (FR-026).
                 $unloadRequest->forceFill([
+                    'tenant_organization_id' => $carrierOrganizationId,
+                    'manifest_load_id' => $manifestLoadId,
+                    'transport_schedule_id' => $transportSchedule->id,
+                    'carrier_organization_id' => $carrierOrganizationId,
+                    'service_modality' => $serviceModality,
                     'unload_request_status_id' => $submittedStatusId,
                     'submitted_at' => now(),
                     'created_by' => $actor->id,

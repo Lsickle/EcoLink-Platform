@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Role;
+use App\Models\UnloadRequestStatus;
 use App\Models\Workflow;
 use App\Models\WorkflowEntityBinding;
 use App\Models\WorkflowTransition;
@@ -11,6 +12,7 @@ use Database\Seeders\PlatformOrganizationSeeder;
 use Database\Seeders\RoleSeeder;
 use Database\Seeders\TransportScheduleWorkflowSeeder;
 use Database\Seeders\TransportStatusSeeder;
+use Database\Seeders\UnloadRequestStatusSeeder;
 use Database\Seeders\UnloadRequestWorkflowSeeder;
 
 // Workflow BASE "Solicitud de Descargue" (Fase 4, D-PRG-02) --
@@ -54,39 +56,48 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
         ->and(WorkflowTransition::query()->count())->toBe($transitionsBefore);
 });
 
-test('siembra exactamente 3 transiciones (DRAFT->SUBMITTED, SUBMITTED->APPROVED, SUBMITTED->REJECTED)', function () {
+// Spec 009 (R3): 3 transiciones nuevas para la aprobación en dos pasos
+// (Subgestor y luego Gestor), además de las 3 originales.
+test('siembra exactamente 6 transiciones (las 3 originales + las 3 de INTERMEDIARY_APPROVED, spec 009 R3)', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(3);
+    expect($version->transitions()->count())->toBe(6);
 });
 
 // Reparto por lado (decisión del usuario, 2026-10-12): LOGÍSTICA = lado
 // transportador (crea y ENVÍA la solicitud, `UnloadRequestPolicy::manage()`),
 // OPERACIONES = lado planta receptora (APRUEBA/RECHAZA,
 // `UnloadRequestPolicy::decide()`).
-dataset('transiciones del grafo y su único rol de sistema autorizado', [
+// Spec 009 (R4, decisión 10 del usuario, 2026-11-06): ADMINISTRADOR se suma a
+// TODAS las transiciones, también en las solicitudes automáticas.
+dataset('transiciones del grafo y su rol de sistema de lado', [
     'enviar (transportador)' => ['DRAFT', 'SUBMITTED', 'LOGÍSTICA'],
     'aprobar (planta receptora)' => ['SUBMITTED', 'APPROVED', 'OPERACIONES'],
     'rechazar (planta receptora)' => ['SUBMITTED', 'REJECTED', 'OPERACIONES'],
+    'aprobar el primer paso (Subgestor, spec 009)' => ['SUBMITTED', 'INTERMEDIARY_APPROVED', 'OPERACIONES'],
+    'confirmar el segundo paso (Gestor, spec 009)' => ['INTERMEDIARY_APPROVED', 'APPROVED', 'OPERACIONES'],
+    'rechazar el segundo paso (Gestor, spec 009)' => ['INTERMEDIARY_APPROVED', 'REJECTED', 'OPERACIONES'],
 ]);
 
-test('cada transición está autorizada SOLO para el rol de sistema de su lado', function (string $from, string $to, string $roleCode) {
-    $role = Role::query()->where('code', $roleCode)->firstOrFail();
+test('spec 009 R4: cada transición admite SOLO su rol de lado y ADMINISTRADOR', function (string $from, string $to, string $roleCode) {
+    $sideRole = Role::query()->where('code', $roleCode)->firstOrFail();
+    $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
     $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', $to)->firstOrFail();
 
-    expect($transition->roles)->toHaveCount(1)
-        ->and($transition->roles->first()->role_id)->toBe($role->id)
-        ->and($transition->roles->first()->business_role_id)->toBeNull();
-})->with('transiciones del grafo y su único rol de sistema autorizado');
+    expect($transition->roles)->toHaveCount(2)
+        ->and($transition->roles->pluck('role_id')->sort()->values()->all())
+        ->toBe(collect([$sideRole->id, $administrador->id])->sort()->values()->all())
+        ->and($transition->roles->pluck('business_role_id')->filter()->all())->toBe([]);
+})->with('transiciones del grafo y su rol de sistema de lado');
 
 /**
  * dev local y staging corren `migrate --seed` SIN `:fresh`: una base ya
  * sembrada tiene LOGÍSTICA en las 3 transiciones. Re-ejecutar el seeder debe
  * dejarla en el estado objetivo, no solo AGREGAR OPERACIONES.
  */
-test('re-ejecutar el seeder sobre una base con el reparto VIEJO retira LOGÍSTICA de aprobar/rechazar y deja solo OPERACIONES', function () {
+test('re-ejecutar el seeder sobre una base con el reparto VIEJO retira LOGÍSTICA de aprobar/rechazar y deja OPERACIONES + ADMINISTRADOR (spec 009 R4)', function () {
     $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
     $operaciones = Role::query()->where('code', 'OPERACIONES')->firstOrFail();
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
@@ -104,9 +115,13 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO retira LOGÍSTIC
         ->where('from_status_code', $from)->where('to_status_code', $to)->firstOrFail()
         ->roles()->pluck('role_id')->all();
 
-    expect($roleIdsFor('DRAFT', 'SUBMITTED'))->toBe([$logistica->id])
-        ->and($roleIdsFor('SUBMITTED', 'APPROVED'))->toBe([$operaciones->id])
-        ->and($roleIdsFor('SUBMITTED', 'REJECTED'))->toBe([$operaciones->id]);
+    // Spec 009 (R4): ADMINISTRADOR se agrega además del rol de lado.
+    $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
+    $sorted = fn (array $ids) => collect($ids)->sort()->values()->all();
+
+    expect($sorted($roleIdsFor('DRAFT', 'SUBMITTED')))->toBe($sorted([$logistica->id, $administrador->id]))
+        ->and($sorted($roleIdsFor('SUBMITTED', 'APPROVED')))->toBe($sorted([$operaciones->id, $administrador->id]))
+        ->and($sorted($roleIdsFor('SUBMITTED', 'REJECTED')))->toBe($sorted([$operaciones->id, $administrador->id]));
 });
 
 test('no existe transición DRAFT->APPROVED ni ninguna transición de retorno (grafo grueso, sin reapertura)', function () {
@@ -142,4 +157,34 @@ test('no colisiona con el workflow TRANSPORT_SCHEDULE (entity_type=SCHEDULING, d
 
     expect(Workflow::resolveFor('TRANSPORT', null)->code)->toBe('UNLOAD_REQUEST')
         ->and(Workflow::resolveFor('SCHEDULING', null)->code)->toBe('TRANSPORT_SCHEDULE');
+});
+
+// Spec 009 (R3, data-model.md): estado intermedio "Pendiente del Gestor".
+test('spec 009 R3: UnloadRequestStatusSeeder siembra INTERMEDIARY_APPROVED (Pendiente del Gestor, no inicial, no final)', function () {
+    $this->seed(UnloadRequestStatusSeeder::class);
+
+    $status = UnloadRequestStatus::query()->where('code', 'INTERMEDIARY_APPROVED')->firstOrFail();
+
+    expect($status->name)->toBe('Pendiente del Gestor')
+        ->and($status->is_initial)->toBeFalse()
+        ->and($status->is_final)->toBeFalse()
+        ->and($status->is_active)->toBeTrue();
+});
+
+test('spec 009 R3: UnloadRequestStatusSeeder es idempotente y conserva los 4 estados originales', function () {
+    $this->seed(UnloadRequestStatusSeeder::class);
+    $this->seed(UnloadRequestStatusSeeder::class);
+
+    expect(UnloadRequestStatus::query()->count())->toBe(5)
+        ->and(UnloadRequestStatus::query()->pluck('code')->sort()->values()->all())
+        ->toBe(['APPROVED', 'DRAFT', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
+});
+
+test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR', function () {
+    $rolesBefore = WorkflowTransitionRole::query()->count();
+
+    $this->seed(UnloadRequestWorkflowSeeder::class);
+
+    expect(WorkflowTransitionRole::query()->count())->toBe($rolesBefore)
+        ->and($rolesBefore)->toBe(12);
 });

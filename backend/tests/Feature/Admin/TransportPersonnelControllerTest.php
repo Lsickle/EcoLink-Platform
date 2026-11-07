@@ -120,18 +120,16 @@ test('store crea un conductor en la organización actora', function () {
     expect(TransportPersonnel::query()->where('person_id', $person->id)->exists())->toBeTrue();
 });
 
-test('store rechaza cuando la organización actora NO tiene la capacidad can_transport_waste', function () {
+// Spec 009 (decisión 12, FR-028, 2026-11-07): un Generador SÍ registra su
+// propio personal de transporte. Esta prueba conserva la regla para una
+// organización sin ninguna de las dos capacidades (antes usaba un Generador).
+test('store rechaza cuando la organización actora NO tiene can_transport_waste ni can_generate_waste', function () {
     $generator = Organization::factory()->create();
-    $generatorRole = BusinessRole::query()->where('code', 'GENERATOR')->firstOrFail();
-    OrganizationBusinessRole::query()->create([
-        'organization_id' => $generator->id,
-        'business_role_id' => $generatorRole->id,
-        'assigned_at' => now(),
-        'is_active' => true,
-    ]);
-
     $person = Person::factory()->create(['organization_id' => $generator->id]);
     $actor = tpAdminActor($generator->id);
+
+    expect($generator->hasCapability('can_transport_waste'))->toBeFalse()
+        ->and($generator->hasCapability('can_generate_waste'))->toBeFalse();
 
     $this->actingAs($actor)->postJson('/api/admin/transport-personnel', [
         'person_id' => $person->id,
@@ -277,4 +275,56 @@ test('update() rechaza un conductor de OTRA organización (IDOR)', function () {
     $this->actingAs($actor)->putJson("/api/admin/transport-personnel/{$foreignPersonnel->id}", [
         'license_category' => 'B2',
     ])->assertForbidden();
+});
+
+// ---- Spec 009 (decisión 12, FR-028): el Generador gestiona su propio personal de transporte ----
+
+function tpGeneratorOrganization(): Organization
+{
+    $organization = Organization::factory()->create();
+
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => BusinessRole::query()->where('code', 'GENERATOR')->firstOrFail()->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
+
+    return $organization->fresh();
+}
+
+test('spec 009 FR-028: un Generador sin can_transport_waste crea, edita y lista su personal de transporte', function () {
+    $generator = tpGeneratorOrganization();
+    expect($generator->hasCapability('can_transport_waste'))->toBeFalse()
+        ->and($generator->hasCapability('can_generate_waste'))->toBeTrue();
+
+    $person = tpPersonInOrganization($generator->id);
+    $actor = tpAdminActor($generator->id);
+
+    $response = $this->actingAs($actor)->postJson('/api/admin/transport-personnel', [
+        'person_id' => $person->id,
+        'license_number' => 'LIC-90000001',
+        'license_category' => 'C2',
+        'license_expiration_date' => now()->addYear()->toDateString(),
+    ])->assertCreated()->assertJsonPath('transport_personnel.organization_id', $generator->id);
+
+    $id = $response->json('transport_personnel.id');
+
+    $this->actingAs($actor)->putJson("/api/admin/transport-personnel/{$id}", ['license_category' => 'B2'])
+        ->assertOk()->assertJsonPath('transport_personnel.license_category', 'B2');
+
+    $list = $this->actingAs($actor)->getJson('/api/admin/transport-personnel')->assertOk();
+    expect(collect($list->json('data'))->pluck('id')->all())->toContain($id);
+});
+
+test('spec 009 FR-028: el Generador no hereda ninguna otra capacidad de transportador (programaciones, rutas, Subgestor)', function () {
+    $generator = tpGeneratorOrganization();
+    $actor = tpAdminActor($generator->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/transport-schedules', [])->assertForbidden();
+    $this->actingAs($actor)->postJson('/api/admin/transport-routes', [])->assertForbidden();
+
+    // `can_transport_waste` es lo que identifica a un Subgestor en el resto
+    // de pantallas; la regla nueva no lo cambia.
+    expect($generator->fresh()->hasCapability('can_transport_waste'))->toBeFalse();
 });

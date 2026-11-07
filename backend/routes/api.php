@@ -670,10 +670,18 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Fase 4 -- `unload_requests` (Draft->Submitted->Approved/Rejected).
         // La mayoría nace automáticamente al confirmar una transport_schedule
         // (D-PRG-13, ver TransportScheduleController::confirm()); store() cubre
-        // el caso "anticipada" (D-RCP). Ver docblock de UnloadRequestController.
+        // la creación manual en autotransporte (spec 009, R5). Ver docblock de UnloadRequestController.
         Route::get('unload-requests', [UnloadRequestController::class, 'index'])->name('unload-requests.index');
         Route::post('unload-requests', [UnloadRequestController::class, 'store'])->name('unload-requests.store');
+        // Spec 009 (R8/R9): apoyo al formulario. ANTES de `{unloadRequest}`
+        // para que no se resuelvan como un id.
+        Route::get('unload-requests/counterparties', [UnloadRequestController::class, 'counterparties'])->name('unload-requests.counterparties');
+        Route::get('unload-requests/receiving-branches', [UnloadRequestController::class, 'receivingBranches'])->name('unload-requests.receiving-branches');
+        Route::get('unload-requests/eligible-wastes', [UnloadRequestController::class, 'eligibleWastes'])->name('unload-requests.eligible-wastes');
         Route::get('unload-requests/{unloadRequest}', [UnloadRequestController::class, 'show'])->name('unload-requests.show');
+        // Spec 009 (FR-018, R11): editar y eliminar el Borrador.
+        Route::put('unload-requests/{unloadRequest}', [UnloadRequestController::class, 'update'])->name('unload-requests.update');
+        Route::delete('unload-requests/{unloadRequest}', [UnloadRequestController::class, 'destroy'])->name('unload-requests.destroy');
         Route::post('unload-requests/{unloadRequest}/submit', [UnloadRequestController::class, 'submit'])->name('unload-requests.submit');
         Route::post('unload-requests/{unloadRequest}/approve', [UnloadRequestController::class, 'approve'])->name('unload-requests.approve');
         Route::post('unload-requests/{unloadRequest}/reject', [UnloadRequestController::class, 'reject'])->name('unload-requests.reject');

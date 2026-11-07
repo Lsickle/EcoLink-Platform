@@ -38,15 +38,25 @@ class PlantReceptionSchedulePolicy
      */
     public function proposeOn(User $actor, UnloadRequest $unloadRequest): bool
     {
-        return $actor->hasPermission('plant_reception_schedules.manage') && $unloadRequest->isAccessibleBy($actor);
+        return $actor->hasPermission('plant_reception_schedules.manage')
+            && ($actor->isPlatformStaff() || $unloadRequest->receptionScheduleSideOf($actor) !== null);
     }
 
     /**
      * Cubre `counterPropose()`/`confirm()`/`reschedule()` -- cualquiera de
-     * los 2 lados accesibles a la solicitud dueña.
+     * los 2 lados de la solicitud dueña.
+     *
+     * Spec 009 (decisión 14, T044a): OPERAR la cita se decide por
+     * `UnloadRequest::receptionScheduleSideOf()`, no por `isAccessibleBy()`
+     * (que solo dice quién la VE). Opera el lado que pide (transportador y,
+     * en la US3, el Subgestor) y el que recibe.
      */
     public function manage(User $actor, PlantReceptionSchedule $schedule): bool
     {
-        return $actor->hasPermission('plant_reception_schedules.manage') && $schedule->isAccessibleBy($actor);
+        $schedule->loadMissing('unloadRequest');
+
+        return $actor->hasPermission('plant_reception_schedules.manage')
+            && $schedule->unloadRequest !== null
+            && ($actor->isPlatformStaff() || $schedule->unloadRequest->receptionScheduleSideOf($actor) !== null);
     }
 }

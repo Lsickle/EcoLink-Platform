@@ -1,8 +1,17 @@
 <?php
 
+use App\Models\Branch;
+use App\Models\BusinessRole;
+use App\Models\GeneratorGestorRelationship;
+use App\Models\Organization;
+use App\Models\OrganizationBusinessRole;
 use App\Models\Role;
+use App\Models\TransportPersonnel;
 use App\Models\User;
 use App\Models\UserRole;
+use App\Models\Vehicle;
+use App\Models\Waste;
+use App\Models\WasteTreatmentApproval;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -101,4 +110,72 @@ function actorWithSeededRoles(array $roleCodes, ?int $tenantOrganizationId = nul
     }
 
     return $actor;
+}
+
+/**
+ * Spec 009 (R5): la creación MANUAL de una solicitud de descargue es solo
+ * autotransporte. Los módulos que se apoyan en una solicitud manual
+ * (cita de recepción, manifiesto de descargue) arman con esto lo mínimo
+ * para que `store()` la acepte: vínculo `$carrier` (Generador) -> dueño de
+ * `$receivingBranch`, `$waste` del Generador en APR con una evaluación
+ * técnicamente completa de ese dueño, y una sede de origen propia. El
+ * payload resultante no cambia lo que esos tests verifican (FR-027).
+ */
+function selfTransportUnloadRequestPayload(Organization $carrier, Branch $receivingBranch, Waste $waste, array $overrides = []): array
+{
+    ensureGeneratorBusinessRole($carrier);
+
+    GeneratorGestorRelationship::query()->firstOrCreate([
+        'generator_organization_id' => $carrier->id,
+        'gestor_organization_id' => $receivingBranch->organization_id,
+    ]);
+
+    $waste->forceFill(['organization_id' => $carrier->id, 'status' => Waste::STATUS_APPROVED])->save();
+
+    if (! WasteTreatmentApproval::query()->where('waste_id', $waste->id)->where('organization_id', $receivingBranch->organization_id)->exists()) {
+        WasteTreatmentApproval::factory()->viable()->create([
+            'organization_id' => $receivingBranch->organization_id,
+            'waste_id' => $waste->id,
+        ]);
+    }
+
+    return array_replace([
+        'target_organization_id' => $receivingBranch->organization_id,
+        'receiving_branch_id' => $receivingBranch->id,
+        'origin_branch_id' => Branch::factory()->create(['organization_id' => $carrier->id])->id,
+        'items' => [['waste_id' => $waste->id, 'requested_quantity' => 100, 'unit_of_measure' => 'KG']],
+    ], $overrides);
+}
+
+/**
+ * Vehículo y conductor activos de `$carrier`, obligatorios para enviar una
+ * solicitud manual (spec 009, FR-017).
+ *
+ * @return array{vehicle_id: int, transport_personnel_id: int}
+ */
+function selfTransportResources(Organization $carrier): array
+{
+    return [
+        'vehicle_id' => Vehicle::factory()->create(['organization_id' => $carrier->id])->id,
+        'transport_personnel_id' => TransportPersonnel::factory()->create(['organization_id' => $carrier->id])->id,
+    ];
+}
+
+/**
+ * Spec 009 (T044e): `UnloadRequestController::store()` exige que el
+ * transportador sea Generador (`can_generate_waste`), igual que la solicitud
+ * de cargue. Asigna el rol de negocio GENERATOR si falta.
+ */
+function ensureGeneratorBusinessRole(Organization $organization): void
+{
+    if ($organization->hasCapability('can_generate_waste')) {
+        return;
+    }
+
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $organization->id,
+        'business_role_id' => BusinessRole::query()->where('code', 'GENERATOR')->firstOrFail()->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
 }

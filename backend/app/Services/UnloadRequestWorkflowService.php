@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Closure;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestStatus;
 use App\Models\User;
@@ -32,8 +33,22 @@ use Illuminate\Validation\ValidationException;
  */
 class UnloadRequestWorkflowService
 {
-    public static function transition(UnloadRequest $unloadRequest, User $actor, string $toCode): UnloadRequest
-    {
+    /**
+     * Spec 009 (T044d, hallazgos C y D de la revisión de seguridad): la fila
+     * se BLOQUEA (`lockForUpdate`) dentro de la transacción y el estado se
+     * vuelve a leer. Si cambió entre la autorización del llamador y la
+     * escritura (otra petición la decidió o la envió), 409 sin escribir.
+     *
+     * @param  (Closure(UnloadRequest): void)|null  $whileLocked  reglas del llamador que se re-evalúan sobre la fila bloqueada (p. ej. la Policy `decide()`); puede lanzar 403/422
+     * @param  array<string, mixed>  $attributes  columnas extra que se escriben junto con el estado, en la misma escritura (p. ej. `rejection_reason`)
+     */
+    public static function transition(
+        UnloadRequest $unloadRequest,
+        User $actor,
+        string $toCode,
+        ?Closure $whileLocked = null,
+        array $attributes = [],
+    ): UnloadRequest {
         $unloadRequest->loadMissing('unloadRequestStatus');
         $fromCode = $unloadRequest->unloadRequestStatus?->code;
 
@@ -60,11 +75,31 @@ class UnloadRequestWorkflowService
 
         $statusId = self::resolveStatusId($toCode);
 
-        return DB::transaction(function () use ($unloadRequest, $actor, $fromCode, $toCode, $statusId) {
-            $attributes = ['unload_request_status_id' => $statusId, 'updated_by' => $actor->id];
+        return DB::transaction(function () use ($unloadRequest, $actor, $fromCode, $toCode, $statusId, $whileLocked, $attributes) {
+            $locked = UnloadRequest::query()->whereKey($unloadRequest->id)->lockForUpdate()->firstOrFail();
+            $locked->load('unloadRequestStatus');
+
+            if ($locked->unloadRequestStatus?->code !== $fromCode) {
+                abort(409, 'La solicitud de descargue cambió de estado mientras se procesaba esta acción. Recárguela e intente de nuevo.');
+            }
+
+            if ($whileLocked !== null) {
+                $whileLocked($locked);
+            }
+
+            $attributes = [...$attributes, 'unload_request_status_id' => $statusId, 'updated_by' => $actor->id];
 
             if ($toCode === 'SUBMITTED') {
                 $attributes['submitted_at'] = now();
+            }
+
+            // Spec 009 (R3): el primer paso de la aprobación en dos pasos
+            // (Subgestor) va en columnas propias; `decided_by/at` siguen
+            // siendo la decisión final, de la que dependen la cita y el
+            // manifiesto (FR-027).
+            if ($toCode === 'INTERMEDIARY_APPROVED') {
+                $attributes['intermediary_decided_by'] = $actor->id;
+                $attributes['intermediary_decided_at'] = now();
             }
 
             if (in_array($toCode, ['APPROVED', 'REJECTED'], true)) {
@@ -72,11 +107,11 @@ class UnloadRequestWorkflowService
                 $attributes['decided_at'] = now();
             }
 
-            $unloadRequest->forceFill($attributes)->save();
+            $locked->forceFill($attributes)->save();
 
-            self::logWorkflowTransition($unloadRequest, $actor, $fromCode, $toCode);
+            self::logWorkflowTransition($locked, $actor, $fromCode, $toCode);
 
-            return $unloadRequest->fresh();
+            return $locked->fresh();
         });
     }
 
