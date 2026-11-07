@@ -162,7 +162,7 @@ export function TreatmentApprovalsListScreen() {
           value={searchInput}
           onChange={(event) => setSearchInput(event.target.value)}
           className="sm:max-w-xs"
-          aria-label="Buscar evaluaciones de tratamiento"
+          aria-label="Buscar evaluaciones de residuos"
         />
         <Select
           items={technicalFilterOptions}
@@ -231,7 +231,7 @@ export function TreatmentApprovalsListScreen() {
               {approvals.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-muted-foreground">
-                    No hay evaluaciones de tratamiento que coincidan con los filtros.
+                    No hay evaluaciones de residuos que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
               )}
@@ -306,7 +306,7 @@ export function TreatmentApprovalsListScreen() {
 
       <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
         <span className="text-sm text-muted-foreground">
-          Mostrando {rangeStart}–{rangeEnd} de {total} evaluaciones de tratamiento
+          Mostrando {rangeStart}–{rangeEnd} de {total} evaluaciones de residuos
         </span>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>

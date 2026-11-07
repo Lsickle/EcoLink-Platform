@@ -154,7 +154,7 @@ describe('TreatmentApprovalsListScreen', () => {
     fetchTreatmentApprovalsMock.mockResolvedValue(emptyPage)
     render(<TreatmentApprovalsListScreen />)
 
-    expect(await screen.findByText(/No hay evaluaciones de tratamiento/i)).toBeInTheDocument()
+    expect(await screen.findByText(/No hay evaluaciones de residuos/i)).toBeInTheDocument()
   })
 
   test('does not render a "Crear" button (requests are created only from the waste detail)', async () => {

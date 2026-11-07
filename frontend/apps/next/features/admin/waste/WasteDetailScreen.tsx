@@ -1073,7 +1073,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
             <p className="rounded-lg border border-border bg-muted/40 p-2.5 text-sm text-muted-foreground" role="status">
               {treatmentApprovalMode === 'offer'
                 ? 'Estás viendo el residuo de un Generador cliente vinculado. Puedes consultarlo y ofrecer uno de tus propios tratamientos -- no puedes editarlo.'
-                : 'Estás viendo el residuo de un Generador cliente. Puedes consultarlo -- no puedes editarlo. Las solicitudes de evaluación que recibas se atienden desde Evaluaciones de Tratamiento.'}
+                : 'Estás viendo el residuo de un Generador cliente. Puedes consultarlo -- no puedes editarlo. Las solicitudes de evaluación que recibas se atienden desde Evaluaciones de Residuos.'}
               {canReject ? ' Si no cumple, puedes rechazarlo indicando el motivo.' : ''}
             </p>
           )}
@@ -1329,7 +1329,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
 
             <TabsContent value="tratamientos" className="flex flex-col gap-4 pt-4">
               {!canViewTreatmentApprovals ? (
-                <p className="text-sm text-muted-foreground">No tiene permiso para consultar evaluaciones de tratamiento.</p>
+                <p className="text-sm text-muted-foreground">No tiene permiso para consultar evaluaciones de residuos.</p>
               ) : (
                 <>
                   {visiblePreapprovedMatches.length > 0 && (
@@ -1382,7 +1382,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                   )}
 
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Evaluaciones de Tratamiento</h3>
+                    <h3 className="text-sm font-semibold">Evaluaciones del Residuo</h3>
                     <div className="flex items-center gap-2">
                       {canAssignDelegated && (
                         <Button size="sm" variant="outline" onClick={() => setIsDelegatedDialogOpen(true)}>
@@ -1435,7 +1435,7 @@ export function WasteDetailScreen({ wasteId }: { wasteId: number | string }) {
                   {approvalsLoading && !approvalsLoaded ? (
                     <EcoLinkSpinner />
                   ) : treatmentApprovals.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">Sin evaluaciones de tratamiento para este residuo.</p>
+                    <p className="text-sm text-muted-foreground">Sin evaluaciones para este residuo.</p>
                   ) : (
                     <div className="overflow-hidden rounded-xl ring-1 ring-foreground/10">
                       <Table>

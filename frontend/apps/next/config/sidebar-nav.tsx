@@ -196,6 +196,16 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <ClipboardCheckIcon />,
         permission: "preapproved_wastes.read",
       },
+      // Evaluación del residuo para asignarle tratamiento
+      // (`waste_treatment_approvals`). Decisión del usuario 2026-11-06: lo que
+      // se evalúa es el residuo -> "Evaluaciones de Residuos", y vive en el
+      // grupo Residuos (antes "Evaluaciones de Tratamiento" en Operaciones).
+      {
+        title: "Evaluaciones de Residuos",
+        url: "/admin/treatment-approvals",
+        icon: <ClipboardCheckIcon />,
+        permission: "treatment_approvals.read",
+      },
     ],
   },
   {
@@ -307,13 +317,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/branch-treatments",
         icon: <FlaskRoundIcon />,
         permission: "branch_treatments.read",
-      },
-      // "Evaluación del Gestor" (waste_treatment_approvals).
-      {
-        title: "Evaluaciones de Tratamiento",
-        url: "/admin/treatment-approvals",
-        icon: <ClipboardCheckIcon />,
-        permission: "treatment_approvals.read",
       },
       // Catálogo GLOBAL de tipos de tratamiento ambiental (RN-063/D-R02).
       {

@@ -540,7 +540,7 @@ describe('WasteDetailScreen', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
 
-    expect(await screen.findByText(/Sin evaluaciones de tratamiento/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Sin evaluaciones para este residuo/i)).toBeInTheDocument()
   })
 
   // Spec 006 (FR-001 a FR-004): el Generador pide la evaluación a un Gestor o
@@ -559,7 +559,7 @@ describe('WasteDetailScreen', () => {
       render(<WasteDetailScreen wasteId={20} />)
       await screen.findByText('Aceite Lubricante Usado')
       fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-      await screen.findByText(/Sin evaluaciones de tratamiento/i)
+      await screen.findByText(/Sin evaluaciones para este residuo/i)
       fireEvent.click(screen.getByRole('button', { name: 'Solicitar Evaluación' }))
     }
 
@@ -754,7 +754,7 @@ describe('WasteDetailScreen', () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    await screen.findByText(/Sin evaluaciones para este residuo/i)
 
     expect(screen.queryByRole('button', { name: 'Solicitar Evaluación' })).not.toBeInTheDocument()
   })
@@ -830,7 +830,7 @@ describe('WasteDetailScreen', () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    await screen.findByText(/Sin evaluaciones para este residuo/i)
 
     expect(screen.queryByRole('button', { name: 'Reenviar a Gestor' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Solicitar Evaluación' })).not.toBeInTheDocument()
@@ -852,7 +852,7 @@ describe('WasteDetailScreen', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/ofrecer uno de tus propios tratamientos/i)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    await screen.findByText(/Sin evaluaciones para este residuo/i)
 
     expect(screen.getByRole('button', { name: 'Ofrecer mi Tratamiento' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Solicitar Evaluación' })).not.toBeInTheDocument()
@@ -884,7 +884,7 @@ describe('WasteDetailScreen', () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    await screen.findByText(/Sin evaluaciones para este residuo/i)
 
     fireEvent.click(screen.getByRole('button', { name: 'Ofrecer mi Tratamiento' }))
 
@@ -915,7 +915,7 @@ describe('WasteDetailScreen', () => {
     render(<WasteDetailScreen wasteId={20} />)
     await screen.findByText('Aceite Lubricante Usado')
     fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-    await screen.findByText(/Sin evaluaciones de tratamiento/i)
+    await screen.findByText(/Sin evaluaciones para este residuo/i)
 
     expect(screen.queryByRole('button', { name: 'Solicitar Evaluación' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reenviar a Gestor' })).not.toBeInTheDocument()
@@ -1133,7 +1133,7 @@ describe('WasteDetailScreen', () => {
       render(<WasteDetailScreen wasteId={20} />)
       await screen.findByText('Aceite Lubricante Usado')
       fireEvent.click(screen.getByRole('tab', { name: 'Tratamientos' }))
-      await screen.findByText(/Sin evaluaciones de tratamiento/i)
+      await screen.findByText(/Sin evaluaciones para este residuo/i)
 
       expect(screen.queryByRole('button', { name: 'Registrar Evaluación Externa' })).not.toBeInTheDocument()
     })

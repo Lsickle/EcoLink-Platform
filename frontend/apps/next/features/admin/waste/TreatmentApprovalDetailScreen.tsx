@@ -462,7 +462,7 @@ export function TreatmentApprovalDetailScreen({ treatmentApprovalId }: { treatme
   if (loadError || !detail) {
     return (
       <p className="text-sm text-destructive" role="alert">
-        {loadError ?? 'No se encontró la evaluación de tratamiento.'}
+        {loadError ?? 'No se encontró la evaluación del residuo.'}
       </p>
     )
   }

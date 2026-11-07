@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from './app-sidebar'
+import { sidebarModuleGroups } from '@/config/sidebar-nav'
 
 // SidebarProvider depende de useIsMobile(), que usa matchMedia -- jsdom no
 // lo implementa por defecto (mismo setup que nav-user.test.tsx).
@@ -507,6 +508,27 @@ describe('AppSidebar -- grupo "Operaciones"', () => {
     expect(screen.getByText('Tratamientos de Sucursal')).toBeInTheDocument()
     expect(screen.getByText('Tratamientos')).toBeInTheDocument()
     expect(screen.queryByText('Evaluaciones de Tratamiento')).not.toBeInTheDocument()
+  })
+
+  // Decisión del usuario 2026-11-06: lo que se evalúa es el residuo (la
+  // evaluación termina asignándole un tratamiento) -> "Evaluaciones de
+  // Residuos", en el grupo Residuos, no en Operaciones.
+  test('"Evaluaciones de Residuos" vive en el grupo Residuos, no en Operaciones', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['wastes.read', 'treatment_approvals.read', 'branch_treatments.read'],
+      organization_enabled_sidebar_modules: ['RESIDUOS', 'OPERACIONES'],
+    }
+    mockPathname = '/admin/treatment-approvals'
+    renderSidebar()
+
+    const link = screen.getByRole('link', { name: 'Evaluaciones de Residuos' })
+    expect(link).toHaveAttribute('href', '/admin/treatment-approvals')
+    expect(screen.queryByText('Evaluaciones de Tratamiento')).not.toBeInTheDocument()
+
+    const groupOf = (title: string) => sidebarModuleGroups.find((group) => group.items.some((item) => item.title === title))?.code
+    expect(groupOf('Evaluaciones de Residuos')).toBe('RESIDUOS')
   })
 })
 

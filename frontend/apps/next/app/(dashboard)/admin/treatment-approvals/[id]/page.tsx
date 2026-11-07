@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { SetPageTitle } from '@/components/page-title'
 import { TreatmentApprovalDetailScreen } from '@/features/admin/waste/TreatmentApprovalDetailScreen'
 
-export const metadata: Metadata = { title: 'Detalle de Evaluación de Tratamiento' }
+export const metadata: Metadata = { title: 'Detalle de Evaluación de Residuo' }
 
 export default async function AdminTreatmentApprovalDetailPage({
   params,
@@ -13,7 +13,7 @@ export default async function AdminTreatmentApprovalDetailPage({
 
   return (
     <>
-      <SetPageTitle title="Detalle de Evaluación de Tratamiento" />
+      <SetPageTitle title="Detalle de Evaluación de Residuo" />
       <TreatmentApprovalDetailScreen treatmentApprovalId={id} />
     </>
   )
