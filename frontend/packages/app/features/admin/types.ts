@@ -3854,6 +3854,12 @@ export type AdminUnloadRequestItem = {
 // COUNTER_PROPOSED -> (confirm, por el lado CONTRARIO al último
 // proponente) -> CONFIRMED -> (reschedule) -> SUPERSEDED + fila nueva
 // PROPOSED con `parent_schedule_id` apuntando a esta.
+// `INTERMEDIARY` (spec 009, decisión 14): el Subgestor destinatario de una
+// solicitud de dos pasos, del lado que pide (como el Generador).
+export type PlantReceptionScheduleRole = 'LOGISTICS_COORDINATOR' | 'GENERATOR' | 'INTERMEDIARY' | 'RECEPTION_COORDINATOR'
+
+export type PlantReceptionScheduleSide = 'requesting' | 'receiving'
+
 export type AdminPlantReceptionSchedule = {
   id: number
   uuid: string
@@ -3864,18 +3870,28 @@ export type AdminPlantReceptionSchedule = {
   scheduled_date: string
   scheduled_start_at: string
   scheduled_end_at: string
-  // `INTERMEDIARY` (spec 009, decisión 14): el Subgestor destinatario de una
-  // solicitud de dos pasos, del lado que pide (como el Generador).
-  proposed_by_role: 'LOGISTICS_COORDINATOR' | 'GENERATOR' | 'INTERMEDIARY' | 'RECEPTION_COORDINATOR'
-  proposed_by_user_id: number
+  proposed_by_role: PlantReceptionScheduleRole
+  // Spec 009: lado de quien propuso/contrapropuso y si fue quien mira. Es lo
+  // que usa la UI para el gating de "Confirmar" y las etiquetas.
+  proposed_by_side: PlantReceptionScheduleSide
+  proposed_by_me: boolean
   proposed_at: string
   counter_proposed_date: string | null
   counter_proposed_start_at: string | null
   counter_proposed_end_at: string | null
-  counter_proposed_by: number | null
+  counter_proposed_by_role: PlantReceptionScheduleRole | null
+  counter_proposed_by_side: PlantReceptionScheduleSide | null
+  counter_proposed_by_me: boolean
   counter_proposed_at: string | null
-  confirmed_by: number | null
+  confirmed_by_me: boolean
   confirmed_at: string | null
+  // Solo para el personal de EcoLink (spec 009): a los demás ya no les llegan
+  // ids ni usernames de quien propuso, contrapropuso o confirmó.
+  proposed_by_user_id?: number
+  counter_proposed_by?: number | null
+  confirmed_by?: number | null
+  created_by?: number | null
+  updated_by?: number | null
   status: 'PROPOSED' | 'COUNTER_PROPOSED' | 'CONFIRMED' | 'SUPERSEDED'
   reschedule_reason: string | null
   rejection_reason: string | null
@@ -3909,11 +3925,10 @@ export type AdminPlantReceptionSchedule = {
 // `carrier_organization.legal_name`; el caller que necesite el nombre del
 // transportador debe cruzar por `unload_request_id` con
 // `fetchUnloadRequests()` (ver `PlantReceptionAgendaScreen.tsx`).
+// Spec 009: `proposed_by_user`/`counter_proposed_by_user`/`confirmed_by_user`
+// solo llegan al personal de EcoLink (opcionales en el tipo base).
 export type AdminPlantReceptionScheduleAgendaRow = AdminPlantReceptionSchedule & {
   dock_location: { id: number; code: string; name: string } | null
-  proposed_by_user: { id: number; username: string } | null
-  counter_proposed_by_user: { id: number; username: string } | null
-  confirmed_by_user: { id: number; username: string } | null
   unload_request: {
     id: number
     request_number: string

@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   ApiValidationError,
+  ConflictError,
   confirmPlantReceptionSchedule,
   counterProposePlantReceptionSchedule,
   fetchBranchLocations,
@@ -17,8 +18,10 @@ import {
   reschedulePlantReceptionSchedule,
   type AdminBranchLocation,
   type AdminPlantReceptionSchedule,
+  type PlantReceptionScheduleRole,
+  type PlantReceptionScheduleSide,
 } from 'app/features/admin/api'
-import { formatDate } from 'app/features/admin/formatDate'
+import { dateTimeLocalToIso } from 'app/features/admin/dateTimeLocal'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -27,9 +30,9 @@ function errorMessage(error: unknown, key: string): string {
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
 
-// `formatDate()` compartido (formatDate.ts) solo formatea el día -- las
-// franjas necesitan también la hora, por eso una variante local en vez de
-// tocar el helper compartido (usado y probado en otras pantallas).
+// Las franjas viajan en UTC; se muestran en la hora y el DÍA locales del
+// navegador. `formatDate()` compartido no sirve aquí: fuerza `timeZone: 'UTC'`
+// y una franja de la noche saldría con el día siguiente.
 function formatDateTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
@@ -40,11 +43,37 @@ function formatDateTime(value: string): string {
   }).format(date)
 }
 
+function formatLocalDay(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(date)
+}
+
+// Día local ("YYYY-MM-DD") de un valor de `datetime-local`: ya viene en hora
+// local, así que es su parte de fecha (`scheduled_date`/`counter_proposed_date`).
+function localDayOf(dateTimeLocal: string): string {
+  return dateTimeLocal.slice(0, 10)
+}
+
+type SlotPayload = { date: string; startAt: string; endAt: string }
+
+// Franja capturada en hora local -> payload en UTC con el día local de inicio.
+function buildSlot(startLocal: string, endLocal: string): SlotPayload | string {
+  const startAt = dateTimeLocalToIso(startLocal)
+  const endAt = dateTimeLocalToIso(endLocal)
+  if (!startAt || !endAt) return 'Completa la hora de inicio y la hora de fin.'
+  if (new Date(endAt).getTime() <= new Date(startAt).getTime()) return 'La hora de fin debe ser posterior a la de inicio.'
+  return { date: localDayOf(startLocal), startAt, endAt }
+}
+
+// Rol de quien propuso, sin usernames de otras organizaciones (spec 009).
+// RECEPTION_COORDINATOR es el dueño de la sede receptora, que puede ser un
+// Gestor o un Subgestor (US2): por eso "Planta receptora" y no "Gestor".
 const ROLE_LABELS: Record<string, string> = {
-  LOGISTICS_COORDINATOR: 'Coordinador Logístico (transportador)',
-  GENERATOR: 'Generador (autotransporte)',
+  LOGISTICS_COORDINATOR: 'Transportador',
+  GENERATOR: 'Generador',
   INTERMEDIARY: 'Subgestor',
-  RECEPTION_COORDINATOR: 'Coordinador de Recepción (planta)',
+  RECEPTION_COORDINATOR: 'Planta receptora',
 }
 
 const STATUS_LABELS: Record<AdminPlantReceptionSchedule['status'], string> = {
@@ -66,8 +95,6 @@ function SlotFields({
   dockLocationId,
   onDockLocationIdChange,
   dockLocations,
-  date,
-  onDateChange,
   startAt,
   onStartAtChange,
   endAt,
@@ -77,8 +104,6 @@ function SlotFields({
   dockLocationId: number | null
   onDockLocationIdChange: (value: number | null) => void
   dockLocations: AdminBranchLocation[]
-  date: string
-  onDateChange: (value: string) => void
   startAt: string
   onStartAtChange: (value: string) => void
   endAt: string
@@ -86,10 +111,7 @@ function SlotFields({
 }) {
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-date`} required>Fecha de Recepción</Label>
-        <Input id={`${idPrefix}-date`} aria-required="true" type="date" value={date} onChange={(event) => onDateChange(event.target.value)} />
-      </div>
+      {/* El día de la cita es el de la hora de inicio (hora local). */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${idPrefix}-startAt`} required>Hora de Inicio</Label>
@@ -145,32 +167,41 @@ function SlotFields({
 
 function ScheduleSlotSummary({
   title,
-  date,
   startAt,
   endAt,
   dockLabel,
   proposerLabel,
+  proposedAt,
 }: {
   title: string
-  date: string
   startAt: string
   endAt: string
   dockLabel: string
-  proposerLabel: string
+  // `null` cuando no se conoce el lado de quien propuso (ver `lastProposalSide`).
+  proposerLabel: string | null
+  proposedAt: string | null
 }) {
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-border p-3">
       <span className="text-xs font-semibold text-muted-foreground">{title}</span>
-      <span className="text-sm font-medium">{formatDate(date)}</span>
+      {/* Día y horas locales a partir del instante de inicio (no de `scheduled_date`). */}
+      <span className="text-sm font-medium">{formatLocalDay(startAt)}</span>
       <span className="text-sm text-muted-foreground">
         {formatDateTime(startAt)} – {formatDateTime(endAt)}
       </span>
       <span className="text-xs text-muted-foreground">
         Muelle: <span className="font-medium text-foreground">{dockLabel}</span>
       </span>
-      <span className="text-xs text-muted-foreground">
-        Propuesta por: <span className="font-medium text-foreground">{proposerLabel}</span>
-      </span>
+      {proposerLabel && (
+        <span className="text-xs text-muted-foreground">
+          Propuesta por: <span className="font-medium text-foreground">{proposerLabel}</span>
+        </span>
+      )}
+      {proposedAt && (
+        <span className="text-xs text-muted-foreground">
+          El {formatLocalDay(proposedAt)} a las {formatDateTime(proposedAt)}
+        </span>
+      )}
     </div>
   )
 }
@@ -203,27 +234,62 @@ function ScheduleSlotSummary({
  */
 export type ReceptionScheduleViewer = {
   side: 'REQUESTING' | 'RECEIVING' | 'STAFF'
-  userId: number
   sameOrganizationOnBothSides: boolean
 }
 
-const REQUESTING_ROLES = ['LOGISTICS_COORDINATOR', 'GENERATOR', 'INTERMEDIARY']
+type ProposalSide = 'REQUESTING' | 'RECEIVING'
+
+const SIDE_FROM_API: Record<PlantReceptionScheduleSide, ProposalSide> = {
+  requesting: 'REQUESTING',
+  receiving: 'RECEIVING',
+}
+
+const SIDE_LABELS: Record<ProposalSide, string> = {
+  REQUESTING: 'Lado que pide',
+  RECEIVING: 'Planta receptora',
+}
 
 /**
- * `true` si la UI sabe que quien mira hizo (o está del lado de) la última
- * propuesta vigente, y por tanto no puede confirmarla. Espejo de
+ * Lado de la última propuesta VIGENTE (spec 009): `proposed_by_side` en
+ * PROPOSED, `counter_proposed_by_side` en COUNTER_PROPOSED. `null` si el
+ * backend no lo indica.
+ */
+function lastProposalSide(schedule: AdminPlantReceptionSchedule): ProposalSide | null {
+  const side = schedule.status === 'COUNTER_PROPOSED' ? schedule.counter_proposed_by_side : schedule.proposed_by_side
+  return side ? SIDE_FROM_API[side] : null
+}
+
+function isLastProposalMine(schedule: AdminPlantReceptionSchedule): boolean {
+  return schedule.status === 'COUNTER_PROPOSED' ? Boolean(schedule.counter_proposed_by_me) : Boolean(schedule.proposed_by_me)
+}
+
+/**
+ * `true` si quien mira hizo (o está del lado de) la última propuesta vigente,
+ * y por tanto no puede confirmarla. Espejo de
  * `PlantReceptionScheduleService::assertActorIsOppositeSideOfLastProposal()`;
- * el backend sigue siendo la autoridad. Con una contrapropuesta solo se
- * conoce el usuario (`counter_proposed_by`), no su lado.
+ * el backend sigue siendo la autoridad.
  */
 function isViewerLastProposer(schedule: AdminPlantReceptionSchedule, viewer: ReceptionScheduleViewer): boolean {
   if (viewer.side === 'STAFF') return false
-  const lastProposerUserId = schedule.status === 'COUNTER_PROPOSED' ? schedule.counter_proposed_by : schedule.proposed_by_user_id
-  if (lastProposerUserId != null && lastProposerUserId === viewer.userId) return true
-  if (viewer.sameOrganizationOnBothSides || schedule.status !== 'PROPOSED') return false
-  const proposerSide = REQUESTING_ROLES.includes(schedule.proposed_by_role) ? 'REQUESTING' : 'RECEIVING'
-  return proposerSide === viewer.side
+  if (isLastProposalMine(schedule)) return true
+  // Misma organización en los dos lados: el backend solo bloquea al mismo usuario.
+  if (viewer.sameOrganizationOnBothSides) return false
+  const side = lastProposalSide(schedule)
+  return side !== null && side === viewer.side
 }
+
+// "Tú (rol)" si fue quien mira; si no, el rol; si no hay rol, el lado.
+function proposerLabel(
+  role: PlantReceptionScheduleRole | null,
+  side: PlantReceptionScheduleSide | null,
+  mine: boolean
+): string | null {
+  const base = role ? (ROLE_LABELS[role] ?? role) : side ? SIDE_LABELS[SIDE_FROM_API[side]] : null
+  if (!base) return mine ? 'Tú' : null
+  return mine ? `Tú (${base})` : base
+}
+
+const CONFLICT_NOTICE = 'La cita cambió mientras la revisabas. Se recargó la versión actual; revísala antes de continuar.'
 
 export function PlantReceptionSchedulePanel({
   unloadRequestId,
@@ -261,14 +327,12 @@ export function PlantReceptionSchedulePanel({
 
   const [proposeOpen, setProposeOpen] = useState(false)
   const [proposeDockId, setProposeDockId] = useState<number | null>(null)
-  const [proposeDate, setProposeDate] = useState('')
   const [proposeStartAt, setProposeStartAt] = useState('')
   const [proposeEndAt, setProposeEndAt] = useState('')
   const [proposeError, setProposeError] = useState<string | null>(null)
   const [isProposing, setIsProposing] = useState(false)
 
   const [counterOpen, setCounterOpen] = useState(false)
-  const [counterDate, setCounterDate] = useState('')
   const [counterStartAt, setCounterStartAt] = useState('')
   const [counterEndAt, setCounterEndAt] = useState('')
   const [counterError, setCounterError] = useState<string | null>(null)
@@ -276,7 +340,6 @@ export function PlantReceptionSchedulePanel({
 
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
   const [rescheduleDockId, setRescheduleDockId] = useState<number | null>(null)
-  const [rescheduleDate, setRescheduleDate] = useState('')
   const [rescheduleStartAt, setRescheduleStartAt] = useState('')
   const [rescheduleEndAt, setRescheduleEndAt] = useState('')
   const [rescheduleReason, setRescheduleReason] = useState('')
@@ -286,24 +349,40 @@ export function PlantReceptionSchedulePanel({
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [isConfirming, setIsConfirming] = useState(false)
 
+  // 409 (spec 009): la franja cambió entre que se cargó y se actuó sobre ella.
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null)
+
+  function handleConflict(error: unknown): boolean {
+    if (!(error instanceof ConflictError)) return false
+    setProposeOpen(false)
+    setCounterOpen(false)
+    setRescheduleOpen(false)
+    setConflictNotice(CONFLICT_NOTICE)
+    onChanged()
+    return true
+  }
+
   async function handlePropose(event: React.FormEvent) {
     event.preventDefault()
     setProposeError(null)
-    if (!proposeDate || !proposeStartAt || !proposeEndAt) {
-      setProposeError('Completa fecha, hora de inicio y hora de fin.')
+    const slot = buildSlot(proposeStartAt, proposeEndAt)
+    if (typeof slot === 'string') {
+      setProposeError(slot)
       return
     }
     setIsProposing(true)
     try {
       await proposePlantReceptionSchedule(unloadRequestId, {
         dock_location_id: proposeDockId ?? undefined,
-        scheduled_date: proposeDate,
-        scheduled_start_at: proposeStartAt,
-        scheduled_end_at: proposeEndAt,
+        scheduled_date: slot.date,
+        scheduled_start_at: slot.startAt,
+        scheduled_end_at: slot.endAt,
       })
       setProposeOpen(false)
+      setConflictNotice(null)
       onChanged()
     } catch (error) {
+      if (handleConflict(error)) return
       setProposeError(errorMessage(error, 'scheduled_date'))
     } finally {
       setIsProposing(false)
@@ -313,20 +392,24 @@ export function PlantReceptionSchedulePanel({
   async function handleCounterPropose(event: React.FormEvent) {
     event.preventDefault()
     setCounterError(null)
-    if (!schedule || !counterDate || !counterStartAt || !counterEndAt) {
-      setCounterError('Completa fecha, hora de inicio y hora de fin.')
+    if (!schedule) return
+    const slot = buildSlot(counterStartAt, counterEndAt)
+    if (typeof slot === 'string') {
+      setCounterError(slot)
       return
     }
     setIsCounterProposing(true)
     try {
       await counterProposePlantReceptionSchedule(schedule.id, {
-        counter_proposed_date: counterDate,
-        counter_proposed_start_at: counterStartAt,
-        counter_proposed_end_at: counterEndAt,
+        counter_proposed_date: slot.date,
+        counter_proposed_start_at: slot.startAt,
+        counter_proposed_end_at: slot.endAt,
       })
       setCounterOpen(false)
+      setConflictNotice(null)
       onChanged()
     } catch (error) {
+      if (handleConflict(error)) return
       setCounterError(errorMessage(error, 'counter_proposed_date'))
     } finally {
       setIsCounterProposing(false)
@@ -339,8 +422,10 @@ export function PlantReceptionSchedulePanel({
     setIsConfirming(true)
     try {
       await confirmPlantReceptionSchedule(schedule.id)
+      setConflictNotice(null)
       onChanged()
     } catch (error) {
+      if (handleConflict(error)) return
       // El backend rechaza con 422 si el actor pertenece al mismo lado que
       // hizo la última propuesta/contrapropuesta vigente (hallazgo de
       // seguridad 2026-07-19) -- se muestra el mensaje del backend tal cual.
@@ -353,22 +438,30 @@ export function PlantReceptionSchedulePanel({
   async function handleReschedule(event: React.FormEvent) {
     event.preventDefault()
     setRescheduleError(null)
-    if (!schedule || !rescheduleDate || !rescheduleStartAt || !rescheduleEndAt || !rescheduleReason.trim()) {
-      setRescheduleError('Completa fecha, horas y el motivo de la reprogramación.')
+    if (!schedule) return
+    const slot = buildSlot(rescheduleStartAt, rescheduleEndAt)
+    if (typeof slot === 'string') {
+      setRescheduleError(slot)
+      return
+    }
+    if (!rescheduleReason.trim()) {
+      setRescheduleError('Indica el motivo de la reprogramación.')
       return
     }
     setIsRescheduling(true)
     try {
       await reschedulePlantReceptionSchedule(schedule.id, {
         dock_location_id: rescheduleDockId ?? undefined,
-        scheduled_date: rescheduleDate,
-        scheduled_start_at: rescheduleStartAt,
-        scheduled_end_at: rescheduleEndAt,
+        scheduled_date: slot.date,
+        scheduled_start_at: slot.startAt,
+        scheduled_end_at: slot.endAt,
         reschedule_reason: rescheduleReason.trim(),
       })
       setRescheduleOpen(false)
+      setConflictNotice(null)
       onChanged()
     } catch (error) {
+      if (handleConflict(error)) return
       setRescheduleError(errorMessage(error, 'scheduled_date'))
     } finally {
       setIsRescheduling(false)
@@ -393,6 +486,18 @@ export function PlantReceptionSchedulePanel({
     return dock ? `${dock.code} — ${dock.name}` : `Muelle #${dockLocationId}`
   }
 
+  const conflictBanner = conflictNotice && (
+    <div
+      className="flex items-start justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+      role="status"
+    >
+      <span>{conflictNotice}</span>
+      <Button type="button" variant="ghost" size="sm" className="h-auto p-0" onClick={() => setConflictNotice(null)}>
+        Cerrar
+      </Button>
+    </div>
+  )
+
   if (!schedule) {
     return (
       <Card>
@@ -411,8 +516,6 @@ export function PlantReceptionSchedulePanel({
                     dockLocationId={proposeDockId}
                     onDockLocationIdChange={setProposeDockId}
                     dockLocations={dockLocations}
-                    date={proposeDate}
-                    onDateChange={setProposeDate}
                     startAt={proposeStartAt}
                     onStartAtChange={setProposeStartAt}
                     endAt={proposeEndAt}
@@ -436,12 +539,21 @@ export function PlantReceptionSchedulePanel({
             </Dialog>
           )}
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-3">
+          {conflictBanner}
           <p className="text-sm text-muted-foreground">Todavía no se ha propuesto ninguna franja de recepción.</p>
         </CardContent>
       </Card>
     )
   }
+
+  // Nunca usernames de otras organizaciones (spec 009): rol, o "Tú (rol)".
+  const originalProposerLabel = proposerLabel(schedule.proposed_by_role, schedule.proposed_by_side, Boolean(schedule.proposed_by_me))
+  const counterProposerLabel = proposerLabel(
+    schedule.counter_proposed_by_role ?? null,
+    schedule.counter_proposed_by_side ?? null,
+    Boolean(schedule.counter_proposed_by_me)
+  )
 
   const canCounterProposeOrConfirm = canManage && ['PROPOSED', 'COUNTER_PROPOSED'].includes(schedule.status)
   const confirmBlockedForViewer = viewer != null && isViewerLastProposer(schedule, viewer)
@@ -455,29 +567,24 @@ export function PlantReceptionSchedulePanel({
         <Badge variant={STATUS_BADGE_VARIANT[schedule.status]}>{STATUS_LABELS[schedule.status]}</Badge>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {conflictBanner}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <ScheduleSlotSummary
             title="Propuesta Original"
-            date={schedule.scheduled_date}
             startAt={schedule.scheduled_start_at}
             endAt={schedule.scheduled_end_at}
             dockLabel={dockLabel(schedule.dock_location_id)}
-            proposerLabel={
-              schedule.proposed_by_user?.username ?? ROLE_LABELS[schedule.proposed_by_role] ?? schedule.proposed_by_role
-            }
+            proposerLabel={originalProposerLabel}
+            proposedAt={schedule.proposed_at}
           />
           {schedule.status === 'COUNTER_PROPOSED' && schedule.counter_proposed_date && (
             <ScheduleSlotSummary
               title="Contrapropuesta"
-              date={schedule.counter_proposed_date}
               startAt={schedule.counter_proposed_start_at ?? ''}
               endAt={schedule.counter_proposed_end_at ?? ''}
               dockLabel={dockLabel(schedule.dock_location_id)}
-              // AVISO: el backend NO eager-carga `counterProposedByUser` en
-              // `show()` -- solo se conoce el ID, no el nombre (ver AVISO en
-              // `AdminPlantReceptionSchedule`, types.ts). Se muestra el ID
-              // como fallback en vez de inventar un nombre.
-              proposerLabel={schedule.counter_proposed_by ? `Usuario #${schedule.counter_proposed_by}` : '—'}
+              proposerLabel={counterProposerLabel}
+              proposedAt={schedule.counter_proposed_at}
             />
           )}
         </div>
@@ -503,8 +610,6 @@ export function PlantReceptionSchedulePanel({
                       dockLocationId={null}
                       onDockLocationIdChange={() => {}}
                       dockLocations={[]}
-                      date={counterDate}
-                      onDateChange={setCounterDate}
                       startAt={counterStartAt}
                       onStartAtChange={setCounterStartAt}
                       endAt={counterEndAt}
@@ -550,8 +655,6 @@ export function PlantReceptionSchedulePanel({
                     dockLocationId={rescheduleDockId}
                     onDockLocationIdChange={setRescheduleDockId}
                     dockLocations={dockLocations}
-                    date={rescheduleDate}
-                    onDateChange={setRescheduleDate}
                     startAt={rescheduleStartAt}
                     onStartAtChange={setRescheduleStartAt}
                     endAt={rescheduleEndAt}

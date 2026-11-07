@@ -216,7 +216,7 @@ import type {
 
 export { apiUrl } from '../../lib/api-client'
 
-export { ApiValidationError, RateLimitError } from '../../lib/api-client'
+export { ApiValidationError, ConflictError, RateLimitError } from '../../lib/api-client'
 
 function buildQuery(params: Record<string, number | string | undefined>): string {
   const query = new URLSearchParams()
@@ -3460,6 +3460,10 @@ export async function fetchPlantReceptionSchedules(
     receivingBranchId: number | string
     dateFrom?: string
     dateTo?: string
+    // Spec 009: ISO con zona, comparados contra `scheduled_start_at`. Van
+    // codificados (`URLSearchParams` escapa el `+` de los offsets positivos).
+    startFrom?: string
+    startTo?: string
     status?: 'PROPOSED' | 'COUNTER_PROPOSED' | 'CONFIRMED' | 'SUPERSEDED'
     page?: number
     perPage?: number
@@ -3469,6 +3473,8 @@ export async function fetchPlantReceptionSchedules(
     receiving_branch_id: params.receivingBranchId,
     date_from: params.dateFrom,
     date_to: params.dateTo,
+    start_from: params.startFrom,
+    start_to: params.startTo,
     status: params.status,
     page: params.page,
     per_page: params.perPage,

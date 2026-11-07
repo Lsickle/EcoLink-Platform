@@ -6,6 +6,8 @@ use App\Models\PlantReceptionSchedule;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Models\WorkflowLog;
+use App\Policies\PlantReceptionSchedulePolicy;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -47,6 +49,14 @@ class PlantReceptionScheduleService
         $role = self::resolveActorRole($unloadRequest, $actor);
 
         return DB::transaction(function () use ($unloadRequest, $actor, $data, $role) {
+            // Panel de la cita (2026-11-07): la solicitud se bloquea y se
+            // relee -- dos propuestas simultáneas no deben pasar las dos el
+            // chequeo de "no hay franja vigente".
+            $lockedRequest = UnloadRequest::query()->whereKey($unloadRequest->id)->lockForUpdate()->firstOrFail();
+            self::assertUnloadRequestApproved($lockedRequest);
+            abort_unless((new PlantReceptionSchedulePolicy)->proposeOn($actor, $lockedRequest), 403, 'No tiene acceso a esta solicitud de descargue.');
+            abort_if($lockedRequest->activeReceptionSchedule()->exists(), 409, 'Otra persona ya propuso una franja para esta solicitud. Recargue la cita.');
+
             // `status`/`version_number`/`parent_schedule_id` se retiran
             // deliberadamente del $fillable del modelo -- `create()` (mass
             // assignment) los descartaría en SILENCIO, dejando el atributo en
@@ -60,8 +70,8 @@ class PlantReceptionScheduleService
                 'receiving_branch_id' => $unloadRequest->receiving_branch_id,
                 'dock_location_id' => $data['dock_location_id'] ?? null,
                 'scheduled_date' => $data['scheduled_date'],
-                'scheduled_start_at' => $data['scheduled_start_at'],
-                'scheduled_end_at' => $data['scheduled_end_at'],
+                'scheduled_start_at' => self::utc($data['scheduled_start_at']),
+                'scheduled_end_at' => self::utc($data['scheduled_end_at']),
                 'proposed_by_role' => $role,
                 'proposed_by_user_id' => $actor->id,
                 'proposed_at' => now(),
@@ -96,19 +106,25 @@ class PlantReceptionScheduleService
         self::assertCounterProposable($schedule);
 
         return DB::transaction(function () use ($schedule, $actor, $data) {
-            $schedule->forceFill([
+            $locked = self::lockUnchanged($schedule, $actor);
+            $role = self::resolveActorRole($locked->unloadRequest()->firstOrFail(), $actor);
+
+            $locked->forceFill([
                 'counter_proposed_date' => $data['counter_proposed_date'],
-                'counter_proposed_start_at' => $data['counter_proposed_start_at'],
-                'counter_proposed_end_at' => $data['counter_proposed_end_at'],
+                'counter_proposed_start_at' => self::utc($data['counter_proposed_start_at']),
+                'counter_proposed_end_at' => self::utc($data['counter_proposed_end_at']),
                 'counter_proposed_by' => $actor->id,
+                // Panel de la cita (2026-11-07): de qué lado viene la
+                // contrapropuesta, sin depender del usuario.
+                'counter_proposed_by_role' => $role,
                 'counter_proposed_at' => now(),
                 'status' => PlantReceptionSchedule::STATUS_COUNTER_PROPOSED,
                 'updated_by' => $actor->id,
             ])->save();
 
-            self::logTransition($schedule, $actor, 'COUNTER_PROPOSED', 'Franja contrapropuesta.');
+            self::logTransition($locked, $actor, 'COUNTER_PROPOSED', 'Franja contrapropuesta.');
 
-            return $schedule->fresh();
+            return $locked->fresh();
         });
     }
 
@@ -141,6 +157,11 @@ class PlantReceptionScheduleService
         self::assertActorIsOppositeSideOfLastProposal($schedule, $actor);
 
         return DB::transaction(function () use ($schedule, $actor) {
+            // Panel de la cita (2026-11-07): sobre la fila bloqueada, otra vez
+            // la regla de "la otra parte" -- la última propuesta pudo cambiar.
+            $schedule = self::lockUnchanged($schedule, $actor);
+            self::assertActorIsOppositeSideOfLastProposal($schedule, $actor);
+
             $attributes = [
                 'confirmed_by' => $actor->id,
                 'confirmed_at' => now(),
@@ -180,6 +201,8 @@ class PlantReceptionScheduleService
         $role = self::resolveActorRole($unloadRequest, $actor);
 
         return DB::transaction(function () use ($schedule, $actor, $data, $unloadRequest, $role) {
+            $schedule = self::lockUnchanged($schedule, $actor);
+
             $schedule->forceFill([
                 'status' => PlantReceptionSchedule::STATUS_SUPERSEDED,
                 'is_active' => false,
@@ -198,8 +221,8 @@ class PlantReceptionScheduleService
                 'receiving_branch_id' => $unloadRequest->receiving_branch_id,
                 'dock_location_id' => $data['dock_location_id'] ?? $schedule->dock_location_id,
                 'scheduled_date' => $data['scheduled_date'],
-                'scheduled_start_at' => $data['scheduled_start_at'],
-                'scheduled_end_at' => $data['scheduled_end_at'],
+                'scheduled_start_at' => self::utc($data['scheduled_start_at']),
+                'scheduled_end_at' => self::utc($data['scheduled_end_at']),
                 'proposed_by_role' => $role,
                 'proposed_by_user_id' => $actor->id,
                 'proposed_at' => now(),
@@ -219,6 +242,43 @@ class PlantReceptionScheduleService
 
             return $newSchedule;
         });
+    }
+
+    /**
+     * Panel de la cita (2026-11-07), mismo patrón que
+     * `UnloadRequestWorkflowService::transition()`: dentro de la transacción
+     * del llamador, bloquea la franja (`lockForUpdate`), la relee y responde
+     * 409 si otra petición la cambió desde que se leyó (estado, vigencia o
+     * la última propuesta o contrapropuesta). Vuelve a evaluar la Policy
+     * sobre la fila bloqueada.
+     */
+    private static function lockUnchanged(PlantReceptionSchedule $schedule, User $actor): PlantReceptionSchedule
+    {
+        $locked = PlantReceptionSchedule::query()->whereKey($schedule->id)->lockForUpdate()->firstOrFail();
+
+        $sameInstant = fn ($a, $b) => ($a === null && $b === null) || ($a !== null && $b !== null && $a->equalTo($b));
+
+        $unchanged = $locked->status === $schedule->status
+            && $locked->is_active === $schedule->is_active
+            && (int) $locked->counter_proposed_by === (int) $schedule->counter_proposed_by
+            && $sameInstant($locked->counter_proposed_at, $schedule->counter_proposed_at)
+            && $sameInstant($locked->proposed_at, $schedule->proposed_at);
+
+        abort_unless($unchanged, 409, 'La franja de recepción cambió mientras se procesaba esta acción. Recargue la cita e intente de nuevo.');
+        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $locked), 403, 'No tiene acceso a esta cita de recepción.');
+
+        return $locked;
+    }
+
+    /**
+     * Panel de la cita (2026-11-07): las horas llegan en ISO con el offset
+     * del cliente (p. ej. `-05:00`); las columnas son `timestamptz` y la app
+     * corre en UTC. Eloquent las formatea sin zona, así que se convierten a
+     * UTC antes de guardar.
+     */
+    private static function utc(mixed $value): ?Carbon
+    {
+        return $value === null ? null : Carbon::parse($value)->utc();
     }
 
     private static function assertUnloadRequestApproved(UnloadRequest $unloadRequest): void

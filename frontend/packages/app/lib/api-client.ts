@@ -35,6 +35,16 @@ export class ApiValidationError extends Error {
   }
 }
 
+// 409: el recurso cambió mientras el usuario lo miraba (p. ej. la franja de la
+// cita de recepción, spec 009). Extiende `Error` para que los `catch` que ya
+// hacen `instanceof Error` sigan mostrando el mensaje del servidor.
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ConflictError'
+  }
+}
+
 const DEFAULT_RETRY_AFTER_SECONDS = 60
 
 export class RateLimitError extends Error {
@@ -102,6 +112,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (response.status === 422 && body?.errors) {
     throw new ApiValidationError(body.message ?? 'Error de validación.', body.errors)
+  }
+
+  if (response.status === 409) {
+    throw new ConflictError(body?.message ?? 'El recurso cambió mientras tanto. Recarga e inténtalo de nuevo.')
   }
 
   if (response.status === 429) {

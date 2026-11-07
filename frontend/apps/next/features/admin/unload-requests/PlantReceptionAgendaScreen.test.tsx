@@ -1,5 +1,11 @@
+// Zona fija (America/Bogota, UTC-5): las franjas viajan en UTC y se muestran
+// y capturan en hora local. Se restaura al final para no afectar a otros
+// archivos del mismo worker.
+const originalTz = process.env.TZ
+process.env.TZ = 'America/Bogota'
+
 import { fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PlantReceptionAgendaScreen } from './PlantReceptionAgendaScreen'
 
 const fetchBranchesMock = vi.fn()
@@ -61,6 +67,11 @@ function unloadRequest(overrides: Partial<Record<string, unknown>> = {}) {
   }
 }
 
+afterAll(() => {
+  if (originalTz === undefined) delete process.env.TZ
+  else process.env.TZ = originalTz
+})
+
 function agendaSchedule(overrides: Partial<Record<string, unknown>> = {}) {
   return {
     id: 77,
@@ -73,12 +84,15 @@ function agendaSchedule(overrides: Partial<Record<string, unknown>> = {}) {
     scheduled_start_at: '2026-07-23T07:00:00Z',
     scheduled_end_at: '2026-07-23T10:00:00Z',
     proposed_by_role: 'GENERATOR',
-    proposed_by_user_id: 5,
+    proposed_by_side: 'requesting',
+    proposed_by_me: false,
     proposed_at: '2026-07-20T00:00:00Z',
     counter_proposed_date: null,
     counter_proposed_start_at: null,
     counter_proposed_end_at: null,
-    counter_proposed_by: null,
+    counter_proposed_by_role: null,
+    counter_proposed_by_side: null,
+    counter_proposed_by_me: false,
     counter_proposed_at: null,
     confirmed_by: null,
     confirmed_at: null,
@@ -89,9 +103,6 @@ function agendaSchedule(overrides: Partial<Record<string, unknown>> = {}) {
     parent_schedule_id: null,
     is_active: true,
     dock_location: { id: 8, code: 'M3', name: 'Muelle 3' },
-    proposed_by_user: { id: 5, username: 'jgomez' },
-    counter_proposed_by_user: null,
-    confirmed_by_user: null,
     unload_request: { id: 12, request_number: 'SOL-1-ABCDEFGH', receiving_branch_id: 3, carrier_organization_id: 1 },
     ...overrides,
   }
@@ -131,9 +142,36 @@ describe('PlantReceptionAgendaScreen', () => {
     expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(
       expect.objectContaining({ receivingBranchId: 3, status: 'APPROVED' })
     )
+    // La semana local, en ISO, contra `scheduled_start_at` (no `scheduled_date`).
     expect(fetchPlantReceptionSchedulesMock).toHaveBeenCalledWith(
-      expect.objectContaining({ receivingBranchId: 3, dateFrom: expect.any(String), dateTo: expect.any(String) })
+      expect.objectContaining({ receivingBranchId: 3, startFrom: expect.any(String), startTo: expect.any(String) })
     )
+    const { startFrom, startTo } = fetchPlantReceptionSchedulesMock.mock.calls[0][0]
+    const from = new Date(startFrom)
+    const to = new Date(startTo)
+    // Lunes 00:00 local y domingo 23:59:59.999 local (America/Bogota en este archivo).
+    expect(from.getDay()).toBe(1)
+    expect([from.getHours(), from.getMinutes()]).toEqual([0, 0])
+    expect(to.getDay()).toBe(0)
+    expect([to.getHours(), to.getMinutes(), to.getSeconds()]).toEqual([23, 59, 59])
+    expect(to.getTime() - from.getTime()).toBe(7 * 24 * 60 * 60 * 1000 - 1)
+    expect(startFrom).toMatch(/T05:00:00\.000Z$/)
+  })
+
+  // /code-review (zona horaria): día y hora locales, no UTC.
+  test('groups by the local day and shows the local start time', async () => {
+    fetchUnloadRequestsMock.mockResolvedValue(paginated([unloadRequest()]))
+    // 03:00Z del 24 = 22:00 del 23 en Bogotá; una fila vieja pudo guardar el día UTC.
+    fetchPlantReceptionSchedulesMock.mockResolvedValue(
+      paginated([agendaSchedule({ scheduled_date: '2026-07-24', scheduled_start_at: '2026-07-24T03:00:00Z', scheduled_end_at: '2026-07-24T04:00:00Z' })])
+    )
+
+    render(<PlantReceptionAgendaScreen />)
+
+    expect(await screen.findByText('SOL-1-ABCDEFGH')).toBeInTheDocument()
+    expect(screen.getByText('23/07/2026')).toBeInTheDocument()
+    expect(screen.queryByText('24/07/2026')).not.toBeInTheDocument()
+    expect(screen.getByText(/10:00/)).toBeInTheDocument()
   })
 
   test('excludes superseded (inactive) schedule versions from the agenda', async () => {

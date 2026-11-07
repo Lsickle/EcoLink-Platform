@@ -7,8 +7,10 @@ use App\Http\Controllers\Controller;
 use App\Models\BranchLocation;
 use App\Models\PlantReceptionSchedule;
 use App\Models\UnloadRequest;
+use App\Models\User;
 use App\Policies\PlantReceptionSchedulePolicy;
 use App\Services\PlantReceptionScheduleService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
@@ -50,6 +52,13 @@ class PlantReceptionScheduleController extends Controller
             'receiving_branch_id' => ['required', 'integer', 'exists:branches,id'],
             'date_from' => ['sometimes', 'nullable', 'date'],
             'date_to' => ['sometimes', 'nullable', 'date', 'after_or_equal:date_from'],
+            // Panel de la cita (2026-11-07): límites como instantes (ISO con
+            // zona) contra `scheduled_start_at`. Filas viejas pueden tener
+            // `scheduled_date` con el día UTC; así una franja nocturna en el
+            // borde de la semana no queda fuera. `date_from`/`date_to` se
+            // conservan por compatibilidad.
+            'start_from' => ['sometimes', 'nullable', 'date'],
+            'start_to' => ['sometimes', 'nullable', 'date', 'after_or_equal:start_from'],
             'status' => ['sometimes', 'nullable', 'string', 'in:'.implode(',', [
                 PlantReceptionSchedule::STATUS_PROPOSED,
                 PlantReceptionSchedule::STATUS_COUNTER_PROPOSED,
@@ -86,6 +95,8 @@ class PlantReceptionScheduleController extends Controller
             })
             ->when($data['date_from'] ?? null, fn ($query, $dateFrom) => $query->whereDate('scheduled_date', '>=', $dateFrom))
             ->when($data['date_to'] ?? null, fn ($query, $dateTo) => $query->whereDate('scheduled_date', '<=', $dateTo))
+            ->when($data['start_from'] ?? null, fn ($query, $startFrom) => $query->where('scheduled_start_at', '>=', Carbon::parse($startFrom)->utc()))
+            ->when($data['start_to'] ?? null, fn ($query, $startTo) => $query->where('scheduled_start_at', '<=', Carbon::parse($startTo)->utc()))
             ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->with([
                 'dockLocation', 'proposedByUser:id,username', 'counterProposedByUser:id,username', 'confirmedByUser:id,username',
@@ -94,6 +105,8 @@ class PlantReceptionScheduleController extends Controller
             ->orderBy('scheduled_date')
             ->orderBy('scheduled_start_at')
             ->paginate($request->integer('per_page', 15));
+
+        $schedules->getCollection()->each(fn (PlantReceptionSchedule $schedule) => $this->present($schedule, $actor));
 
         return response()->json($schedules);
     }
@@ -108,7 +121,7 @@ class PlantReceptionScheduleController extends Controller
 
         $schedule = $unloadRequest->activeReceptionSchedule()->with(['dockLocation', 'proposedByUser:id,username', 'counterProposedByUser:id,username'])->first();
 
-        return response()->json(['plant_reception_schedule' => $schedule]);
+        return response()->json(['plant_reception_schedule' => $schedule === null ? null : $this->present($schedule, $actor)]);
     }
 
     /**
@@ -121,6 +134,7 @@ class PlantReceptionScheduleController extends Controller
         abort_unless((new PlantReceptionSchedulePolicy)->proposeOn($actor, $unloadRequest), 403, 'No tiene acceso a esta solicitud de descargue.');
 
         $data = $request->validate($this->slotValidationRules());
+        $this->assertDateIsLocalStartDay($data['scheduled_date'], $data['scheduled_start_at'], 'scheduled_date');
 
         if (! empty($data['dock_location_id'])) {
             $this->assertDockBelongsToReceivingBranch((int) $data['dock_location_id'], $unloadRequest->receiving_branch_id);
@@ -134,7 +148,7 @@ class PlantReceptionScheduleController extends Controller
             ['plant_reception_schedule_id' => $schedule->id, 'unload_request_id' => $unloadRequest->id],
         );
 
-        return response()->json(['plant_reception_schedule' => $schedule->fresh(['dockLocation'])], 201);
+        return response()->json(['plant_reception_schedule' => $this->present($schedule->fresh(['dockLocation']), $actor)], 201);
     }
 
     public function counterPropose(Request $request, PlantReceptionSchedule $schedule)
@@ -147,6 +161,7 @@ class PlantReceptionScheduleController extends Controller
             'counter_proposed_start_at' => ['required', 'date'],
             'counter_proposed_end_at' => ['required', 'date', 'after:counter_proposed_start_at'],
         ]);
+        $this->assertDateIsLocalStartDay($data['counter_proposed_date'], $data['counter_proposed_start_at'], 'counter_proposed_date');
 
         $schedule = PlantReceptionScheduleService::counterPropose($schedule, $actor, $data);
 
@@ -156,7 +171,7 @@ class PlantReceptionScheduleController extends Controller
             ['plant_reception_schedule_id' => $schedule->id],
         );
 
-        return response()->json(['plant_reception_schedule' => $schedule]);
+        return response()->json(['plant_reception_schedule' => $this->present($schedule, $actor)]);
     }
 
     public function confirm(Request $request, PlantReceptionSchedule $schedule)
@@ -172,7 +187,7 @@ class PlantReceptionScheduleController extends Controller
             ['plant_reception_schedule_id' => $schedule->id],
         );
 
-        return response()->json(['plant_reception_schedule' => $schedule]);
+        return response()->json(['plant_reception_schedule' => $this->present($schedule, $actor)]);
     }
 
     public function reschedule(Request $request, PlantReceptionSchedule $schedule)
@@ -184,6 +199,7 @@ class PlantReceptionScheduleController extends Controller
             ...$this->slotValidationRules(),
             'reschedule_reason' => ['required', 'string', 'max:1000'],
         ]);
+        $this->assertDateIsLocalStartDay($data['scheduled_date'], $data['scheduled_start_at'], 'scheduled_date');
 
         if (! empty($data['dock_location_id'])) {
             $this->assertDockBelongsToReceivingBranch((int) $data['dock_location_id'], $schedule->receiving_branch_id);
@@ -197,7 +213,42 @@ class PlantReceptionScheduleController extends Controller
             ['plant_reception_schedule_id' => $newSchedule->id, 'parent_schedule_id' => $schedule->id],
         );
 
-        return response()->json(['plant_reception_schedule' => $newSchedule], 201);
+        return response()->json(['plant_reception_schedule' => $this->present($newSchedule, $actor)], 201);
+    }
+
+    /**
+     * Panel de la cita (2026-11-07): ante otra organización no viajan ids ni
+     * usernames de usuario. En su lugar, de qué lado vino cada propuesta
+     * (`requesting`/`receiving`) y si fue el propio actor. El personal de
+     * EcoLink sigue viendo todo.
+     */
+    private function present(PlantReceptionSchedule $schedule, User $actor): PlantReceptionSchedule
+    {
+        $schedule->setAttribute('proposed_by_side', $schedule->proposed_by_side);
+        $schedule->setAttribute('counter_proposed_by_side', $schedule->counter_proposed_by_side);
+        $schedule->setAttribute('proposed_by_me', $schedule->proposed_by_user_id !== null && (int) $schedule->proposed_by_user_id === $actor->id);
+        $schedule->setAttribute('counter_proposed_by_me', $schedule->counter_proposed_by !== null && (int) $schedule->counter_proposed_by === $actor->id);
+        $schedule->setAttribute('confirmed_by_me', $schedule->confirmed_by !== null && (int) $schedule->confirmed_by === $actor->id);
+
+        if (! $actor->isPlatformStaff()) {
+            $schedule->makeHidden(PlantReceptionSchedule::USER_FIELDS);
+        }
+
+        return $schedule;
+    }
+
+    /**
+     * Panel de la cita (2026-11-07): la fecha (`date`) es el día LOCAL de
+     * inicio que manda el cliente, en la zona del offset recibido. Una fecha
+     * que no coincide con ese día dejaría la franja inconsistente.
+     */
+    private function assertDateIsLocalStartDay(string $date, string $startAt, string $field): void
+    {
+        if (Carbon::parse($date)->toDateString() !== Carbon::parse($startAt)->toDateString()) {
+            throw ValidationException::withMessages([
+                $field => ['La fecha debe ser el mismo día en que empieza la franja.'],
+            ]);
+        }
     }
 
     private function slotValidationRules(): array

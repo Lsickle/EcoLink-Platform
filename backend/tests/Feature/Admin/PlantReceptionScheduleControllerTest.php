@@ -10,6 +10,7 @@ use App\Models\UnloadRequestStatus;
 use App\Models\User;
 use App\Models\Waste;
 use App\Models\WorkflowLog;
+use Illuminate\Support\Facades\DB;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestStatusSeeder;
 use Database\Seeders\MeasurementUnitSeeder;
@@ -427,9 +428,13 @@ test('reschedule() apaga la franja anterior (SUPERSEDED) y crea una nueva PROPOS
 
     $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")->assertOk();
 
+    // Panel de la cita (2026-11-07): la fecha debe ser el día de inicio; se
+    // mueve la franja completa al día +5 (antes solo cambiaba la fecha).
     $newResponse = $this->actingAs($receiverActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/reschedule", [
         ...prsSlotPayload(),
         'scheduled_date' => now()->addDays(5)->toDateString(),
+        'scheduled_start_at' => now()->addDays(5)->setTime(8, 0)->toIso8601String(),
+        'scheduled_end_at' => now()->addDays(5)->setTime(10, 0)->toIso8601String(),
         'reschedule_reason' => 'Cambio de disponibilidad de planta',
     ])->assertCreated();
 
@@ -644,20 +649,246 @@ test('index() sobre la MISMA sede receptora: un actor del transportador A ve SOL
         ->and($viewB->json('data.0.unload_request_id'))->toBe($unloadRequestB->id);
 });
 
-test('index() incluye counterProposedByUser cargado cuando existe contrapropuesta', function () {
+// Panel de la cita (Tier 1, 2026-11-07): ante otra organización ya no viaja
+// el usuario que contrapropuso, sino de qué LADO viene y si fue el propio actor.
+test('index() indica el lado de la contrapropuesta sin exponer al usuario de la otra organización', function () {
     [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
 
     $proposeResponse = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->assertCreated();
     $scheduleId = $proposeResponse->json('plant_reception_schedule.id');
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", [
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", prsCounterPayload())->assertOk();
+
+    $response = $this->actingAs($receiverActor)->getJson('/api/admin/plant-reception-schedules?receiving_branch_id='.$unloadRequest->receiving_branch_id.'&status=COUNTER_PROPOSED')
+        ->assertOk()
+        ->assertJsonPath('data.0.counter_proposed_by_side', 'requesting')
+        ->assertJsonPath('data.0.counter_proposed_by_me', false)
+        ->assertJsonPath('data.0.proposed_by_side', 'receiving')
+        ->assertJsonPath('data.0.proposed_by_me', true);
+
+    expect($response->json('data.0'))->not->toHaveKeys(['counter_proposed_by_user', 'counter_proposed_by', 'proposed_by_user_id'])
+        ->and($response->getContent())->not->toContain($carrierActor->username);
+});
+
+
+function prsCounterPayload(): array
+{
+    return [
         'counter_proposed_date' => now()->addDays(3)->toDateString(),
         'counter_proposed_start_at' => now()->addDays(3)->setTime(9, 0)->toIso8601String(),
         'counter_proposed_end_at' => now()->addDays(3)->setTime(11, 0)->toIso8601String(),
+    ];
+}
+
+/** Hora local de Bogotá (-05:00) en ISO, `$daysAhead` días adelante. */
+function prsBogota(int $daysAhead, int $hour): string
+{
+    return now()->addDays($daysAhead)->format('Y-m-d').sprintf('T%02d:00:00-05:00', $hour);
+}
+
+// ---- Panel de la cita (Tier 1, 2026-11-07): zona horaria ----
+
+test('propose() guarda en UTC una franja con offset -05:00 y la devuelve en ISO con zona', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+    $start = prsBogota(2, 20);
+    $end = prsBogota(2, 22);
+
+    $response = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", [
+        'scheduled_date' => substr($start, 0, 10),
+        'scheduled_start_at' => $start,
+        'scheduled_end_at' => $end,
+    ])->assertCreated();
+
+    $row = DB::table('plant_reception_schedules')->where('id', $response->json('plant_reception_schedule.id'))->first();
+
+    expect(Carbon\Carbon::parse($row->scheduled_start_at)->equalTo(Carbon\Carbon::parse($start)))->toBeTrue()
+        ->and(Carbon\Carbon::parse($row->scheduled_end_at)->equalTo(Carbon\Carbon::parse($end)))->toBeTrue()
+        // 20:00 en Bogotá ya es el día siguiente en UTC: la fecha es el día LOCAL.
+        ->and(substr((string) $row->scheduled_date, 0, 10))->toBe(substr($start, 0, 10))
+        ->and(Carbon\Carbon::parse($response->json('plant_reception_schedule.scheduled_start_at'))->equalTo(Carbon\Carbon::parse($start)))->toBeTrue()
+        ->and($response->json('plant_reception_schedule.scheduled_start_at'))->toMatch('/(Z|[+-]\\d{2}:\\d{2})$/');
+});
+
+test('counterPropose() guarda en UTC una contrapropuesta con offset -05:00', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+    $start = prsBogota(3, 21);
+
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", [
+        'counter_proposed_date' => substr($start, 0, 10),
+        'counter_proposed_start_at' => $start,
+        'counter_proposed_end_at' => prsBogota(3, 23),
     ])->assertOk();
 
-    $response = $this->actingAs($receiverActor)->getJson('/api/admin/plant-reception-schedules?receiving_branch_id='.$unloadRequest->receiving_branch_id.'&status=COUNTER_PROPOSED')
-        ->assertOk();
+    $row = DB::table('plant_reception_schedules')->where('id', $scheduleId)->first();
 
-    expect($response->json('data.0.counter_proposed_by_user.id'))->toBe($carrierActor->id);
+    expect(Carbon\Carbon::parse($row->counter_proposed_start_at)->equalTo(Carbon\Carbon::parse($start)))->toBeTrue()
+        ->and(substr((string) $row->counter_proposed_date, 0, 10))->toBe(substr($start, 0, 10));
+});
+
+test('propose() rechaza (422) una fecha que no coincide con el día local de inicio', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+    $start = prsBogota(2, 20);
+
+    $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", [
+        'scheduled_date' => now()->addDays(3)->toDateString(),
+        'scheduled_start_at' => $start,
+        'scheduled_end_at' => prsBogota(2, 22),
+    ])->assertUnprocessable()->assertJsonValidationErrors('scheduled_date');
+});
+
+// ---- Panel de la cita: bloqueo de la fila (concurrencia simulada) ----
+
+/**
+ * La primera lectura de la franja (route model binding) la ve como está; justo
+ * después otra petición la cambia. La relectura con bloqueo debe verlo.
+ */
+function prsChangeBehindTheScenes(int $scheduleId, array $columns): void
+{
+    $reads = 0;
+
+    PlantReceptionSchedule::retrieved(function (PlantReceptionSchedule $model) use (&$reads, $scheduleId, $columns) {
+        if ($model->id === $scheduleId && ++$reads === 1) {
+            DB::table('plant_reception_schedules')->where('id', $scheduleId)->update($columns);
+        }
+    });
+}
+
+test('confirm() responde 409 si la franja recibió una contrapropuesta mientras tanto', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+
+    prsChangeBehindTheScenes($scheduleId, [
+        'status' => PlantReceptionSchedule::STATUS_COUNTER_PROPOSED,
+        'counter_proposed_date' => now()->addDays(4)->toDateString(),
+        'counter_proposed_start_at' => now()->addDays(4)->setTime(9, 0),
+        'counter_proposed_end_at' => now()->addDays(4)->setTime(11, 0),
+        'counter_proposed_by' => $receiverActor->id,
+        'counter_proposed_at' => now(),
+    ]);
+
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")->assertStatus(409);
+
+    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->status)->toBe(PlantReceptionSchedule::STATUS_COUNTER_PROPOSED);
+});
+
+test('counterPropose() responde 409 si la franja se confirmó mientras tanto', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+
+    prsChangeBehindTheScenes($scheduleId, ['status' => PlantReceptionSchedule::STATUS_CONFIRMED, 'confirmed_by' => $receiverActor->id, 'confirmed_at' => now()]);
+
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", prsCounterPayload())->assertStatus(409);
+
+    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->status)->toBe(PlantReceptionSchedule::STATUS_CONFIRMED);
+});
+
+test('reschedule() responde 409 si la franja ya fue reprogramada mientras tanto', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")->assertOk();
+
+    prsChangeBehindTheScenes($scheduleId, ['status' => PlantReceptionSchedule::STATUS_SUPERSEDED, 'is_active' => false]);
+
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/reschedule", [...prsSlotPayload(), 'reschedule_reason' => 'Cambio'])
+        ->assertStatus(409);
+
+    expect(PlantReceptionSchedule::query()->where('unload_request_id', $unloadRequest->id)->count())->toBe(1);
+});
+
+// ---- Panel de la cita: lado y "lo propuse yo", sin usernames ajenos ----
+
+test('show() expone el lado del proponente y si fue el propio usuario, sin ids ni usernames de usuario', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->assertCreated();
+
+    $asCarrier = $this->actingAs($carrierActor)->getJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule")
+        ->assertOk()
+        ->assertJsonPath('plant_reception_schedule.proposed_by_side', 'receiving')
+        ->assertJsonPath('plant_reception_schedule.proposed_by_me', false)
+        ->assertJsonPath('plant_reception_schedule.counter_proposed_by_side', null)
+        ->assertJsonPath('plant_reception_schedule.counter_proposed_by_me', false);
+
+    expect($asCarrier->json('plant_reception_schedule'))->not->toHaveKeys(['proposed_by_user', 'proposed_by_user_id', 'counter_proposed_by', 'confirmed_by'])
+        ->and($asCarrier->getContent())->not->toContain($receiverActor->username);
+
+    $this->actingAs($receiverActor)->getJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule")
+        ->assertOk()
+        ->assertJsonPath('plant_reception_schedule.proposed_by_me', true);
+});
+
+test('counterPropose() responde con el lado de quien contrapropuso y counter_proposed_by_role guardado', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", prsCounterPayload())
+        ->assertOk()
+        ->assertJsonPath('plant_reception_schedule.counter_proposed_by_side', 'requesting')
+        ->assertJsonPath('plant_reception_schedule.counter_proposed_by_me', true);
+
+    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->counter_proposed_by_role)->not->toBeNull()
+        ->and(PlantReceptionSchedule::query()->findOrFail($scheduleId)->counter_proposed_by_role)->not->toBe(PlantReceptionSchedule::ROLE_RECEPTION_COORDINATOR);
+});
+
+test('el personal de EcoLink sigue viendo los usuarios de la franja', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+    $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->assertCreated();
+
+    $this->actingAs(prsPlatformStaffActor(['plant_reception_schedules.read']))
+        ->getJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule")
+        ->assertOk()
+        ->assertJsonPath('plant_reception_schedule.proposed_by_user_id', $receiverActor->id)
+        ->assertJsonPath('plant_reception_schedule.proposed_by_user.username', $receiverActor->username);
+});
+
+test('la migración completa counter_proposed_by_role de las filas existentes desde el usuario', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", prsSlotPayload())->json('plant_reception_schedule.id');
+    $this->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", prsCounterPayload())->assertOk();
+    DB::table('plant_reception_schedules')->where('id', $scheduleId)->update(['counter_proposed_by_role' => null]);
+
+    $migration = require database_path('migrations/2026_11_08_000003_add_counter_proposed_by_role_to_plant_reception_schedules_table.php');
+    $migration->backfill();
+
+    expect(DB::table('plant_reception_schedules')->where('id', $scheduleId)->value('counter_proposed_by_role'))
+        ->toBe(PlantReceptionSchedule::ROLE_GENERATOR);
+});
+
+// ---- Panel de la cita (2026-11-07): agenda por instante de inicio ----
+// Filas viejas pueden tener `scheduled_date` con el día UTC. La agenda acepta
+// `start_from`/`start_to` (ISO con zona) contra `scheduled_start_at`;
+// `date_from`/`date_to` siguen funcionando como antes.
+
+test('index() filtra por start_from/start_to contra la hora de inicio, aunque scheduled_date esté en el día UTC', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/reception-schedule", [
+        'scheduled_date' => substr(prsBogota(2, 21), 0, 10),
+        'scheduled_start_at' => prsBogota(2, 21),
+        'scheduled_end_at' => prsBogota(2, 23),
+    ])->assertCreated()->json('plant_reception_schedule.id');
+
+    // Fila "vieja": el día guardado es el de UTC (el siguiente).
+    DB::table('plant_reception_schedules')->where('id', $scheduleId)->update(['scheduled_date' => now()->addDays(3)->toDateString()]);
+
+    $dayStart = urlencode(prsBogota(2, 0));
+    $dayEnd = urlencode(now()->addDays(2)->format('Y-m-d').'T23:59:59-05:00');
+    $branch = $unloadRequest->receiving_branch_id;
+
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$branch}&start_from={$dayStart}&start_to={$dayEnd}")
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $scheduleId);
+
+    $nextDay = urlencode(prsBogota(3, 0));
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$branch}&start_from={$nextDay}")
+        ->assertOk()->assertJsonCount(0, 'data');
+
+    // Compatibilidad: date_from/date_to siguen filtrando por scheduled_date.
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$branch}&date_from=".now()->addDays(3)->toDateString())
+        ->assertOk()->assertJsonCount(1, 'data');
+});
+
+test('index() valida start_from/start_to', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$unloadRequest->receiving_branch_id}&start_from=no-es-fecha")
+        ->assertUnprocessable()->assertJsonValidationErrors('start_from');
 });

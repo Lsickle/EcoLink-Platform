@@ -44,6 +44,12 @@ function toDateOnly(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
+function endOfLocalDay(date: Date): Date {
+  const result = new Date(date)
+  result.setHours(23, 59, 59, 999)
+  return result
+}
+
 // Lunes de la semana que contiene `date` (semana ISO, lunes-domingo -- mismo
 // criterio de arranque de semana que el resto de convenciones de Colombia).
 function startOfWeek(date: Date): Date {
@@ -126,10 +132,12 @@ export function PlantReceptionAgendaScreen() {
     setIsLoading(true)
     Promise.all([
       fetchUnloadRequests({ receivingBranchId: selectedBranchId, status: 'APPROVED', perPage: APPROVED_REQUESTS_PAGE_SIZE }),
+      // Spec 009: la semana LOCAL (lunes 00:00 a domingo 23:59:59.999) en ISO,
+      // comparada contra `scheduled_start_at`, no contra `scheduled_date`.
       fetchPlantReceptionSchedules({
         receivingBranchId: selectedBranchId,
-        dateFrom: toDateOnly(weekStart),
-        dateTo: toDateOnly(weekEnd),
+        startFrom: weekStart.toISOString(),
+        startTo: endOfLocalDay(weekEnd).toISOString(),
         perPage: SCHEDULES_PAGE_SIZE,
       }),
     ])
@@ -165,12 +173,17 @@ export function PlantReceptionAgendaScreen() {
   const scheduled: ScheduledEntry[] = approvedRequests
     .filter((request) => schedulesByRequestId.has(request.id))
     .map((request) => ({ unloadRequest: request, schedule: schedulesByRequestId.get(request.id)! }))
-    .sort((a, b) => (a.schedule.scheduled_date < b.schedule.scheduled_date ? -1 : 1))
+    // Por el instante de inicio (UTC), no por el texto de `scheduled_date`.
+    .sort((a, b) => new Date(a.schedule.scheduled_start_at).getTime() - new Date(b.schedule.scheduled_start_at).getTime())
   const unscheduled = approvedRequests.filter((request) => !schedulesByRequestId.has(request.id))
 
   const groupedByDate = new Map<string, ScheduledEntry[]>()
   for (const entry of scheduled) {
-    const key = entry.schedule.scheduled_date
+    // Día LOCAL de la hora de inicio: una franja de la noche en Colombia ya es
+    // el día siguiente en UTC (y filas viejas pueden traer ese día en
+    // `scheduled_date`).
+    const start = new Date(entry.schedule.scheduled_start_at)
+    const key = Number.isNaN(start.getTime()) ? entry.schedule.scheduled_date : toDateOnly(start)
     const group = groupedByDate.get(key) ?? []
     group.push(entry)
     groupedByDate.set(key, group)

@@ -53,6 +53,40 @@ class PlantReceptionSchedule extends Model
      */
     public const ROLE_INTERMEDIARY = 'INTERMEDIARY';
 
+    /**
+     * Panel de la cita (2026-11-07): campos de usuario que no se exponen a
+     * quien no es personal de plataforma (`PlantReceptionScheduleController`
+     * los oculta y manda en su lugar el lado y `*_by_me`).
+     */
+    public const USER_FIELDS = [
+        'proposed_by_user_id', 'counter_proposed_by', 'confirmed_by', 'created_by', 'updated_by',
+        'proposedByUser', 'counterProposedByUser', 'confirmedByUser',
+    ];
+
+    /**
+     * Lado de la cita (`UnloadRequest::SIDE_*`) que corresponde a un rol:
+     * solo la receptora es `receiving`; el transportador, el Generador y el
+     * Subgestor (decisión 14) piden la cita.
+     */
+    public static function sideForRole(?string $role): ?string
+    {
+        return match ($role) {
+            null => null,
+            self::ROLE_RECEPTION_COORDINATOR => UnloadRequest::SIDE_RECEIVING,
+            default => UnloadRequest::SIDE_REQUESTING,
+        };
+    }
+
+    public function getProposedBySideAttribute(): ?string
+    {
+        return self::sideForRole($this->proposed_by_role);
+    }
+
+    public function getCounterProposedBySideAttribute(): ?string
+    {
+        return $this->counter_proposed_by === null ? null : self::sideForRole($this->counter_proposed_by_role);
+    }
+
     protected function casts(): array
     {
         return [

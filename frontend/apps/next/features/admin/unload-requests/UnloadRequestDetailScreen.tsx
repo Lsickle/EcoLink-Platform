@@ -311,10 +311,9 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
             ? 'REQUESTING'
             : null
   const scheduleViewer: ReceptionScheduleViewer | undefined =
-    scheduleSide && user
+    scheduleSide
       ? {
           side: scheduleSide,
-          userId: user.id,
           sameOrganizationOnBothSides:
             detail.carrier_organization_id != null && detail.carrier_organization_id === receivingOrganizationId,
         }

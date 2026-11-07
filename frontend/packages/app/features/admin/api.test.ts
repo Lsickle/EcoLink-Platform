@@ -246,3 +246,40 @@ describe('Solicitudes de Descargue del Generador (spec 009)', () => {
     expect(lastCall().search.get('status')).toBe('INTERMEDIARY_APPROVED')
   })
 })
+
+// Spec 009: 409 cuando la franja de la cita cambió mientras tanto. El panel
+// lo distingue para avisar y recargar, en vez de mostrar un error genérico.
+describe('409 en la cita de recepción (spec 009)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  test('se convierte en ConflictError, que sigue siendo un Error con el mensaje del servidor', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(409, { message: 'La franja cambió mientras tanto.' })))
+    const api = await import('./api')
+
+    const error = await api.confirmPlantReceptionSchedule(77).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(api.ConflictError)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('La franja cambió mientras tanto.')
+  })
+
+  test('fetchPlantReceptionSchedules manda start_from/start_to codificados', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(fakeResponse(200, { data: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = await import('./api')
+
+    await api.fetchPlantReceptionSchedules({
+      receivingBranchId: 3,
+      startFrom: '2026-07-20T00:00:00+05:00',
+      startTo: '2026-07-26T23:59:59.999Z',
+    })
+
+    const url = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])
+    expect(url).toContain('start_from=2026-07-20T00%3A00%3A00%2B05%3A00')
+    const parsed = new URL(url)
+    expect(parsed.searchParams.get('start_from')).toBe('2026-07-20T00:00:00+05:00')
+    expect(parsed.searchParams.get('start_to')).toBe('2026-07-26T23:59:59.999Z')
+  })
+})
