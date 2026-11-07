@@ -162,6 +162,38 @@ describe('WasteBulkImportScreen', () => {
     await waitFor(() => expect(importWastesBulkMock).toHaveBeenCalledWith(expect.any(File), { onBehalfOfOrganizationId: 42 }))
   })
 
+  // ECO-419: con más de 100 clientes, el selector solo ofrecía la primera
+  // página. Ahora trae todas las páginas de los dos tipos de vínculo.
+  test('ECO-419: el selector "Generador" ofrece los clientes de todas las páginas de vínculos', async () => {
+    const relationshipPage = (generator: { id: number; legal_name: string }, page: number, lastPage: number) => ({
+      data: [{ id: generator.id, is_active: true, generator_organization: generator }],
+      current_page: page,
+      last_page: lastPage,
+      total: lastPage,
+      per_page: 100,
+    })
+    fetchGeneratorSubgestorRelationshipsMock.mockImplementation((params: { page?: number }) =>
+      Promise.resolve(
+        (params.page ?? 1) === 1
+          ? relationshipPage({ id: 101, legal_name: 'Cliente Página Uno' }, 1, 2)
+          : relationshipPage({ id: 102, legal_name: 'Cliente Página Dos' }, 2, 2),
+      ),
+    )
+    fetchGeneratorGestorRelationshipsMock.mockImplementation((params: { page?: number }) =>
+      Promise.resolve(
+        (params.page ?? 1) === 1
+          ? relationshipPage({ id: 201, legal_name: 'Cliente Gestor Uno' }, 1, 2)
+          : relationshipPage({ id: 202, legal_name: 'Cliente Gestor Dos' }, 2, 2),
+      ),
+    )
+
+    render(<WasteBulkImportScreen />)
+    fireEvent.change(await screen.findByLabelText('Declarar para'), { target: { value: 'generator' } })
+
+    const options = Array.from((screen.getByLabelText('Generador') as HTMLSelectElement).options).map((option) => option.textContent)
+    expect(options).toEqual(expect.arrayContaining(['Cliente Página Uno', 'Cliente Página Dos', 'Cliente Gestor Uno', 'Cliente Gestor Dos']))
+  })
+
   test('platform staff exige seleccionar una organización antes de importar', async () => {
     currentUser = { id: 1, is_platform_staff: true, permissions: ['wastes.create'] }
 

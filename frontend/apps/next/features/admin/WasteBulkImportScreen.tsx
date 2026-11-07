@@ -13,6 +13,7 @@ import {
   importWastesBulk,
   type WasteBulkImportResult,
 } from 'app/features/admin/api'
+import { fetchAllPages } from 'app/features/admin/fetchAllPages'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -89,14 +90,17 @@ export function WasteBulkImportScreen() {
   useEffect(() => {
     if (!isAuthorized || isPlatformStaff) return
     let cancelled = false
+    // ECO-419: TODAS las páginas de los dos tipos de vínculo. Con una sola
+    // página de 100, un Gestor/Subgestor con más clientes no veía al resto en
+    // el selector "Generador" y no tenía cómo cargarles residuos.
     Promise.all([
-      fetchGeneratorSubgestorRelationships({ activeOnly: true, perPage: 100 }),
-      fetchGeneratorGestorRelationships({ activeOnly: true, perPage: 100 }),
+      fetchAllPages((page) => fetchGeneratorSubgestorRelationships({ activeOnly: true, page, perPage: 100 })),
+      fetchAllPages((page) => fetchGeneratorGestorRelationships({ activeOnly: true, page, perPage: 100 })),
     ])
-      .then(([subgestorResult, gestorResult]) => {
+      .then(([subgestorRelationships, gestorRelationships]) => {
         if (cancelled) return
         const byId = new Map<number, LinkedGenerator>()
-        for (const relationship of [...subgestorResult.data, ...gestorResult.data]) {
+        for (const relationship of [...subgestorRelationships, ...gestorRelationships]) {
           if (relationship.generator_organization) byId.set(relationship.generator_organization.id, relationship.generator_organization)
         }
         setLinkedGenerators(Array.from(byId.values()))
