@@ -1,10 +1,10 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\BranchController;
-use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BranchLocationController;
 use App\Http\Controllers\Api\Admin\BranchTreatmentController;
 use App\Http\Controllers\Api\Admin\BranchTypeController;
+use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BusinessRoleController;
 use App\Http\Controllers\Api\Admin\CancellationReasonController;
 use App\Http\Controllers\Api\Admin\ContactController;
@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GestorCarrierAuthorizationController;
 use App\Http\Controllers\Api\Admin\HazardCharacteristicController;
+use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\LocalityController;
 use App\Http\Controllers\Api\Admin\ManifestLoadController;
 use App\Http\Controllers\Api\Admin\ManifestUnloadController;
@@ -35,7 +36,6 @@ use App\Http\Controllers\Api\Admin\RespelStatusController;
 use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
 use App\Http\Controllers\Api\Admin\SidebarModuleController;
-use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\SubgestorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\TransportPersonnelController;
 use App\Http\Controllers\Api\Admin\TransportRouteController;
@@ -49,10 +49,10 @@ use App\Http\Controllers\Api\Admin\VehicleTypeController;
 use App\Http\Controllers\Api\Admin\WasteBulkImportController;
 use App\Http\Controllers\Api\Admin\WasteCategoryController;
 use App\Http\Controllers\Api\Admin\WasteController;
+use App\Http\Controllers\Api\Admin\WasteEvaluationRequestController;
 use App\Http\Controllers\Api\Admin\WasteOperationalStatusController;
 use App\Http\Controllers\Api\Admin\WastePreapprovedSourceController;
 use App\Http\Controllers\Api\Admin\WasteStreamController;
-use App\Http\Controllers\Api\Admin\WasteEvaluationRequestController;
 use App\Http\Controllers\Api\Admin\WasteTreatmentApprovalController;
 use App\Http\Controllers\Api\Admin\WasteTypeController;
 use App\Http\Controllers\Api\Admin\WorkflowController;
@@ -686,20 +686,20 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('unload-requests/{unloadRequest}/approve', [UnloadRequestController::class, 'approve'])->name('unload-requests.approve');
         Route::post('unload-requests/{unloadRequest}/reject', [UnloadRequestController::class, 'reject'])->name('unload-requests.reject');
 
-        // Fase 4 -- `plant_reception_schedules` (propose/counterPropose/
-        // confirm/reschedule), expuesta sobre un unload_request ya Aprobado.
-        // Capa de servicio propia (PlantReceptionScheduleService), NO el motor
-        // de Workflow genérico -- ver docblock de PlantReceptionScheduleController.
-        // Índice GENERAL (agenda por sede receptora, PlantReceptionAgendaScreen
-        // del frontend) -- declarado ANTES de la ruta anidada de abajo para no
-        // competir con ella (prefijos de URL distintos, sin riesgo real de
-        // colisión, pero se mantiene el orden por legibilidad).
+        // Fase 4 -- `plant_reception_schedules`, sobre un unload_request ya
+        // Aprobado. Capa de servicio propia (PlantReceptionScheduleService), NO
+        // el motor de Workflow genérico. Spec 010 (research R6): la programa
+        // solo la planta receptora desde el calendario; se retiraron
+        // counter-propose, confirm y reschedule.
         Route::get('plant-reception-schedules', [PlantReceptionScheduleController::class, 'index'])->name('plant-reception-schedules.index');
+        // Spec 010 (code-review 10): sedes del selector del calendario.
+        Route::get('plant-reception-schedules/branches', [PlantReceptionScheduleController::class, 'branches'])->name('plant-reception-schedules.branches');
         Route::get('unload-requests/{unloadRequest}/reception-schedule', [PlantReceptionScheduleController::class, 'show'])->name('unload-requests.reception-schedule.show');
-        Route::post('unload-requests/{unloadRequest}/reception-schedule', [PlantReceptionScheduleController::class, 'propose'])->name('unload-requests.reception-schedule.propose');
-        Route::post('plant-reception-schedules/{schedule}/counter-propose', [PlantReceptionScheduleController::class, 'counterPropose'])->name('plant-reception-schedules.counter-propose');
-        Route::post('plant-reception-schedules/{schedule}/confirm', [PlantReceptionScheduleController::class, 'confirm'])->name('plant-reception-schedules.confirm');
-        Route::post('plant-reception-schedules/{schedule}/reschedule', [PlantReceptionScheduleController::class, 'reschedule'])->name('plant-reception-schedules.reschedule');
+        Route::post('unload-requests/{unloadRequest}/reception-schedule', [PlantReceptionScheduleController::class, 'store'])->name('unload-requests.reception-schedule.store')->middleware('throttle:reception-schedule-notify');
+        Route::patch('plant-reception-schedules/{schedule}', [PlantReceptionScheduleController::class, 'update'])->name('plant-reception-schedules.update');
+        Route::delete('plant-reception-schedules/{schedule}', [PlantReceptionScheduleController::class, 'destroy'])->name('plant-reception-schedules.destroy')->middleware('throttle:reception-schedule-notify');
+        Route::post('plant-reception-schedules/{schedule}/notify', [PlantReceptionScheduleController::class, 'notify'])->name('plant-reception-schedules.notify')->middleware('throttle:reception-schedule-notify');
+        Route::get('plant-reception-schedules/{schedule}/notifications', [PlantReceptionScheduleController::class, 'notifications'])->name('plant-reception-schedules.notifications');
 
         // Módulo Manifiesto de Descargue, Fase 5 (última fase del plan) --
         // documento/registro firmado en la planta del Gestor al descargar los

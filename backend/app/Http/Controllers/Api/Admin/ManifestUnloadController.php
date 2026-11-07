@@ -192,6 +192,8 @@ class ManifestUnloadController extends Controller
 
         try {
             $manifestUnload = DB::transaction(function () use ($data, $unloadRequest, $receivingOrganizationId, $draftStatusId) {
+                $this->lockAndReassertReadyForUnload($unloadRequest);
+
                 $manifestUnload = new ManifestUnload;
                 $manifestUnload->fill([
                     'tenant_organization_id' => $receivingOrganizationId,
@@ -428,10 +430,16 @@ class ManifestUnloadController extends Controller
 
     /**
      * Decisión #4 del enunciado de esta tarea: la `unload_request` debe estar
-     * `Approved` y su franja de recepción (`activeReceptionSchedule`)
-     * `Confirmed` -- el ciclo completo de Fase 4 ya cerrado.
+     * `Approved` y su cita de recepción (`activeReceptionSchedule`) vigente.
+     *
+     * Spec 010 (FR-021, decisión 11, research R8): la cita debe estar
+     * Programada, es decir, ya notificada al Generador. Un Borrador no basta.
+     * Decisión 15 (T033d): tampoco una Programada con cambios sin notificar.
+     *
+     * `$schedule` permite pasar la cita releída con bloqueo (T033c); por
+     * defecto se usa la relación ya cargada.
      */
-    private function assertUnloadRequestReadyForUnload(UnloadRequest $unloadRequest): void
+    private function assertUnloadRequestReadyForUnload(UnloadRequest $unloadRequest, ?PlantReceptionSchedule $schedule = null, bool $useLoadedSchedule = true): void
     {
         if ($unloadRequest->unloadRequestStatus?->code !== 'APPROVED') {
             throw ValidationException::withMessages([
@@ -439,13 +447,40 @@ class ManifestUnloadController extends Controller
             ]);
         }
 
-        $schedule = $unloadRequest->activeReceptionSchedule;
+        if ($useLoadedSchedule) {
+            $schedule = $unloadRequest->activeReceptionSchedule;
+        }
 
-        if ($schedule === null || $schedule->status !== PlantReceptionSchedule::STATUS_CONFIRMED) {
+        if ($schedule === null || $schedule->status !== PlantReceptionSchedule::STATUS_SCHEDULED) {
             throw ValidationException::withMessages([
-                'unload_request_id' => ['La cita de recepción en planta de esta solicitud todavía no está Confirmada.'],
+                'unload_request_id' => ['La cita de recepción en planta de esta solicitud todavía no está Programada (notificada al Generador).'],
             ]);
         }
+
+        if ($schedule->has_unnotified_changes) {
+            throw ValidationException::withMessages([
+                'unload_request_id' => ['La cita tiene cambios sin notificar al Generador. Notifique el agendamiento antes de iniciar el manifiesto.'],
+            ]);
+        }
+    }
+
+    /**
+     * Spec 010 (T033c, revisión de seguridad B2): dentro de la transacción
+     * de `store()`, bloquea la solicitud y su cita vigente -- mismo orden que
+     * `PlantReceptionScheduleService` -- y vuelve a validar. Así una cita
+     * movida, cancelada o con la solicitud rechazada entre la primera lectura
+     * y la escritura no deja pasar el manifiesto.
+     */
+    private function lockAndReassertReadyForUnload(UnloadRequest $unloadRequest): void
+    {
+        $lockedRequest = UnloadRequest::query()->whereKey($unloadRequest->id)->lockForUpdate()->with('unloadRequestStatus')->firstOrFail();
+        $lockedSchedule = PlantReceptionSchedule::query()
+            ->where('unload_request_id', $unloadRequest->id)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->first();
+
+        $this->assertUnloadRequestReadyForUnload($lockedRequest, $lockedSchedule, useLoadedSchedule: false);
     }
 
     /**

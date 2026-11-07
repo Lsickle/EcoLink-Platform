@@ -4,277 +4,416 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
-use App\Models\BranchLocation;
+use App\Models\Branch;
+use App\Models\Organization;
 use App\Models\PlantReceptionSchedule;
+use App\Models\PlantReceptionScheduleNotification;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Policies\PlantReceptionSchedulePolicy;
+use App\Services\PlantReceptionSchedulePresenter;
 use App\Services\PlantReceptionScheduleService;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Fase 4 "Cita de Recepción en Planta (bilateral)" -- `plant_reception_schedules`,
- * expuesta sobre una `unload_requests` ya Aprobada (RN-RCP-015). Toda la
- * mecánica de propuesta/contrapropuesta/confirmación/reprogramación vive en
- * `PlantReceptionScheduleService` -- este controller solo autoriza (Policy)
- * y traduce HTTP.
+ * Cita de recepción en planta (`plant_reception_schedules`) sobre una
+ * `unload_requests` Aprobada (RN-RCP-015).
+ *
+ * Spec 010: la programa SOLO la planta receptora (decisión 1) desde el
+ * calendario o el detalle de la solicitud. La mecánica vive en
+ * `PlantReceptionScheduleService`; este controller autoriza (Policy), valida
+ * el horario y traduce HTTP. Se retiraron `counterPropose`, `confirm` y
+ * `reschedule` (research R6).
  */
 class PlantReceptionScheduleController extends Controller
 {
     use LogsSecurityEvents;
 
+    /** Spec 010 (FR-009): duración de la franja, en saltos de 15 minutos. */
+    private const SLOT_STEP_SECONDS = 15 * 60;
+
+    private const SLOT_MAX_SECONDS = 24 * 60 * 60;
+
+    /** Zona por defecto de `organizations.timezone`. */
+    private const DEFAULT_TIMEZONE = 'America/Bogota';
+
     /**
-     * Índice GENERAL (no anidado bajo una `unload_request`) -- agenda de
-     * citas de recepción por sede, para `PlantReceptionAgendaScreen` en el
-     * frontend. `receiving_branch_id` es OBLIGATORIO: sin él, la consulta
-     * recorrería la tabla completa (todas las sedes de todas las
-     * organizaciones), un volumen que no tiene sentido de negocio -- la
-     * agenda siempre se consulta desde el contexto de UNA planta.
+     * Calendario de una sede receptora (FR-006, FR-010). `receiving_branch_id`
+     * es OBLIGATORIO: el calendario siempre se consulta desde UNA planta.
      *
-     * Aislamiento anti-IDOR: mismo criterio DUAL que
-     * `UnloadRequestController::index()` -- el actor ve las franjas de la
-     * sede consultada si (a) pertenece a la organización dueña de esa sede
-     * (lado receptor, ve TODAS las franjas de su planta), o (b) es el lado
-     * transportador de la `unload_request` dueña de cada franja (solo ve
-     * las suyas), o (c) es platform staff (sin restricción). Ninguna de las
-     * 2 condiciones -> lista vacía, no 403 -- mismo criterio que el índice
-     * general de `UnloadRequestController` (permiso grueso vía
-     * `viewAny()`, filtrado fino por fila vía scope de query).
+     * Aislamiento anti-IDOR por fila: la planta (dueña de la sede) ve todas
+     * las citas; el lado que pide (transportador o, en la cadena, Subgestor
+     * destinatario) solo las suyas y nunca un Borrador (FR-003); el personal
+     * de EcoLink, todas. Sin relación -> lista vacía, no 403.
+     *
+     * Por defecto solo citas vigentes (Borrador y Programada); las
+     * canceladas solo con `status=CANCELLED`. Solo de solicitudes Aprobadas y
+     * no eliminadas (spec 010 edge case).
      */
-    public function index(Request $request)
+    public function index(Request $request): JsonResponse
     {
         $actor = $request->user();
-        abort_unless((new PlantReceptionSchedulePolicy)->viewAny($actor), 403, 'No tiene permiso para consultar la agenda de citas de recepción.');
+        abort_unless((new PlantReceptionSchedulePolicy)->viewAny($actor), 403, 'No tiene permiso para consultar el calendario de citas de recepción.');
 
         $data = $request->validate([
             'receiving_branch_id' => ['required', 'integer', 'exists:branches,id'],
             'date_from' => ['sometimes', 'nullable', 'date'],
             'date_to' => ['sometimes', 'nullable', 'date', 'after_or_equal:date_from'],
             // Panel de la cita (2026-11-07): límites como instantes (ISO con
-            // zona) contra `scheduled_start_at`. Filas viejas pueden tener
-            // `scheduled_date` con el día UTC; así una franja nocturna en el
-            // borde de la semana no queda fuera. `date_from`/`date_to` se
-            // conservan por compatibilidad.
+            // zona) contra `scheduled_start_at`.
             'start_from' => ['sometimes', 'nullable', 'date'],
             'start_to' => ['sometimes', 'nullable', 'date', 'after_or_equal:start_from'],
             'status' => ['sometimes', 'nullable', 'string', 'in:'.implode(',', [
-                PlantReceptionSchedule::STATUS_PROPOSED,
-                PlantReceptionSchedule::STATUS_COUNTER_PROPOSED,
-                PlantReceptionSchedule::STATUS_CONFIRMED,
-                PlantReceptionSchedule::STATUS_SUPERSEDED,
+                PlantReceptionSchedule::STATUS_DRAFT,
+                PlantReceptionSchedule::STATUS_SCHEDULED,
+                PlantReceptionSchedule::STATUS_CANCELLED,
             ])],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:500'],
         ]);
+
+        $status = $data['status'] ?? null;
 
         $schedules = PlantReceptionSchedule::query()
             ->where('receiving_branch_id', $data['receiving_branch_id'])
-            ->when(! $actor->isPlatformStaff(), function ($query) use ($actor) {
-                // Hallazgo ALTO (especialista-seguridad, 2026-07-20), mismo criterio
-                // que `UnloadRequestController::index()`: un actor con
-                // `tenant_organization_id=NULL` (estado legítimo, ver
-                // `ServiceRequestPolicy::view()`) produce `where('organization_id'/
-                // 'carrier_organization_id', null)`, que Eloquent traduce a `IS
-                // NULL`. Como `unload_requests.carrier_organization_id` es NULLABLE
-                // (D-PRG-02), ese actor vería franjas de CUALQUIER organización con
-                // ese campo en NULL -- fuga cross-tenant real. Se fuerza lista
-                // vacía en vez de comparar contra NULL.
-                if ($actor->tenant_organization_id === null) {
-                    $query->whereRaw('1 = 0');
-
-                    return;
-                }
-
-                $query->where(function ($query) use ($actor) {
-                    $query->whereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
-                        // Spec 009 (decisión 14): el Subgestor destinatario
-                        // de la US3 también gestiona la cita de su solicitud.
-                        ->orWhereHas('unloadRequest', fn ($query) => $query->where('carrier_organization_id', $actor->tenant_organization_id)
-                            ->orWhere('target_organization_id', $actor->tenant_organization_id));
-                });
-            })
+            ->whereHas('unloadRequest', fn (Builder $query) => $query->whereHas('unloadRequestStatus', fn (Builder $query) => $query->where('code', 'APPROVED')))
+            ->when(
+                $status === PlantReceptionSchedule::STATUS_CANCELLED,
+                fn (Builder $query) => $query->where('status', PlantReceptionSchedule::STATUS_CANCELLED),
+                fn (Builder $query) => $query->where('is_active', true)->whereIn('status', $status === null ? PlantReceptionSchedule::VIGENTE_STATUSES : [$status]),
+            )
+            ->when(! $actor->isPlatformStaff(), fn (Builder $query) => $this->scopeVisibleTo($query, $actor))
             ->when($data['date_from'] ?? null, fn ($query, $dateFrom) => $query->whereDate('scheduled_date', '>=', $dateFrom))
             ->when($data['date_to'] ?? null, fn ($query, $dateTo) => $query->whereDate('scheduled_date', '<=', $dateTo))
-            ->when($data['start_from'] ?? null, fn ($query, $startFrom) => $query->where('scheduled_start_at', '>=', Carbon::parse($startFrom)->utc()))
-            ->when($data['start_to'] ?? null, fn ($query, $startTo) => $query->where('scheduled_start_at', '<=', Carbon::parse($startTo)->utc()))
-            ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
-            ->with([
-                'dockLocation', 'proposedByUser:id,username', 'counterProposedByUser:id,username', 'confirmedByUser:id,username',
-                'unloadRequest:id,request_number,receiving_branch_id,carrier_organization_id',
-            ])
-            ->orderBy('scheduled_date')
+            // Code-review 3: el rango visible se filtra por SOLAPAMIENTO --
+            // una franja que empieza antes y termina dentro también se ve.
+            ->when($data['start_from'] ?? null, fn ($query, $startFrom) => $query->where('scheduled_end_at', '>', Carbon::parse($startFrom)->utc()))
+            ->when($data['start_to'] ?? null, fn ($query, $startTo) => $query->where('scheduled_start_at', '<', Carbon::parse($startTo)->utc()))
+            ->with(PlantReceptionSchedulePresenter::RELATIONS)
             ->orderBy('scheduled_start_at')
-            ->paginate($request->integer('per_page', 15));
+            ->orderBy('id')
+            ->paginate($data['per_page'] ?? 15);
 
-        $schedules->getCollection()->each(fn (PlantReceptionSchedule $schedule) => $this->present($schedule, $actor));
-
-        return response()->json($schedules);
+        return response()->json($schedules->through(fn (PlantReceptionSchedule $schedule) => PlantReceptionSchedulePresenter::present($schedule, $actor)));
     }
 
     /**
-     * Muestra la franja VIGENTE (activa) de una solicitud, si existe.
+     * Code-review 10: sedes del selector del calendario, en una sola consulta
+     * (`distinct`), en vez de recorrer todas las páginas de `unload-requests`.
+     *   - la planta: sus propias sedes activas (`own = true`), si la
+     *     organización puede recibir residuos (Gestor o Subgestor,
+     *     `Organization::canEvaluateTreatments()`);
+     *   - el lado que pide (transportador, Subgestor de la cadena) y el
+     *     Generador de una recolección (decisión 16): las sedes receptoras de
+     *     sus solicitudes Aprobadas (`own = false`);
+     *   - el personal de EcoLink manda `organization_id` y recibe las sedes
+     *     de esa organización, como si fuera la planta.
+     * Un actor sin tenant recibe lista vacía.
      */
-    public function show(Request $request, UnloadRequest $unloadRequest)
+    public function branches(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless((new PlantReceptionSchedulePolicy)->viewAny($actor), 403, 'No tiene permiso para consultar el calendario de citas de recepción.');
+
+        $data = $request->validate([
+            'organization_id' => [$actor->isPlatformStaff() ? 'required' : 'prohibited', 'integer', 'exists:organizations,id'],
+        ]);
+
+        $tenantId = $actor->isPlatformStaff() ? (int) $data['organization_id'] : $actor->tenant_organization_id;
+
+        if ($tenantId === null) {
+            return response()->json(['branches' => []]);
+        }
+
+        $canReceive = Organization::query()->find($tenantId)?->canEvaluateTreatments() ?? false;
+
+        $branches = Branch::query()
+            ->join('organizations', 'organizations.id', '=', 'branches.organization_id')
+            ->whereNull('branches.deleted_at')
+            ->where(function (Builder $query) use ($tenantId, $actor, $canReceive) {
+                // Las sedes propias solo si la organización PUEDE recibir
+                // residuos: Gestor (`can_treat_waste`) o Subgestor, el mismo
+                // criterio que `Organization::canEvaluateTreatments()`. Una
+                // planta nueva las ve; un Generador puro no las ve como
+                // receptoras.
+                $query->where(fn (Builder $query) => $query
+                    ->where('branches.organization_id', $tenantId)
+                    ->where('branches.is_active', true)
+                    ->when(! $canReceive, fn (Builder $query) => $query->whereRaw('1 = 0')));
+
+                if ($actor->isPlatformStaff()) {
+                    return;
+                }
+
+                $query->orWhereExists(fn ($query) => $query->selectRaw('1')
+                    ->from('unload_requests as u')
+                    ->join('unload_request_statuses as st', 'st.id', '=', 'u.unload_request_status_id')
+                    ->leftJoin('branches as origin', 'origin.id', '=', 'u.origin_branch_id')
+                    ->whereColumn('u.receiving_branch_id', 'branches.id')
+                    ->whereNull('u.deleted_at')
+                    ->where('st.code', 'APPROVED')
+                    ->where(fn ($query) => $query
+                        ->where('u.carrier_organization_id', $tenantId)
+                        ->orWhere('u.target_organization_id', $tenantId)
+                        ->orWhere('origin.organization_id', $tenantId)));
+            })
+            ->select(['branches.id', 'branches.name', 'branches.organization_id', 'organizations.legal_name'])
+            ->selectRaw('(branches.organization_id = ?) as own', [$tenantId])
+            ->distinct()
+            ->orderByDesc('own')
+            ->orderBy('organizations.legal_name')
+            ->orderBy('branches.name')
+            ->toBase()
+            ->get();
+
+        return response()->json([
+            'branches' => $branches->map(fn (object $branch) => [
+                'id' => (int) $branch->id,
+                'name' => $branch->name,
+                'organization' => ['id' => (int) $branch->organization_id, 'legal_name' => $branch->legal_name],
+                'own' => (bool) $branch->own,
+            ])->values()->all(),
+        ]);
+    }
+
+    /**
+     * La cita VIGENTE de una solicitud, si existe. Al lado que pide no se le
+     * muestra un Borrador (FR-003): responde `null`, como si no hubiera cita.
+     */
+    public function show(Request $request, UnloadRequest $unloadRequest): JsonResponse
     {
         $actor = $request->user();
         abort_unless($unloadRequest->isAccessibleBy($actor) && $actor->hasPermission('plant_reception_schedules.read'), 403, 'No tiene acceso a la cita de recepción de esta solicitud.');
 
-        $schedule = $unloadRequest->activeReceptionSchedule()->with(['dockLocation', 'proposedByUser:id,username', 'counterProposedByUser:id,username'])->first();
+        $schedule = $unloadRequest->activeReceptionSchedule()->with(PlantReceptionSchedulePresenter::RELATIONS)->first();
 
-        return response()->json(['plant_reception_schedule' => $schedule === null ? null : $this->present($schedule, $actor)]);
+        if ($schedule !== null && ! (new PlantReceptionSchedulePolicy)->view($actor, $schedule)) {
+            $schedule = null;
+        }
+
+        return response()->json(['plant_reception_schedule' => $schedule === null ? null : PlantReceptionSchedulePresenter::present($schedule, $actor)]);
     }
 
     /**
-     * Crea la PRIMERA propuesta de franja (solo si la solicitud está
-     * Aprobada y no existe ya una franja vigente).
+     * Crea la cita en Borrador (FR-009, FR-012). Solo la planta receptora.
      */
-    public function propose(Request $request, UnloadRequest $unloadRequest)
+    public function store(Request $request, UnloadRequest $unloadRequest): JsonResponse
     {
         $actor = $request->user();
         abort_unless((new PlantReceptionSchedulePolicy)->proposeOn($actor, $unloadRequest), 403, 'No tiene acceso a esta solicitud de descargue.');
 
-        $data = $request->validate($this->slotValidationRules());
-        $this->assertDateIsLocalStartDay($data['scheduled_date'], $data['scheduled_start_at'], 'scheduled_date');
-
-        if (! empty($data['dock_location_id'])) {
-            $this->assertDockBelongsToReceivingBranch((int) $data['dock_location_id'], $unloadRequest->receiving_branch_id);
-        }
-
-        $schedule = PlantReceptionScheduleService::propose($unloadRequest, $actor, $data);
+        $slot = $this->validatedSlot($request, $unloadRequest);
+        $schedule = PlantReceptionScheduleService::create($unloadRequest, $actor, $slot);
 
         $this->logSecurityEvent(
-            $request, 'PLANT_RECEPTION_SCHEDULE_PROPOSED', 'SUCCESS',
-            "Franja de recepción propuesta para la solicitud '{$unloadRequest->request_number}'.", $actor,
+            $request, 'PLANT_RECEPTION_SCHEDULE_CREATED', 'SUCCESS',
+            "Cita de recepción creada en Borrador para la solicitud '{$unloadRequest->request_number}'.", $actor,
             ['plant_reception_schedule_id' => $schedule->id, 'unload_request_id' => $unloadRequest->id],
         );
 
-        return response()->json(['plant_reception_schedule' => $this->present($schedule->fresh(['dockLocation']), $actor)], 201);
-    }
-
-    public function counterPropose(Request $request, PlantReceptionSchedule $schedule)
-    {
-        $actor = $request->user();
-        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
-
-        $data = $request->validate([
-            'counter_proposed_date' => ['required', 'date'],
-            'counter_proposed_start_at' => ['required', 'date'],
-            'counter_proposed_end_at' => ['required', 'date', 'after:counter_proposed_start_at'],
-        ]);
-        $this->assertDateIsLocalStartDay($data['counter_proposed_date'], $data['counter_proposed_start_at'], 'counter_proposed_date');
-
-        $schedule = PlantReceptionScheduleService::counterPropose($schedule, $actor, $data);
-
-        $this->logSecurityEvent(
-            $request, 'PLANT_RECEPTION_SCHEDULE_COUNTER_PROPOSED', 'SUCCESS',
-            "Franja de recepción contrapropuesta (#{$schedule->id}).", $actor,
-            ['plant_reception_schedule_id' => $schedule->id],
-        );
-
-        return response()->json(['plant_reception_schedule' => $this->present($schedule, $actor)]);
-    }
-
-    public function confirm(Request $request, PlantReceptionSchedule $schedule)
-    {
-        $actor = $request->user();
-        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
-
-        $schedule = PlantReceptionScheduleService::confirm($schedule, $actor);
-
-        $this->logSecurityEvent(
-            $request, 'PLANT_RECEPTION_SCHEDULE_CONFIRMED', 'SUCCESS',
-            "Franja de recepción confirmada (#{$schedule->id}).", $actor,
-            ['plant_reception_schedule_id' => $schedule->id],
-        );
-
-        return response()->json(['plant_reception_schedule' => $this->present($schedule, $actor)]);
-    }
-
-    public function reschedule(Request $request, PlantReceptionSchedule $schedule)
-    {
-        $actor = $request->user();
-        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
-
-        $data = $request->validate([
-            ...$this->slotValidationRules(),
-            'reschedule_reason' => ['required', 'string', 'max:1000'],
-        ]);
-        $this->assertDateIsLocalStartDay($data['scheduled_date'], $data['scheduled_start_at'], 'scheduled_date');
-
-        if (! empty($data['dock_location_id'])) {
-            $this->assertDockBelongsToReceivingBranch((int) $data['dock_location_id'], $schedule->receiving_branch_id);
-        }
-
-        $newSchedule = PlantReceptionScheduleService::reschedule($schedule, $actor, $data);
-
-        $this->logSecurityEvent(
-            $request, 'PLANT_RECEPTION_SCHEDULE_RESCHEDULED', 'SUCCESS',
-            "Franja de recepción reprogramada (nueva versión #{$newSchedule->id}, anterior #{$schedule->id}).", $actor,
-            ['plant_reception_schedule_id' => $newSchedule->id, 'parent_schedule_id' => $schedule->id],
-        );
-
-        return response()->json(['plant_reception_schedule' => $this->present($newSchedule, $actor)], 201);
+        return response()->json(['plant_reception_schedule' => PlantReceptionSchedulePresenter::present($schedule->fresh(PlantReceptionSchedulePresenter::RELATIONS), $actor)], 201);
     }
 
     /**
-     * Panel de la cita (2026-11-07): ante otra organización no viajan ids ni
-     * usernames de usuario. En su lugar, de qué lado vino cada propuesta
-     * (`requesting`/`receiving`) y si fue el propio actor. El personal de
-     * EcoLink sigue viendo todo.
+     * Mueve o redimensiona la cita (FR-009). Si estaba Programada, queda con
+     * cambios sin notificar (FR-005).
      */
-    private function present(PlantReceptionSchedule $schedule, User $actor): PlantReceptionSchedule
+    public function update(Request $request, PlantReceptionSchedule $schedule): JsonResponse
     {
-        $schedule->setAttribute('proposed_by_side', $schedule->proposed_by_side);
-        $schedule->setAttribute('counter_proposed_by_side', $schedule->counter_proposed_by_side);
-        $schedule->setAttribute('proposed_by_me', $schedule->proposed_by_user_id !== null && (int) $schedule->proposed_by_user_id === $actor->id);
-        $schedule->setAttribute('counter_proposed_by_me', $schedule->counter_proposed_by !== null && (int) $schedule->counter_proposed_by === $actor->id);
-        $schedule->setAttribute('confirmed_by_me', $schedule->confirmed_by !== null && (int) $schedule->confirmed_by === $actor->id);
+        $actor = $request->user();
+        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
 
-        if (! $actor->isPlatformStaff()) {
-            $schedule->makeHidden(PlantReceptionSchedule::USER_FIELDS);
-        }
+        $slot = $this->validatedSlot($request, $schedule->unloadRequest()->firstOrFail(), $schedule);
+        $schedule = PlantReceptionScheduleService::move($schedule, $actor, $slot, $this->expectedUpdatedAt($request));
 
-        return $schedule;
+        $this->logSecurityEvent(
+            $request, 'PLANT_RECEPTION_SCHEDULE_MOVED', 'SUCCESS',
+            "Horario de la cita de recepción #{$schedule->id} cambiado.", $actor,
+            ['plant_reception_schedule_id' => $schedule->id],
+        );
+
+        return response()->json(['plant_reception_schedule' => PlantReceptionSchedulePresenter::present($schedule->load(PlantReceptionSchedulePresenter::RELATIONS), $actor)]);
     }
 
     /**
-     * Panel de la cita (2026-11-07): la fecha (`date`) es el día LOCAL de
-     * inicio que manda el cliente, en la zona del offset recibido. Una fecha
-     * que no coincide con ese día dejaría la franja inconsistente.
+     * "Notificar agendamiento" (FR-014): Borrador -> Programada, o reenvío /
+     * aviso de cambio. Responde la cita y el envío, con los correos
+     * enmascarados. 422 si no hay destinatarios (FR-016).
      */
-    private function assertDateIsLocalStartDay(string $date, string $startAt, string $field): void
+    public function notify(Request $request, PlantReceptionSchedule $schedule): JsonResponse
     {
-        if (Carbon::parse($date)->toDateString() !== Carbon::parse($startAt)->toDateString()) {
-            throw ValidationException::withMessages([
-                $field => ['La fecha debe ser el mismo día en que empieza la franja.'],
+        $actor = $request->user();
+        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
+
+        $notification = PlantReceptionScheduleService::notify($schedule, $actor, $this->expectedUpdatedAt($request));
+
+        $this->logSecurityEvent(
+            $request, 'PLANT_RECEPTION_SCHEDULE_NOTIFIED', 'SUCCESS',
+            "Agendamiento de la cita de recepción #{$schedule->id} notificado ({$notification->kind}).", $actor,
+            ['plant_reception_schedule_id' => $schedule->id, 'notification_id' => $notification->id],
+        );
+
+        return response()->json([
+            'plant_reception_schedule' => PlantReceptionSchedulePresenter::present($schedule->fresh(PlantReceptionSchedulePresenter::RELATIONS), $actor),
+            'notification' => PlantReceptionSchedulePresenter::presentNotification($notification, $actor),
+        ]);
+    }
+
+    /**
+     * Historial de envíos de la cita, el último primero (research R3). Solo
+     * para la receptora y el personal de EcoLink; los correos enmascarados
+     * salvo para el personal de EcoLink.
+     */
+    public function notifications(Request $request, PlantReceptionSchedule $schedule): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless((new PlantReceptionSchedulePolicy)->viewNotifications($actor, $schedule), 403, 'No tiene acceso al historial de envíos de esta cita.');
+
+        // Code-review 8: destinatarios y zona de la planta precargados.
+        $notifications = $schedule->notifications()->with(['recipients', 'schedule.receivingBranch.organization'])->get();
+
+        return response()->json([
+            'notifications' => $notifications->map(fn (PlantReceptionScheduleNotification $notification) => PlantReceptionSchedulePresenter::presentNotification($notification, $actor))->all(),
+        ]);
+    }
+
+    /**
+     * Quita la cita (FR-011, FR-012):
+     *   - en Borrador se borra (lógico) y responde 204;
+     *   - Programada: "Cancelar y notificar" en un paso (decisión 13,
+     *     FR-018). Responde 200 con la cita cancelada y el envío; 422 sin
+     *     destinatarios, y en ese caso no se cancela.
+     */
+    public function destroy(Request $request, PlantReceptionSchedule $schedule): Response|JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless((new PlantReceptionSchedulePolicy)->manage($actor, $schedule), 403, 'No tiene acceso a esta cita de recepción.');
+
+        $expectedUpdatedAt = $this->expectedUpdatedAt($request);
+
+        if ($schedule->status === PlantReceptionSchedule::STATUS_SCHEDULED) {
+            $notification = PlantReceptionScheduleService::cancel($schedule, $actor, $expectedUpdatedAt);
+
+            $this->logSecurityEvent(
+                $request, 'PLANT_RECEPTION_SCHEDULE_CANCELLED', 'SUCCESS',
+                "Cita de recepción #{$schedule->id} cancelada y notificada.", $actor,
+                ['plant_reception_schedule_id' => $schedule->id, 'notification_id' => $notification->id],
+            );
+
+            return response()->json([
+                'plant_reception_schedule' => PlantReceptionSchedulePresenter::present($schedule->fresh(PlantReceptionSchedulePresenter::RELATIONS), $actor),
+                'notification' => PlantReceptionSchedulePresenter::presentNotification($notification, $actor),
             ]);
         }
+
+        PlantReceptionScheduleService::removeDraft($schedule, $actor, $expectedUpdatedAt);
+
+        $this->logSecurityEvent(
+            $request, 'PLANT_RECEPTION_SCHEDULE_REMOVED', 'SUCCESS',
+            "Borrador de la cita de recepción #{$schedule->id} quitado.", $actor,
+            ['plant_reception_schedule_id' => $schedule->id],
+        );
+
+        return response()->noContent();
     }
 
-    private function slotValidationRules(): array
+    /**
+     * Fila por fila: la planta ve todo lo de su sede; el lado que pide solo
+     * sus solicitudes y nunca un Borrador (FR-003).
+     *
+     * Hallazgo ALTO (especialista-seguridad, 2026-07-20): un actor con
+     * `tenant_organization_id=NULL` produciría `carrier_organization_id IS
+     * NULL` (columna NULLABLE, D-PRG-02) -- fuga cross-tenant. Lista vacía.
+     */
+    private function scopeVisibleTo(Builder $query, User $actor): void
     {
-        return [
-            'dock_location_id' => ['sometimes', 'nullable', 'integer', 'exists:branch_locations,id'],
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->where(function (Builder $query) use ($tenantId) {
+            $query->whereHas('receivingBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))
+                ->orWhere(fn (Builder $query) => $query
+                    ->where('status', '!=', PlantReceptionSchedule::STATUS_DRAFT)
+                    ->whereHas('unloadRequest', fn (Builder $query) => $query->where(fn (Builder $query) => $query
+                        ->where('carrier_organization_id', $tenantId)
+                        // Spec 010 (decisión 10): el Subgestor de la cadena ve la cita.
+                        ->orWhere('target_organization_id', $tenantId)
+                        // Spec 010 (decisión 16, T033f): el Generador dueño de la
+                        // sede de origen (recolección), en solo lectura.
+                        ->orWhereHas('originBranch', fn (Builder $query) => $query->where('organization_id', $tenantId)))));
+        });
+    }
+
+    /**
+     * Reglas del horario (FR-009, FR-019, research R6):
+     *   - el inicio no puede haber pasado;
+     *   - la duración va de 15 minutos a 24 horas, en múltiplos de 15 minutos;
+     *   - la fecha es el día LOCAL de inicio, en la zona del offset recibido.
+     *
+     * @return array{scheduled_date: string, scheduled_start_at: string, scheduled_end_at: string}
+     */
+    private function validatedSlot(Request $request, UnloadRequest $unloadRequest, ?PlantReceptionSchedule $current = null): array
+    {
+        $data = $request->validate([
             'scheduled_date' => ['required', 'date'],
             'scheduled_start_at' => ['required', 'date'],
             'scheduled_end_at' => ['required', 'date', 'after:scheduled_start_at'],
-        ];
+        ]);
+
+        $start = Carbon::parse($data['scheduled_start_at']);
+        $end = Carbon::parse($data['scheduled_end_at']);
+        $seconds = $end->getTimestamp() - $start->getTimestamp();
+        $errors = [];
+
+        // Code-review 1: el día de la cita es el día LOCAL DE LA PLANTA en que
+        // empieza (FR-019), no el del offset que mande el cliente -- en Z, una
+        // franja de las 19:00 en Bogotá ya es el día siguiente.
+        $unloadRequest->loadMissing('receivingBranch.organization');
+        $timezone = $unloadRequest->receivingBranch?->organization?->timezone ?: self::DEFAULT_TIMEZONE;
+
+        if (Carbon::parse($data['scheduled_date'])->toDateString() !== $start->copy()->setTimezone($timezone)->toDateString()) {
+            $errors['scheduled_date'] = ['La fecha debe ser el mismo día en que empieza la franja, en la hora local de la planta.'];
+        }
+
+        // Code-review 4: una cita en curso se puede editar si no se cambia su
+        // inicio; el fin, en ese caso, debe seguir en el futuro.
+        $keepsStart = $current?->scheduled_start_at !== null && $current->scheduled_start_at->equalTo($start);
+
+        if ($keepsStart && ! $end->isFuture()) {
+            $errors['scheduled_end_at'] = ['La franja de una cita en curso debe terminar en el futuro.'];
+        } elseif (! $keepsStart && $start->isPast()) {
+            $errors['scheduled_start_at'] = ['La cita no puede empezar en una hora que ya pasó.'];
+        }
+
+        if ($seconds < self::SLOT_STEP_SECONDS || $seconds > self::SLOT_MAX_SECONDS || $seconds % self::SLOT_STEP_SECONDS !== 0) {
+            $errors['scheduled_end_at'] ??= ['La franja debe durar entre 15 minutos y 24 horas, en saltos de 15 minutos.'];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return $data;
     }
 
     /**
-     * Anti-IDOR: el muelle indicado debe pertenecer a la MISMA sede
-     * receptora de la solicitud -- mismo criterio de pertenencia ya usado en
-     * el resto del proyecto (`withTrashed()`, un muelle soft-eliminado de
-     * OTRA sede no debe pasar silenciosamente el chequeo).
+     * Code-review 2 (FR-020): `expected_updated_at` es el `updated_at` de la
+     * cita que vio el cliente. Si viene y no coincide con el vigente dentro
+     * del bloqueo, el servicio responde 409. Opcional, por compatibilidad.
      */
-    private function assertDockBelongsToReceivingBranch(int $dockLocationId, int $receivingBranchId): void
+    private function expectedUpdatedAt(Request $request): ?string
     {
-        $dock = BranchLocation::withTrashed()->find($dockLocationId);
-
-        if ($dock && (int) $dock->branch_id !== $receivingBranchId) {
-            throw ValidationException::withMessages([
-                'dock_location_id' => ['El muelle indicado no pertenece a la sede receptora de esta solicitud.'],
-            ]);
-        }
+        return $request->validate([
+            'expected_updated_at' => ['sometimes', 'nullable', 'date'],
+        ])['expected_updated_at'] ?? null;
     }
 }

@@ -20,3 +20,19 @@ export function isoToDateTimeLocal(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return ''
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
+
+/**
+ * Instante con el offset LOCAL del navegador: "2026-11-10T19:00:00-05:00".
+ * Spec 010 (/code-review): enviar `toISOString()` (en Z) hacía que una franja
+ * desde las 19:00 en Bogotá se leyera en el servidor como del día siguiente.
+ */
+export function toLocalIsoWithOffset(date: Date): string {
+  const offsetMinutes = -date.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  const absolute = Math.abs(offsetMinutes)
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`
+  )
+}

@@ -2,26 +2,30 @@
 
 use App\Models\Branch;
 use App\Models\BranchWasteExclusion;
+use App\Models\BusinessRole;
 use App\Models\CarteraStatus;
 use App\Models\Department;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\Municipality;
+use App\Models\Organization;
+use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationCarteraStatus;
 use App\Models\PlantReceptionSchedule;
+use App\Models\PlantReceptionScheduleNotificationRecipient;
 use App\Models\SecurityLog;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\TransportPersonnel;
-use App\Models\Vehicle;
-use App\Models\Waste;
-use App\Models\WasteTreatmentApproval;
-use App\Models\BusinessRole;
-use App\Models\Organization;
-use App\Models\OrganizationBusinessRole;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestStatus;
 use App\Models\User;
+use App\Models\Vehicle;
+use App\Models\Waste;
+use App\Models\WasteTreatmentApproval;
+use App\Notifications\ReceptionScheduleNotification;
 use App\Services\UnloadRequestWorkflowService;
+use App\Services\WasteEligibilityService;
+use Carbon\Carbon;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CarteraStatusSeeder;
 use Database\Seeders\MeasurementUnitSeeder;
@@ -34,6 +38,7 @@ use Database\Seeders\RoleSeeder;
 use Database\Seeders\UnloadRequestStatusSeeder;
 use Database\Seeders\UnloadRequestWorkflowSeeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 // Spec 009 -- solicitud de descargue creada por el Generador (autotransporte,
@@ -1343,82 +1348,48 @@ test('spec 009 decisión 14: receptionScheduleSideOf separa el lado que pide del
         ->and($request->receptionScheduleSideOf(User::factory()->create(['tenant_organization_id' => null])))->toBeNull();
 });
 
-test('spec 009 decisión 14: el Subgestor propone con su propio rol y el Gestor confirma', function () {
-    $c = gstChainScenario();
-    $request = gstChainApproved($c);
-
-    $scheduleId = gstPropose($request, gstScheduleActor($c['subgestor']));
-
-    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->proposed_by_role)->toBe(PlantReceptionSchedule::ROLE_INTERMEDIARY);
-
-    $this->actingAs(gstScheduleActor($c['gestor']))
-        ->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")
-        ->assertOk()
-        ->assertJsonPath('plant_reception_schedule.status', PlantReceptionSchedule::STATUS_CONFIRMED);
-});
-
-test('spec 009 decisión 14: el Generador no confirma lo que propuso el Subgestor (mismo lado)', function () {
-    $c = gstChainScenario();
-    $request = gstChainApproved($c);
-    $scheduleId = gstPropose($request, gstScheduleActor($c['subgestor']));
-
-    $this->actingAs(gstScheduleActor($c['generator']))
-        ->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")
-        ->assertUnprocessable()
-        ->assertJsonValidationErrors('confirmed_by');
-});
-
-test('spec 009 decisión 14: el Subgestor no confirma lo que propuso el Generador (mismo lado)', function () {
-    $c = gstChainScenario();
-    $request = gstChainApproved($c);
-    $scheduleId = gstPropose($request, gstScheduleActor($c['generator']));
-
-    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->proposed_by_role)->toBe(PlantReceptionSchedule::ROLE_GENERATOR);
-
-    $this->actingAs(gstScheduleActor($c['subgestor']))
-        ->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")
-        ->assertUnprocessable()
-        ->assertJsonValidationErrors('confirmed_by');
-});
+// Spec 010 (decisión 10, FR-024): la decisión 14 de la spec 009 queda
+// reemplazada -- solo la planta (el Gestor dueño de la sede) programa la cita;
+// el Generador y el Subgestor ya no proponen, contraproponen, confirman ni
+// reprograman. El Subgestor de la cadena ve la cita Programada en el detalle
+// y en la agenda, y recibe el correo (decisiones 10 y 14 de la spec 010).
 
 dataset('lado que pide', ['Generador' => ['generator'], 'Subgestor' => ['subgestor']]);
 
-test('spec 009 decisión 14: lo que propone el Gestor lo confirma el Generador o el Subgestor', function (string $side) {
+test('spec 010 decisión 10: el lado que pide (Generador o Subgestor) no crea la cita (403)', function (string $side) {
     $c = gstChainScenario();
     $request = gstChainApproved($c);
-    $scheduleId = gstPropose($request, gstScheduleActor($c['gestor']));
-
-    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId)->proposed_by_role)->toBe(PlantReceptionSchedule::ROLE_RECEPTION_COORDINATOR);
 
     $this->actingAs(gstScheduleActor($c[$side]))
-        ->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")
-        ->assertOk()
-        ->assertJsonPath('plant_reception_schedule.status', PlantReceptionSchedule::STATUS_CONFIRMED);
+        ->postJson("/api/admin/unload-requests/{$request->id}/reception-schedule", gstSlot())
+        ->assertForbidden();
 })->with('lado que pide');
 
-test('spec 009 decisión 14: el Subgestor contrapropone y reprograma con su propio rol', function () {
+test('spec 010 decisión 10: el Gestor dueño de la sede crea la cita en Borrador con su rol', function () {
+    $c = gstChainScenario();
+    $request = gstChainApproved($c);
+
+    $scheduleId = gstPropose($request, gstScheduleActor($c['gestor']));
+
+    expect(PlantReceptionSchedule::query()->findOrFail($scheduleId))
+        ->proposed_by_role->toBe(PlantReceptionSchedule::ROLE_RECEPTION_COORDINATOR)
+        ->status->toBe(PlantReceptionSchedule::STATUS_DRAFT);
+});
+
+test('spec 010 decisión 10, FR-024: el lado que pide no mueve, no notifica ni quita la cita (403)', function (string $side) {
     $c = gstChainScenario();
     $request = gstChainApproved($c);
     $scheduleId = gstPropose($request, gstScheduleActor($c['gestor']));
-    $subgestorActor = gstScheduleActor($c['subgestor']);
+    Notification::fake();
 
-    $this->actingAs($subgestorActor)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/counter-propose", [
-        'counter_proposed_date' => now()->addDays(4)->toDateString(),
-        'counter_proposed_start_at' => now()->addDays(4)->setTime(9, 0)->toIso8601String(),
-        'counter_proposed_end_at' => now()->addDays(4)->setTime(11, 0)->toIso8601String(),
-    ])->assertOk();
+    $this->actingAs(gstScheduleActor($c[$side]))->patchJson("/api/admin/plant-reception-schedules/{$scheduleId}", gstSlot())->assertForbidden();
+    $this->actingAs(gstScheduleActor($c[$side]))->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/notify")->assertForbidden();
+    $this->actingAs(gstScheduleActor($c[$side]))->deleteJson("/api/admin/plant-reception-schedules/{$scheduleId}")->assertForbidden();
 
-    $this->actingAs(gstScheduleActor($c['gestor']))->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")->assertOk();
+    Notification::assertNothingSent();
+})->with('lado que pide');
 
-    $newId = $this->actingAs($subgestorActor)
-        ->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/reschedule", [...gstSlot(), 'reschedule_reason' => 'Cambio de turno'])
-        ->assertCreated()
-        ->json('plant_reception_schedule.id');
-
-    expect(PlantReceptionSchedule::query()->findOrFail($newId)->proposed_by_role)->toBe(PlantReceptionSchedule::ROLE_INTERMEDIARY);
-});
-
-test('spec 009 decisión 14: un tercero sin relación recibe 403 al ver, proponer y confirmar la cita', function () {
+test('spec 009 decisión 14: un tercero sin relación recibe 403 al ver, crear y mover la cita', function () {
     $c = gstChainScenario();
     $request = gstChainApproved($c);
     $scheduleId = gstPropose($request, gstScheduleActor($c['gestor']));
@@ -1426,19 +1397,40 @@ test('spec 009 decisión 14: un tercero sin relación recibe 403 al ver, propone
 
     $this->actingAs($outsider)->getJson("/api/admin/unload-requests/{$request->id}/reception-schedule")->assertForbidden();
     $this->actingAs($outsider)->postJson("/api/admin/unload-requests/{$request->id}/reception-schedule", gstSlot())->assertForbidden();
-    $this->actingAs($outsider)->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/confirm")->assertForbidden();
+    $this->actingAs($outsider)->patchJson("/api/admin/plant-reception-schedules/{$scheduleId}", gstSlot())->assertForbidden();
 });
 
-test('spec 009 decisión 14: el Subgestor ve en la agenda de la sede de B la cita de su solicitud', function () {
+test('spec 010 decisiones 10 y 14: el Subgestor no ve el Borrador; notificada, la ve en el detalle y en la agenda y recibe el correo', function () {
+    Notification::fake();
     $c = gstChainScenario();
     $request = gstChainApproved($c);
+    $subgestorActor = gstScheduleActor($c['subgestor']);
     $scheduleId = gstPropose($request, gstScheduleActor($c['gestor']));
+    $agenda = "/api/admin/plant-reception-schedules?receiving_branch_id={$c['gestorBranch']->id}";
 
-    $this->actingAs(gstScheduleActor($c['subgestor']))
-        ->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$c['gestorBranch']->id}")
+    // FR-003: en Borrador, nada.
+    $this->actingAs($subgestorActor)->getJson($agenda)->assertOk()->assertJsonCount(0, 'data');
+    $this->actingAs($subgestorActor)->getJson("/api/admin/unload-requests/{$request->id}")
+        ->assertOk()->assertJsonPath('unload_request.active_reception_schedule', null);
+
+    $this->actingAs(gstScheduleActor($c['gestor']))->postJson("/api/admin/plant-reception-schedules/{$scheduleId}/notify")->assertOk();
+
+    $this->actingAs($subgestorActor)->getJson($agenda)
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $scheduleId);
+    $this->actingAs($subgestorActor)->getJson("/api/admin/unload-requests/{$request->id}")
         ->assertOk()
-        ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.id', $scheduleId);
+        ->assertJsonPath('unload_request.active_reception_schedule.id', $scheduleId)
+        ->assertJsonPath('unload_request.active_reception_schedule.status', PlantReceptionSchedule::STATUS_SCHEDULED);
+    $this->actingAs($subgestorActor)->getJson("/api/admin/unload-requests/{$request->id}/reception-schedule")
+        ->assertOk()->assertJsonPath('plant_reception_schedule.id', $scheduleId);
+
+    // Decisión 14 (spec 010): figura como destinatario del Subgestor.
+    $recipient = PlantReceptionScheduleNotificationRecipient::query()->where('user_id', $subgestorActor->id)->sole();
+    expect($recipient->source)->toBe(PlantReceptionScheduleNotificationRecipient::SOURCE_INTERMEDIARY);
+    Notification::assertSentOnDemand(ReceptionScheduleNotification::class, fn ($notification, $channels, $notifiable) => $notifiable->routes['mail'] === $subgestorActor->email);
+
+    // Sin acciones: el historial de envíos es solo de la planta.
+    $this->actingAs($subgestorActor)->getJson("/api/admin/plant-reception-schedules/{$scheduleId}/notifications")->assertForbidden();
 });
 
 // ---- T044b (hallazgo B, decisión 15, Ley 1581) ----
@@ -1768,11 +1760,11 @@ test('spec 009 FR-013: una fecha con offset se guarda en UTC y vuelve en ISO con
         ->postJson('/api/admin/unload-requests', gstPayload($s, ['estimated_arrival_at' => $local]))
         ->assertCreated();
 
-    $expectedUtc = \Carbon\Carbon::parse($local)->utc();
+    $expectedUtc = Carbon::parse($local)->utc();
     $stored = DB::table('unload_requests')->where('id', $response->json('unload_request.id'))->value('estimated_arrival_at');
 
-    expect(\Carbon\Carbon::parse($stored)->equalTo($expectedUtc))->toBeTrue()
-        ->and(\Carbon\Carbon::parse($response->json('unload_request.estimated_arrival_at'))->equalTo($expectedUtc))->toBeTrue()
+    expect(Carbon::parse($stored)->equalTo($expectedUtc))->toBeTrue()
+        ->and(Carbon::parse($response->json('unload_request.estimated_arrival_at'))->equalTo($expectedUtc))->toBeTrue()
         ->and($response->json('unload_request.estimated_arrival_at'))->toMatch('/(Z|[+-]\d{2}:\d{2})$/');
 });
 
@@ -1929,6 +1921,6 @@ test('spec 009: carteraBlockedCounterpartyIds devuelve solo los pares bloqueados
     $clear = gstOrganization('GESTOR');
     gstBlockCartera($generator, $blocked);
 
-    expect((new \App\Services\WasteEligibilityService)->carteraBlockedCounterpartyIds($generator->id, [$blocked->id, $clear->id]))
+    expect((new WasteEligibilityService)->carteraBlockedCounterpartyIds($generator->id, [$blocked->id, $clear->id]))
         ->toBe([$blocked->id]);
 });

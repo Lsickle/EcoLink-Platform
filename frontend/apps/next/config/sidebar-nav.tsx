@@ -286,9 +286,10 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <FileSignatureIcon />,
         permission: "manifest_loads.read",
       },
-      // "Agenda de Recepciones en Planta" (Figma node 991:14128).
+      // Spec 010 (decisión 4): el Calendario de Recepciones reemplaza la
+      // "Agenda de Recepciones en Planta"; la ruta se conserva.
       {
-        title: "Agenda de Recepciones",
+        title: "Calendario de Recepciones",
         url: "/admin/unload-requests/agenda",
         icon: <CalendarClockIcon />,
         permission: "plant_reception_schedules.read",

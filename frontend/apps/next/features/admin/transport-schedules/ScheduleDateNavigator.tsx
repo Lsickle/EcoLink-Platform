@@ -17,7 +17,7 @@ const LONG_DATE_FORMATTER = new Intl.DateTimeFormat('es-CO', {
  * Serializa una fecha a "YYYY-MM-DD" en hora LOCAL del navegador -- nunca
  * `date.toISOString()`, que trunca en UTC y puede desfasar un día (p.ej.
  * medianoche en Bogotá, UTC-5, cae en el día anterior en UTC). Mismo
- * criterio ya usado por `toDateOnly()` en `PlantReceptionAgendaScreen.tsx`.
+ * criterio ya usado por `localDateOnly()` en `reception-calendar/useReceptionCalendarState.ts`.
  */
 export function toLocalDateString(date: Date): string {
   const year = date.getFullYear()

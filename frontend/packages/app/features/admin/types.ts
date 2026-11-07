@@ -3830,6 +3830,14 @@ export type AdminUnloadRequest = {
   carrier_organization?: { id: number; legal_name: string } | null
   target_organization?: { id: number; legal_name: string } | null
   transport_schedule?: { id: number; schedule_number: string } | null
+  // Spec 010 (contracts/api.md, panel de pendientes del calendario): la fila
+  // agrega la cantidad total con su unidad, la placa y la organización de
+  // origen (el Generador). La unidad viaja en `unit_of_measure`, como en los
+  // ítems (acordado con el backend, 2026-11-07).
+  total_quantity?: number | string | null
+  unit_of_measure?: string | null
+  vehicle?: { id?: number; plate_number: string } | null
+  origin_organization?: { id: number; legal_name: string } | null
 }
 
 // Ítem de descargue (`unload_request_items`) -- ver migración
@@ -3848,93 +3856,107 @@ export type AdminUnloadRequestItem = {
   waste?: { id: number; name: string; code: string | null }
 }
 
-// `plant_reception_schedules` -- ver docblock completo de
-// `PlantReceptionScheduleService`. `status` VARCHAR libre (NO motor de
-// Workflow genérico): PROPOSED -> (counterPropose, repetible) ->
-// COUNTER_PROPOSED -> (confirm, por el lado CONTRARIO al último
-// proponente) -> CONFIRMED -> (reschedule) -> SUPERSEDED + fila nueva
-// PROPOSED con `parent_schedule_id` apuntando a esta.
-// `INTERMEDIARY` (spec 009, decisión 14): el Subgestor destinatario de una
-// solicitud de dos pasos, del lado que pide (como el Generador).
-export type PlantReceptionScheduleRole = 'LOGISTICS_COORDINATOR' | 'GENERATOR' | 'INTERMEDIARY' | 'RECEPTION_COORDINATOR'
+// ---- Spec 010: cita de recepción programada por la planta -----------------
+// Ver specs/010-calendario-recepcion-planta/contracts/api.md. La cita la
+// programa solo la planta receptora (decisión 1): nace en DRAFT (solo la ve
+// la receptora), pasa a SCHEDULED al notificar por correo y, al quitarla
+// estando Programada, queda CANCELLED (decisión 13). Las horas vuelven en UTC.
+export type ReceptionScheduleStatus = 'DRAFT' | 'SCHEDULED' | 'CANCELLED'
 
-export type PlantReceptionScheduleSide = 'requesting' | 'receiving'
-
-export type AdminPlantReceptionSchedule = {
+// `present()` del backend, común a todas las respuestas. Para quien no es
+// personal de EcoLink no viajan ids de usuario.
+export type AdminReceptionSchedule = {
   id: number
-  uuid: string
-  tenant_organization_id: number
   unload_request_id: number
   receiving_branch_id: number
-  dock_location_id: number | null
+  status: ReceptionScheduleStatus
   scheduled_date: string
   scheduled_start_at: string
   scheduled_end_at: string
-  proposed_by_role: PlantReceptionScheduleRole
-  // Spec 009: lado de quien propuso/contrapropuso y si fue quien mira. Es lo
-  // que usa la UI para el gating de "Confirmar" y las etiquetas.
-  proposed_by_side: PlantReceptionScheduleSide
-  proposed_by_me: boolean
-  proposed_at: string
-  counter_proposed_date: string | null
-  counter_proposed_start_at: string | null
-  counter_proposed_end_at: string | null
-  counter_proposed_by_role: PlantReceptionScheduleRole | null
-  counter_proposed_by_side: PlantReceptionScheduleSide | null
-  counter_proposed_by_me: boolean
-  counter_proposed_at: string | null
-  confirmed_by_me: boolean
-  confirmed_at: string | null
-  // Solo para el personal de EcoLink (spec 009): a los demás ya no les llegan
-  // ids ni usernames de quien propuso, contrapropuso o confirmó.
-  proposed_by_user_id?: number
-  counter_proposed_by?: number | null
-  confirmed_by?: number | null
-  created_by?: number | null
-  updated_by?: number | null
-  status: 'PROPOSED' | 'COUNTER_PROPOSED' | 'CONFIRMED' | 'SUPERSEDED'
-  reschedule_reason: string | null
-  rejection_reason: string | null
-  version_number: number
-  parent_schedule_id: number | null
+  // Decisión 7: se movió una cita Programada y el Generador todavía no lo sabe.
+  has_unnotified_changes: boolean
+  last_notified_at: string | null
+  last_notified_start_at: string | null
+  last_notified_end_at: string | null
   is_active: boolean
-  // Solo presente cuando el endpoint que la devuelve la eager-carga
-  // explícitamente (`show()` la trae siempre; `propose()` solo trae
-  // `dock_location`; `counterPropose()`/`confirm()`/`reschedule()` no traen
-  // ninguna; el índice general `GET /api/admin/plant-reception-schedules` --
-  // ver `AdminPlantReceptionScheduleAgendaRow` -- SIEMPRE trae las 4) -- el
-  // caller no debe asumir que siempre vienen pobladas.
-  dock_location?: { id: number; code: string; name: string } | null
-  proposed_by_user?: { id: number; username: string } | null
-  counter_proposed_by_user?: { id: number; username: string } | null
-  confirmed_by_user?: { id: number; username: string } | null
-}
-
-// GET /api/admin/plant-reception-schedules?receiving_branch_id=&date_from=&date_to=&status=
-// -- índice GENERAL por sede receptora (`PlantReceptionScheduleController::
-// index()`), NO anidado bajo una `unload_request` puntual -- cierre del gap
-// N+1 que documentaba el docblock de `PlantReceptionAgendaScreen.tsx` hasta
-// 2026-07-20 (ese docblock ya NO aplica, ver el actual). `receiving_branch_id`
-// es OBLIGATORIO en el query (ver AVISO en el controller sobre por qué). A
-// diferencia de `AdminPlantReceptionSchedule` base (fila devuelta por los
-// endpoints anidados, donde `dock_location`/`proposed_by_user` son
-// opcionales según el endpoint), esta fila SIEMPRE trae las 4 relaciones
-// eager-cargadas (aunque cualquiera puede ser `null` si esa etapa no
-// aplicó) + `unload_request` anidado en su forma MÍNIMA ({id,
-// request_number, receiving_branch_id, carrier_organization_id}) -- SIN
-// `carrier_organization.legal_name`; el caller que necesite el nombre del
-// transportador debe cruzar por `unload_request_id` con
-// `fetchUnloadRequests()` (ver `PlantReceptionAgendaScreen.tsx`).
-// Spec 009: `proposed_by_user`/`counter_proposed_by_user`/`confirmed_by_user`
-// solo llegan al personal de EcoLink (opcionales en el tipo base).
-export type AdminPlantReceptionScheduleAgendaRow = AdminPlantReceptionSchedule & {
-  dock_location: { id: number; code: string; name: string } | null
+  // Concurrencia optimista (/code-review): se devuelve como
+  // `expected_updated_at` en PATCH, notify y DELETE; si no coincide, 409.
+  updated_at: string
   unload_request: {
     id: number
     request_number: string
-    receiving_branch_id: number
-    carrier_organization_id: number | null
+    service_modality: 'COLLECTION' | 'SELF_TRANSPORT'
+    estimated_arrival_at: string | null
+    generator_organization: { id: number; legal_name: string } | null
   }
+}
+
+// `CHANGED` lleva el horario anterior (`previous_*`); `SCHEDULED` es el primer
+// envío o un reenvío sin cambios; `CANCELLED`, la cancelación (R3, data-model).
+export type ReceptionScheduleNotificationKind = 'SCHEDULED' | 'CHANGED' | 'CANCELLED' | 'MIGRATED'
+
+export type ReceptionScheduleRecipientSource = 'CREATOR' | 'LOGISTICS' | 'ADMIN' | 'DRIVER' | 'INTERMEDIARY'
+
+export type ReceptionScheduleRecipientStatus = 'QUEUED' | 'SENT' | 'FAILED'
+
+// El correo llega enmascarado (primera letra, `***` y el dominio), salvo para
+// el personal de EcoLink en el historial. `sent_at`/`failed_at`/`error` solo
+// vienen en `GET …/notifications`.
+export type ReceptionScheduleNotificationRecipient = {
+  email: string
+  source: ReceptionScheduleRecipientSource
+  status: ReceptionScheduleRecipientStatus
+  sent_at?: string | null
+  failed_at?: string | null
+  error?: string | null
+}
+
+export type ReceptionScheduleNotification = {
+  id: number
+  kind: ReceptionScheduleNotificationKind
+  slot_start_at: string
+  slot_end_at?: string
+  previous_start_at: string | null
+  previous_end_at?: string | null
+  notified_at: string
+  // Solo para el personal de EcoLink; NULL en la entrada migrada (decisión 17).
+  notified_by?: number | null
+  // Decisión 17: entrada de una cita Confirmada migrada desde el flujo
+  // anterior, sin destinatarios ni autor. El presentador todavía no fija el
+  // campo: se acepta `is_migrated` o `kind: 'MIGRATED'` (por confirmar).
+  is_migrated?: boolean
+  recipients: ReceptionScheduleNotificationRecipient[]
+}
+
+// Cuerpo de `POST unload-requests/{id}/reception-schedule`. `scheduled_date`
+// es el día LOCAL de inicio (FR-019); las horas van en ISO con el offset local
+// (`toLocalIsoWithOffset`, /code-review).
+export type ReceptionScheduleSlotPayload = {
+  scheduled_date: string
+  scheduled_start_at: string
+  scheduled_end_at: string
+}
+
+// `PATCH plant-reception-schedules/{id}`: la franja más el `updated_at` de la
+// cita que el usuario está viendo (concurrencia optimista, 409 si cambió).
+export type UpdateReceptionSchedulePayload = ReceptionScheduleSlotPayload & {
+  expected_updated_at: string
+}
+
+// GET plant-reception-schedules/branches (/code-review): sedes receptoras que
+// el actor puede ver en el calendario. `own`: la sede es de su organización
+// (programa ahí); si no, es del lado que pide (solo lectura, decisiones 6 y 16).
+export type ReceptionCalendarBranch = {
+  id: number
+  name: string
+  organization: { id: number; legal_name: string }
+  own: boolean
+}
+
+// Respuesta de `POST …/notify` y de `DELETE` sobre una cita Programada.
+export type ReceptionScheduleNotifyResponse = {
+  plant_reception_schedule: AdminReceptionSchedule
+  notification: ReceptionScheduleNotification
 }
 
 // Formas reducidas que `UnloadRequestController::show()` devuelve para el
@@ -3979,9 +4001,9 @@ export type AdminUnloadRequestDetail = Omit<
   items: AdminUnloadRequestItem[]
   // Spec 009 (T044e): ya no viaja quién aprobó el primer paso, solo
   // `intermediary_decided_at` (en `AdminUnloadRequest`).
-  // "Vigente" -- ver `UnloadRequest::activeReceptionSchedule()`. NULL si
-  // todavía no se ha propuesto ninguna franja para esta solicitud.
-  active_reception_schedule: AdminPlantReceptionSchedule | null
+  // Spec 010: cita vigente (DRAFT o SCHEDULED) con el presentador común. NULL
+  // si no hay; el lado que pide nunca recibe un DRAFT (FR-003).
+  active_reception_schedule: AdminReceptionSchedule | null
 }
 
 // POST /api/admin/unload-requests -- creación MANUAL, caso "anticipada"
@@ -4056,34 +4078,6 @@ export type UnloadRequestReceivingBranchGroup = {
 export type UnloadRequestEligibleWaste = {
   waste: { id: number; name: string; code: string | null; waste_category: { id: number; name: string } | null }
   treatments: string[]
-}
-
-// POST .../reception-schedule -- ver `PlantReceptionScheduleController::propose()`.
-// Solo estos 4 campos (`slotValidationRules()`) -- el Figma de referencia
-// (node 991:14338) muestra campos adicionales (Operador Responsable, Equipos
-// de Seguridad, Instrucciones Especiales, notificación automática) que el
-// backend real de este lote NO acepta -- se omiten a propósito (ver resumen
-// del agente frontend-web), no se inventan.
-export type ProposePlantReceptionSchedulePayload = {
-  dock_location_id?: number
-  scheduled_date: string
-  scheduled_start_at: string
-  scheduled_end_at: string
-}
-
-// POST .../counter-propose -- ver `PlantReceptionScheduleController::counterPropose()`.
-// EXTENSIÓN PROPIA de este lote (sin frame de Figma -- el frame de
-// referencia solo cubre el lado propuesta/confirmación, ver resumen del
-// agente frontend-web): mismo lenguaje visual que `ProposePlantReceptionSchedulePayload`.
-export type CounterProposePlantReceptionSchedulePayload = {
-  counter_proposed_date: string
-  counter_proposed_start_at: string
-  counter_proposed_end_at: string
-}
-
-// POST .../reschedule -- ver `PlantReceptionScheduleController::reschedule()`.
-export type ReschedulePlantReceptionSchedulePayload = ProposePlantReceptionSchedulePayload & {
-  reschedule_reason: string
 }
 
 // ---- Manifiesto de Descargue (/api/admin/manifest-unloads) -----------------

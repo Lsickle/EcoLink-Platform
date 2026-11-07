@@ -47,11 +47,9 @@ const STATUS_BADGE_CLASS: Record<string, string> = {
 }
 
 /**
- * Listado de `unload_requests` (Fase 4 "Cita de Recepción en Planta
- * (bilateral)"). Sin frame de Figma propio para el LISTADO (el frame
- * confirmado -- node 991:14128/991:14338 -- cubre la Agenda semanal y el
- * formulario de "Programar Recepción", ver `PlantReceptionAgendaScreen.tsx`/
- * `ProposeReceptionScheduleForm.tsx`) -- diseño PROPUESTO, mismo lenguaje
+ * Listado de `unload_requests`. Sin frame de Figma propio para el LISTADO
+ * (la cita de recepción se programa en el Calendario de Recepciones y en el
+ * detalle, spec 010) -- diseño PROPUESTO, mismo lenguaje
  * visual ya usado en `ManifestLoadsListScreen.tsx` (filtros Búsqueda/Estado +
  * tabla + badges de estado por color).
  *

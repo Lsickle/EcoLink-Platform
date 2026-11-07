@@ -21,8 +21,8 @@ use App\Models\WorkflowLog;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestLoadWorkflowSeeder;
 use Database\Seeders\ManifestStatusSeeder;
-use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\ManifestUnloadWorkflowSeeder;
+use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -35,6 +35,8 @@ use Database\Seeders\TransportScheduleWorkflowSeeder;
 use Database\Seeders\TransportStatusSeeder;
 use Database\Seeders\UnloadRequestStatusSeeder;
 use Database\Seeders\UnloadRequestWorkflowSeeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 
 // Módulo Manifiesto de Descargue, Fase 5 (última fase del plan) --
 // ManifestUnloadController + ManifestUnloadWorkflowService +
@@ -102,10 +104,9 @@ function muPersonInOrganization(int $organizationId): Person
 }
 
 /**
- * Construye (vía HTTP real: store->submit->approve->propose->confirm) una
- * `unload_requests` YA `Approved` con una `plant_reception_schedules` activa
- * `Confirmed` -- el ciclo completo de Fase 4 ya cerrado, listo para crear un
- * `manifest_unloads` sobre ella.
+ * Construye (vía HTTP real: store->submit->approve->crear cita->notificar)
+ * una `unload_requests` YA `Approved` con una `plant_reception_schedules`
+ * activa Programada (spec 010) -- lista para crear un `manifest_unloads`.
  *
  * @return array{0: UnloadRequest, 1: Organization, 2: Organization, 3: User, 4: User, 5: Waste}
  */
@@ -140,7 +141,13 @@ function muApprovedUnloadRequestFixture(): array
         'scheduled_end_at' => now()->addDays(2)->setTime(10, 0)->toIso8601String(),
     ])->assertCreated();
 
-    test()->actingAs($carrierActor)->postJson("/api/admin/plant-reception-schedules/{$proposeResponse->json('plant_reception_schedule.id')}/confirm")->assertOk();
+    // Spec 010 (FR-021, decisión 11): el manifiesto exige la cita Programada,
+    // es decir, ya notificada. La planta la notifica; el correo no sale.
+    Notification::fake();
+    test()->actingAs($receiverActor)
+        ->postJson("/api/admin/plant-reception-schedules/{$proposeResponse->json('plant_reception_schedule.id')}/notify")
+        ->assertOk()
+        ->assertJsonPath('plant_reception_schedule.status', PlantReceptionSchedule::STATUS_SCHEDULED);
 
     return [$unloadRequest->fresh(), $carrier, $receiver, $carrierActor, $receiverActor, $waste];
 }
@@ -216,10 +223,9 @@ test('store propaga manifest_load_id automáticamente cuando existe un manifiest
         'transport_personnel_id' => $personnel->id,
     ]);
     UnloadRequestItem::factory()->create(['unload_request_id' => $unloadRequest->id, 'waste_id' => $waste->id]);
-    PlantReceptionSchedule::factory()->create([
+    PlantReceptionSchedule::factory()->scheduled()->create([
         'unload_request_id' => $unloadRequest->id,
         'receiving_branch_id' => $receivingBranch->id,
-        'status' => PlantReceptionSchedule::STATUS_CONFIRMED,
         'is_active' => true,
     ]);
 
@@ -282,7 +288,7 @@ test('store rechaza (422) una unload_request que NO está Aprobada', function ()
     ])->assertUnprocessable()->assertJsonValidationErrors('unload_request_id');
 });
 
-test('store rechaza (422) una unload_request Aprobada pero SIN una plant_reception_schedule Confirmada', function () {
+test('store rechaza (422) una unload_request Aprobada pero SIN una plant_reception_schedule Programada', function () {
     $carrier = Organization::factory()->create();
     $receiver = Organization::factory()->create();
     $receivingBranch = Branch::factory()->create(['organization_id' => $receiver->id]);
@@ -303,11 +309,56 @@ test('store rechaza (422) una unload_request Aprobada pero SIN una plant_recepti
     $this->actingAs($carrierActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/submit")->assertOk();
     $this->actingAs($receiverActor)->postJson("/api/admin/unload-requests/{$unloadRequest->id}/approve")->assertOk();
 
-    // Aprobada, pero sin franja propuesta/confirmada todavía.
+    // Aprobada, pero todavía sin cita.
     $this->actingAs($receiverActor)->postJson('/api/admin/manifest-unloads', [
         'unload_request_id' => $unloadRequest->id,
         'receiver_person_id' => $receiverPerson->id,
     ])->assertUnprocessable()->assertJsonValidationErrors('unload_request_id');
+});
+
+test('spec 010 FR-021, R8: store rechaza (422) si la cita sigue en Borrador (no notificada al Generador)', function () {
+    [$unloadRequest, , $receiver, , $receiverActor] = muApprovedUnloadRequestFixture();
+    PlantReceptionSchedule::query()->where('unload_request_id', $unloadRequest->id)->update(['status' => PlantReceptionSchedule::STATUS_DRAFT]);
+
+    $this->actingAs($receiverActor)->postJson('/api/admin/manifest-unloads', [
+        'unload_request_id' => $unloadRequest->id,
+        'receiver_person_id' => muPersonInOrganization($receiver->id)->id,
+    ])->assertUnprocessable()
+        ->assertJsonPath('errors.unload_request_id.0', 'La cita de recepción en planta de esta solicitud todavía no está Programada (notificada al Generador).');
+});
+
+test('spec 010 decisión 15, T033d: con la cita Programada pero con cambios sin notificar el manifiesto NO se crea (422)', function () {
+    [$unloadRequest, , $receiver, , $receiverActor] = muApprovedUnloadRequestFixture();
+    PlantReceptionSchedule::query()->where('unload_request_id', $unloadRequest->id)->update(['has_unnotified_changes' => true]);
+
+    $this->actingAs($receiverActor)->postJson('/api/admin/manifest-unloads', [
+        'unload_request_id' => $unloadRequest->id,
+        'receiver_person_id' => muPersonInOrganization($receiver->id)->id,
+    ])->assertUnprocessable()
+        ->assertJsonPath('errors.unload_request_id.0', 'La cita tiene cambios sin notificar al Generador. Notifique el agendamiento antes de iniciar el manifiesto.');
+
+    expect(ManifestUnload::query()->where('unload_request_id', $unloadRequest->id)->count())->toBe(0);
+});
+
+test('spec 010 T033c (B2): el manifiesto relee la cita con bloqueo y ve un cambio hecho después de la primera lectura', function () {
+    [$unloadRequest, , $receiver, , $receiverActor] = muApprovedUnloadRequestFixture();
+    $person = muPersonInOrganization($receiver->id);
+    $scheduleId = PlantReceptionSchedule::query()->where('unload_request_id', $unloadRequest->id)->value('id');
+    $reads = 0;
+
+    // La primera lectura ve la cita Programada; justo después la planta la mueve.
+    PlantReceptionSchedule::retrieved(function (PlantReceptionSchedule $model) use (&$reads, $scheduleId) {
+        if ($model->id === $scheduleId && ++$reads === 1) {
+            DB::table('plant_reception_schedules')->where('id', $scheduleId)->update(['has_unnotified_changes' => true]);
+        }
+    });
+
+    $this->actingAs($receiverActor)->postJson('/api/admin/manifest-unloads', [
+        'unload_request_id' => $unloadRequest->id,
+        'receiver_person_id' => $person->id,
+    ])->assertUnprocessable()->assertJsonValidationErrors('unload_request_id');
+
+    expect(ManifestUnload::query()->where('unload_request_id', $unloadRequest->id)->count())->toBe(0);
 });
 
 test('store() rechaza (422) un segundo manifiesto para la misma unload_request mientras exista uno ACTIVO', function () {

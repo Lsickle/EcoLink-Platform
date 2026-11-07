@@ -188,11 +188,12 @@ use Illuminate\Database\Seeder;
  * `service_requests.evaluate` frente a `.update`). Ninguno es `is_critical`.
  *
  * `plant_reception_schedules.*` (Fase 4, D-PRG-02): mismo GAP ya
- * documentado. 2 códigos: `.read`; `.manage` (permiso ÚNICO cubre
- * `propose()`/`counterPropose()`/`confirm()`/`reschedule()` -- mismo
- * criterio que `workflows.manage`, la mecánica de negociación bilateral no
- * se separa por acción porque AMBOS lados accesibles ejercen las 4 por
- * igual, ver `PlantReceptionSchedulePolicy`). Ninguno es `is_critical`.
+ * documentado. 2 códigos: `.read`; `.manage` (permiso ÚNICO). Spec 010
+ * (R12): `.manage` cubre crear, mover, quitar y notificar la cita, que solo
+ * ejerce la planta receptora (ver `PlantReceptionSchedulePolicy`); el flujo
+ * bilateral se retiró y el nombre visible pasó a «Programar y notificar
+ * citas de recepción en planta». Los roles no cambian. Ninguno es
+ * `is_critical`.
  *
  * `gestor_carrier_authorizations.*` (Fase 4, revisión especialista-
  * seguridad -- "Modalidad 3", Transportador independiente contratado por un
@@ -433,7 +434,7 @@ class PermissionSeeder extends Seeder
             ['code' => 'unload_requests.decide', 'name' => 'Aprobar/rechazar solicitudes de descargue', 'module' => 'unload_requests', 'action' => 'decide'],
 
             ['code' => 'plant_reception_schedules.read', 'name' => 'Consultar citas de recepción en planta', 'module' => 'plant_reception_schedules', 'action' => 'read'],
-            ['code' => 'plant_reception_schedules.manage', 'name' => 'Proponer/contraproponer/confirmar/reprogramar citas de recepción en planta', 'module' => 'plant_reception_schedules', 'action' => 'manage'],
+            ['code' => 'plant_reception_schedules.manage', 'name' => 'Programar y notificar citas de recepción en planta', 'module' => 'plant_reception_schedules', 'action' => 'manage'],
 
             // Fase 4 "Modalidad 3" (revisión especialista-seguridad) -- ver
             // aviso de GAP en el docblock de esta clase.

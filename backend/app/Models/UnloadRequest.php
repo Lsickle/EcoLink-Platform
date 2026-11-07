@@ -185,6 +185,20 @@ class UnloadRequest extends Model
     }
 
     /**
+     * Spec 010 (research R4): la organización "Generadora" de la solicitud es
+     * la dueña de la sede de origen. En autotransporte coincide con el
+     * transportador; en recolección es el Generador real. Si una fila vieja
+     * no tiene sede de origen, en autotransporte se usa el transportador.
+     */
+    public function generatorOrganizationId(): ?int
+    {
+        $this->loadMissing('originBranch');
+
+        return $this->originBranch?->organization_id
+            ?? ($this->service_modality === self::MODALITY_SELF_TRANSPORT ? $this->carrier_organization_id : null);
+    }
+
+    /**
      * Eje de aislamiento: acceso DUAL NO simétrico, mismo criterio que
      * `ManifestLoad::isAccessibleBy()` -- AMBOS lados (transportador/
      * `carrier_organization_id` y receptor/`receivingOrganizationId()`)
@@ -208,23 +222,33 @@ class UnloadRequest extends Model
         }
 
         $receivingOrganizationId = $this->receivingOrganizationId();
+        $generatorOrganizationId = $this->generatorOrganizationId();
 
         // Spec 009 (R14): también el destinatario escogido. T044d (F): guard
-        // contra NULL === NULL en las dos comparaciones.
-        return ($this->target_organization_id !== null && $this->target_organization_id === $actor->tenant_organization_id)
-            || ($receivingOrganizationId !== null && $receivingOrganizationId === $actor->tenant_organization_id);
+        // contra NULL === NULL en las comparaciones.
+        // Spec 010 (decisión 16, T033f): también el Generador dueño de la sede
+        // de origen (en recolección no es el transportador), SOLO para ver:
+        // las acciones viven en `UnloadRequestPolicy` (transportador o
+        // decisor) y en `PlantReceptionSchedulePolicy` (receptora).
+        return $actor->tenant_organization_id !== null && (
+            ($this->target_organization_id !== null && $this->target_organization_id === $actor->tenant_organization_id)
+            || ($receivingOrganizationId !== null && $receivingOrganizationId === $actor->tenant_organization_id)
+            || ($generatorOrganizationId !== null && $generatorOrganizationId === $actor->tenant_organization_id)
+        );
     }
 
     /**
-     * Spec 009 (decisión 14, T044a): de qué lado OPERA el actor la cita de
-     * recepción -- distinto de `isAccessibleBy()`, que solo dice quién la VE.
-     *   - `receiving`: la organización dueña de la sede receptora;
-     *   - `requesting`: el transportador y, en la US3 (dos pasos), el
-     *     Subgestor destinatario, del mismo lado que el Generador;
+     * Lado del actor frente a la cita de recepción -- distinto de
+     * `isAccessibleBy()`, que solo dice quién la VE.
+     *   - `receiving`: la organización dueña de la sede receptora; es la
+     *     ÚNICA que opera la cita desde la spec 010 (decisión 1,
+     *     `PlantReceptionSchedulePolicy`);
+     *   - `requesting`: el transportador y, en la cadena (dos pasos), el
+     *     Subgestor destinatario; solo ven la cita Programada, sin acciones
+     *     (spec 010, decisión 10, que reemplaza la decisión 14 de la spec 009);
      *   - `null`: nadie más (platform staff no tiene lado propio).
      * Si transportador y receptora son la misma organización (Modalidad 1),
-     * gana `receiving`; ahí la segregación es por usuario (ver
-     * `PlantReceptionScheduleService`).
+     * gana `receiving`.
      */
     public function receptionScheduleSideOf(User $actor): ?string
     {

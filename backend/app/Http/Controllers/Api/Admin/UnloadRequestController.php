@@ -7,6 +7,7 @@ use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
 use App\Models\Organization;
+use App\Models\PlantReceptionSchedule;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestItem;
@@ -14,15 +15,17 @@ use App\Models\UnloadRequestStatus;
 use App\Models\Vehicle;
 use App\Models\Waste;
 use App\Models\WasteTreatmentApproval;
+use App\Policies\PlantReceptionSchedulePolicy;
 use App\Policies\UnloadRequestPolicy;
 use App\Services\CommercialCounterpartyService;
+use App\Services\PlantReceptionSchedulePresenter;
 use App\Services\UnloadRequestWorkflowService;
 use App\Services\WasteEligibilityService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -60,12 +63,18 @@ class UnloadRequestController extends Controller
             'search' => ['sometimes', 'nullable', 'string', 'max:100'],
             'status' => ['sometimes', 'nullable', 'string', 'max:30'],
             'receiving_branch_id' => ['sometimes', 'nullable', 'integer'],
+            // Spec 010 (FR-008, decisión 5): panel de pendientes del
+            // calendario -- solo autotransporte, sin cita vigente.
+            'service_modality' => ['sometimes', 'nullable', Rule::in([UnloadRequest::MODALITY_COLLECTION, UnloadRequest::MODALITY_SELF_TRANSPORT])],
+            'without_reception_schedule' => ['sometimes', 'boolean'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
         $search = $filters['search'] ?? null;
         $statusCode = $filters['status'] ?? null;
         $receivingBranchId = $filters['receiving_branch_id'] ?? null;
+        $serviceModality = $filters['service_modality'] ?? null;
+        $withoutReceptionSchedule = (bool) ($filters['without_reception_schedule'] ?? false);
 
         $unloadRequests = UnloadRequest::query()
             ->when(! $actor->isPlatformStaff(), function ($query) use ($actor) {
@@ -96,7 +105,10 @@ class UnloadRequestController extends Controller
                             ->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', '!=', 'DRAFT'))
                             ->where(fn ($query) => $query
                                 ->where('target_organization_id', $actor->tenant_organization_id)
-                                ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))));
+                                ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
+                                // Spec 010 (decisión 16, T033f): el Generador dueño
+                                // de la sede de origen (recolección), en solo lectura.
+                                ->orWhereHas('originBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))));
                 });
             })
             ->when($receivingBranchId, fn ($query) => $query->where('receiving_branch_id', $receivingBranchId))
@@ -104,6 +116,32 @@ class UnloadRequestController extends Controller
             ->when($statusCode, function ($query) use ($statusCode) {
                 $query->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', $statusCode));
             })
+            ->when($serviceModality, fn ($query) => $query->where('service_modality', $serviceModality))
+            // Spec 010 (FR-008): "sin cita vigente" -- una cita cancelada o un
+            // Borrador quitado ya no es vigente (`is_active=false` o borrado
+            // lógico), así que la solicitud vuelve al panel (decisión 13).
+            //
+            // T033e (revisión de seguridad B1): fuera de la planta solo cuenta
+            // una cita Programada; si contara el Borrador, el lado que pide
+            // podría deducir que existe (FR-003). La planta y el personal de
+            // EcoLink ven el filtro completo.
+            ->when($withoutReceptionSchedule, fn ($query) => $query->whereDoesntHave('activeReceptionSchedule', function ($query) use ($actor) {
+                if ($actor->isPlatformStaff()) {
+                    return;
+                }
+
+                $query->where(fn ($query) => $query
+                    ->where('status', PlantReceptionSchedule::STATUS_SCHEDULED)
+                    ->when($actor->tenant_organization_id !== null, fn ($query) => $query
+                        ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))));
+            }))
+            // Spec 010 (contracts/api.md): cantidad total de la tarjeta y su
+            // unidad, que solo se informa si todos los ítems la comparten.
+            ->withSum('items as total_quantity', 'requested_quantity')
+            ->addSelect(['unit_of_measure' => UnloadRequestItem::query()
+                ->selectRaw('CASE WHEN COUNT(DISTINCT unit_of_measure) = 1 THEN MAX(unit_of_measure) END')
+                ->whereColumn('unload_request_items.unload_request_id', 'unload_requests.id')
+                ->whereNull('unload_request_items.deleted_at')])
             ->with([
                 'unloadRequestStatus', 'receivingBranch:id,name,organization_id', 'carrierOrganization:id,legal_name',
                 'transportSchedule:id,schedule_number',
@@ -111,6 +149,9 @@ class UnloadRequestController extends Controller
                 // El primer paso se muestra con la organización destinataria y
                 // `intermediary_decided_at`, sin el usuario (T044e).
                 'targetOrganization:id,legal_name', 'originBranch:id,name,organization_id',
+                // Spec 010 (FR-008): tarjeta del panel de pendientes. Del
+                // vehículo solo la placa (spec 009, decisión 15).
+                'originBranch.organization:id,legal_name', 'vehicle:id,plate_number',
             ])
             ->orderByDesc('created_at')
             ->paginate($filters['per_page'] ?? 15);
@@ -118,6 +159,12 @@ class UnloadRequestController extends Controller
         // Spec 009: el frontend decide qué botones mostrar con el decisor del
         // paso actual (estado y sede receptora ya vienen cargados).
         $unloadRequests->getCollection()->each->append('pending_decider_organization_id');
+
+        // Spec 010 (contracts/api.md): organización de origen (el Generador).
+        $unloadRequests->getCollection()->each(function (UnloadRequest $unloadRequest) {
+            $organization = $unloadRequest->originBranch?->organization;
+            $unloadRequest->setAttribute('origin_organization', $organization === null ? null : ['id' => $organization->id, 'legal_name' => $organization->legal_name]);
+        });
 
         // T044e / code-review: el usuario del primer paso solo para EcoLink.
         if (! $actor->isPlatformStaff()) {
@@ -150,12 +197,21 @@ class UnloadRequestController extends Controller
             'assistantPersonnel:'.self::PERSONNEL_COLUMNS,
             'assistantPersonnel.person:'.self::PERSON_COLUMNS,
             'items.waste:id,name,code',
-            'activeReceptionSchedule',
             // Spec 009 (contracts/api.md; T044e: sin el usuario del primer paso).
             'targetOrganization:id,legal_name',
         ]);
 
         $unloadRequest->append('pending_decider_organization_id');
+
+        // Spec 010 (R7, FR-003): la cita vigente va con el presentador común
+        // -- sin ids de usuario ni campos del flujo bilateral para los tenants
+        // (cierra la fuga de la línea base) -- y el lado que pide no ve un
+        // Borrador: llega `null`, como si no hubiera cita.
+        $actor = $request->user();
+        $schedule = $unloadRequest->activeReceptionSchedule()->with(PlantReceptionSchedulePresenter::RELATIONS)->first();
+        $unloadRequest->setAttribute('active_reception_schedule', $schedule !== null && (new PlantReceptionSchedulePolicy)->view($actor, $schedule)
+            ? PlantReceptionSchedulePresenter::present($schedule, $actor)
+            : null);
 
         // T044e / code-review: el usuario del primer paso solo para EcoLink.
         if (! $request->user()->isPlatformStaff()) {

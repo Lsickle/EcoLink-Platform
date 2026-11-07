@@ -32,7 +32,7 @@ import { formatDate } from 'app/features/admin/formatDate'
 import { createManifestUnloadSchema } from 'app/features/admin/schemas'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { ContactSearchSelect } from '../ContactSearchSelect'
-import { PlantReceptionSchedulePanel, type ReceptionScheduleViewer } from './PlantReceptionSchedulePanel'
+import { ReceptionSchedulePanel } from './ReceptionSchedulePanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 function errorMessage(error: unknown, key: string): string {
@@ -68,31 +68,23 @@ const STATUS_BADGE_CLASS: Record<string, string> = {
 const DECIDABLE_STATUSES = ['SUBMITTED', 'INTERMEDIARY_APPROVED']
 
 /**
- * Detalle de `unload_requests` (Fase 4 "Cita de Recepción en Planta
- * (bilateral)"). Sin frame de Figma propio para esta pantalla (el frame
- * confirmado cubre la Agenda semanal y "Programar Recepción" -- ver
- * `PlantReceptionAgendaScreen.tsx`) -- diseño PROPUESTO, mismo lenguaje
- * visual ya usado en `ManifestLoadDetailScreen.tsx` (cabecera con badge de
- * estado + botones de transición, tabla de ítems), agregando el panel de
- * negociación bilateral de franja (`PlantReceptionSchedulePanel.tsx`, propio
- * de este dominio).
+ * Detalle de `unload_requests`. Sin frame de Figma propio: mismo lenguaje
+ * visual que `ManifestLoadDetailScreen.tsx` (cabecera con badge de estado +
+ * botones de transición, tabla de ítems) más el panel de la cita de recepción
+ * (`ReceptionSchedulePanel.tsx`).
  *
  * Acceso DUAL NO SIMÉTRICO (ver `UnloadRequestPolicy`): el lado
  * TRANSPORTADOR (`carrier_organization_id`) envía (`submit`); el lado
  * RECEPTOR (dueño de `receiving_branch_id`) decide (`approve`/`reject`).
- * Ambos lados participan en la negociación de franja (delegado a
- * `PlantReceptionSchedulePanel`).
+ * Spec 010 (decisiones 1 y 10): la cita la programa y notifica solo el lado
+ * que recibe (o el personal de EcoLink); el Generador y el Subgestor de la
+ * cadena la ven en solo lectura.
  *
- * Punto de entrada de Manifiesto de Descargue, Fase 5 -- ÚLTIMA fase del
- * plan (2026-07-20, sin frame de Figma confirmado para esta acción propia --
- * ver resumen del lote): "Generar Manifiesto de Descargue" gateado por
- * `manifest_unloads.create` + ser dueño de la sede Receptora (mismo criterio
- * `scheduleSide === 'RECEIVING'` de abajo, o personal de EcoLink) + la solicitud `APPROVED` + la franja de
- * recepción activa ya `CONFIRMED` (ver
- * `ManifestUnloadController::assertUnloadRequestReadyForUnload()` -- esta SÍ
- * es una precondición impuesta por el backend, a diferencia del `CONF` de
- * "Generar Manifiesto de Cargue" en `TransportScheduleDetailScreen.tsx`, que
- * era una decisión propia de aquel lote).
+ * Punto de entrada de Manifiesto de Descargue, Fase 5: "Generar Manifiesto de
+ * Descargue" gateado por `manifest_unloads.create` + ser del lado que recibe
+ * (o personal de EcoLink) + la solicitud `APPROVED` + la cita vigente
+ * `SCHEDULED` y sin cambios sin notificar (spec 010, decisiones 11 y 15, FR-021; el
+ * backend lo exige en `ManifestUnloadController::assertUnloadRequestReadyForUnload()`).
  *
  * `ContactSearchSelect` se usa SIN `transportScheduleId` -- a diferencia de
  * Fase 3, aquí el firmante Receptor pertenece a la MISMA organización del
@@ -292,43 +284,19 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
     isPendingDecider && permissions.includes('unload_requests.decide') && DECIDABLE_STATUSES.includes(statusCode)
 
   const statusBadgeVariant = STATUS_BADGE_VARIANT[statusCode] || 'outline'
-  // Spec 009 (decisión 14): lado de la cita, espejo de
-  // `UnloadRequest::receptionScheduleSideOf()`. El Subgestor destinatario de
-  // dos pasos (sede de otra organización) va del lado que pide.
-  const receivingOrganizationId = detail.receiving_branch.organization_id
-  const tenantId = user?.tenant_organization_id ?? null
-  const scheduleSide: ReceptionScheduleViewer['side'] | null = isPlatformStaff
-    ? 'STAFF'
-    : tenantId == null
-      ? null
-      : receivingOrganizationId === tenantId
-        ? 'RECEIVING'
-        : detail.carrier_organization_id === tenantId
-          ? 'REQUESTING'
-          : detail.target_organization_id != null &&
-              detail.target_organization_id !== receivingOrganizationId &&
-              detail.target_organization_id === tenantId
-            ? 'REQUESTING'
-            : null
-  const scheduleViewer: ReceptionScheduleViewer | undefined =
-    scheduleSide
-      ? {
-          side: scheduleSide,
-          sameOrganizationOnBothSides:
-            detail.carrier_organization_id != null && detail.carrier_organization_id === receivingOrganizationId,
-        }
-      : undefined
-  // Policy `proposeOn`/`manage`: permiso y estar en uno de los dos lados.
-  const canManageSchedule = permissions.includes('plant_reception_schedules.manage') && scheduleSide !== null
-  // Ver AVISO completo en el docblock del componente -- a diferencia del
-  // `CONF` de "Generar Manifiesto de Cargue" (decisión propia de aquel
-  // lote), esta precondición SÍ la impone el backend
-  // (`assertUnloadRequestReadyForUnload()`).
-  const canCreateManifestUnload =
-    (scheduleSide === 'RECEIVING' || scheduleSide === 'STAFF') &&
+  // Spec 010 (FR-002, decisión 10): lado que recibe = dueño de la sede
+  // receptora, o personal de EcoLink. Todos los demás ven la cita en solo lectura.
+  const isReceivingSide = isPlatformStaff || detail.receiving_branch.organization_id === user?.tenant_organization_id
+  const canManageSchedule = isReceivingSide && permissions.includes('plant_reception_schedules.manage')
+  const canStartManifestUnload =
+    isReceivingSide &&
     permissions.includes('manifest_unloads.create') &&
     statusCode === 'APPROVED' &&
-    detail.active_reception_schedule?.status === 'CONFIRMED'
+    detail.active_reception_schedule?.status === 'SCHEDULED'
+  // Decisión 15: con cambios sin notificar, el Generador no conoce el horario
+  // vigente; primero hay que notificar (el backend también lo exige).
+  const hasUnnotifiedChanges = Boolean(detail.active_reception_schedule?.has_unnotified_changes)
+  const canCreateManifestUnload = canStartManifestUnload && !hasUnnotifiedChanges
 
   return (
     <div className="flex flex-col gap-4">
@@ -441,6 +409,11 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
           </div>
         </CardHeader>
         <CardContent className="pb-4">
+          {canStartManifestUnload && hasUnnotifiedChanges && (
+            <p className="mb-2 rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100">
+              La cita tiene cambios sin notificar. Notifique el agendamiento antes de iniciar el manifiesto de descargue.
+            </p>
+          )}
           {transitionError && (
             <p className="text-sm text-destructive" role="alert">
               {transitionError}
@@ -519,13 +492,13 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
         </CardContent>
       </Card>
 
-      <PlantReceptionSchedulePanel
+      <ReceptionSchedulePanel
         unloadRequestId={unloadRequestId}
         unloadRequestStatusCode={statusCode}
-        receivingBranchId={detail.receiving_branch.id}
         schedule={detail.active_reception_schedule}
+        isReceivingSide={isReceivingSide}
         canManage={canManageSchedule}
-        viewer={scheduleViewer}
+        desiredArrivalAt={detail.estimated_arrival_at}
         onChanged={() => {
           reload()
         }}

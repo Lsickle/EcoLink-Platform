@@ -8,15 +8,19 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 // esquema-bd (plant_reception_schedules, D-PRG-02) -- Fase 4 "Cita de
-// Recepción en Planta (bilateral)". Ver docblock de la migración
+// Recepción en Planta". Desde la spec 010 la programa solo la planta
+// receptora (DRAFT -> SCHEDULED -> CANCELLED, `PlantReceptionScheduleService`);
+// el flujo bilateral (propuesta/contrapropuesta/confirmación) se retiró. Ver docblock de la migración
 // create_plant_reception_schedules_table para el detalle completo (status
 // VARCHAR libre a propósito, NO motor de Workflow genérico -- gestionado
 // por `PlantReceptionScheduleService`).
 //
-// `status`/`confirmed_by`/`confirmed_at`/`counter_proposed_*`/
+// `status`/`has_unnotified_changes`/`last_notified_*`/`cancelled_*`/
+// `confirmed_by`/`confirmed_at`/`counter_proposed_*`/
 // `version_number`/`parent_schedule_id` se retiran deliberadamente del
 // $fillable -- SOLO deben cambiar vía `PlantReceptionScheduleService`
 // (forceFill()), nunca vía mass-assignment directo de un input externo.
@@ -32,60 +36,74 @@ class PlantReceptionSchedule extends Model
     /** @use HasFactory<PlantReceptionScheduleFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
-    public const STATUS_PROPOSED = 'PROPOSED';
+    /**
+     * Spec 010 (code-review 2): se guardan los microsegundos. El cliente manda
+     * `expected_updated_at` (el `updated_at` que vio) y el servidor lo compara
+     * dentro del bloqueo; con segundos, dos cambios en el mismo segundo no se
+     * distinguirían.
+     */
+    protected $dateFormat = 'Y-m-d H:i:s.uP';
 
-    public const STATUS_COUNTER_PROPOSED = 'COUNTER_PROPOSED';
+    /**
+     * Spec 010 (FR-001, decisión 7): la cita nace en Borrador y solo la ve la
+     * planta receptora.
+     */
+    public const STATUS_DRAFT = 'DRAFT';
 
-    public const STATUS_CONFIRMED = 'CONFIRMED';
+    /** Spec 010 (decisión 7): notificada al Generador al menos una vez. */
+    public const STATUS_SCHEDULED = 'SCHEDULED';
 
+    /**
+     * Spec 010 (decisión 13, FR-018): cancelada y notificada en un paso;
+     * `is_active=false`, la solicitud vuelve a quedar sin cita vigente.
+     */
+    public const STATUS_CANCELLED = 'CANCELLED';
+
+    /**
+     * Solo en filas históricas de reprogramaciones del flujo bilateral. Los
+     * demás estados viejos (PROPOSED, COUNTER_PROPOSED, CONFIRMED) los
+     * convirtió la migración `2026_11_08_000006` (decisión 12) y ya no existen.
+     */
     public const STATUS_SUPERSEDED = 'SUPERSEDED';
 
+    /** Estados de una cita vigente (`is_active=true`). */
+    public const VIGENTE_STATUSES = [self::STATUS_DRAFT, self::STATUS_SCHEDULED];
+
+    /**
+     * Valores de `proposed_by_role`. Desde la spec 010 solo se escribe
+     * RECEPTION_COORDINATOR (programa la planta, decisión 1); los demás
+     * quedan en filas históricas y en la migración `2026_11_08_000003`.
+     */
     public const ROLE_LOGISTICS_COORDINATOR = 'LOGISTICS_COORDINATOR';
 
     public const ROLE_GENERATOR = 'GENERATOR';
 
     public const ROLE_RECEPTION_COORDINATOR = 'RECEPTION_COORDINATOR';
 
-    /**
-     * Spec 009 (decisión 14): el Subgestor destinatario de una solicitud de
-     * dos pasos, que actúa del lado del Generador sin registrarse como él.
-     * `proposed_by_role` es VARCHAR(30) sin CHECK: no requiere migración.
-     */
     public const ROLE_INTERMEDIARY = 'INTERMEDIARY';
 
     /**
-     * Panel de la cita (2026-11-07): campos de usuario que no se exponen a
-     * quien no es personal de plataforma (`PlantReceptionScheduleController`
-     * los oculta y manda en su lugar el lado y `*_by_me`).
+     * Panel de la cita (2026-11-07) y spec 010: campos de usuario que no se
+     * exponen a quien no es personal de plataforma. `counter_*` y
+     * `confirmed_*` (historial del flujo bilateral) tampoco se exponen.
      */
     public const USER_FIELDS = [
         'proposed_by_user_id', 'counter_proposed_by', 'confirmed_by', 'created_by', 'updated_by',
-        'proposedByUser', 'counterProposedByUser', 'confirmedByUser',
+        'last_notified_by', 'cancelled_by',
+        'proposedByUser', 'counterProposedByUser', 'confirmedByUser', 'lastNotifiedByUser',
     ];
 
     /**
-     * Lado de la cita (`UnloadRequest::SIDE_*`) que corresponde a un rol:
-     * solo la receptora es `receiving`; el transportador, el Generador y el
-     * Subgestor (decisión 14) piden la cita.
+     * Spec 010 (contracts/api.md): columnas del flujo bilateral que dejan de
+     * exponerse a todos, también al personal de EcoLink.
      */
-    public static function sideForRole(?string $role): ?string
-    {
-        return match ($role) {
-            null => null,
-            self::ROLE_RECEPTION_COORDINATOR => UnloadRequest::SIDE_RECEIVING,
-            default => UnloadRequest::SIDE_REQUESTING,
-        };
-    }
-
-    public function getProposedBySideAttribute(): ?string
-    {
-        return self::sideForRole($this->proposed_by_role);
-    }
-
-    public function getCounterProposedBySideAttribute(): ?string
-    {
-        return $this->counter_proposed_by === null ? null : self::sideForRole($this->counter_proposed_by_role);
-    }
+    public const LEGACY_FIELDS = [
+        'proposed_by_role', 'proposed_by_user_id', 'proposed_at',
+        'counter_proposed_date', 'counter_proposed_start_at', 'counter_proposed_end_at',
+        'counter_proposed_by', 'counter_proposed_by_role', 'counter_proposed_at',
+        'confirmed_by', 'confirmed_at', 'reschedule_reason', 'rejection_reason',
+        'version_number', 'parent_schedule_id',
+    ];
 
     protected function casts(): array
     {
@@ -99,6 +117,11 @@ class PlantReceptionSchedule extends Model
             'counter_proposed_end_at' => 'datetime',
             'counter_proposed_at' => 'datetime',
             'confirmed_at' => 'datetime',
+            'has_unnotified_changes' => 'boolean',
+            'last_notified_at' => 'datetime',
+            'last_notified_start_at' => 'datetime',
+            'last_notified_end_at' => 'datetime',
+            'cancelled_at' => 'datetime',
             'version_number' => 'integer',
             'is_active' => 'boolean',
             'metadata' => 'array',
@@ -138,6 +161,26 @@ class PlantReceptionSchedule extends Model
     public function confirmedByUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'confirmed_by');
+    }
+
+    public function lastNotifiedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'last_notified_by');
+    }
+
+    /** Spec 010 (R3): envíos de "Notificar agendamiento", el último primero. */
+    public function notifications(): HasMany
+    {
+        return $this->hasMany(PlantReceptionScheduleNotification::class)->orderByDesc('notified_at')->orderByDesc('id');
+    }
+
+    /**
+     * Spec 010: la cita está vigente (Borrador o Programada) -- la solicitud
+     * no vuelve al panel de pendientes mientras lo esté.
+     */
+    public function isVigente(): bool
+    {
+        return $this->is_active && $this->deleted_at === null && in_array($this->status, self::VIGENTE_STATUSES, true);
     }
 
     public function parentSchedule(): BelongsTo

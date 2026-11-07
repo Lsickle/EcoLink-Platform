@@ -519,3 +519,20 @@ test('WF-WST-014 (decisión 2026-11-05): tras el seeder, TECNICO_AMBIENTAL tiene
         ->and($row->deleted_at)->toBeNull()
         ->and($tecnicoAmbiental->permissions()->wherePivot('is_active', true)->pluck('code')->all())->toContain('wastes.reject');
 });
+
+test('spec 010 R12: el nombre visible de plant_reception_schedules.manage es el de programar y notificar', function () {
+    $this->seed(PermissionSeeder::class);
+
+    expect(Permission::query()->where('code', 'plant_reception_schedules.manage')->value('name'))
+        ->toBe('Programar y notificar citas de recepción en planta');
+});
+
+test('spec 010 R12: volver a sembrar actualiza el nombre de un permiso ya existente', function () {
+    $this->seed(PermissionSeeder::class);
+    Permission::query()->where('code', 'plant_reception_schedules.manage')->update(['name' => 'Proponer/contraproponer/confirmar/reprogramar citas de recepción en planta']);
+
+    $this->seed(PermissionSeeder::class);
+
+    expect(Permission::query()->where('code', 'plant_reception_schedules.manage')->value('name'))
+        ->toBe('Programar y notificar citas de recepción en planta');
+});

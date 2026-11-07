@@ -6,6 +6,7 @@ use App\Models\Concerns\HasUuid;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -333,19 +334,9 @@ class User extends Authenticatable
      */
     public static function activeUsersInOrganizationWithPermission(int $organizationId, string $permissionCode): Collection
     {
-        return static::query()
-            ->join('user_roles', 'user_roles.user_id', '=', 'users.id')
-            ->join('roles', 'roles.id', '=', 'user_roles.role_id')
+        return static::activeUsersInOrganizationQuery($organizationId)
             ->join('role_permissions', 'role_permissions.role_id', '=', 'roles.id')
             ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
-            ->where('users.tenant_organization_id', $organizationId)
-            ->where('users.is_active', true)
-            ->whereNull('users.deleted_at')
-            ->where('user_roles.is_active', true)
-            ->whereNull('user_roles.deleted_at')
-            ->where(fn ($q) => $q->whereNull('user_roles.expires_at')->orWhere('user_roles.expires_at', '>', now()))
-            ->where('roles.is_active', true)
-            ->whereNull('roles.deleted_at')
             ->where('role_permissions.is_active', true)
             ->whereNull('role_permissions.deleted_at')
             ->where(fn ($q) => $q->whereNull('role_permissions.expires_at')->orWhere('role_permissions.expires_at', '>', now()))
@@ -355,5 +346,46 @@ class User extends Authenticatable
             ->select('users.*')
             ->distinct()
             ->get();
+    }
+
+    /**
+     * Spec 010 (research R4): usuarios ACTIVOS de una organización con
+     * alguno de los roles de sistema indicados (p. ej. `LOGÍSTICA`,
+     * `ADMINISTRADOR`), con las mismas guardas de usuario, asignación y rol
+     * que `activeUsersInOrganizationWithPermission()`. Destinatarios del
+     * correo de "Notificar agendamiento".
+     *
+     * @param  list<string>  $roleCodes
+     * @return Collection<int, self>
+     */
+    public static function activeUsersInOrganizationWithRoles(int $organizationId, array $roleCodes): Collection
+    {
+        return static::activeUsersInOrganizationQuery($organizationId)
+            ->whereIn('roles.code', $roleCodes)
+            ->select('users.*')
+            ->distinct()
+            ->orderBy('users.id')
+            ->get();
+    }
+
+    /**
+     * Base común: usuario activo de la organización, con una asignación de
+     * rol activa y vigente sobre un rol activo.
+     *
+     * @return Builder<self>
+     */
+    private static function activeUsersInOrganizationQuery(int $organizationId): Builder
+    {
+        return static::query()
+            ->join('user_roles', 'user_roles.user_id', '=', 'users.id')
+            ->join('roles', 'roles.id', '=', 'user_roles.role_id')
+            ->where('users.tenant_organization_id', $organizationId)
+            ->where('users.is_active', true)
+            ->whereNull('users.deleted_at')
+            ->where('user_roles.is_active', true)
+            ->whereNull('user_roles.deleted_at')
+            ->where(fn ($q) => $q->whereNull('user_roles.expires_at')->orWhere('user_roles.expires_at', '>', now()))
+            ->where('roles.is_active', true)
+            ->whereNull('roles.deleted_at');
     }
 }

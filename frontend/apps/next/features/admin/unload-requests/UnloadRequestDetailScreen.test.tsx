@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { UnloadRequestDetailScreen } from './UnloadRequestDetailScreen'
 
@@ -8,8 +8,8 @@ const approveUnloadRequestMock = vi.fn()
 const rejectUnloadRequestMock = vi.fn()
 const deleteUnloadRequestMock = vi.fn()
 const fetchBranchLocationsMock = vi.fn()
-const confirmPlantReceptionScheduleMock = vi.fn()
 const createManifestUnloadMock = vi.fn()
+const fetchReceptionScheduleNotificationsMock = vi.fn().mockResolvedValue({ notifications: [] })
 const searchContactsMock = vi.fn()
 const pushMock = vi.fn()
 
@@ -23,8 +23,8 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     rejectUnloadRequest: (...args: unknown[]) => rejectUnloadRequestMock(...args),
     deleteUnloadRequest: (...args: unknown[]) => deleteUnloadRequestMock(...args),
     fetchBranchLocations: (...args: unknown[]) => fetchBranchLocationsMock(...args),
-    confirmPlantReceptionSchedule: (...args: unknown[]) => confirmPlantReceptionScheduleMock(...args),
     createManifestUnload: (...args: unknown[]) => createManifestUnloadMock(...args),
+    fetchReceptionScheduleNotifications: (...args: unknown[]) => fetchReceptionScheduleNotificationsMock(...args),
     searchContacts: (...args: unknown[]) => searchContactsMock(...args),
   }
 })
@@ -104,6 +104,33 @@ function baseUnloadRequest(overrides: Partial<Record<string, unknown>> = {}) {
   }
 }
 
+// Spec 010: forma de `present()` (contracts/api.md).
+function receptionSchedule(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    id: 200,
+    unload_request_id: 12,
+    receiving_branch_id: 3,
+    status: 'DRAFT',
+    scheduled_date: '2026-07-22',
+    scheduled_start_at: '2026-07-22T13:00:00Z',
+    scheduled_end_at: '2026-07-22T15:00:00Z',
+    has_unnotified_changes: false,
+    last_notified_at: null,
+    last_notified_start_at: null,
+    last_notified_end_at: null,
+    is_active: true,
+    updated_at: '2026-07-21T10:00:00Z',
+    unload_request: {
+      id: 12,
+      request_number: 'SOL-1-ABCDEFGH',
+      service_modality: 'COLLECTION',
+      estimated_arrival_at: null,
+      generator_organization: { id: 1, legal_name: 'Transportes ABC S.A.S.' },
+    },
+    ...overrides,
+  }
+}
+
 describe('UnloadRequestDetailScreen', () => {
   beforeEach(() => {
     currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 1 }
@@ -117,12 +144,8 @@ describe('UnloadRequestDetailScreen', () => {
     approveUnloadRequestMock.mockReset()
     rejectUnloadRequestMock.mockReset()
     deleteUnloadRequestMock.mockReset()
-    // `mockClear` (no `mockReset`): este afterEach corre antes del desmontaje
-    // de Testing Library y el efecto de `PlantReceptionSchedulePanel` puede
-    // llamar a `fetchBranchLocations` en ese hueco; sin respuesta, `.then`
-    // revienta y el fallo cae en un test al azar.
     fetchBranchLocationsMock.mockClear()
-    confirmPlantReceptionScheduleMock.mockReset()
+    fetchReceptionScheduleNotificationsMock.mockClear()
     createManifestUnloadMock.mockReset()
     searchContactsMock.mockReset()
     pushMock.mockReset()
@@ -223,10 +246,27 @@ describe('UnloadRequestDetailScreen', () => {
     render(<UnloadRequestDetailScreen unloadRequestId={12} />)
     await screen.findByText('SOL-1-ABCDEFGH')
 
-    expect(screen.getByText(/solo puede proponerse sobre una solicitud Aprobada/)).toBeInTheDocument()
+    expect(screen.getByText('La cita de recepción se programa cuando la solicitud esté Aprobada.')).toBeInTheDocument()
   })
 
-  test('shows "Programar Recepción" button once Approved with manage permission', async () => {
+  // Spec 010 (decisión 1, FR-002): solo la planta receptora programa la cita.
+  test('the receiving organization with manage permission can schedule the reception once Approved', async () => {
+    currentUser = {
+      id: 2,
+      is_platform_staff: false,
+      permissions: ['unload_requests.read', 'plant_reception_schedules.manage'],
+      tenant_organization_id: 2,
+    }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({ unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: true } }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(await screen.findByRole('button', { name: 'Programar cita' })).toBeInTheDocument()
+  })
+
+  test('the carrier (requesting side) cannot schedule even with manage permission', async () => {
     currentUser = {
       id: 1,
       is_platform_staff: false,
@@ -239,7 +279,30 @@ describe('UnloadRequestDetailScreen', () => {
     render(<UnloadRequestDetailScreen unloadRequestId={12} />)
     await screen.findByText('SOL-1-ABCDEFGH')
 
-    expect(await screen.findByRole('button', { name: '+ Programar Recepción' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Programar cita' })).not.toBeInTheDocument()
+    expect(screen.getByText('La planta receptora todavía no ha notificado la cita de recepción.')).toBeInTheDocument()
+  })
+
+  // Spec 010 (FR-013): el lado que pide ve la cita Programada en solo lectura.
+  test('the carrier sees the scheduled reception read-only with the disagreement notice', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['unload_requests.read', 'plant_reception_schedules.manage'],
+      tenant_organization_id: 1,
+    }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: true },
+        active_reception_schedule: receptionSchedule({ status: 'SCHEDULED', last_notified_at: '2026-07-21T10:00:00Z' }),
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.getByText(/Si no está de acuerdo, comuníquese directamente con la planta receptora/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Notificar agendamiento' })).not.toBeInTheDocument()
+    expect(fetchReceptionScheduleNotificationsMock).not.toHaveBeenCalled()
   })
 
   // Spec 009, US1 (T029).
@@ -419,8 +482,9 @@ describe('UnloadRequestDetailScreen', () => {
     expect(screen.getByText('Ana Gómez')).toBeInTheDocument()
   })
 
-  // Spec 009, decisión 14: la cita la gestionan solo los dos lados de la solicitud.
-  test('the Subgestor of a two-step request can schedule the reception', async () => {
+  // Spec 010 (decisión 10, FR-024): reemplaza la decisión 14 de la spec 009;
+  // el Subgestor de la cadena ve la cita pero ya no la gestiona.
+  test('the Subgestor of a two-step request no longer schedules the reception', async () => {
     currentUser = { id: 31, is_platform_staff: false, permissions: ['unload_requests.read', 'plant_reception_schedules.manage'], tenant_organization_id: 30 }
     fetchUnloadRequestMock.mockResolvedValue({
       unload_request: baseUnloadRequest({
@@ -433,7 +497,37 @@ describe('UnloadRequestDetailScreen', () => {
     render(<UnloadRequestDetailScreen unloadRequestId={12} />)
     await screen.findByText('SOL-1-ABCDEFGH')
 
-    expect(await screen.findByRole('button', { name: '+ Programar Recepción' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Programar cita' })).not.toBeInTheDocument()
+    expect(screen.getByText('La planta receptora todavía no ha notificado la cita de recepción.')).toBeInTheDocument()
+  })
+
+  // Decisión 16 (revisión de seguridad B4): en una solicitud de RECOLECCIÓN, el
+  // Generador dueño de la sede de origen ve la cita Programada en solo lectura.
+  test('the Generator of a collection request sees the scheduled reception read-only', async () => {
+    currentUser = {
+      id: 50,
+      is_platform_staff: false,
+      permissions: ['unload_requests.read', 'plant_reception_schedules.read', 'plant_reception_schedules.manage', 'manifest_unloads.create'],
+      tenant_organization_id: 5,
+    }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        service_modality: 'COLLECTION',
+        origin_branch: { id: 2, name: 'Bodega del Generador', organization_id: 5 },
+        unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
+        active_reception_schedule: receptionSchedule({ status: 'SCHEDULED', last_notified_at: '2026-07-21T10:00:00Z' }),
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    const panel = screen.getByTestId('reception-schedule-panel')
+    expect(within(panel).getByText(/Si no está de acuerdo, comuníquese directamente con la planta receptora/)).toBeInTheDocument()
+    expect(within(panel).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('link', { name: 'Abrir en el calendario' })).not.toBeInTheDocument()
+    expect(fetchReceptionScheduleNotificationsMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Generar Manifiesto de Descargue' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).not.toBeInTheDocument()
   })
 
   test('an organization on neither side does not see the reception actions', async () => {
@@ -444,7 +538,7 @@ describe('UnloadRequestDetailScreen', () => {
     render(<UnloadRequestDetailScreen unloadRequestId={12} />)
     await screen.findByText('SOL-1-ABCDEFGH')
 
-    expect(screen.queryByRole('button', { name: '+ Programar Recepción' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Programar cita' })).not.toBeInTheDocument()
   })
 
   test('platform staff keeps Aprobar while a decision is pending', async () => {
@@ -464,39 +558,11 @@ describe('UnloadRequestDetailScreen', () => {
 })
 
 describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
+  // Spec 010 (decisión 11, FR-021): el manifiesto exige una cita Programada.
   const approvedWithConfirmedSchedule = () =>
     baseUnloadRequest({
       unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
-      active_reception_schedule: {
-        id: 200,
-        uuid: 'prs-200',
-        tenant_organization_id: 2,
-        unload_request_id: 12,
-        receiving_branch_id: 3,
-        dock_location_id: null,
-        scheduled_date: '2026-07-22',
-        scheduled_start_at: '2026-07-22T08:00:00Z',
-        scheduled_end_at: '2026-07-22T10:00:00Z',
-        proposed_by_role: 'LOGISTICS_COORDINATOR',
-        proposed_by_side: 'requesting',
-        proposed_by_me: false,
-        proposed_at: '2026-07-20T00:00:00Z',
-        counter_proposed_date: null,
-        counter_proposed_start_at: null,
-        counter_proposed_end_at: null,
-        counter_proposed_by_role: null,
-        counter_proposed_by_side: null,
-        counter_proposed_by_me: false,
-        counter_proposed_at: null,
-        confirmed_by_me: false,
-        confirmed_at: '2026-07-20T01:00:00Z',
-        status: 'CONFIRMED',
-        reschedule_reason: null,
-        rejection_reason: null,
-        version_number: 1,
-        parent_schedule_id: null,
-        is_active: true,
-      },
+      active_reception_schedule: receptionSchedule({ status: 'SCHEDULED', last_notified_at: '2026-07-20T01:00:00Z' }),
     })
 
   beforeEach(() => {
@@ -531,7 +597,7 @@ describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
     expect(screen.queryByRole('button', { name: 'Generar Manifiesto de Descargue' })).not.toBeInTheDocument()
   })
 
-  test('hides the action when the reception schedule is not CONFIRMED yet', async () => {
+  test('hides the action when the reception schedule is still a DRAFT (not SCHEDULED)', async () => {
     currentUser = {
       id: 2,
       is_platform_staff: false,
@@ -541,7 +607,7 @@ describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
     fetchUnloadRequestMock.mockResolvedValue({
       unload_request: baseUnloadRequest({
         unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
-        active_reception_schedule: null,
+        active_reception_schedule: receptionSchedule({ status: 'DRAFT' }),
       }),
     })
     render(<UnloadRequestDetailScreen unloadRequestId={12} />)
@@ -550,7 +616,49 @@ describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
     expect(screen.queryByRole('button', { name: 'Generar Manifiesto de Descargue' })).not.toBeInTheDocument()
   })
 
-  test('shows the action for the receiving owner once Approved + Confirmed, creates the manifest and redirects', async () => {
+  // Decisión 15: no se inicia el manifiesto con cambios sin notificar.
+  test('hides the action and asks to notify first when the schedule has unnotified changes', async () => {
+    currentUser = {
+      id: 2,
+      is_platform_staff: false,
+      permissions: ['unload_requests.read', 'manifest_unloads.create'],
+      tenant_organization_id: 2,
+    }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
+        active_reception_schedule: receptionSchedule({ status: 'SCHEDULED', has_unnotified_changes: true }),
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Generar Manifiesto de Descargue' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('La cita tiene cambios sin notificar. Notifique el agendamiento antes de iniciar el manifiesto de descargue.')
+    ).toBeInTheDocument()
+  })
+
+  test('does not show the unnotified-changes notice to the carrier', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['unload_requests.read', 'manifest_unloads.create'],
+      tenant_organization_id: 1,
+    }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({
+        unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
+        active_reception_schedule: receptionSchedule({ status: 'SCHEDULED', has_unnotified_changes: true }),
+      }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+
+    expect(screen.queryByText(/Notifique el agendamiento antes de iniciar el manifiesto/)).not.toBeInTheDocument()
+  })
+
+  test('shows the action for the receiving owner once Approved + Scheduled, creates the manifest and redirects', async () => {
     currentUser = {
       id: 2,
       is_platform_staff: false,

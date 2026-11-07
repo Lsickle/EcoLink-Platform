@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -141,6 +142,30 @@ class AppServiceProvider extends ServiceProvider
         // clave primaria en ambos casos para que la clave del limiter sea
         // estable. 5/min es un criterio propio de este lote, mismo orden de
         // magnitud que `password-recovery`, no confirmado con negocio.
+        // Spec 010 (T033b, revisión de seguridad M2): crear, quitar y
+        // "Notificar agendamiento" de una cita de recepción -- cada
+        // notificación manda correos a terceros. Por usuario y cita (o
+        // solicitud, al crear): 3/min y 10/hora; por usuario: 60/hora. Topes
+        // propios de esta revisión, no confirmados con negocio. 429 con
+        // mensaje en español; el frontend lee `Retry-After`.
+        RateLimiter::for('reception-schedule-notify', function (Request $request) {
+            $userId = $request->user()?->id ?? $request->ip();
+            $schedule = $request->route('schedule');
+            $unloadRequest = $request->route('unloadRequest');
+            $target = $schedule !== null
+                ? 's'.($schedule instanceof Model ? $schedule->getKey() : $schedule)
+                : 'u'.($unloadRequest instanceof Model ? $unloadRequest->getKey() : $unloadRequest);
+            $tooMany = fn (Request $request, array $headers) => response()->json([
+                'message' => 'Demasiadas acciones sobre esta cita de recepción. Espere un momento e intente de nuevo.',
+            ], 429, $headers);
+
+            return [
+                Limit::perMinute(3)->by("reception-schedule:{$userId}|{$target}")->response($tooMany),
+                Limit::perHour(10)->by("reception-schedule-hour:{$userId}|{$target}")->response($tooMany),
+                Limit::perHour(60)->by("reception-schedule-user:{$userId}")->response($tooMany),
+            ];
+        });
+
         RateLimiter::for('admin-password-reset', function (Request $request) {
             $targetUser = $request->route('user');
             $targetUserId = $targetUser instanceof User ? $targetUser->getKey() : $targetUser;

@@ -29,10 +29,26 @@ class PlantReceptionScheduleFactory extends Factory
             'proposed_by_role' => PlantReceptionSchedule::ROLE_RECEPTION_COORDINATOR,
             'proposed_by_user_id' => User::factory(),
             'proposed_at' => now(),
-            'status' => PlantReceptionSchedule::STATUS_PROPOSED,
+            // Spec 010 (FR-001): la cita nace en Borrador.
+            'status' => PlantReceptionSchedule::STATUS_DRAFT,
             'version_number' => 1,
             'parent_schedule_id' => null,
             'is_active' => true,
         ];
+    }
+
+    /**
+     * Spec 010 (decisión 7): ya notificada; el horario notificado es el
+     * actual y no hay cambios pendientes.
+     */
+    public function scheduled(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'status' => PlantReceptionSchedule::STATUS_SCHEDULED,
+            'has_unnotified_changes' => false,
+            'last_notified_at' => now(),
+            'last_notified_start_at' => $attributes['scheduled_start_at'],
+            'last_notified_end_at' => $attributes['scheduled_end_at'],
+        ]);
     }
 }

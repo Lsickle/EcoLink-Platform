@@ -51,8 +51,13 @@ import type {
   AdminPermission,
   AdminPermissionDetail,
   AdminPhysicalState,
-  AdminPlantReceptionSchedule,
-  AdminPlantReceptionScheduleAgendaRow,
+  AdminReceptionSchedule,
+  ReceptionScheduleNotification,
+  ReceptionScheduleNotifyResponse,
+  ReceptionCalendarBranch,
+  ReceptionScheduleSlotPayload,
+  UpdateReceptionSchedulePayload,
+  ReceptionScheduleStatus,
   AdminPreapprovedWaste,
   AdminPreapprovedWasteDetail,
   AdminRespelStatus,
@@ -107,7 +112,6 @@ import type {
   BranchTreatmentKpis,
   CancelServiceRequestPayload,
   ContactSearchResult,
-  CounterProposePlantReceptionSchedulePayload,
   CreateBranchLocationPayload,
   CreateBranchPayload,
   CreateBranchTreatmentPayload,
@@ -158,7 +162,6 @@ import type {
   PreapprovedTreatmentMatch,
   PreapprovedCatalogItem,
   AdminWasteWithPreapprovedSource,
-  ProposePlantReceptionSchedulePayload,
   RejectInvitationRequestPayload,
   RejectServiceRequestItemPayload,
   RejectTreatmentApprovalCommercialPayload,
@@ -170,7 +173,6 @@ import type {
   UnloadRequestReceivingBranchGroup,
   UpdateUnloadRequestPayload,
   RejectWastePayload,
-  ReschedulePlantReceptionSchedulePayload,
   RoleActivityEvent,
   SignManifestLoadPayload,
   SignManifestUnloadPayload,
@@ -2740,7 +2742,7 @@ export async function approveTreatmentApprovalIntermediaryCommercial(
 }
 
 // El contrato no fija el cuerpo de este rechazo; se usa `notes`, igual que el
-// rechazo técnico del Subgestor (pendiente de confirmar con el backend).
+// rechazo técnico del Subgestor (confirmado con el backend).
 export async function rejectTreatmentApprovalIntermediaryCommercial(
   id: number | string,
   payload: RejectTreatmentApprovalIntermediaryPayload
@@ -3323,13 +3325,12 @@ export async function updateBranchLocation(
 }
 
 // ---- Solicitudes de Descargue (/api/admin/unload-requests) ----------------
-// Fase 4 "Cita de Recepción en Planta (bilateral)" -- ver AVISO en
-// `AdminUnloadRequest`/`AdminUnloadRequestDetail` (types.ts). `index()` acepta
+// Ver `AdminUnloadRequest`/`AdminUnloadRequestDetail` (types.ts); la cita de
+// recepción la programa la planta (spec 010). `index()` acepta
 // `search`/`status`/`receiving_branch_id` (sin `organization_id` -- el
 // backend ya resuelve el acceso DUAL por `carrier_organization_id`/
 // `receivingBranch.organization_id` del propio actor, ver
-// `UnloadRequestController::index()`). `receivingBranchId` (cierre del gap
-// N+1 de `PlantReceptionAgendaScreen.tsx`, 2026-07-20): el backend lo ignora
+// `UnloadRequestController::index()`). `receivingBranchId` (2026-07-20): el backend lo ignora
 // en silencio si no se manda (sin filtro por sede), mismo criterio que el
 // resto de filtros opcionales de este archivo. Spec 009: `status` acepta
 // además `INTERMEDIARY_APPROVED`, y el destinatario también ve sus filas.
@@ -3340,6 +3341,10 @@ export async function fetchUnloadRequests(
     search?: string
     status?: AdminUnloadRequestStatus['code'] | (string & {})
     receivingBranchId?: number | string
+    // Spec 010 (panel de pendientes del calendario): solo autotransporte y
+    // sin cita vigente. `withoutReceptionSchedule` se manda como `1`.
+    serviceModality?: AdminUnloadRequest['service_modality']
+    withoutReceptionSchedule?: boolean
   } = {}
 ): Promise<Paginated<AdminUnloadRequest>> {
   const query = buildQuery({
@@ -3348,6 +3353,8 @@ export async function fetchUnloadRequests(
     search: params.search,
     status: params.status,
     receiving_branch_id: params.receivingBranchId,
+    service_modality: params.serviceModality,
+    without_reception_schedule: params.withoutReceptionSchedule ? 1 : undefined,
   })
   return apiFetch(`/api/admin/unload-requests${query}`)
 }
@@ -3448,11 +3455,8 @@ export async function rejectUnloadRequest(
 // Ver docblock completo de `PlantReceptionScheduleService`.
 
 // GET /api/admin/plant-reception-schedules -- índice GENERAL por sede
-// receptora (`PlantReceptionScheduleController::index()`), consumido por
-// `PlantReceptionAgendaScreen` (cierre del gap N+1 documentado en su
-// docblock hasta 2026-07-20 -- antes de este endpoint, la agenda hacía 1
-// fetch de `fetchPlantReceptionSchedule()` POR CADA solicitud Aprobada
-// visible). `receivingBranchId` es OBLIGATORIO -- el backend responde 422
+// receptora (`PlantReceptionScheduleController::index()`), consumido por el
+// Calendario de Recepciones (spec 010). `receivingBranchId` es OBLIGATORIO -- el backend responde 422
 // sin él (ver AVISO en el controller sobre por qué: sin ese filtro la
 // consulta recorrería la tabla completa de todas las sedes).
 export async function fetchPlantReceptionSchedules(
@@ -3464,11 +3468,13 @@ export async function fetchPlantReceptionSchedules(
     // codificados (`URLSearchParams` escapa el `+` de los offsets positivos).
     startFrom?: string
     startTo?: string
-    status?: 'PROPOSED' | 'COUNTER_PROPOSED' | 'CONFIRMED' | 'SUPERSEDED'
+    // Spec 010: sin `status` solo vuelven las citas vigentes (DRAFT y
+    // SCHEDULED); el lado que pide nunca recibe DRAFT.
+    status?: ReceptionScheduleStatus
     page?: number
     perPage?: number
   }
-): Promise<Paginated<AdminPlantReceptionScheduleAgendaRow>> {
+): Promise<Paginated<AdminReceptionSchedule>> {
   const query = buildQuery({
     receiving_branch_id: params.receivingBranchId,
     date_from: params.dateFrom,
@@ -3484,56 +3490,88 @@ export async function fetchPlantReceptionSchedules(
 
 export async function fetchPlantReceptionSchedule(
   unloadRequestId: number | string
-): Promise<{ plant_reception_schedule: AdminPlantReceptionSchedule | null }> {
+): Promise<{ plant_reception_schedule: AdminReceptionSchedule | null }> {
   return apiFetch(`/api/admin/unload-requests/${unloadRequestId}/reception-schedule`)
 }
 
-// POST .../reception-schedule -- PRIMERA propuesta (solo sobre una solicitud
-// Approved, sin franja vigente todavía).
-export async function proposePlantReceptionSchedule(
+// ---- Spec 010 (contracts/api.md): la planta programa y notifica ----------
+
+// POST unload-requests/{id}/reception-schedule -- crea la cita en DRAFT (201).
+// 403 si quien llama no es la receptora; 409 si ya hay una cita vigente; 422
+// por reglas de horario (pasado, duración de 15 min a 24 h, múltiplos de 15
+// min, día local).
+export async function createReceptionSchedule(
   unloadRequestId: number | string,
-  payload: ProposePlantReceptionSchedulePayload
-): Promise<{ plant_reception_schedule: AdminPlantReceptionSchedule }> {
+  payload: ReceptionScheduleSlotPayload
+): Promise<{ plant_reception_schedule: AdminReceptionSchedule }> {
   return apiFetch(`/api/admin/unload-requests/${unloadRequestId}/reception-schedule`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })
 }
 
-// POST .../counter-propose -- EXTENSIÓN PROPIA de este lote (sin frame de
-// Figma, ver AVISO en `CounterProposePlantReceptionSchedulePayload`).
-export async function counterProposePlantReceptionSchedule(
+// PATCH plant-reception-schedules/{id} -- mover o redimensionar. Si estaba en
+// SCHEDULED, `has_unnotified_changes` pasa a true. 409 si hubo un cambio
+// concurrente o `expected_updated_at` no coincide; 422 si está CANCELLED o por
+// reglas de horario.
+export async function updateReceptionSchedule(
   scheduleId: number | string,
-  payload: CounterProposePlantReceptionSchedulePayload
-): Promise<{ plant_reception_schedule: AdminPlantReceptionSchedule }> {
-  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}/counter-propose`, {
-    method: 'POST',
+  payload: UpdateReceptionSchedulePayload
+): Promise<{ plant_reception_schedule: AdminReceptionSchedule }> {
+  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}`, {
+    method: 'PATCH',
     body: JSON.stringify(payload),
   })
 }
 
-// POST .../confirm -- cualquiera de las 2 partes ACCESIBLES puede invocarlo;
-// el backend rechaza con 422 si el actor pertenece al mismo lado que hizo la
-// última propuesta/contrapropuesta vigente (hallazgo de seguridad
-// 2026-07-19) -- el caller debe mostrar ese mensaje de validación tal cual,
-// sin intentar adivinar de antemano si el botón debe ocultarse (la
-// información necesaria -- organización de quien propuso -- no viaja en la
-// respuesta de `show()`, ver AVISO en `AdminPlantReceptionSchedule`).
-export async function confirmPlantReceptionSchedule(
+// POST plant-reception-schedules/{id}/notify -- "Notificar agendamiento"
+// (FR-014). 422 con `errors.recipients` si no hay a quién enviarlo; en ese
+// caso el estado no cambia (FR-016). `expectedUpdatedAt`: concurrencia
+// optimista (/code-review), 409 si la cita cambió.
+export async function notifyReceptionSchedule(
+  scheduleId: number | string,
+  options: { expectedUpdatedAt: string }
+): Promise<ReceptionScheduleNotifyResponse> {
+  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}/notify`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_updated_at: options.expectedUpdatedAt }),
+  })
+}
+
+// DELETE plant-reception-schedules/{id} -- en DRAFT responde 204 (`null`); en
+// SCHEDULED cancela y notifica en un paso (decisión 13, FR-018) y responde
+// 200 con la cita CANCELLED y la notificación. 422 si no hay destinatarios
+// para la cancelación: en ese caso no se cancela.
+export async function removeReceptionSchedule(
+  scheduleId: number | string,
+  options: { expectedUpdatedAt: string }
+): Promise<ReceptionScheduleNotifyResponse | null> {
+  // `expected_updated_at` va en el cuerpo JSON también en el DELETE.
+  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ expected_updated_at: options.expectedUpdatedAt }),
+  })
+}
+
+// GET plant-reception-schedules/branches (/code-review) -- sedes receptoras
+// visibles para el actor en el calendario (propias y, del lado que pide, las
+// de sus solicitudes). `organizationId` solo para el personal de EcoLink. Se
+// asume la respuesta `{ branches: [...] }` (por confirmar con el backend).
+export async function fetchReceptionBranches(
+  params: { organizationId?: number | string } = {}
+): Promise<{ branches: ReceptionCalendarBranch[] }> {
+  return apiFetch(
+    `/api/admin/plant-reception-schedules/branches${buildQuery({ organization_id: params.organizationId })}`
+  )
+}
+
+// GET plant-reception-schedules/{id}/notifications -- historial de envíos,
+// en orden descendente, solo para la receptora y el personal de EcoLink, bajo
+// la clave `notifications` (acordado con el backend, 2026-11-07).
+export async function fetchReceptionScheduleNotifications(
   scheduleId: number | string
-): Promise<{ plant_reception_schedule: AdminPlantReceptionSchedule }> {
-  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}/confirm`, { method: 'POST' })
-}
-
-// POST .../reschedule -- solo sobre una franja ya Confirmed.
-export async function reschedulePlantReceptionSchedule(
-  scheduleId: number | string,
-  payload: ReschedulePlantReceptionSchedulePayload
-): Promise<{ plant_reception_schedule: AdminPlantReceptionSchedule }> {
-  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}/reschedule`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+): Promise<{ notifications: ReceptionScheduleNotification[] }> {
+  return apiFetch(`/api/admin/plant-reception-schedules/${scheduleId}/notifications`)
 }
 
 // ---- Manifiesto de Descargue (/api/admin/manifest-unloads) -----------------

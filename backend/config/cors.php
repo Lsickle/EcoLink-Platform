@@ -28,7 +28,9 @@ return [
 
     'allowed_headers' => ['*'],
 
-    'exposed_headers' => [],
+    // Spec 010 (T033b): el frontend lee `Retry-After` del 429 del límite de
+    // tasa de las citas de recepción (corre en otro origen).
+    'exposed_headers' => ['Retry-After'],
 
     'max_age' => 0,
 

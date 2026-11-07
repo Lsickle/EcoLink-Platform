@@ -258,7 +258,11 @@ describe('409 en la cita de recepción (spec 009)', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(409, { message: 'La franja cambió mientras tanto.' })))
     const api = await import('./api')
 
-    const error = await api.confirmPlantReceptionSchedule(77).catch((e: unknown) => e)
+    const error = await api.updateReceptionSchedule(77, {
+      scheduled_date: '2026-11-10',
+      scheduled_start_at: '2026-11-10T13:00:00.000Z',
+      scheduled_end_at: '2026-11-10T14:00:00.000Z',
+    }).catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(api.ConflictError)
     expect(error).toBeInstanceOf(Error)
@@ -281,5 +285,186 @@ describe('409 en la cita de recepción (spec 009)', () => {
     const parsed = new URL(url)
     expect(parsed.searchParams.get('start_from')).toBe('2026-07-20T00:00:00+05:00')
     expect(parsed.searchParams.get('start_to')).toBe('2026-07-26T23:59:59.999Z')
+  })
+})
+
+// Spec 010 (contracts/api.md, T013): la planta programa la cita (Borrador),
+// la mueve, la notifica por correo y la quita o la cancela y notifica.
+describe('Cita de recepción en planta (spec 010)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, {}))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    const parsed = new URL(String(url))
+    return { path: parsed.pathname, search: parsed.searchParams, init: (init ?? {}) as RequestInit }
+  }
+
+  const slot = {
+    scheduled_date: '2026-11-10',
+    scheduled_start_at: '2026-11-10T13:00:00.000Z',
+    scheduled_end_at: '2026-11-10T14:00:00.000Z',
+  }
+
+  test('fetchUnloadRequests manda los filtros del panel de pendientes', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequests({
+      receivingBranchId: 27,
+      status: 'APPROVED',
+      serviceModality: 'SELF_TRANSPORT',
+      withoutReceptionSchedule: true,
+    })
+
+    const { search } = lastCall()
+    expect(search.get('receiving_branch_id')).toBe('27')
+    expect(search.get('status')).toBe('APPROVED')
+    expect(search.get('service_modality')).toBe('SELF_TRANSPORT')
+    expect(search.get('without_reception_schedule')).toBe('1')
+  })
+
+  test('fetchUnloadRequests no manda without_reception_schedule si no se pide', async () => {
+    const api = await import('./api')
+    await api.fetchUnloadRequests({ status: 'APPROVED' })
+
+    expect(lastCall().search.has('without_reception_schedule')).toBe(false)
+    expect(lastCall().search.has('service_modality')).toBe(false)
+  })
+
+  test('fetchPlantReceptionSchedules acepta los estados nuevos (DRAFT/SCHEDULED/CANCELLED)', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [] }))
+    const api = await import('./api')
+    await api.fetchPlantReceptionSchedules({ receivingBranchId: 27, status: 'SCHEDULED' })
+
+    const { path, search } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules')
+    expect(search.get('status')).toBe('SCHEDULED')
+  })
+
+  test('createReceptionSchedule hace POST a …/unload-requests/{id}/reception-schedule con los 3 campos', async () => {
+    const api = await import('./api')
+    await api.createReceptionSchedule(7, slot)
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/unload-requests/7/reception-schedule')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual(slot)
+  })
+
+  // /code-review: concurrencia optimista con el `updated_at` de la cita vista.
+  test('updateReceptionSchedule hace PATCH a …/plant-reception-schedules/{id} con expected_updated_at', async () => {
+    const api = await import('./api')
+    await api.updateReceptionSchedule(12, { ...slot, expected_updated_at: '2030-11-10T17:00:00Z' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules/12')
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(String(init.body))).toEqual({ ...slot, expected_updated_at: '2030-11-10T17:00:00Z' })
+  })
+
+  test('updateReceptionSchedule convierte el 409 en ConflictError', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(409, { message: 'La cita cambió mientras tanto.' }))
+    const api = await import('./api')
+
+    const error = await api
+      .updateReceptionSchedule(12, { ...slot, expected_updated_at: '2030-11-10T17:00:00Z' })
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(api.ConflictError)
+  })
+
+  test('notifyReceptionSchedule hace POST a …/notify y devuelve la cita y la notificación', async () => {
+    const response = {
+      plant_reception_schedule: { id: 12, status: 'SCHEDULED' },
+      notification: { id: 3, kind: 'SCHEDULED', recipients: [{ email: 'a***@immetal.com', source: 'LOGISTICS', status: 'QUEUED' }] },
+    }
+    fetchMock.mockResolvedValue(fakeResponse(200, response))
+    const api = await import('./api')
+
+    const result = await api.notifyReceptionSchedule(12, { expectedUpdatedAt: '2030-11-10T17:00:00Z' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules/12/notify')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ expected_updated_at: '2030-11-10T17:00:00Z' })
+    expect(result).toEqual(response)
+  })
+
+  test('notifyReceptionSchedule sin destinatarios es un ApiValidationError con la clave recipients', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse(422, {
+        message: 'No hay destinatarios con correo para notificar este agendamiento.',
+        errors: { recipients: ['No hay destinatarios con correo para notificar este agendamiento.'] },
+      })
+    )
+    const api = await import('./api')
+
+    const error = await api
+      .notifyReceptionSchedule(12, { expectedUpdatedAt: '2030-11-10T17:00:00Z' })
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(api.ApiValidationError)
+    expect((error as InstanceType<typeof api.ApiValidationError>).firstError('recipients')).toBe(
+      'No hay destinatarios con correo para notificar este agendamiento.'
+    )
+  })
+
+  test('removeReceptionSchedule hace DELETE y devuelve null con 204 (Borrador)', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(204))
+    const api = await import('./api')
+
+    const result = await api.removeReceptionSchedule(12, { expectedUpdatedAt: '2030-11-10T17:00:00Z' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules/12')
+    expect(init.method).toBe('DELETE')
+    expect(JSON.parse(String(init.body))).toEqual({ expected_updated_at: '2030-11-10T17:00:00Z' })
+    expect(result).toBeNull()
+  })
+
+  test('removeReceptionSchedule devuelve la cita cancelada y la notificación con 200 (Programada)', async () => {
+    const response = {
+      plant_reception_schedule: { id: 12, status: 'CANCELLED' },
+      notification: { id: 4, kind: 'CANCELLED', recipients: [] },
+    }
+    fetchMock.mockResolvedValue(fakeResponse(200, response))
+    const api = await import('./api')
+
+    expect(await api.removeReceptionSchedule(12, { expectedUpdatedAt: '2030-11-10T17:00:00Z' })).toEqual(response)
+  })
+
+  // /code-review: sedes receptoras visibles para el actor, sin recorrer las solicitudes.
+  test('fetchReceptionBranches hace GET a …/plant-reception-schedules/branches', async () => {
+    const api = await import('./api')
+    await api.fetchReceptionBranches()
+
+    const { path, search, init } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules/branches')
+    expect(search.has('organization_id')).toBe(false)
+    expect(init.method ?? 'GET').toBe('GET')
+  })
+
+  test('fetchReceptionBranches pasa organization_id para el personal de EcoLink', async () => {
+    const api = await import('./api')
+    await api.fetchReceptionBranches({ organizationId: 5 })
+
+    expect(lastCall().search.get('organization_id')).toBe('5')
+  })
+
+  test('fetchReceptionScheduleNotifications hace GET a …/notifications', async () => {
+    const api = await import('./api')
+    await api.fetchReceptionScheduleNotifications(12)
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/plant-reception-schedules/12/notifications')
+    expect(init.method ?? 'GET').toBe('GET')
   })
 })
