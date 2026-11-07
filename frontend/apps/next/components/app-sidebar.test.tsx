@@ -364,8 +364,8 @@ describe('AppSidebar -- grupo "Residuos"', () => {
     // en "Catálogos del Sistema".
     expect(screen.queryByText('Corrientes Y/A')).not.toBeInTheDocument()
     expect(screen.queryByText('Características de Peligrosidad')).not.toBeInTheDocument()
-    // "Solicitudes de Servicio" ahora vive en "Servicios", no en "Residuos".
-    expect(screen.queryByText('Solicitudes de Servicio')).not.toBeInTheDocument()
+    // "Solicitudes de Cargue" (antes "de Servicio") vive en "Servicios", no en "Residuos".
+    expect(screen.queryByText('Solicitudes de Cargue')).not.toBeInTheDocument()
   })
 })
 
@@ -449,12 +449,12 @@ describe('AppSidebar -- sección "Catálogos del Sistema"', () => {
 })
 
 describe('AppSidebar -- grupo "Servicios"', () => {
-  test('gatea "Solicitudes de Servicio" por module + permiso', () => {
+  test('gatea "Solicitudes de Cargue" y "Solicitudes de Descargue" por module + permiso', () => {
     mockUser = {
       username: 'ana',
       email: 'ana@example.com',
-      permissions: ['service_requests.read'],
-      organization_enabled_sidebar_modules: [],
+      permissions: ['service_requests.read', 'unload_requests.read'],
+      organization_enabled_sidebar_modules: ['LOGISTICA'],
     }
     renderSidebar()
 
@@ -463,14 +463,16 @@ describe('AppSidebar -- grupo "Servicios"', () => {
     mockUser = {
       username: 'ana',
       email: 'ana@example.com',
-      permissions: ['service_requests.read'],
+      permissions: ['service_requests.read', 'unload_requests.read'],
       organization_enabled_sidebar_modules: ['SERVICIOS'],
     }
     mockPathname = '/admin/service-requests'
     renderSidebar()
 
     expect(screen.getByText('Servicios')).toBeInTheDocument()
-    expect(screen.getByText('Solicitudes de Servicio')).toBeInTheDocument()
+    expect(screen.getByText('Solicitudes de Cargue')).toBeInTheDocument()
+    expect(screen.getByText('Solicitudes de Descargue')).toBeInTheDocument()
+    expect(screen.queryByText('Solicitudes de Servicio')).not.toBeInTheDocument()
   })
 })
 

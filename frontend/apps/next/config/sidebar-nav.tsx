@@ -214,12 +214,23 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
     colorVar: "--sidebar-group-servicios",
     items: [
       // Solicitudes de Servicio (CU-014, Fase 1b, D-S01/D-S25) -- acceso NO
-      // simétrico, ver ServiceRequestPolicy.
+      // simétrico, ver ServiceRequestPolicy. Decisión del usuario 2026-11-06:
+      // en el sidebar se llama "Solicitudes de Cargue" (el cargue de los
+      // residuos lo hace otra organización, Gestor o Subgestor).
       {
-        title: "Solicitudes de Servicio",
+        title: "Solicitudes de Cargue",
         url: "/admin/service-requests",
         icon: <SendIcon />,
         permission: "service_requests.read",
+      },
+      // Programación Logística, Fase 4 "Cita de Recepción en Planta" (D-PRG-02).
+      // Decisión del usuario 2026-11-06: sale de Logística a Servicios, para
+      // hacer las solicitudes de descargue desde aquí.
+      {
+        title: "Solicitudes de Descargue",
+        url: "/admin/unload-requests",
+        icon: <PackageSearchIcon />,
+        permission: "unload_requests.read",
       },
     ],
   },
@@ -274,13 +285,6 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/manifest-loads",
         icon: <FileSignatureIcon />,
         permission: "manifest_loads.read",
-      },
-      // Programación Logística, Fase 4 "Cita de Recepción en Planta" (D-PRG-02).
-      {
-        title: "Solicitudes de Descargue",
-        url: "/admin/unload-requests",
-        icon: <PackageSearchIcon />,
-        permission: "unload_requests.read",
       },
       // "Agenda de Recepciones en Planta" (Figma node 991:14128).
       {
