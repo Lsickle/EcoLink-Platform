@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -33,7 +34,7 @@ class PasswordResetConfirmationNotification extends Notification implements Shou
         return (new MailMessage)
             ->subject('Tu contraseña fue actualizada')
             ->greeting('Hola,')
-            ->line('La contraseña de tu cuenta en EcoLink fue restablecida correctamente.')
-            ->line('Si no realizaste este cambio, contacta a soporte de inmediato.');
+            ->line('La contraseña de tu cuenta en '.config('app.name').' fue restablecida correctamente.')
+            ->line(MailBlock::note('Si no realizaste este cambio, contacta a soporte de inmediato.'));
     }
 }

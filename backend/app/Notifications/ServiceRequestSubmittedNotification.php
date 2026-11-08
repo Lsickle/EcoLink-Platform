@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -52,7 +53,13 @@ class ServiceRequestSubmittedNotification extends Notification implements Should
             ->subject("Nueva solicitud de servicio: {$this->serviceRequest->request_code}")
             ->greeting('Hola,')
             ->line('"'.$this->escapeMarkdown($this->generatorName)."\" le envió la solicitud de servicio {$this->serviceRequest->request_code}, con {$residuos}.")
+            ->line(MailBlock::details([
+                'Solicitud' => $this->serviceRequest->request_code,
+                'Generador' => $this->generatorName,
+                'Residuos' => $residuos,
+            ], 'Solicitud por evaluar'))
             ->line('Queda a la espera de su evaluación: cada residuo se acepta o se rechaza por separado.')
-            ->line('Entre a EcoLink para revisarla.');
+            ->when($this->serviceRequest->id !== null, fn (MailMessage $mail) => $mail->action('Revisar la solicitud', rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id))
+            ->line('Entre a '.config('app.name').' para revisarla.');
     }
 }

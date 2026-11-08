@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -52,14 +53,20 @@ class ServiceRequestDecidedNotification extends Notification implements ShouldQu
         $message = (new MailMessage)
             ->subject("Su solicitud {$this->serviceRequest->request_code} fue {$participio}")
             ->greeting('Hola,')
-            ->line('"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} la solicitud de servicio {$this->serviceRequest->request_code}.");
+            ->line('"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} la solicitud de servicio {$this->serviceRequest->request_code}.")
+            ->line(MailBlock::details([
+                'Solicitud' => $this->serviceRequest->request_code,
+                'Decisión' => $this->approved ? 'Aprobada' : 'Rechazada',
+                'Evaluada por' => $this->counterpartyName,
+            ], 'Resultado de la evaluación'))
+            ->when($this->serviceRequest->id !== null, fn (MailMessage $mail) => $mail->action('Ver la solicitud', rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id));
 
         if ($this->approved) {
             return $message->line('El siguiente paso es la programación de la recolección.');
         }
 
         return $message
-            ->line('Puede consultar en EcoLink el motivo indicado en cada residuo.')
-            ->line('Un rechazo no cierra el caso: la solicitud se puede corregir y volver a enviar.');
+            ->line('Puede consultar en '.config('app.name').' el motivo indicado en cada residuo.')
+            ->line(MailBlock::note('Un rechazo no cierra el caso: la solicitud se puede corregir y volver a enviar.'));
     }
 }

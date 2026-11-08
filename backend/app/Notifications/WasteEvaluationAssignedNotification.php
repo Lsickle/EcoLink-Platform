@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -39,12 +40,15 @@ class WasteEvaluationAssignedNotification extends Notification implements Should
         $message = (new MailMessage)
             ->subject("Tratamiento asignado: {$this->waste->name}")
             ->greeting('Hola,')
-            ->line($this->escapeMarkdown($this->gestorName)." asignó un tratamiento al residuo {$wasteLabel} que usted le reenvió.");
+            ->line($this->escapeMarkdown($this->gestorName)." asignó un tratamiento al residuo {$wasteLabel} que usted le reenvió.")
+            ->line(MailBlock::details([
+                'Residuo' => $this->plainWasteLabel($this->waste),
+                'Gestor' => $this->gestorName,
+                'Tratamiento' => $this->treatmentName,
+            ], 'Tratamiento asignado'));
 
-        if ($this->treatmentName !== null) {
-            $message->line('Tratamiento: '.$this->escapeMarkdown($this->treatmentName));
-        }
-
-        return $message->line('La evaluación sigue su curso: faltan la aprobación técnica del Gestor y, después, la suya.');
+        return $message
+            ->line('La evaluación sigue su curso. Faltan:')
+            ->line(MailBlock::bullets(['La aprobación técnica del Gestor.', 'Después, su aprobación técnica.']));
     }
 }

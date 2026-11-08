@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -45,7 +46,11 @@ class WasteEvaluationDeclinedNotification extends Notification implements Should
             ->subject("Solicitud de evaluación declinada: {$this->waste->name}")
             ->greeting('Hola,')
             ->line($this->escapeMarkdown($this->recipientName)." declinó la evaluación del residuo {$wasteLabel}.")
-            ->line('Motivo: '.$this->escapeMarkdown($this->reason))
+            ->line(MailBlock::details([
+                'Residuo' => $this->plainWasteLabel($this->waste),
+                'Declinada por' => $this->recipientName,
+                'Motivo' => $this->reason,
+            ], 'Evaluación declinada'))
             ->line($next);
     }
 }

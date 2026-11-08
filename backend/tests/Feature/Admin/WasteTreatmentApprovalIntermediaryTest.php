@@ -226,9 +226,11 @@ test('spec 008 R8: cuando el Gestor aprueba en una cadena se avisa al Subgestor 
         ->postJson(imUrl($approval, 'approve-technical'))->assertOk();
 
     Notification::assertSentTo($subgestorEvaluator, WasteIntermediaryTechnicalPendingNotification::class, function ($notification) use ($subgestorEvaluator) {
-        $text = implode("\n", $notification->toMail($subgestorEvaluator)->introLines);
+        // Plantilla EcoLink 360 (2026-11-08): se verifica el correo renderizado
+        // -- la tabla de datos lleva el nombre escapado como HTML, no Markdown.
+        $html = (string) $notification->toMail($subgestorEvaluator)->render();
 
-        return str_contains($text, '\[clic\]\(http://evil.test\)') && ! str_contains($text, '[clic](http');
+        return str_contains($html, '[clic](http://evil.test)') && preg_match('/<a\s[^>]*evil\.test/', $html) === 0;
     });
 });
 

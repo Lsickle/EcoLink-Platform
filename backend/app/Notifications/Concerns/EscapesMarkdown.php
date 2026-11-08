@@ -29,4 +29,13 @@ trait EscapesMarkdown
 
         return $waste->code !== null ? "{$name} (".$this->escapeMarkdown($waste->code).')' : $name;
     }
+
+    /**
+     * `Nombre (CÓDIGO)` del residuo SIN escapar, para una tabla de
+     * `MailBlock`, que lo escapa como HTML (plantilla EcoLink 360, 2026-11-08).
+     */
+    private function plainWasteLabel(Waste $waste): string
+    {
+        return $waste->code !== null ? "{$waste->name} ({$waste->code})" : $waste->name;
+    }
 }

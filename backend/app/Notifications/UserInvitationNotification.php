@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -37,11 +38,11 @@ class UserInvitationNotification extends Notification implements ShouldQueue
         $url = rtrim((string) config('app.frontend_url'), '/')."/accept-invitation?token={$this->token}";
 
         return (new MailMessage)
-            ->subject('Has sido invitado a EcoLink')
+            ->subject('Has sido invitado a '.config('app.name'))
             ->greeting('Hola,')
-            ->line('Un administrador te ha invitado a crear tu cuenta en EcoLink.')
+            ->line('Un administrador te ha invitado a crear tu cuenta en '.config('app.name').'.')
             ->action('Activar mi cuenta', $url)
-            ->line('Este enlace vence el '.$this->expiresAt->format('d/m/Y H:i').'.')
+            ->line(MailBlock::note('Este enlace vence el '.$this->expiresAt->format('d/m/Y H:i').'.'))
             ->line('Si no esperabas esta invitación, puedes ignorar este mensaje.');
     }
 }

@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\PlantReceptionScheduleNotification;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Carbon\CarbonInterface;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -72,31 +73,27 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
             default => ['programada', "La planta receptora programó la recepción de la solicitud de descargue {$requestNumber}."],
         };
 
+        $isCancelled = $notification->kind === PlantReceptionScheduleNotification::KIND_CANCELLED;
+        $previousSlot = $notification->kind === PlantReceptionScheduleNotification::KIND_CHANGED && $notification->previous_start_at !== null
+            ? $this->slotLabel($notification->previous_start_at, $notification->previous_end_at, $timezone)
+            : null;
+
+        // Plantilla EcoLink 360 (2026-11-08): los datos van en una tabla. Lo
+        // que escribe otra organización lo escapa `MailBlock` como HTML.
         $mail = (new MailMessage)
             ->subject("Cita de recepción {$subjectVerb} — ".$unloadRequest?->request_number)
             ->greeting('Hola,')
-            ->line($opening);
-
-        if ($generator !== null) {
-            $mail->line('Generador: "'.$this->foreignText($generator->legal_name).'"');
-        }
-
-        $mail->line('Sede receptora: '.$this->branchLabel($branch));
-
-        $slotLabel = $this->slotLabel($notification->slot_start_at, $notification->slot_end_at, $timezone);
-
-        if ($notification->kind === PlantReceptionScheduleNotification::KIND_CANCELLED) {
-            $mail->line("Horario cancelado: {$slotLabel}.");
-        } else {
-            $mail->line("Nuevo horario: {$slotLabel}.");
-        }
-
-        if ($notification->kind === PlantReceptionScheduleNotification::KIND_CHANGED && $notification->previous_start_at !== null) {
-            $mail->line('Horario anterior: '.$this->slotLabel($notification->previous_start_at, $notification->previous_end_at, $timezone).'.');
-        }
-
-        $mail->line("Las horas están en la hora local de la planta ({$timezone}).")
-            ->line('Si no está de acuerdo, comuníquese directamente con la planta receptora.');
+            ->line($opening)
+            ->line(MailBlock::details([
+                'Solicitud' => $unloadRequest?->request_number,
+                'Generador' => $generator?->legal_name,
+                'Sede receptora' => $branch?->name ?? '(sin sede)',
+                'Dirección' => $this->branchPlace($branch),
+                $isCancelled ? 'Horario cancelado' : 'Horario' => $this->slotLabel($notification->slot_start_at, $notification->slot_end_at, $timezone),
+                'Horario anterior' => $previousSlot,
+                'Zona horaria' => "Hora local de la planta ({$timezone})",
+            ], 'Detalle de la cita'))
+            ->line(MailBlock::note('Si no está de acuerdo, comuníquese directamente con la planta receptora.'));
 
         if ($unloadRequest !== null) {
             $mail->action('Ver la solicitud', rtrim((string) config('app.frontend_url'), '/')."/admin/unload-requests/{$unloadRequest->id}");
@@ -143,25 +140,26 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
         ])->save();
     }
 
-    private function branchLabel(mixed $branch): string
+    /** Dirección, municipio y departamento de la sede; sin escapar (lo hace `MailBlock`). */
+    private function branchPlace(mixed $branch): ?string
     {
         if ($branch === null) {
-            return '(sin sede)';
+            return null;
         }
 
         $place = collect([$branch->address, $branch->municipality?->name, $branch->department?->name])
             ->filter(fn ($part) => filled($part))
-            ->map(fn (string $part) => $this->foreignText($part))
             ->implode(', ');
 
-        return '"'.$this->foreignText($branch->name).'"'.($place === '' ? '' : " — {$place}");
+        return $place === '' ? null : $place;
     }
 
     /**
-     * Texto escrito por otra organización (nombres, dirección, número): se
-     * normaliza el espacio en blanco -- saltos de línea y tabuladores --
-     * (T033h, S1: un salto de línea podía abrir un encabezado o un bloque en
-     * el Markdown del correo) y se escapa el Markdown (R5).
+     * Texto escrito por otra organización que va en una línea de texto (el
+     * número de solicitud del saludo): se normaliza el espacio en blanco
+     * -- saltos de línea y tabuladores -- (T033h, S1: un salto de línea podía
+     * abrir un encabezado o un bloque en el Markdown del correo) y se escapa
+     * el Markdown (R5). Lo que va en la tabla lo escapa `MailBlock`.
      */
     private function foreignText(?string $text): string
     {

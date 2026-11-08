@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Organization;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -41,10 +42,14 @@ class GeneratorRelationshipCreatedNotification extends Notification implements S
     public function toMail(object $notifiable): MailMessage
     {
         return (new MailMessage)
-            ->subject("Nuevo vínculo comercial en EcoLink: {$this->linkingOrganization->legal_name}")
+            ->subject('Nuevo vínculo comercial en '.config('app.name').": {$this->linkingOrganization->legal_name}")
             ->greeting('Hola,')
-            ->line('La organización "'.$this->escapeMarkdown($this->linkingOrganization->legal_name)."\" se registró como su {$this->linkingRoleLabel} en EcoLink.")
+            ->line('La organización "'.$this->escapeMarkdown($this->linkingOrganization->legal_name)."\" se registró como su {$this->linkingRoleLabel} en ".config('app.name').'.')
+            ->line(MailBlock::details([
+                'Organización' => $this->linkingOrganization->legal_name,
+                'Se vinculó como' => $this->linkingRoleLabel,
+            ], 'Nuevo vínculo'))
             ->line('Esto le da acceso de lectura a los residuos que su organización declare, para evaluarlos u ofrecer tratamiento sobre ellos según corresponda.')
-            ->line('Si no reconoce esta relación comercial, contacte a soporte de EcoLink.');
+            ->line(MailBlock::note('Si no reconoce esta relación comercial, contacte a soporte de '.config('app.name').'.'));
     }
 }

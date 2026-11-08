@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -41,9 +42,10 @@ class PasswordRecoveryCodeNotification extends Notification implements ShouldQue
         return (new MailMessage)
             ->subject('Código de verificación para recuperar tu contraseña')
             ->greeting('Hola,')
-            ->line('Recibimos una solicitud para restablecer la contraseña de tu cuenta en EcoLink.')
-            ->line("Tu código de verificación es: {$this->code}")
-            ->line("Este código vence en {$this->expirationMinutes} minutos.")
+            ->line('Recibimos una solicitud para restablecer la contraseña de tu cuenta en '.config('app.name').'.')
+            ->line('Ingresa este código de verificación en la pantalla de recuperación:')
+            ->line(MailBlock::code($this->code, 'Código de verificación'))
+            ->line(MailBlock::note("Este código vence en {$this->expirationMinutes} minutos. No lo compartas con nadie."))
             ->line('Si no solicitaste este cambio, puedes ignorar este mensaje -- tu contraseña seguirá siendo la misma.');
     }
 }

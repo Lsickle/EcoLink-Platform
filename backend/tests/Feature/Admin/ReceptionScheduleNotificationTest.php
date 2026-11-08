@@ -110,6 +110,12 @@ function rsnMove(PlantReceptionSchedule $schedule, User $actor, int $daysAhead, 
     ])->assertOk();
 }
 
+/** HTML renderizado del correo que recibiría el destinatario. */
+function rsnMailHtml(Recipient $recipient): string
+{
+    return (string) (new ReceptionScheduleNotification($recipient))->toMail(new AnonymousNotifiable)->render();
+}
+
 /** Texto plano del correo que recibiría el destinatario. */
 function rsnMailText(Recipient $recipient): string
 {
@@ -271,7 +277,7 @@ test('spec 010 FR-015, R5: el correo trae solicitud, Generador, sede con direcci
         ->toContain('Industrias Metálicas')
         ->toContain('Planta Norte')
         // `#` va escapado (escapeMarkdown) y se muestra literal.
-        ->toContain('Calle 80 \# 10-20')
+        ->toContain('Calle 80 # 10-20')
         ->toContain($localDay)
         ->toContain('de 08:00 a 09:00')
         ->toContain('America/Bogota')
@@ -304,11 +310,14 @@ test('spec 010 R5: el texto escrito por otras organizaciones se escapa (escapeMa
     $s['branch']->forceFill(['name' => 'Sede *falsa*'])->save();
     rsnNotify($s['schedule'], $s['plant'])->assertOk();
 
-    $text = rsnMailText(Recipient::query()->firstOrFail());
+    // Plantilla EcoLink 360 (2026-11-08): los datos van en una tabla que
+    // `MailBlock` escapa como HTML; se verifica el correo renderizado.
+    $html = rsnMailHtml(Recipient::query()->firstOrFail());
 
-    expect($text)->toContain('Evil \[clic\]\(http://malo.example\)')
-        ->toContain('Sede \*falsa\*')
-        ->not->toContain('[clic](http://malo.example)');
+    expect($html)->not->toMatch('/<a\s[^>]*malo\.example/')
+        ->not->toContain('<em>falsa</em>')
+        ->toContain('Evil [clic](http://malo.example)')
+        ->toContain('Sede *falsa*');
 });
 
 test('spec 010 FR-017, R3: al enviarse el correo el destinatario queda SENT (listener de NotificationSent)', function () {
@@ -508,9 +517,10 @@ test('spec 010 T033h (S1): los saltos de línea y espacios de otras organizacion
 
     $text = rsnMailText(Recipient::query()->firstOrFail());
 
-    expect($text)->toContain('Generador: "Industrias \#\# Pague aquí ya"')
+    expect($text)->toContain('Industrias ## Pague aquí ya')
         ->toContain('Calle 1 Otra línea')
-        ->not->toContain("\n\n## Pague");
+        ->not->toContain("\n\n## Pague")
+        ->and(rsnMailHtml(Recipient::query()->firstOrFail()))->not->toContain('<h2');
 });
 
 // =====================================================================

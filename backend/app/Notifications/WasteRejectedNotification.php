@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -48,7 +49,17 @@ class WasteRejectedNotification extends Notification implements ShouldQueue
             ->subject("Le pidieron corregir el residuo {$this->waste->name}")
             ->greeting('Hola,')
             ->line($this->escapeMarkdown($this->requestedBy)." pidió corregir el residuo {$wasteLabel}.")
-            ->line('Motivo: '.$this->escapeMarkdown($this->reason))
-            ->line('El residuo volvió a Borrador: puede corregirlo y volver a declararlo, o inactivarlo si ya no aplica.');
+            ->line(MailBlock::details([
+                'Residuo' => $this->plainWasteLabel($this->waste),
+                'Solicitado por' => $this->requestedBy,
+                'Motivo' => $this->reason,
+                'Estado actual' => 'Borrador',
+            ], 'Corrección solicitada'))
+            ->line('El residuo volvió a Borrador. Puede:')
+            ->line(MailBlock::bullets([
+                'Corregirlo y volver a declararlo.',
+                'O inactivarlo, si ya no aplica.',
+            ]))
+            ->action('Ver el residuo', rtrim((string) config('app.frontend_url'), '/').'/admin/wastes/'.$this->waste->id);
     }
 }

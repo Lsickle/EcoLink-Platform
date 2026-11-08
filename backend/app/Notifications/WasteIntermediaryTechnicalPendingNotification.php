@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -40,11 +41,12 @@ class WasteIntermediaryTechnicalPendingNotification extends Notification impleme
         $message = (new MailMessage)
             ->subject("Aprobación técnica pendiente: {$this->waste->name}")
             ->greeting('Hola,')
-            ->line($this->escapeMarkdown($this->gestorName)." aprobó técnicamente el tratamiento del residuo {$wasteLabel} que usted le reenvió.");
-
-        if ($this->treatmentName !== null) {
-            $message->line('Tratamiento: '.$this->escapeMarkdown($this->treatmentName));
-        }
+            ->line($this->escapeMarkdown($this->gestorName)." aprobó técnicamente el tratamiento del residuo {$wasteLabel} que usted le reenvió.")
+            ->line(MailBlock::details([
+                'Residuo' => $this->plainWasteLabel($this->waste),
+                'Aprobado por' => $this->gestorName,
+                'Tratamiento' => $this->treatmentName,
+            ], 'Aprobación técnica pendiente'));
 
         return $message->line('Falta su aprobación técnica para que el residuo quede Aprobado y pueda usarse en Solicitudes de Servicio.');
     }

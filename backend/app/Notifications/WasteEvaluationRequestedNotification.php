@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -42,6 +43,14 @@ class WasteEvaluationRequestedNotification extends Notification implements Shoul
             ->subject("Nueva solicitud de evaluación: {$this->waste->name}")
             ->greeting('Hola,')
             ->line($this->escapeMarkdown($this->requesterName)." {$verb} la evaluación del residuo {$wasteLabel}.")
-            ->line('Entre a EcoLink, revise el residuo y asigne el tratamiento viable, o decline la solicitud indicando el motivo.');
+            ->line(MailBlock::details([
+                'Residuo' => $this->plainWasteLabel($this->waste),
+                $this->isForward ? 'Reenviada por' : 'Solicitada por' => $this->requesterName,
+            ], 'Solicitud de evaluación'))
+            ->line('Entre a '.config('app.name').' y elija una opción:')
+            ->line(MailBlock::bullets([
+                'Revise el residuo y asigne el tratamiento viable.',
+                'O decline la solicitud indicando el motivo.',
+            ]));
     }
 }
