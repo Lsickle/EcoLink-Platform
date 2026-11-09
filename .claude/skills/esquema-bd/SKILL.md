@@ -1775,7 +1775,21 @@ CREATE TABLE waste_service_request_items (
   -- FK waste_id -> wastes.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK waste_treatment_approval_id -> waste_treatment_approvals.id  ON DELETE RESTRICT  ON UPDATE CASCADE
 
--- waste_service_requests: Solicitudes operativas de recolección/disposición
+-- waste_service_requests: Solicitudes operativas de recolección/disposición ("Solicitudes de Cargue")
+-- NOTA (2026-11-09): el DDL de abajo es el canon original y está desfasado;
+-- mandan las migraciones. Ya implementado: workflow_status -> service_status_id
+-- (FK service_statuses), counterparty_organization_id (destinatario),
+-- gestor_organization_id. Spec 011 (migración 2026_11_08_100001) agrega:
+--   is_exclusive_service BOOLEAN NOT NULL DEFAULT false   (editable solo en DRAFT)
+--   intermediary_decided_by BIGINT NULL FK users.id ON DELETE SET NULL  (Subgestor, paso 1 de la cadena)
+--   intermediary_decided_at TIMESTAMPTZ NULL              (abre la visibilidad al Gestor)
+--   decided_by BIGINT NULL FK users.id ON DELETE SET NULL (decisión final o rechazo)
+--   decided_at TIMESTAMPTZ NULL
+--   rejection_reason TEXT NULL
+-- reopen (REJECTED->DRAFT) limpia las 5 columnas de decisión.
+-- service_statuses: nuevo código global INTERMEDIARY_APPROVED ("Aprobada por el Subgestor").
+-- Cadena = counterparty <> gestor, salvo que todos los ítems estén delegados al
+-- destinatario (waste_treatment_approvals.delegated_by_organization_id): un paso.
 CREATE TABLE waste_service_requests (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),

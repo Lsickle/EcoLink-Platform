@@ -7,7 +7,7 @@ use Illuminate\Database\Seeder;
 
 /**
  * Catálogo BASE "service_statuses" (Módulo Solicitudes de Servicio, D-S02) --
- * 9 filas, `organization_id=NULL` (catálogo global/default, aplica a TODAS
+ * 10 filas (las 9 de D-S02 + `INTERMEDIARY_APPROVED`, spec 011), `organization_id=NULL` (catálogo global/default, aplica a TODAS
  * las solicitudes salvo que una organización Gestor lo personalice vía
  * `organization_service_statuses`, fuera de alcance de este seeder).
  *
@@ -44,6 +44,10 @@ class ServiceStatusSeeder extends Seeder
         'IN_EXECUTION' => ['En Ejecución', 7, false, false, true],
         'COMPLETED' => ['Completada', 8, false, true, true],
         'CANCELLED' => ['Cancelada', 9, false, true, true],
+        // Spec 011 (R2, FR-004): en la cadena, el Subgestor aprobó el primer
+        // paso y falta la aprobación final del Gestor. `sequence_order` 10 para
+        // no renumerar los estados ya sembrados.
+        'INTERMEDIARY_APPROVED' => ['Aprobada por el Subgestor', 10, false, false, true],
     ];
 
     public function run(): void

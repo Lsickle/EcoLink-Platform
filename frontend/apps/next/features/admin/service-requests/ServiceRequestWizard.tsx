@@ -17,6 +17,7 @@ import {
   fetchEligibleWastesForCounterparty,
   fetchServiceRequestCounterparties,
   fetchBranches,
+  fetchOrganization,
   fetchMeasurementUnits,
   fetchPackagingTypes,
   fetchPhysicalStates,
@@ -92,6 +93,42 @@ function errorMessage(error: unknown, key: string): string {
     return error.firstError(key) ?? itemWasteError(error) ?? error.message
   }
   return error instanceof Error ? error.message : 'Error inesperado.'
+}
+
+// Spec 011 (FR-017): el 422 del envío trae TODOS los errores, por ítem
+// (`items.N.campo`, ya con «residuo» en el mensaje) y de cabecera
+// (`counterparty_organization_id` por cartera, `requested_collection_date`,
+// `relationship`...). Se muestran todos, no solo el primero.
+function validationErrorList(error: unknown): string[] {
+  if (!(error instanceof ApiValidationError)) return []
+  const messages = Object.values(error.errors).flat()
+  return Array.from(new Set(messages))
+}
+
+// Spec 011 (FR-016, R5): el backend valida la fecha deseada con "hoy" en la
+// zona de la organización Generadora (`organizations.timezone`). Respaldo
+// America/Bogota (la zona por defecto del backend) cuando la zona viene nula o
+// no es válida. Tenant: `organization_timezone` de /api/user; platform staff:
+// detalle de la organización elegida.
+const DEFAULT_TIMEZONE = 'America/Bogota'
+
+function todayIn(timezone: string | null): string {
+  const format = (timeZone: string) =>
+    new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone }).format(new Date())
+  if (!timezone) return format(DEFAULT_TIMEZONE)
+  try {
+    return format(timezone)
+  } catch {
+    // Zona no reconocida por el navegador (RangeError): respaldo.
+    return format(DEFAULT_TIMEZONE)
+  }
+}
+
+// Spec 011 (FR-018): cantidad ingresada pero no mayor que cero.
+function isNonPositiveQuantity(value: string): boolean {
+  if (value.trim().length === 0) return false
+  const quantity = Number(value)
+  return !Number.isFinite(quantity) || quantity <= 0
 }
 
 function Textarea({
@@ -209,6 +246,8 @@ type WizardState = {
   requiresServiceReport: boolean
   requiresPriorityCertificate: boolean
   operationalNotes: string
+  // Spec 011 (FR-029): servicio exclusivo, editable solo en Borrador.
+  isExclusiveService: boolean
 }
 
 const initialState: WizardState = {
@@ -234,6 +273,7 @@ const initialState: WizardState = {
   requiresServiceReport: false,
   requiresPriorityCertificate: false,
   operationalNotes: '',
+  isExclusiveService: false,
 }
 
 /**
@@ -296,6 +336,24 @@ export function ServiceRequestWizard() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  // Spec 011 (FR-017): lista completa de errores del 422 (por ítem y cabecera).
+  const [validationErrors, setValidationErrors] = useState<string[]>([])
+  // Zona de la organización Generadora, si el cliente la conoce (ver `todayIn`).
+  // Se guarda con la organización a la que pertenece, para no usar la zona
+  // de una organización anterior mientras llega la nueva.
+  const [fetchedTimezone, setFetchedTimezone] = useState<{ organizationId: number; timezone: string | null } | null>(null)
+  // 422 del servidor en `requested_collection_date`: se muestra en el campo
+  // aunque la validación del cliente no vea problema (zonas distintas cerca
+  // de medianoche, por ejemplo). Se limpia al cambiar la fecha.
+  const [serverDateError, setServerDateError] = useState<string | null>(null)
+  // Tenant: `organization_timezone` de /api/user. Staff: la de la organización
+  // elegida (`fetchOrganization`). Nula o inválida -> America/Bogota (`todayIn`).
+  const organizationTimezone = isPlatformStaff
+    ? fetchedTimezone?.organizationId === state.organizationId
+      ? fetchedTimezone.timezone
+      : null
+    : (user?.organization_timezone ?? null)
+  const today = todayIn(organizationTimezone)
 
   const itemsLocked = serviceRequestId !== null
 
@@ -326,6 +384,22 @@ export function ServiceRequestWizard() {
     fetchBranches({ perPage: 100, organizationId: isPlatformStaff ? state.organizationId! : undefined })
       .then((result) => setBranches(result.data))
       .catch(() => setBranches([]))
+  }, [isAuthorized, isPlatformStaff, state.organizationId])
+
+  useEffect(() => {
+    const organizationId = state.organizationId
+    if (!isAuthorized || !isPlatformStaff || !organizationId) return
+    let cancelled = false
+    fetchOrganization(organizationId)
+      .then((result) => {
+        if (!cancelled) setFetchedTimezone({ organizationId, timezone: result.organization.timezone || null })
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedTimezone({ organizationId, timezone: null })
+      })
+    return () => {
+      cancelled = true
+    }
   }, [isAuthorized, isPlatformStaff, state.organizationId])
 
   // Contrapartes posibles -- se cargan al entrar (paso 1) y cuando cambia la
@@ -514,6 +588,7 @@ export function ServiceRequestWizard() {
       observations: state.observations || undefined,
       request_source: state.requestSource,
       priority: state.priority,
+      is_exclusive_service: state.isExclusiveService,
       metadata: {
         site_access_type: state.siteAccessType || undefined,
         loading_location: state.loadingLocation || undefined,
@@ -540,6 +615,16 @@ export function ServiceRequestWizard() {
 
   async function persist(): Promise<number | string | null> {
     setSaveError(null)
+    setValidationErrors([])
+    // Spec 011 (FR-016, FR-018): mismas reglas que el backend, antes de llamarlo.
+    if (isRequestedDatePast) {
+      setSaveError('Corrija la Fecha Deseada de Recolección (Paso 1): no puede estar en el pasado.')
+      return null
+    }
+    if (itemsWithInvalidQuantity.length > 0) {
+      setSaveError('Corrija las cantidades (Paso 2): deben ser mayores que cero.')
+      return null
+    }
     setIsSaving(true)
     try {
       if (!serviceRequestId) {
@@ -588,7 +673,13 @@ export function ServiceRequestWizard() {
       await updateServiceRequest(serviceRequestId, buildHeaderPayload())
       return serviceRequestId
     } catch (error) {
-      setSaveError(errorMessage(error, 'branch_id'))
+      if (error instanceof ApiValidationError) setServerDateError(error.firstError('requested_collection_date') ?? null)
+      const messages = validationErrorList(error)
+      if (messages.length > 1) {
+        setValidationErrors(messages)
+      } else {
+        setSaveError(errorMessage(error, 'branch_id'))
+      }
       return null
     } finally {
       setIsSaving(false)
@@ -620,16 +711,29 @@ export function ServiceRequestWizard() {
       await submitServiceRequest(id)
       router.push(`/admin/service-requests/${id}`)
     } catch (error) {
-      setSubmitError(errorMessage(error, 'items'))
+      if (error instanceof ApiValidationError) setServerDateError(error.firstError('requested_collection_date') ?? null)
+      const messages = validationErrorList(error)
+      if (messages.length > 0) {
+        setValidationErrors(messages)
+      } else {
+        setSubmitError(errorMessage(error, 'items'))
+      }
     } finally {
       setIsSubmitting(false)
     }
   }
 
   const itemsWithApproval = items.filter((item) => item.wasteTreatmentApprovalId != null)
+  const itemsWithInvalidQuantity = items.filter((item) => isNonPositiveQuantity(item.estimatedQuantity))
   const itemsFullyReady = items.every(
-    (item) => item.wasteTreatmentApprovalId != null && item.estimatedQuantity.trim().length > 0 && item.measurementUnitId != null
+    (item) =>
+      item.wasteTreatmentApprovalId != null &&
+      item.estimatedQuantity.trim().length > 0 &&
+      !isNonPositiveQuantity(item.estimatedQuantity) &&
+      item.measurementUnitId != null
   )
+  // Spec 011 (FR-016): la fecha deseada, si se indicó, no puede estar en el pasado.
+  const isRequestedDatePast = state.requestedCollectionDate !== '' && state.requestedCollectionDate < today
 
   const finalChecklist: ChecklistItem[] = useMemo(
     () => [
@@ -637,11 +741,12 @@ export function ServiceRequestWizard() {
       { label: 'Sede solicitante seleccionada', complete: state.branchId != null },
       { label: 'Al menos un residuo seleccionado', complete: items.length > 0 },
       { label: 'Todos los ítems con tratamiento asignado', complete: items.length > 0 && itemsWithApproval.length === items.length },
-      { label: 'Todos los ítems con cantidad y unidad', complete: items.length > 0 && itemsFullyReady },
+      { label: 'Todos los ítems con cantidad (mayor que cero) y unidad', complete: items.length > 0 && itemsFullyReady },
+      { label: 'Fecha deseada no está en el pasado', complete: !isRequestedDatePast },
       // Spec 005 (FR-013): no se envía con residuos excluidos de la sede.
       { label: 'Residuos aplican en la sede', complete: branchCheckComplete },
     ],
-    [state.counterpartyId, state.branchId, items, itemsWithApproval.length, itemsFullyReady, branchCheckComplete]
+    [state.counterpartyId, state.branchId, items, itemsWithApproval.length, itemsFullyReady, branchCheckComplete, isRequestedDatePast]
   )
 
   const isReadyToSubmit = finalChecklist.every((item) => item.complete)
@@ -651,7 +756,10 @@ export function ServiceRequestWizard() {
       return [
         { label: 'Destinatario', complete: state.counterpartyId != null },
         { label: 'Sede Solicitante', complete: state.branchId != null },
-        { label: 'Fecha Deseada de Recolección', complete: state.requestedCollectionDate.trim().length > 0 },
+        {
+          label: 'Fecha Deseada de Recolección',
+          complete: state.requestedCollectionDate.trim().length > 0 && !isRequestedDatePast,
+        },
         { label: 'Prioridad', complete: state.priority.trim().length > 0 },
       ]
     }
@@ -659,6 +767,7 @@ export function ServiceRequestWizard() {
       return [
         { label: 'Residuos seleccionados', complete: items.length > 0 },
         { label: 'Tratamiento por ítem', complete: items.length > 0 && itemsWithApproval.length === items.length },
+        { label: 'Cantidades mayores que cero', complete: items.length > 0 && itemsWithInvalidQuantity.length === 0 },
         { label: 'Residuos aplican en la sede', complete: branchCheckComplete },
       ]
     }
@@ -666,7 +775,7 @@ export function ServiceRequestWizard() {
       return [{ label: 'Dimensiones de carga', complete: calculatedVolume != null }]
     }
     return finalChecklist
-  }, [step, state, items, itemsWithApproval.length, branchCheckComplete, calculatedVolume, finalChecklist])
+  }, [step, state, items, itemsWithApproval.length, itemsWithInvalidQuantity.length, isRequestedDatePast, branchCheckComplete, calculatedVolume, finalChecklist])
 
   if (!isAuthorized) {
     return (
@@ -736,14 +845,27 @@ export function ServiceRequestWizard() {
                       <SelectValue placeholder="Selecciona a quién va dirigida" />
                     </SelectTrigger>
                     <SelectContent>
+                      {/* Spec 011 (FR-015): con bloqueo de cartera se ve marcado y
+                          no se puede escoger; el backend también lo rechaza. */}
                       {counterparties.map((counterparty) => (
-                        <SelectItem key={counterparty.id} value={String(counterparty.id)}>
+                        <SelectItem
+                          key={counterparty.id}
+                          value={String(counterparty.id)}
+                          disabled={counterparty.cartera_blocked}
+                        >
                           {counterparty.legal_name} · {counterparty.role === 'SUBGESTOR' ? 'Subgestor' : 'Gestor'} ·{' '}
-                          {counterparty.ready_wastes_count} residuo(s) listo(s)
+                          {counterparty.cartera_blocked
+                            ? 'Bloqueo de cartera'
+                            : `${counterparty.ready_wastes_count} residuo(s) listo(s)`}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                )}
+                {counterparties.some((counterparty) => counterparty.cartera_blocked) && (
+                  <p className="text-xs text-muted-foreground">
+                    Los destinatarios con bloqueo de cartera no se pueden escoger hasta que se levante el bloqueo.
+                  </p>
                 )}
               </div>
 
@@ -773,9 +895,33 @@ export function ServiceRequestWizard() {
                   <Input
                     id="requestedCollectionDate"
                     type="date"
+                    min={today}
+                    aria-invalid={isRequestedDatePast || serverDateError != null || undefined}
+                    aria-describedby={
+                      [
+                        isRequestedDatePast ? 'requestedCollectionDateError' : null,
+                        serverDateError ? 'requestedCollectionDateServerError' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' ') || undefined
+                    }
                     value={state.requestedCollectionDate}
-                    onChange={(event) => setState({ requestedCollectionDate: event.target.value })}
+                    onChange={(event) => {
+                      setServerDateError(null)
+                      setState({ requestedCollectionDate: event.target.value })
+                    }}
                   />
+                  {isRequestedDatePast && (
+                    <p id="requestedCollectionDateError" className="text-xs text-destructive">
+                      La fecha deseada de recolección no puede estar en el pasado.
+                    </p>
+                  )}
+                  {/* El mensaje del servidor manda: no lo tapa la validación del cliente. */}
+                  {serverDateError && (
+                    <p id="requestedCollectionDateServerError" className="text-xs text-destructive">
+                      {serverDateError}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="estimatedReadyDate">
@@ -788,6 +934,25 @@ export function ServiceRequestWizard() {
                     onChange={(event) => setState({ estimatedReadyDate: event.target.value })}
                   />
                 </div>
+              </div>
+
+              {/* Spec 011 (FR-029, US6): el vehículo no lleva residuos de nadie
+                  más y va directo a la planta. Solo editable en Borrador. */}
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                <div>
+                  <Label htmlFor="isExclusiveService" className="font-medium">
+                    Servicio exclusivo
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    El vehículo no lleva residuos de ningún otro generador y, tras el cargue, va directo a la planta.
+                  </p>
+                </div>
+                <Checkbox
+                  id="isExclusiveService"
+                  aria-label="Servicio exclusivo"
+                  checked={state.isExclusiveService}
+                  onCheckedChange={(checked) => setState({ isExclusiveService: checked === true })}
+                />
               </div>
 
               <div className="flex flex-col gap-2 border-t border-border pt-3">
@@ -986,10 +1151,21 @@ export function ServiceRequestWizard() {
                           aria-required="true"
                           type="number"
                           min={0}
+                          step="any"
+                          aria-invalid={isNonPositiveQuantity(item.estimatedQuantity) || undefined}
+                          aria-describedby={
+                            isNonPositiveQuantity(item.estimatedQuantity) ? `quantity-error-${item.wasteId}` : undefined
+                          }
                           disabled={itemsLocked}
                           value={item.estimatedQuantity}
                           onChange={(event) => updateItem(item.wasteId, { estimatedQuantity: event.target.value })}
                         />
+                        {/* Spec 011 (FR-018) */}
+                        {isNonPositiveQuantity(item.estimatedQuantity) && (
+                          <p id={`quantity-error-${item.wasteId}`} className="text-xs text-destructive">
+                            La cantidad debe ser mayor que cero.
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col gap-1">
                         <Label htmlFor={`unit-${item.wasteId}`} required>Unidad</Label>
@@ -1307,6 +1483,10 @@ export function ServiceRequestWizard() {
                   <span className="font-medium">{PRIORITY_OPTIONS.find((p) => p.value === state.priority)?.label ?? '—'}</span>
                 </p>
                 <p>
+                  <span className="text-muted-foreground">Servicio: </span>
+                  <span className="font-medium">{state.isExclusiveService ? 'Exclusivo' : 'Compartido'}</span>
+                </p>
+                <p>
                   <span className="text-muted-foreground">Origen: </span>
                   <span className="font-medium">{REQUEST_SOURCE_OPTIONS.find((o) => o.value === state.requestSource)?.label ?? '—'}</span>
                 </p>
@@ -1354,6 +1534,7 @@ export function ServiceRequestWizard() {
               <div className="flex flex-col gap-2 border-b border-border pb-4">
                 <span className="text-xs font-semibold text-muted-foreground">REQUERIMIENTOS</span>
                 <div className="flex flex-wrap gap-2">
+                  {state.isExclusiveService && <Badge variant="secondary">Servicio exclusivo</Badge>}
                   {state.requiresPhotoRecord && <Badge variant="outline">📷 Evidencia Fotográfica</Badge>}
                   {state.requiresServiceReport && <Badge variant="outline">📋 Acta de Servicio</Badge>}
                   {state.requiresLiftPlatform && <Badge variant="outline">🚛 Plataforma Hidráulica</Badge>}
@@ -1428,6 +1609,16 @@ export function ServiceRequestWizard() {
               {saveError}
             </p>
           )}
+          {validationErrors.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-sm" role="alert">
+              <p className="font-medium text-destructive">No se pudo guardar o enviar la Solicitud de Cargue:</p>
+              <ul className="ml-4 list-disc text-destructive">
+                {validationErrors.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {saveMessage && (
             <p className="text-sm text-muted-foreground" role="status">
               {saveMessage}
@@ -1464,7 +1655,7 @@ export function ServiceRequestWizard() {
       <Card>
         <CardContent className="flex flex-col gap-4">
           <div className="flex items-center justify-between border-b border-border pb-3">
-            <h3 className="text-sm font-semibold">Resumen de Solicitud</h3>
+            <h3 className="text-sm font-semibold">Resumen de la Solicitud de Cargue</h3>
             <Badge variant="secondary">Borrador</Badge>
           </div>
 
@@ -1491,6 +1682,10 @@ export function ServiceRequestWizard() {
             <div className="flex justify-between">
               <span className="text-muted-foreground">Residuos</span>
               <span className="font-medium">{items.length}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Servicio exclusivo</span>
+              <span className="font-medium">{state.isExclusiveService ? 'Sí' : 'No'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Cantidad</span>

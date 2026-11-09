@@ -39,8 +39,6 @@ class PlantReceptionScheduleController extends Controller
 
     private const SLOT_MAX_SECONDS = 24 * 60 * 60;
 
-    /** Zona por defecto de `organizations.timezone`. */
-    private const DEFAULT_TIMEZONE = 'America/Bogota';
 
     /**
      * Calendario de una sede receptora (FR-006, FR-010). `receiving_branch_id`
@@ -378,7 +376,7 @@ class PlantReceptionScheduleController extends Controller
         // empieza (FR-019), no el del offset que mande el cliente -- en Z, una
         // franja de las 19:00 en Bogotá ya es el día siguiente.
         $unloadRequest->loadMissing('receivingBranch.organization');
-        $timezone = $unloadRequest->receivingBranch?->organization?->timezone ?: self::DEFAULT_TIMEZONE;
+        $timezone = $unloadRequest->receivingBranch?->organization?->timezone ?: Organization::DEFAULT_TIMEZONE;
 
         if (Carbon::parse($data['scheduled_date'])->toDateString() !== $start->copy()->setTimezone($timezone)->toDateString()) {
             $errors['scheduled_date'] = ['La fecha debe ser el mismo día en que empieza la franja, en la hora local de la planta.'];

@@ -11,10 +11,17 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 /**
- * Aviso al GENERADOR de que su solicitud quedó resuelta.
+ * Aviso de que una Solicitud de Cargue quedó resuelta (Aprobada o Rechazada).
  *
  * El otro extremo de `ServiceRequestSubmittedNotification`: sin esto, quien
  * envía una solicitud tampoco se entera de que le respondieron.
+ *
+ * Spec 011 (FR-022, research R7): la decisión es sobre la solicitud completa.
+ *   - Al GENERADOR, siempre; se le nombra a su contraparte (spec 006, FR-013).
+ *   - En la cadena, copia al SUBGESTOR (`$forIntermediary`) cuando decidió el
+ *     Gestor en el paso final.
+ * El rechazo trae el motivo (FR-002) en una tabla `MailBlock`: lo escribe otra
+ * organización, así que se escapa como HTML y llega literal.
  *
  * Un rechazo NO es el final del camino -- la solicitud se puede reabrir
  * (`REJECTED -> DRAFT`, D-S23, `ServiceRequestController::reopen()`), así que
@@ -30,6 +37,8 @@ class ServiceRequestDecidedNotification extends Notification implements ShouldQu
         private readonly WasteServiceRequest $serviceRequest,
         private readonly string $counterpartyName,
         private readonly bool $approved,
+        private readonly ?string $rejectionReason = null,
+        private readonly bool $forIntermediary = false,
     ) {}
 
     /**
@@ -49,24 +58,34 @@ class ServiceRequestDecidedNotification extends Notification implements ShouldQu
         // en Mailpit, no por los tests, que solo comprueban que se envio.
         $participio = $this->approved ? 'aprobada' : 'rechazada';
         $verbo = $this->approved ? 'aprobó' : 'rechazó';
+        $code = $this->serviceRequest->request_code;
 
         $message = (new MailMessage)
-            ->subject("Su solicitud {$this->serviceRequest->request_code} fue {$participio}")
+            ->subject($this->forIntermediary
+                ? "La Solicitud de Cargue {$code} fue {$participio} por el Gestor"
+                : "Su Solicitud de Cargue {$code} fue {$participio}")
             ->greeting('Hola,')
-            ->line('"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} la solicitud de servicio {$this->serviceRequest->request_code}.")
+            ->line($this->forIntermediary
+                ? '"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} en el paso final la Solicitud de Cargue {$code}, que usted había aprobado."
+                : '"'.$this->escapeMarkdown($this->counterpartyName)."\" {$verbo} la Solicitud de Cargue {$code}.")
             ->line(MailBlock::details([
-                'Solicitud' => $this->serviceRequest->request_code,
+                'Solicitud' => $code,
                 'Decisión' => $this->approved ? 'Aprobada' : 'Rechazada',
-                'Evaluada por' => $this->counterpartyName,
-            ], 'Resultado de la evaluación'))
+                'Decidida por' => $this->counterpartyName,
+                'Motivo del rechazo' => $this->approved ? null : $this->rejectionReason,
+                // FR-030: la marca de servicio exclusivo también en los correos.
+                'Servicio exclusivo' => $this->serviceRequest->is_exclusive_service ? 'Sí' : null,
+            ], 'Resultado de la solicitud'))
             ->when($this->serviceRequest->id !== null, fn (MailMessage $mail) => $mail->action('Ver la solicitud', rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id));
 
         if ($this->approved) {
             return $message->line('El siguiente paso es la programación de la recolección.');
         }
 
-        return $message
-            ->line('Puede consultar en '.config('app.name').' el motivo indicado en cada residuo.')
-            ->line(MailBlock::note('Un rechazo no cierra el caso: la solicitud se puede corregir y volver a enviar.'));
+        if ($this->forIntermediary) {
+            return $message->line('El Generador puede corregir la solicitud y volver a enviarla; empezará de nuevo por su aprobación.');
+        }
+
+        return $message->line(MailBlock::note('Un rechazo no cierra el caso: la solicitud se puede corregir y volver a enviar.'));
     }
 }

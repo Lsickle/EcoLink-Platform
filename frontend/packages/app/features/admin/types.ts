@@ -3098,6 +3098,10 @@ export type ServiceRequestCounterparty = {
   tax_id: string
   role: 'GESTOR' | 'SUBGESTOR'
   ready_wastes_count: number
+  // Spec 011 (FR-015): bloqueo de cartera con el Generador. Se muestra
+  // marcado y no se puede escoger; el backend responde 422 en
+  // `counterparty_organization_id` si se intenta igual.
+  cartera_blocked: boolean
 }
 
 // Residuos que pueden entrar a una solicitud dirigida a una contraparte
@@ -3156,7 +3160,33 @@ export type AdminServiceRequest = {
   organization?: { id: number; legal_name: string }
   branch?: { id: number; name: string }
   service_status?: AdminServiceStatus
+  // ---- Spec 011 (data-model.md, contracts/api.md) ----
+  // Servicio exclusivo (FR-029/FR-030). Editable solo en Borrador.
+  is_exclusive_service: boolean
+  // Motivo del rechazo (FR-002), en cualquier paso.
+  rejection_reason: string | null
+  // Aprobación del Subgestor (primer paso de la cadena).
+  intermediary_decided_at: string | null
+  intermediary_decided_by_user?: ServiceRequestDecider | null
+  // Decisión final (aprobación del último paso o rechazo en cualquiera). Para
+  // el Generador en la cadena, `decided_by_user` llega `null` cuando decidió
+  // el Gestor (máscara de la spec 006, FR-013); la fecha sí llega.
+  decided_at: string | null
+  decided_by_user?: ServiceRequestDecider | null
+  // Organización a la que le toca decidir el paso actual; `null` si no hay
+  // paso pendiente. Para el Generador en el paso del Gestor llega el id del
+  // Subgestor (máscara).
+  pending_decider_organization_id: number | null
+  requires_intermediary_approval: boolean
+  // Paso en que se rechazó (FR-024): `INTERMEDIARY` = el Subgestor,
+  // `FINAL` = el Gestor (o el único paso de la vía directa).
+  rejected_step: ServiceRequestRejectedStep | null
 }
+
+// Spec 011: quien decidió un paso (`{id, username}`, no `name`).
+export type ServiceRequestDecider = { id: number; username: string }
+
+export type ServiceRequestRejectedStep = 'INTERMEDIARY' | 'FINAL'
 
 // GET /api/admin/service-requests/{id} -- ver docblock de
 // `ServiceRequestController::show()`. `items` es POLIMÓRFICO según quién
@@ -3228,6 +3258,8 @@ export type CreateServiceRequestPayload = {
   request_source?: string
   priority?: string
   metadata?: Record<string, unknown>
+  // Spec 011 (FR-029): servicio exclusivo, solo editable en Borrador.
+  is_exclusive_service?: boolean
   items: ServiceRequestItemPayload[]
 }
 
@@ -3245,16 +3277,6 @@ export type UpdateServiceRequestPayload = Partial<Omit<CreateServiceRequestPaylo
 export type CancelServiceRequestPayload = {
   cancellation_reason_id: number
   cancellation_details?: string
-}
-
-// POST .../items/{item}/approve -- `notes` opcional.
-export type ApproveServiceRequestItemPayload = {
-  notes?: string
-}
-
-// POST .../items/{item}/reject -- `notes` OBLIGATORIO (motivo del rechazo).
-export type RejectServiceRequestItemPayload = {
-  notes: string
 }
 
 // ---- Programación de Recolección (/api/admin/transport-schedules) --------

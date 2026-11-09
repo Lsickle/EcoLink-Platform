@@ -202,7 +202,11 @@ test('una ruta recién creada puede recibir programaciones vía TransportSchedul
 
     $waste = Waste::factory()->create(['organization_id' => $generator->id]);
     $approval = WasteTreatmentApproval::factory()->viable()->create(['organization_id' => $gestor->id, 'waste_id' => $waste->id]);
-    $serviceRequest = WasteServiceRequest::factory()->create(['organization_id' => $generator->id, 'branch_id' => $branch->id]);
+    // Spec 011 (FR-027): Programación exige la aprobación final de la cabecera.
+    $serviceRequest = WasteServiceRequest::factory()->create([
+        'organization_id' => $generator->id, 'branch_id' => $branch->id,
+        'service_status_id' => \App\Models\ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
+    ]);
     $acceptedStatusId = ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id');
     $item = WasteServiceRequestItem::factory()->create([
         'service_request_id' => $serviceRequest->id, 'waste_id' => $waste->id,

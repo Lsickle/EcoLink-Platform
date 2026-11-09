@@ -11,13 +11,19 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 /**
- * Aviso al DESTINATARIO de que tiene una solicitud por evaluar.
+ * Aviso al DESTINATARIO de que tiene una Solicitud de Cargue por evaluar.
  *
  * Hasta 2026-08-19 el módulo no tenía ninguna notificación: una solicitud
  * enviada solo se descubría si alguien entraba a mirar. No se podía arreglar
  * antes porque no había a quién avisar -- el destino se deducía de los
  * tratamientos de cada ítem y podían ser varios Gestores a la vez. Con el
  * destinatario único en la cabecera, sí lo hay.
+ *
+ * Spec 011 (FR-020): va al destinatario escogido (Gestor o Subgestor); en la
+ * cadena el Gestor NO lo recibe -- le llega
+ * `ServiceRequestIntermediaryApprovedNotification` cuando el Subgestor
+ * aprueba. La decisión es sobre la solicitud completa. FR-030: dice si el
+ * servicio es exclusivo.
  *
  * NO se revela el detalle de los residuos: el correo dice que hay algo que
  * evaluar y dónde verlo. El detalle vive tras la autenticación, con su propio
@@ -50,15 +56,16 @@ class ServiceRequestSubmittedNotification extends Notification implements Should
         $residuos = $this->itemsCount === 1 ? '1 residuo' : "{$this->itemsCount} residuos";
 
         return (new MailMessage)
-            ->subject("Nueva solicitud de servicio: {$this->serviceRequest->request_code}")
+            ->subject("Nueva Solicitud de Cargue: {$this->serviceRequest->request_code}")
             ->greeting('Hola,')
-            ->line('"'.$this->escapeMarkdown($this->generatorName)."\" le envió la solicitud de servicio {$this->serviceRequest->request_code}, con {$residuos}.")
+            ->line('"'.$this->escapeMarkdown($this->generatorName)."\" le envió la Solicitud de Cargue {$this->serviceRequest->request_code}, con {$residuos}.")
             ->line(MailBlock::details([
                 'Solicitud' => $this->serviceRequest->request_code,
                 'Generador' => $this->generatorName,
                 'Residuos' => $residuos,
+                'Servicio exclusivo' => $this->serviceRequest->is_exclusive_service ? 'Sí' : null,
             ], 'Solicitud por evaluar'))
-            ->line('Queda a la espera de su evaluación: cada residuo se acepta o se rechaza por separado.')
+            ->line('Queda a la espera de su decisión: la solicitud se aprueba o se rechaza completa.')
             ->when($this->serviceRequest->id !== null, fn (MailMessage $mail) => $mail->action('Revisar la solicitud', rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id))
             ->line('Entre a '.config('app.name').' para revisarla.');
     }

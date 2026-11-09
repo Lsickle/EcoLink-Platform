@@ -468,3 +468,58 @@ describe('Cita de recepción en planta (spec 010)', () => {
     expect(init.method ?? 'GET').toBe('GET')
   })
 })
+
+// Spec 011 (T028, contracts/api.md): la decisión es sobre la solicitud
+// completa; las rutas por ítem se retiraron.
+describe('Decisión de la Solicitud de Cargue (spec 011)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { service_request: { id: 7 } }))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    const parsed = new URL(String(url))
+    return { path: parsed.pathname, init: (init ?? {}) as RequestInit }
+  }
+
+  test('approveServiceRequest hace POST a …/{id}/approve con expected_status', async () => {
+    const api = await import('./api')
+    await api.approveServiceRequest(7, { expectedStatus: 'UNDER_REVIEW' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/service-requests/7/approve')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ expected_status: 'UNDER_REVIEW' })
+  })
+
+  test('rejectServiceRequest hace POST a …/{id}/reject con expected_status y reason', async () => {
+    const api = await import('./api')
+    await api.rejectServiceRequest(7, { expectedStatus: 'INTERMEDIARY_APPROVED', reason: 'Cantidades erradas.' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/service-requests/7/reject')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ expected_status: 'INTERMEDIARY_APPROVED', reason: 'Cantidades erradas.' })
+  })
+
+  test('un 409 se convierte en ConflictError', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(409, { message: 'La solicitud cambió.', service_request: { id: 7 } }))
+    const api = await import('./api')
+
+    await expect(api.approveServiceRequest(7, { expectedStatus: 'UNDER_REVIEW' })).rejects.toBeInstanceOf(api.ConflictError)
+  })
+
+  test('ya no existen las decisiones por ítem', async () => {
+    const api = await import('./api')
+    expect('approveServiceRequestItem' in api).toBe(false)
+    expect('rejectServiceRequestItem' in api).toBe(false)
+  })
+})

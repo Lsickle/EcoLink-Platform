@@ -23,6 +23,9 @@ use Illuminate\Database\Seeder;
  *   CANCELLED alcanzable desde todos los estados NO-finales
  *   (DRAFT/SUBMITTED/UNDER_REVIEW/APPROVED/SCHEDULED/IN_EXECUTION)
  *   REJECTED -> DRAFT (reapertura, D-S23)
+ *   Spec 011 (cadena con Subgestor): UNDER_REVIEW -> INTERMEDIARY_APPROVED
+ *   (SUBGESTOR) -> APPROVED|REJECTED (GESTOR); INTERMEDIARY_APPROVED es
+ *   no-final, así que el GENERATOR también puede cancelar desde ahí.
  *
  * Roles (D-S25, Matriz CRUD §3 desglosada):
  *   - DRAFT -> SUBMITTED: SOLO business_role GENERATOR ("Regla nueva: solo
@@ -64,7 +67,7 @@ use Illuminate\Database\Seeder;
 class ServiceRequestWorkflowSeeder extends Seeder
 {
     private const NON_FINAL_STATUSES = [
-        'DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'SCHEDULED', 'IN_EXECUTION',
+        'DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'INTERMEDIARY_APPROVED', 'APPROVED', 'SCHEDULED', 'IN_EXECUTION',
     ];
 
     public function run(): void
@@ -119,6 +122,14 @@ class ServiceRequestWorkflowSeeder extends Seeder
         $this->createTransition($version->id, 'UNDER_REVIEW', 'APPROVED', businessRoleId: $subgestor->id);
         $this->createTransition($version->id, 'UNDER_REVIEW', 'REJECTED', businessRoleId: $gestor->id);
         $this->createTransition($version->id, 'UNDER_REVIEW', 'REJECTED', businessRoleId: $subgestor->id);
+
+        // Spec 011 (R2, FR-004): en la cadena, el Subgestor aprueba el primer
+        // paso y el Gestor da la aprobación final o rechaza. Que el Subgestor no
+        // salte a APPROVED desde UNDER_REVIEW lo impide
+        // `ServiceRequestDecisionService` (paso actual), no el workflow.
+        $this->createTransition($version->id, 'UNDER_REVIEW', 'INTERMEDIARY_APPROVED', businessRoleId: $subgestor->id);
+        $this->createTransition($version->id, 'INTERMEDIARY_APPROVED', 'APPROVED', businessRoleId: $gestor->id);
+        $this->createTransition($version->id, 'INTERMEDIARY_APPROVED', 'REJECTED', businessRoleId: $gestor->id);
 
         // Reapertura Rechazada -> Borrador (D-S23) -- inferencia de rol, ver docblock.
         $this->createTransition($version->id, 'REJECTED', 'DRAFT', businessRoleId: $generator->id, requiresApproval: true);

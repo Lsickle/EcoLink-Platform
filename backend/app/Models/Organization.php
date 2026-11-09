@@ -46,6 +46,9 @@ class Organization extends Model
     /** @use HasFactory<OrganizationFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    /** Zona por defecto de `organizations.timezone` (T035: punto único; specs 010 y 011). */
+    public const DEFAULT_TIMEZONE = 'America/Bogota';
+
     protected static function booted(): void
     {
         // organizations es la única tabla con un segundo UUID propio

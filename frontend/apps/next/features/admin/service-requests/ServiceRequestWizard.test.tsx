@@ -13,6 +13,7 @@ const createServiceRequestMock = vi.fn()
 const updateServiceRequestMock = vi.fn()
 const submitServiceRequestMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
+const fetchOrganizationMock = vi.fn()
 const pushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -29,6 +30,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     updateServiceRequest: (...args: unknown[]) => updateServiceRequestMock(...args),
     submitServiceRequest: (...args: unknown[]) => submitServiceRequestMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
+    fetchOrganization: (...args: unknown[]) => fetchOrganizationMock(...args),
   }
 })
 
@@ -36,7 +38,13 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; tenant_organization_id: number } | null = {
+let currentUser: {
+  id: number
+  is_platform_staff: boolean
+  permissions: string[]
+  tenant_organization_id: number
+  organization_timezone?: string | null
+} | null = {
   id: 1,
   is_platform_staff: false,
   permissions: ['service_requests.create', 'service_requests.update'],
@@ -186,12 +194,13 @@ describe('ServiceRequestWizard', () => {
     })
     fetchServiceRequestCounterpartiesMock.mockResolvedValue({
       counterparties: [
-        { id: 3, legal_name: 'EcoGestor SAS', tax_id: '900123456-1', role: 'GESTOR', ready_wastes_count: 1 },
+        { id: 3, legal_name: 'EcoGestor SAS', tax_id: '900123456-1', role: 'GESTOR', ready_wastes_count: 1, cartera_blocked: false },
       ],
     })
     fetchEligibleWastesForCounterpartyMock.mockResolvedValue({ wastes: [eligibleWaste()] })
     createServiceRequestMock.mockResolvedValue({ service_request: { id: 500, request_code: 'SR-1-ABCDEFGH' } })
     submitServiceRequestMock.mockResolvedValue({ service_request: { id: 500 } })
+    fetchOrganizationMock.mockResolvedValue({ organization: { id: 1, legal_name: 'Hospital Uno', timezone: 'America/Bogota' } })
   })
 
   afterEach(() => {
@@ -323,7 +332,8 @@ describe('ServiceRequestWizard', () => {
   test('full happy path: create + submit on the final step', async () => {
     render(<ServiceRequestWizard />)
     await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
-    fireEvent.change(screen.getByLabelText('Fecha Deseada de Recolección'), { target: { value: '2026-08-01' } })
+    // Spec 011 (FR-016): la fecha deseada no puede estar en el pasado.
+    fireEvent.change(screen.getByLabelText('Fecha Deseada de Recolección'), { target: { value: '2099-08-01' } })
     await selectBranch()
     await elegirDestinatario()
 
@@ -573,6 +583,271 @@ describe('ServiceRequestWizard', () => {
         3,
         expect.objectContaining({ organizationId: 2, branchId: 3 })
       )
+    })
+  })
+  // ---------------------------------------------------------------------
+  // Spec 011 (US3, US4, US6): condiciones al crear y al enviar.
+  // ---------------------------------------------------------------------
+  describe('condiciones de la Solicitud de Cargue (spec 011)', () => {
+    async function selectUnitKg() {
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText('Unidad'))
+      })
+      const unitOption = await screen.findByRole('option', { name: 'KG' })
+      await act(async () => {
+        fireEvent.pointerDown(unitOption)
+        fireEvent.click(unitOption)
+      })
+    }
+
+    // Paso 1 con sede y destinatario, Paso 2 con un residuo listo.
+    async function fillUntilStep2(quantity = '850') {
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      await selectBranch()
+      await elegirDestinatario()
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 6 — Selección de Residuos' })
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: quantity } })
+      await selectUnitKg()
+    }
+
+    async function goToStep6() {
+      for (let i = 0; i < 4; i++) {
+        fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      }
+      await screen.findByRole('heading', { name: 'Paso 6 de 6 — Confirmación y Envío' })
+    }
+
+    test('la casilla "Servicio exclusivo" del Paso 1 se envía y se ve en el resumen', async () => {
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      const exclusive = screen.getByRole('checkbox', { name: /Servicio exclusivo/ })
+      expect(exclusive).toHaveAttribute('aria-checked', 'false')
+      fireEvent.click(exclusive)
+      expect(exclusive).toHaveAttribute('aria-checked', 'true')
+
+      await selectBranch()
+      await elegirDestinatario()
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 6 — Selección de Residuos' })
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '850' } })
+      await selectUnitKg()
+      await goToStep6()
+
+      expect(screen.getAllByText('Servicio exclusivo').length).toBeGreaterThan(0)
+      expect(screen.getByText('Servicio:', { exact: false }).closest('p')).toHaveTextContent('Servicio: Exclusivo')
+
+      fireEvent.click(screen.getByRole('button', { name: /Enviar Solicitud/ }))
+      await vi.waitFor(() => expect(createServiceRequestMock).toHaveBeenCalled())
+      expect(createServiceRequestMock.mock.calls[0][0]).toMatchObject({ is_exclusive_service: true })
+    })
+
+    test('sin marcar, se envía is_exclusive_service: false', async () => {
+      await fillUntilStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+
+      await vi.waitFor(() => expect(createServiceRequestMock).toHaveBeenCalled())
+      expect(createServiceRequestMock.mock.calls[0][0]).toMatchObject({ is_exclusive_service: false })
+    })
+
+    test('un destinatario con bloqueo de cartera se marca y no se puede escoger', async () => {
+      fetchServiceRequestCounterpartiesMock.mockResolvedValue({
+        counterparties: [
+          { id: 3, legal_name: 'EcoGestor SAS', tax_id: '900123456-1', role: 'GESTOR', ready_wastes_count: 1, cartera_blocked: false },
+          { id: 4, legal_name: 'Gestor Moroso SAS', tax_id: '900999999-1', role: 'SUBGESTOR', ready_wastes_count: 2, cartera_blocked: true },
+        ],
+      })
+
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      fireEvent.click(await screen.findByRole('combobox', { name: /Destinatario de la Solicitud/ }))
+
+      const blocked = await screen.findByRole('option', { name: /Gestor Moroso SAS/ })
+      expect(blocked).toHaveTextContent(/Bloqueo de cartera/)
+      expect(blocked).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('option', { name: /EcoGestor SAS/ })).not.toHaveAttribute('aria-disabled', 'true')
+    })
+
+    test('la cantidad debe ser mayor que cero: lo avisa y bloquea guardar', async () => {
+      await fillUntilStep2('0')
+
+      expect(screen.getByText('La cantidad debe ser mayor que cero.')).toBeInTheDocument()
+      expect(screen.getByLabelText('Cantidad')).toHaveAttribute('aria-invalid', 'true')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+      expect(await screen.findByText(/Corrija las cantidades/)).toBeInTheDocument()
+      expect(createServiceRequestMock).not.toHaveBeenCalled()
+    })
+
+    test('la fecha deseada no puede estar en el pasado', async () => {
+      render(<ServiceRequestWizard />)
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+      const dateInput = screen.getByLabelText('Fecha Deseada de Recolección')
+      expect(dateInput).toHaveAttribute('min')
+
+      fireEvent.change(dateInput, { target: { value: '2020-01-01' } })
+      expect(screen.getByText('La fecha deseada de recolección no puede estar en el pasado.')).toBeInTheDocument()
+      expect(dateInput).toHaveAttribute('aria-invalid', 'true')
+
+      await selectBranch()
+      await elegirDestinatario()
+      fireEvent.click(screen.getByRole('button', { name: /Siguiente/ }))
+      await screen.findByRole('heading', { name: 'Paso 2 de 6 — Selección de Residuos' })
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Seleccionar Aceite Lubricante Usado' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar Borrador' }))
+
+      expect(await screen.findByText(/Corrija la Fecha Deseada de Recolección/)).toBeInTheDocument()
+      expect(createServiceRequestMock).not.toHaveBeenCalled()
+    })
+
+    test('al enviar, muestra cada error por ítem que devuelve el backend', async () => {
+      submitServiceRequestMock.mockRejectedValue(
+        new ApiValidationError('Los datos proporcionados no son válidos.', {
+          'items.0.waste_treatment_approval_id': ['«Aceite Lubricante Usado»: El tratamiento ya no está vigente.'],
+          'items.0.measurement_unit_id': ['«Aceite Lubricante Usado»: La unidad de medida ya no está disponible.'],
+          counterparty_organization_id: ['El destinatario tiene un bloqueo de cartera con su organización.'],
+        })
+      )
+
+      await fillUntilStep2()
+      await goToStep6()
+      fireEvent.click(screen.getByRole('button', { name: /Enviar Solicitud/ }))
+
+      expect(await screen.findByText('«Aceite Lubricante Usado»: El tratamiento ya no está vigente.')).toBeInTheDocument()
+      expect(screen.getByText('«Aceite Lubricante Usado»: La unidad de medida ya no está disponible.')).toBeInTheDocument()
+      expect(screen.getByText('El destinatario tiene un bloqueo de cartera con su organización.')).toBeInTheDocument()
+      expect(pushMock).not.toHaveBeenCalled()
+    })
+    // Revisión de código (spec 011, FR-016/R5): el backend valida la fecha con
+    // la zona de la organización Generadora; el cliente debe usar la misma.
+    describe('zona horaria de "hoy"', () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      test('tenant: usa organization_timezone de /api/user', async () => {
+        // 12:00 UTC del 9 = 02:00 del 10 en Kiritimati (UTC+14).
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-09T12:00:00Z'))
+        currentUser = { ...currentUser!, organization_timezone: 'Pacific/Kiritimati' }
+
+        render(<ServiceRequestWizard />)
+        await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+
+        expect(screen.getByLabelText('Fecha Deseada de Recolección')).toHaveAttribute('min', '2026-11-10')
+        expect(fetchOrganizationMock).not.toHaveBeenCalled()
+      })
+
+      test('tenant con organization_timezone inválida usa America/Bogota', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-10T03:00:00Z'))
+        currentUser = { ...currentUser!, organization_timezone: 'No/Existe' }
+
+        render(<ServiceRequestWizard />)
+        await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+
+        expect(screen.getByLabelText('Fecha Deseada de Recolección')).toHaveAttribute('min', '2026-11-09')
+      })
+
+      test('tenant con organization_timezone null usa America/Bogota, no UTC', async () => {
+        // 03:00 UTC del 10 = 22:00 del 9 en Bogotá.
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-10T03:00:00Z'))
+        currentUser = { ...currentUser!, organization_timezone: null }
+
+        render(<ServiceRequestWizard />)
+        await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+
+        expect(screen.getByLabelText('Fecha Deseada de Recolección')).toHaveAttribute('min', '2026-11-09')
+        expect(fetchOrganizationMock).not.toHaveBeenCalled()
+      })
+
+      test('platform staff: usa la zona de la organización elegida', async () => {
+        // 12:00 UTC del 9 = 02:00 del 10 en Kiritimati (UTC+14).
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-09T12:00:00Z'))
+        currentUser = {
+          id: 1,
+          is_platform_staff: true,
+          permissions: ['service_requests.create', 'service_requests.update'],
+          tenant_organization_id: 1,
+        }
+        searchOrganizationsMock.mockResolvedValue({
+          ...emptyPage,
+          data: [{ id: 1, legal_name: 'Hospital Uno', tax_id: '800-1' }],
+        })
+        fetchOrganizationMock.mockResolvedValue({ organization: { id: 1, legal_name: 'Hospital Uno', timezone: 'Pacific/Kiritimati' } })
+
+        render(<ServiceRequestWizard />)
+        await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+        fireEvent.focus(screen.getByLabelText('Organización'))
+        fireEvent.click(await screen.findByRole('button', { name: /Hospital Uno/ }))
+
+        await vi.waitFor(() => expect(fetchOrganizationMock).toHaveBeenCalledWith(1))
+        await vi.waitFor(() =>
+          expect(screen.getByLabelText('Fecha Deseada de Recolección')).toHaveAttribute('min', '2026-11-10')
+        )
+      })
+
+      test('una zona inválida cae a America/Bogota sin romper la pantalla', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-10T03:00:00Z'))
+        currentUser = {
+          id: 1,
+          is_platform_staff: true,
+          permissions: ['service_requests.create', 'service_requests.update'],
+          tenant_organization_id: 1,
+        }
+        searchOrganizationsMock.mockResolvedValue({
+          ...emptyPage,
+          data: [{ id: 1, legal_name: 'Hospital Uno', tax_id: '800-1' }],
+        })
+        fetchOrganizationMock.mockResolvedValue({ organization: { id: 1, legal_name: 'Hospital Uno', timezone: 'No/Existe' } })
+
+        render(<ServiceRequestWizard />)
+        await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+        fireEvent.focus(screen.getByLabelText('Organización'))
+        fireEvent.click(await screen.findByRole('button', { name: /Hospital Uno/ }))
+
+        await vi.waitFor(() => expect(fetchOrganizationMock).toHaveBeenCalled())
+        expect(screen.getByLabelText('Fecha Deseada de Recolección')).toHaveAttribute('min', '2026-11-09')
+      })
+    })
+
+    test('el 422 del servidor en la fecha deseada se muestra en el campo', async () => {
+      const dateMessage = 'La fecha deseada de recolección ya pasó. Actualícela o déjela vacía antes de enviar la solicitud.'
+      submitServiceRequestMock.mockRejectedValue(
+        new ApiValidationError('Los datos proporcionados no son válidos.', {
+          requested_collection_date: [dateMessage],
+          'items.0.measurement_unit_id': ['«Aceite Lubricante Usado»: La unidad de medida ya no está disponible.'],
+        })
+      )
+
+      await fillUntilStep2()
+      await goToStep6()
+      fireEvent.click(screen.getByRole('button', { name: /Enviar Solicitud/ }))
+      await screen.findByText('«Aceite Lubricante Usado»: La unidad de medida ya no está disponible.')
+
+      for (let i = 0; i < 5; i++) {
+        fireEvent.click(screen.getByRole('button', { name: /Anterior/ }))
+      }
+      await screen.findByRole('heading', { name: 'Paso 1 de 6 — Información General' })
+
+      const dateInput = screen.getByLabelText('Fecha Deseada de Recolección')
+      expect(dateInput).toHaveAttribute('aria-invalid', 'true')
+      const describedBy = dateInput.getAttribute('aria-describedby') ?? ''
+      const fieldMessages = describedBy
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ')
+      expect(fieldMessages).toContain(dateMessage)
+
+      // Al cambiar la fecha, el error del servidor deja de aplicar.
+      fireEvent.change(dateInput, { target: { value: '2099-08-01' } })
+      expect(screen.getByLabelText('Fecha Deseada de Recolección')).not.toHaveAttribute('aria-invalid')
     })
   })
 })

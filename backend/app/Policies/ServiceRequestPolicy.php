@@ -5,29 +5,25 @@ namespace App\Policies;
 use App\Models\Organization;
 use App\Models\User;
 use App\Models\WasteServiceRequest;
-use App\Models\WasteServiceRequestItem;
 
 /**
- * Fase 1b del Módulo Solicitudes de Servicio. Acceso NO simétrico entre los
- * dos lados de la relación (distinto del acceso dual platform-staff-vs-tenant
- * simple del resto del proyecto, y distinto también del acceso cruzado
- * simétrico de `WasteTreatmentApprovalPolicy`):
+ * Fase 1b del Módulo Solicitudes de Servicio (Solicitud de Cargue). Acceso NO
+ * simétrico entre los lados de la relación:
  * - El GENERADOR dueño (`WasteServiceRequest::isAccessibleBy()`) ve/edita/
  *   cancela SU PROPIA solicitud completa.
- * - Un GESTOR con AL MENOS UN ítem asignado (vía
- *   `waste_service_request_items.waste_treatment_approval.organization_id`)
- *   puede VER la solicitud completa (para dar contexto a su evaluación), pero
- *   SOLO puede EVALUAR (`evaluateItem`) el/los ítems que le pertenecen a ÉL
- *   -- nunca los de otro Gestor en la misma solicitud (D-S25).
+ * - El destinatario y, en la cadena, el Gestor la VEN según
+ *   `WasteServiceRequest::isVisibleTo()` (spec 011, research R3): el Gestor de
+ *   la cadena, solo desde que el Subgestor aprueba el primer paso.
+ * - DECIDE (spec 011, FR-007) la solicitud completa SOLO la organización del
+ *   paso actual (`pendingDeciderOrganizationId()`), con
+ *   `service_requests.evaluate`. Reemplaza la evaluación por ítem
+ *   (`evaluateItem`, D-S25), retirada con la spec 011.
  * - platform staff: acceso total, mismo criterio que el resto del proyecto.
  *
  * Invocación EXPLÍCITA (`new ServiceRequestPolicy`), NO `Gate::authorize()`
  * auto-descubierto -- mismo criterio ya establecido por `PreapprovedWastePolicy`:
- * esta clase cubre DOS modelos (`WasteServiceRequest` y
- * `WasteServiceRequestItem`), así que su nombre no sigue la convención
- * Modelo+"Policy" que Laravel resuelve automáticamente para ninguno de los
- * dos -- Laravel solo auto-descubre `WasteServiceRequestPolicy`/
- * `WasteServiceRequestItemPolicy`, no `ServiceRequestPolicy`.
+ * su nombre no sigue la convención Modelo+"Policy" que Laravel resuelve
+ * automáticamente (`WasteServiceRequestPolicy`).
  */
 class ServiceRequestPolicy
 {
@@ -36,37 +32,47 @@ class ServiceRequestPolicy
         return $actor->hasPermission('service_requests.read');
     }
 
+    /**
+     * Spec 011 (research R3, FR-011/FR-012): la visibilidad vive en
+     * `WasteServiceRequest::isVisibleTo()` (misma regla que el scope
+     * `visibleTo()` de `index()`). Reemplaza el criterio anterior, en el que el
+     * destinatario y el Gestor detrás veían la solicitud desde el Borrador.
+     */
     public function view(User $actor, WasteServiceRequest $serviceRequest): bool
     {
-        return $actor->hasPermission('service_requests.read')
-            && (
-                $serviceRequest->isAccessibleBy($actor)
-                || $this->isDestinationOf($serviceRequest, $actor)
-                || $this->hasAnyItemAssignedTo($serviceRequest, $actor)
-            );
+        return $actor->hasPermission('service_requests.read') && $serviceRequest->isVisibleTo($actor);
     }
 
     /**
-     * Destinatario de la cabecera (2026-08-18): la CONTRAPARTE comercial o el
-     * GESTOR que queda detrás. Ambos lados ven la solicitud -- cuando hay un
-     * Subgestor de por medio, la solicitud "se gestiona entre los dos".
-     *
-     * `hasAnyItemAssignedTo()` sigue existiendo, pero ya solo cubre las
-     * solicitudes ANTERIORES al destinatario único, que no tienen estas dos
-     * columnas: sin él, un Gestor perdería el acceso a sus propias solicitudes
-     * históricas.
+     * Spec 011 (FR-007): el actor puede intentar decidir esta solicitud --
+     * permiso `service_requests.evaluate` (ADMINISTRADOR, OPERACIONES y
+     * TÉCNICO AMBIENTAL, decisión 6) y ser de una organización que decide en
+     * ella (destinatario o Gestor; en filas viejas, el Gestor de la
+     * evaluación) y que la ve. Platform staff siempre (corrección a la spec en
+     * el plan). No dice si le toca el paso ACTUAL: eso lo resuelve
+     * `ServiceRequestDecisionService` sobre la fila bloqueada.
      */
-    private function isDestinationOf(WasteServiceRequest $serviceRequest, User $actor): bool
+    public function participatesInDecision(User $actor, WasteServiceRequest $serviceRequest): bool
     {
-        if ($actor->tenant_organization_id === null) {
+        if (! $actor->hasPermission('service_requests.evaluate')) {
             return false;
         }
 
-        return in_array(
-            $actor->tenant_organization_id,
-            [$serviceRequest->counterparty_organization_id, $serviceRequest->gestor_organization_id],
-            true,
-        );
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId === null || ! $serviceRequest->isVisibleTo($actor)) {
+            return false;
+        }
+
+        if ($serviceRequest->counterparty_organization_id === null) {
+            return $this->hasAnyItemAssignedTo($serviceRequest, $actor);
+        }
+
+        return in_array($tenantId, [$serviceRequest->counterparty_organization_id, $serviceRequest->gestor_organization_id], true);
     }
 
     /**
@@ -134,14 +140,9 @@ class ServiceRequestPolicy
     }
 
     /**
-     * D-S25: SOLO el Gestor dueño de ESTE ítem específico (o platform staff)
-     * -- ver `WasteServiceRequestItem::isEvaluableBy()`.
+     * D-S25: en las filas viejas sin destinatario, el Gestor de la evaluación
+     * de algún ítem.
      */
-    public function evaluateItem(User $actor, WasteServiceRequestItem $item): bool
-    {
-        return $actor->hasPermission('service_requests.evaluate') && $item->isEvaluableBy($actor);
-    }
-
     private function hasAnyItemAssignedTo(WasteServiceRequest $serviceRequest, User $actor): bool
     {
         if ($actor->tenant_organization_id === null) {

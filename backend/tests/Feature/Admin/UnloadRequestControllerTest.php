@@ -128,9 +128,11 @@ function urConfirmedScheduleFixture(Organization $generator, Organization $gesto
         'waste_id' => $waste->id,
     ]);
 
+    // Spec 011 (FR-027): Programación exige la aprobación final de la cabecera.
     $serviceRequest = WasteServiceRequest::factory()->create([
         'organization_id' => $generator->id,
         'branch_id' => $generatorBranch->id,
+        'service_status_id' => \App\Models\ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
     ]);
 
     $acceptedStatusId = ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id');

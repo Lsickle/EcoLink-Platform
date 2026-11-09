@@ -9,6 +9,7 @@ use App\Models\CancellationReason;
 use App\Models\Organization;
 use App\Models\ServiceItemStatus;
 use App\Models\ServiceStatus;
+use App\Models\User;
 use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
@@ -16,11 +17,13 @@ use App\Models\WasteTreatmentApproval;
 use App\Notifications\ServiceRequestSubmittedNotification;
 use App\Policies\ServiceRequestPolicy;
 use App\Services\CommercialCounterpartyService;
-use App\Services\TreatmentApprovalPresenter;
 use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
+use App\Services\ServiceRequestDecisionService;
+use App\Services\TreatmentApprovalPresenter;
 use App\Services\WasteEligibilityService;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -48,14 +51,17 @@ class ServiceRequestController extends Controller
 {
     use LogsSecurityEvents;
 
+
     /**
-     * Un Generador ve SUS solicitudes (`organization_id` propio); un Gestor
-     * ve las solicitudes donde tiene AL MENOS UN ítem asignado (join sobre
-     * `waste_service_request_items.waste_treatment_approval.organization_id`);
-     * platform staff ve todas (filtro `organization_id` opcional, mismo
-     * patrón ya usado en `PreapprovedWasteController::index()`). Una misma
-     * organización con doble capacidad (Generador Y Gestor) ve la UNIÓN de
-     * ambos criterios.
+     * Un Generador ve SUS solicitudes (`organization_id` propio); el
+     * destinatario y el Gestor, según `WasteServiceRequest::scopeVisibleTo()`
+     * (spec 011, research R3); en filas viejas sin destinatario, el Gestor con
+     * AL MENOS UN ítem asignado; platform staff ve todas (filtro
+     * `organization_id` opcional, mismo patrón ya usado en
+     * `PreapprovedWasteController::index()`). Una misma organización con doble
+     * capacidad (Generador Y Gestor) ve la UNIÓN de ambos criterios.
+     * Spec 011 (FR-026): `status=INTERMEDIARY_APPROVED` filtra las "Aprobadas
+     * por el Subgestor".
      */
     public function index(Request $request)
     {
@@ -68,24 +74,35 @@ class ServiceRequestController extends Controller
 
         $serviceRequests = WasteServiceRequest::query()
             ->when($actor->isPlatformStaff(), fn ($query) => $query->when($organizationId, fn ($query) => $query->where('organization_id', $organizationId)))
-            ->when(! $actor->isPlatformStaff(), function ($query) use ($actor) {
-                $query->where(function ($query) use ($actor) {
-                    $query->where('organization_id', $actor->tenant_organization_id)
-                        // Destinatario de la cabecera (2026-08-18): la
-                        // contraparte comercial y el Gestor detrás ven la
-                        // solicitud. El join contra los ítems sigue solo por
-                        // las solicitudes ANTERIORES al destinatario único, que
-                        // no tienen estas columnas.
-                        ->orWhere('counterparty_organization_id', $actor->tenant_organization_id)
-                        ->orWhere('gestor_organization_id', $actor->tenant_organization_id)
-                        ->orWhereHas('items.wasteTreatmentApproval', function ($query) use ($actor) {
-                            $query->where('organization_id', $actor->tenant_organization_id);
-                        });
-                });
-            })
+            // Spec 011 (research R3, FR-011/FR-012): el destinatario la ve desde
+            // que se envía (no los Borradores); el Gestor de la cadena, solo
+            // desde que el Subgestor aprobó el primer paso. El join contra los
+            // ítems queda solo para las filas ANTERIORES al destinatario único.
+            ->visibleTo($actor)
+            // T035 (hallazgo 5): el paso de cada fila sin consultas por fila.
+            ->withDecisionAggregates()
             ->when($search, fn ($query) => $query->where('request_code', 'ILIKE', "%{$search}%"))
-            ->when($statusCode, function ($query) use ($statusCode) {
-                $query->whereHas('serviceStatus', fn ($query) => $query->where('code', $statusCode));
+            ->when($statusCode, function ($query) use ($statusCode, $actor) {
+                $hasStatus = fn (string $code) => fn ($query) => $query->whereHas('serviceStatus', fn ($query) => $query->where('code', $code));
+
+                if ($actor->isPlatformStaff() || ! in_array($statusCode, ['UNDER_REVIEW', 'INTERMEDIARY_APPROVED'], true)) {
+                    $query->where($hasStatus($statusCode));
+
+                    return;
+                }
+
+                // Spec 011 (decisión del usuario 2026-11-09): para el Generador
+                // dueño, INTERMEDIARY_APPROVED es UNDER_REVIEW (ver
+                // `generatorChainView()`). Sus propias solicitudes en ese
+                // estado entran con `UNDER_REVIEW` y no con
+                // `INTERMEDIARY_APPROVED`; las que ve como destinatario o
+                // Gestor, con su estado real.
+                $ownerId = $actor->tenant_organization_id;
+
+                $statusCode === 'UNDER_REVIEW'
+                    ? $query->where(fn ($query) => $query->where($hasStatus('UNDER_REVIEW'))
+                        ->orWhere(fn ($query) => $query->where('organization_id', $ownerId)->where($hasStatus('INTERMEDIARY_APPROVED'))))
+                    : $query->where($hasStatus('INTERMEDIARY_APPROVED'))->where('organization_id', '!=', $ownerId);
             })
             ->with([
                 'organization:id,legal_name',
@@ -94,22 +111,128 @@ class ServiceRequestController extends Controller
                 'counterpartyOrganization:id,legal_name',
                 'branch:id,name',
                 'serviceStatus',
+                // Spec 011 (FR-024): quién decidió cada paso.
+                'intermediaryDecidedByUser:id,username',
+                'decidedByUser:id,username',
             ])
             ->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', 15));
+            // T033: tope de 100 filas por página.
+            ->paginate(min(max($request->integer('per_page', 15), 1), 100));
 
-        // Spec 006, T029b M2: al Generador no se le envía el id del Gestor que
-        // está detrás de su contraparte. La regla de destinatario único se
-        // resuelve en el servidor, así que el cliente no lo necesita.
-        if (! $actor->isPlatformStaff()) {
-            $serviceRequests->getCollection()->each(function (WasteServiceRequest $serviceRequest) use ($actor) {
-                if ($serviceRequest->organization_id === $actor->tenant_organization_id) {
-                    $this->maskGestorIdForGenerator($serviceRequest);
-                }
-            });
-        }
+        // Spec 011 (contracts/api.md): paso actual y quién decide, calculados
+        // ANTES de la máscara de la spec 006 (que reescribe el Gestor).
+        $serviceRequests->getCollection()->transform(function (WasteServiceRequest $serviceRequest) use ($actor) {
+            $decision = $this->decisionFields($serviceRequest);
+            $serviceRequest->makeHidden(WasteServiceRequest::DECISION_AGGREGATE_COLUMNS);
+
+            if (! $this->isGeneratorView($serviceRequest, $actor)) {
+                return [...$serviceRequest->toArray(), ...$decision];
+            }
+
+            // Spec 006, T029b M2: al Generador no se le envía el id del Gestor
+            // que está detrás de su contraparte. La regla de destinatario único
+            // se resuelve en el servidor, así que el cliente no lo necesita.
+            $isChain = $decision['requires_intermediary_approval'];
+            $this->maskGestorIdForGenerator($serviceRequest);
+
+            return $this->generatorChainView([...$serviceRequest->toArray(), ...$decision], $serviceRequest, $isChain);
+        });
 
         return response()->json($serviceRequests);
+    }
+
+    /**
+     * El actor mira la solicitud como su Generador dueño (no platform staff):
+     * aplica la máscara de la spec 006 (FR-013).
+     */
+    private function isGeneratorView(WasteServiceRequest $serviceRequest, User $actor): bool
+    {
+        return ! $actor->isPlatformStaff() && $serviceRequest->organization_id === $actor->tenant_organization_id;
+    }
+
+    /**
+     * Spec 011 (contracts/api.md, FR-024/FR-025): campos del paso actual, que
+     * el frontend usa para el texto del paso y para mostrar "Aprobar/Rechazar
+     * solicitud" solo a quien decide.
+     *
+     * Se calcula sobre el modelo SIN la máscara de la spec 006 (que reescribe
+     * el Gestor); `generatorChainView()` aplica después la vista del
+     * Generador.
+     *
+     * @return array{pending_decider_organization_id: int|null, requires_intermediary_approval: bool, rejected_step: string|null}
+     */
+    private function decisionFields(WasteServiceRequest $serviceRequest): array
+    {
+        return [
+            'pending_decider_organization_id' => $serviceRequest->pendingDeciderOrganizationId(),
+            'requires_intermediary_approval' => $serviceRequest->requiresIntermediaryApproval(),
+            'rejected_step' => $serviceRequest->rejected_step,
+        ];
+    }
+
+    /**
+     * Spec 011 (spec 006 FR-013; decisión del usuario 2026-11-09): el
+     * Generador de una solicitud en cadena NO percibe el paso intermedio.
+     * Para él es una solicitud de un solo paso con su contraparte (el
+     * Subgestor):
+     *   - `INTERMEDIARY_APPROVED` se ve como `UNDER_REVIEW` (`service_status`
+     *     y `service_status_id`);
+     *   - sin `intermediary_decided_at/by/by_user`;
+     *   - `requires_intermediary_approval: false`, `rejected_step: FINAL` y
+     *     el decisor pendiente es su contraparte;
+     *   - sin el usuario del Gestor que tomó la decisión final
+     *     (`decided_by`/`decided_by_user` en NULL; sí la fecha y el resultado).
+     * Solo cambia la respuesta; el Subgestor, el Gestor y EcoLink ven el
+     * estado real.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function generatorChainView(array $payload, WasteServiceRequest $serviceRequest, bool $isChain): array
+    {
+        if (! $isChain) {
+            return $payload;
+        }
+
+        if (($payload['service_status']['code'] ?? null) === 'INTERMEDIARY_APPROVED') {
+            $underReview = $this->underReviewStatusFor((int) $serviceRequest->organization_id);
+            $payload['service_status'] = $underReview->toArray();
+            $payload['service_status_id'] = $underReview->id;
+        }
+
+        if ($payload['pending_decider_organization_id'] !== null) {
+            $payload['pending_decider_organization_id'] = $serviceRequest->counterparty_organization_id;
+        }
+
+        if ($serviceRequest->intermediary_decided_at !== null) {
+            $payload['decided_by'] = null;
+            $payload['decided_by_user'] = null;
+        }
+
+        // T033 (hallazgo 5): `updated_by` revelaba al usuario del Gestor que
+        // decidió (o al del Subgestor en el primer paso).
+        unset(
+            $payload['intermediary_decided_at'], $payload['intermediary_decided_by'], $payload['intermediary_decided_by_user'],
+            $payload['updated_by'], $payload['updated_by_user'],
+        );
+
+        $payload['requires_intermediary_approval'] = false;
+        $payload['rejected_step'] = $payload['rejected_step'] === null ? null : 'FINAL';
+
+        return $payload;
+    }
+
+    /** @var array<int, ServiceStatus> */
+    private array $underReviewStatuses = [];
+
+    /** `UNDER_REVIEW` de la organización (personalizado) o el global (D-S02). */
+    private function underReviewStatusFor(int $organizationId): ServiceStatus
+    {
+        return $this->underReviewStatuses[$organizationId] ??= ServiceStatus::query()
+            ->where('code', 'UNDER_REVIEW')
+            ->where(fn ($query) => $query->where('organization_id', $organizationId)->orWhereNull('organization_id'))
+            ->orderByRaw('organization_id IS NULL')
+            ->firstOrFail();
     }
 
     /**
@@ -122,8 +245,8 @@ class ServiceRequestController extends Controller
      * - platform staff o el Generador dueño (`isAccessibleBy()`): ven TODOS
      *   los ítems con su detalle completo, sin cambios.
      * - un Gestor con >=1 ítem propio (nunca dueño): ve el detalle completo
-     *   SOLO de sus propios ítems (`WasteServiceRequestItem::isEvaluableBy()`,
-     *   mismo criterio D-S25 ya usado por `approveItem()`/`rejectItem()`); los
+     *   SOLO de sus propios ítems (el Gestor de su evaluación, D-S25;
+     *   desde la spec 011 solo aplica a filas viejas sin destinatario); los
      *   ítems de OTROS Gestores se reducen a `id`/`item_sequence` (existencia
      *   sin identidad/cantidad/tratamiento), más un `other_items_count`
      *   agregado.
@@ -131,8 +254,19 @@ class ServiceRequestController extends Controller
     public function show(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->view($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de servicio.');
+        abort_unless((new ServiceRequestPolicy)->view($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de cargue.');
 
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest, $actor)]);
+    }
+
+    /**
+     * Detalle de la solicitud tal como lo ve el actor -- `show()` y la
+     * respuesta de `approve()`/`reject()` (spec 011).
+     *
+     * @return array<string, mixed>
+     */
+    private function presentDetail(WasteServiceRequest $serviceRequest, User $actor): array
+    {
         $serviceRequest->load([
             'organization:id,legal_name',
             // Destinatario (2026-08-18): la contraparte comercial y, si es
@@ -152,7 +286,13 @@ class ServiceRequestController extends Controller
             'items.itemStatus',
             'items.measurementUnit',
             'items.physicalState',
+            // Spec 011 (FR-024): quién decidió cada paso.
+            'intermediaryDecidedByUser:id,username',
+            'decidedByUser:id,username',
         ]);
+
+        // Spec 011: antes de la máscara de la spec 006, que reescribe el Gestor.
+        $decision = $this->decisionFields($serviceRequest);
 
         // Destinatario de la cabecera (2026-08-18): la contraparte comercial y
         // el Gestor detrás ven el detalle COMPLETO. Con un solo destinatario ya
@@ -181,21 +321,25 @@ class ServiceRequestController extends Controller
             });
         }
 
-        if ($actor->isPlatformStaff() || $serviceRequest->isAccessibleBy($actor) || $isDestination) {
-            return response()->json(['service_request' => $serviceRequest]);
+        $payload = [...$serviceRequest->toArray(), ...$decision];
+
+        if ($this->isGeneratorView($serviceRequest, $actor)) {
+            $payload = $this->generatorChainView($payload, $serviceRequest, $decision['requires_intermediary_approval']);
         }
 
-        $payload = $serviceRequest->toArray();
+        if ($actor->isPlatformStaff() || $serviceRequest->isAccessibleBy($actor) || $isDestination) {
+            return $payload;
+        }
+
         $otherItemsCount = 0;
 
-        // `isEvaluableBy()` consulta la cabecera para saber si el actor es el
-        // destinatario. Sin fijar aquí la relación INVERSA sería una consulta
-        // por ítem -- y ya tenemos la cabecera en memoria.
-        $serviceRequest->items->each(fn (WasteServiceRequestItem $item) => $item->setRelation('serviceRequest', $serviceRequest));
-
+        // Filas viejas sin destinatario (D-S25): cada Gestor ve el detalle
+        // SOLO de los ítems de su evaluación. Antes lo decidía
+        // `WasteServiceRequestItem::isEvaluableBy()` (retirado con la decisión
+        // por ítem, spec 011): sin destinatario solo quedaba esta condición.
         $payload['items'] = $serviceRequest->items
             ->map(function (WasteServiceRequestItem $item) use ($actor, &$otherItemsCount) {
-                if ($item->isEvaluableBy($actor)) {
+                if ($item->wasteTreatmentApproval?->organization_id === $actor->tenant_organization_id) {
                     return $item->toArray();
                 }
 
@@ -211,7 +355,7 @@ class ServiceRequestController extends Controller
 
         $payload['other_items_count'] = $otherItemsCount;
 
-        return response()->json(['service_request' => $payload]);
+        return $payload;
     }
 
     /**
@@ -299,14 +443,24 @@ class ServiceRequestController extends Controller
             ->filter(fn (WasteTreatmentApproval $approval) => $approval->isTechnicallyComplete())
             ->groupBy(fn (WasteTreatmentApproval $approval) => $service->resolveForApproval($approval)['counterparty_organization_id']);
 
-        $counterparties = $service->counterpartiesFor($generator)
-            ->filter(fn (array $entry) => $withReadyWastes->has($entry['organization']->id))
+        $entries = $service->counterpartiesFor($generator)
+            ->filter(fn (array $entry) => $withReadyWastes->has($entry['organization']->id));
+
+        // Spec 011 (FR-015, R4): el destinatario con bloqueo de cartera sale
+        // marcado, para que el asistente lo explique. Una sola consulta, como
+        // en la solicitud de descargue (spec 009 FR-016a).
+        $blockedIds = (new WasteEligibilityService)->carteraBlockedCounterpartyIds(
+            $generator->id, $entries->map(fn (array $entry) => (int) $entry['organization']->id)->values()->all(),
+        );
+
+        $counterparties = $entries
             ->map(fn (array $entry) => [
                 'id' => $entry['organization']->id,
                 'legal_name' => $entry['organization']->legal_name,
                 'tax_id' => $entry['organization']->tax_id,
                 'role' => $entry['role'],
                 'ready_wastes_count' => $withReadyWastes->get($entry['organization']->id)->count(),
+                'cartera_blocked' => in_array((int) $entry['organization']->id, $blockedIds, true),
             ])
             ->values();
 
@@ -400,9 +554,8 @@ class ServiceRequestController extends Controller
      * actora (anti-IDOR); (b) si trae `waste_treatment_approval_id`, esa
      * aprobación pertenece al MISMO residuo (anti-IDOR de aprobación ajena)
      * Y tiene AMBOS ejes aprobados (tratamiento viable); (c) cartera
-     * bilateral (D-S04/D-S12): si el par Generador<->Gestor de ese ítem
-     * tiene un `organization_cartera_statuses` activo que bloquea nuevas
-     * solicitudes, 422.
+     * (D-S04/D-S12): spec 011 (FR-014) la revisa UNA vez contra el
+     * destinatario escogido, ya no por ítem contra el Gestor que evaluó.
      */
     public function store(Request $request)
     {
@@ -416,14 +569,14 @@ class ServiceRequestController extends Controller
 
         abort_unless((new ServiceRequestPolicy)->create($actor, $organizationId), 403, 'No tiene permiso para crear solicitudes de servicio.');
 
-        $rules = $this->headerValidationRules();
+        $rules = $this->headerValidationRules(organizationId: $organizationId);
         $rules = array_merge($rules, $this->itemValidationRules());
 
         if ($actor->isPlatformStaff()) {
             $rules['organization_id'] = ['required', 'integer', 'exists:organizations,id'];
         }
 
-        $data = $request->validate($rules);
+        $data = $request->validate($rules, $this->validationMessages());
 
         $this->assertOrganizationCanGenerateWaste($organizationId);
 
@@ -436,6 +589,11 @@ class ServiceRequestController extends Controller
         unset($data['items'], $data['organization_id'], $data['counterparty_organization_id']);
 
         $this->assertActiveCommercialRelationship($organizationId, $counterpartyOrganizationId);
+
+        // Spec 011 (FR-014/FR-015): cartera contra el destinatario escogido.
+        if (($carteraErrors = $this->carteraErrors($organizationId, $counterpartyOrganizationId)) !== []) {
+            throw ValidationException::withMessages($carteraErrors);
+        }
 
         $resolvedItems = $this->resolveAndValidateItems($items, $organizationId);
 
@@ -513,10 +671,9 @@ class ServiceRequestController extends Controller
             ],
         );
 
-        return response()->json(['service_request' => $serviceRequest->fresh([
-            'items', 'serviceStatus', 'organization:id,legal_name', 'branch:id,name',
-            'counterpartyOrganization:id,legal_name', 'gestorOrganization:id,legal_name',
-        ])], 201);
+        // T033 (hallazgo 1): misma presentación con máscara que `show()`; antes
+        // devolvía `gestorOrganization` real al Generador.
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)], 201);
     }
 
     /**
@@ -527,7 +684,7 @@ class ServiceRequestController extends Controller
     public function update(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->update($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de servicio.');
+        abort_unless((new ServiceRequestPolicy)->update($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de cargue.');
 
         if ($serviceRequest->serviceStatus?->code !== 'DRAFT') {
             throw ValidationException::withMessages([
@@ -535,7 +692,7 @@ class ServiceRequestController extends Controller
             ]);
         }
 
-        $data = $request->validate($this->headerValidationRules(sometimes: true));
+        $data = $request->validate($this->headerValidationRules(sometimes: true, organizationId: $serviceRequest->organization_id), $this->validationMessages());
 
         if (array_key_exists('branch_id', $data) && $data['branch_id'] !== null) {
             $this->assertBranchBelongsToOrganization($data['branch_id'], $serviceRequest->organization_id);
@@ -559,7 +716,8 @@ class ServiceRequestController extends Controller
             ['service_request_id' => $serviceRequest->id, 'organization_id' => $serviceRequest->organization_id],
         );
 
-        return response()->json(['service_request' => $serviceRequest->fresh(['items', 'serviceStatus'])]);
+        // T033 (hallazgo 1): misma presentación con máscara que `show()`.
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
     }
 
     /**
@@ -574,47 +732,38 @@ class ServiceRequestController extends Controller
     public function submit(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->update($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de servicio.');
+        abort_unless((new ServiceRequestPolicy)->update($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de cargue.');
 
-        if ($serviceRequest->serviceStatus?->code !== 'DRAFT') {
-            throw ValidationException::withMessages([
-                'service_status' => ['Solo se puede enviar una solicitud en estado Borrador.'],
-            ]);
-        }
+        // T033 (hallazgo 4): estado y revalidación sobre la fila bloqueada --
+        // dos envíos simultáneos no pueden pasar ambos por DRAFT.
+        $serviceRequest = DB::transaction(function () use ($serviceRequest, $actor) {
+            $locked = $this->lockForWrite($serviceRequest);
 
-        $items = $serviceRequest->items()->get();
-
-        if ($items->isEmpty()) {
-            throw ValidationException::withMessages([
-                'items' => ['La solicitud debe tener al menos un ítem para poder enviarse.'],
-            ]);
-        }
-
-        $missing = [];
-
-        foreach ($items as $index => $item) {
-            if ($item->waste_treatment_approval_id === null) {
-                $missing["items.{$index}.waste_treatment_approval_id"] = ['Debe asignar una aprobación de tratamiento vigente a este ítem antes de enviar la solicitud.'];
+            if ($locked->serviceStatus?->code !== 'DRAFT') {
+                throw ValidationException::withMessages([
+                    'service_status' => ['Solo se puede enviar una solicitud en estado Borrador.'],
+                ]);
             }
-            if ($item->estimated_quantity === null) {
-                $missing["items.{$index}.estimated_quantity"] = ['La cantidad estimada es obligatoria antes de enviar la solicitud.'];
+
+            $items = $locked->items()->orderBy('item_sequence')->get();
+
+            if ($items->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'items' => ['La solicitud debe tener al menos un ítem para poder enviarse.'],
+                ]);
             }
-            if ($item->measurement_unit_id === null) {
-                $missing["items.{$index}.measurement_unit_id"] = ['La unidad de medida es obligatoria antes de enviar la solicitud.'];
+
+            $errors = $this->submitErrors($locked, $items);
+
+            if ($errors !== []) {
+                throw ValidationException::withMessages($errors);
             }
-        }
 
-        // Spec 005 (FR-012 "al enviar", RN-056): un residuo pudo excluirse de
-        // la sede después de guardar el borrador. Se suma a los faltantes de
-        // D-S06/D-S07 para responder todo en un solo 422.
-        $missing += $this->branchExclusionErrors((int) $serviceRequest->branch_id, $this->savedItemWastes($items));
+            ServiceRequestApprovalService::transitionHeader($locked, $actor, 'SUBMITTED');
+            ServiceRequestApprovalService::transitionHeader($locked->fresh(), $actor, 'UNDER_REVIEW');
 
-        if ($missing !== []) {
-            throw ValidationException::withMessages($missing);
-        }
-
-        ServiceRequestApprovalService::transitionHeader($serviceRequest, $actor, 'SUBMITTED');
-        ServiceRequestApprovalService::transitionHeader($serviceRequest->fresh(), $actor, 'UNDER_REVIEW');
+            return $locked->fresh();
+        });
 
         // Aviso al DESTINATARIO (2026-08-19). Va DESPUES de las transiciones a
         // proposito: si alguna falla, no se avisa de algo que no ocurrio.
@@ -638,7 +787,17 @@ class ServiceRequestController extends Controller
             ['service_request_id' => $serviceRequest->id, 'organization_id' => $serviceRequest->organization_id],
         );
 
-        return response()->json(['service_request' => $serviceRequest->fresh(['items', 'serviceStatus'])]);
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
+    }
+
+    /**
+     * T033 (hallazgo 4): relee la solicitud con `lockForUpdate()` dentro de la
+     * transacción en curso, para decidir sobre el estado vigente (mismo patrón
+     * que `ServiceRequestDecisionService`).
+     */
+    private function lockForWrite(WasteServiceRequest $serviceRequest): WasteServiceRequest
+    {
+        return WasteServiceRequest::query()->whereKey($serviceRequest->id)->lockForUpdate()->firstOrFail()->load('serviceStatus');
     }
 
     /**
@@ -655,37 +814,44 @@ class ServiceRequestController extends Controller
      * rechazada era un punto final, y el correo de rechazo le promete al
      * Generador que puede corregir y reenviar.
      *
-     * Los items RECHAZADOS vuelven a `PENDING`. No es cosmetico: sin eso la
-     * solicitud reabierta seria OTRO callejon sin salida -- volveria a
-     * `DRAFT` con sus items ya decididos, y al reenviarla el destinatario no
-     * tendria nada que evaluar (la UI solo ofrece Aprobar/Rechazar sobre
-     * items `PENDING`), asi que la cabecera no podria volver a resolverse.
-     *
-     * Los items ya ACEPTADOS se conservan (SUPUESTO, senalado al usuario): se
-     * corrige lo que se rechazo, sin obligar al destinatario a reevaluar lo que
-     * ya habia dado por bueno. La observacion del rechazo NO se borra -- es la
-     * trazabilidad de por que se reabrio.
+     * Spec 011 (FR-009): la decisión es sobre la solicitud completa, así que
+     * TODOS los ítems vuelven a `PENDING` y se limpian las columnas de
+     * decisión (`intermediary_decided_*`, `decided_*`, `rejection_reason`).
+     * Reemplaza el supuesto anterior de conservar los ítems ya aceptados. La
+     * trazabilidad del rechazo queda en `workflow_logs` y en `security_logs`.
      */
     public function reopen(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->reopen($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de servicio.');
+        abort_unless((new ServiceRequestPolicy)->reopen($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de cargue.');
 
-        if ($serviceRequest->serviceStatus?->code !== 'REJECTED') {
-            throw ValidationException::withMessages([
-                'service_status' => ['Solo se puede reabrir una solicitud Rechazada.'],
-            ]);
-        }
-
-        $rejectedItemStatusId = ServiceItemStatus::query()->where('code', 'REJECTED')->value('id');
         $pendingItemStatusId = $this->defaultCatalogId(ServiceItemStatus::class, 'PENDING');
 
-        DB::transaction(function () use ($serviceRequest, $actor, $rejectedItemStatusId, $pendingItemStatusId) {
+        DB::transaction(function () use ($serviceRequest, $actor, $pendingItemStatusId) {
+            // T033 (hallazgo 4): el estado se relee sobre la fila bloqueada.
+            $serviceRequest = $this->lockForWrite($serviceRequest);
+
+            if ($serviceRequest->serviceStatus?->code !== 'REJECTED') {
+                throw ValidationException::withMessages([
+                    'service_status' => ['Solo se puede reabrir una solicitud Rechazada.'],
+                ]);
+            }
+
             ServiceRequestApprovalService::transitionHeader($serviceRequest, $actor, 'DRAFT');
 
-            $serviceRequest->items()
-                ->where('item_status_id', $rejectedItemStatusId)
-                ->update(['item_status_id' => $pendingItemStatusId]);
+            // Spec 011 (FR-009): al reabrir se pierden las decisiones
+            // anteriores, también la aprobación del Subgestor; al reenviarla
+            // empieza por el primer paso. El historial queda en `workflow_logs`.
+            $serviceRequest->forceFill([
+                'intermediary_decided_by' => null,
+                'intermediary_decided_at' => null,
+                'decided_by' => null,
+                'decided_at' => null,
+                'rejection_reason' => null,
+                'updated_by' => $actor->id,
+            ])->save();
+
+            $serviceRequest->items()->update(['item_status_id' => $pendingItemStatusId]);
         });
 
         $this->logSecurityEvent(
@@ -694,13 +860,13 @@ class ServiceRequestController extends Controller
             ['service_request_id' => $serviceRequest->id],
         );
 
-        return response()->json(['service_request' => $serviceRequest->fresh(['items.itemStatus', 'serviceStatus'])]);
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
     }
 
     public function cancel(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->cancel($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de servicio.');
+        abort_unless((new ServiceRequestPolicy)->cancel($actor, $serviceRequest), 403, 'No tiene acceso a esta solicitud de cargue.');
 
         $data = $request->validate([
             'cancellation_reason_id' => [
@@ -718,15 +884,27 @@ class ServiceRequestController extends Controller
             ]);
         }
 
-        ServiceRequestApprovalService::transitionHeader($serviceRequest, $actor, 'CANCELLED');
+        // T033 (hallazgo 4): transición y datos de la cancelación sobre la fila
+        // bloqueada; si otra petición ya la dejó en un estado final, 422.
+        DB::transaction(function () use ($serviceRequest, $actor, $reason, $data) {
+            $locked = $this->lockForWrite($serviceRequest);
 
-        $serviceRequest->forceFill([
-            'cancellation_reason_id' => $reason->id,
-            'cancellation_details' => $data['cancellation_details'] ?? null,
-            'cancelled_by' => $actor->id,
-            'cancelled_at' => now(),
-            'updated_by' => $actor->id,
-        ])->save();
+            if ($locked->serviceStatus?->is_terminal_status) {
+                throw ValidationException::withMessages([
+                    'service_status' => ['La solicitud cambió de estado mientras se procesaba esta acción y ya no se puede cancelar. Recárguela.'],
+                ]);
+            }
+
+            ServiceRequestApprovalService::transitionHeader($locked, $actor, 'CANCELLED');
+
+            $locked->forceFill([
+                'cancellation_reason_id' => $reason->id,
+                'cancellation_details' => $data['cancellation_details'] ?? null,
+                'cancelled_by' => $actor->id,
+                'cancelled_at' => now(),
+                'updated_by' => $actor->id,
+            ])->save();
+        });
 
         $this->logSecurityEvent(
             $request, 'SERVICE_REQUEST_CANCELLED', 'SUCCESS',
@@ -734,54 +912,82 @@ class ServiceRequestController extends Controller
             ['service_request_id' => $serviceRequest->id, 'organization_id' => $serviceRequest->organization_id],
         );
 
-        return response()->json(['service_request' => $serviceRequest->fresh(['serviceStatus', 'cancellationReason'])]);
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
     }
 
     /**
-     * POST .../items/{item}/approve -- delega a
-     * `ServiceRequestApprovalService`, autorizado SOLO al Gestor dueño de
-     * ESE ítem específico (o platform staff).
+     * POST .../{serviceRequest}/approve -- spec 011 (FR-001, FR-003/FR-004):
+     * aprueba el paso ACTUAL de la solicitud completa. En la cadena, el primer
+     * paso (Subgestor) la deja `INTERMEDIARY_APPROVED`; el último, `APPROVED`
+     * con todos los ítems aceptados. Lo decide
+     * `ServiceRequestDecisionService` sobre la fila bloqueada: 403 si el paso
+     * es de otra organización, 409 si `expected_status` no coincide (FR-010),
+     * 422 si no hay paso pendiente o un vínculo dejó de estar activo (FR-019).
      */
-    public function approveItem(Request $request, WasteServiceRequestItem $item)
+    public function approve(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->evaluateItem($actor, $item), 403, 'No tiene permiso para evaluar este ítem.');
+        abort_unless((new ServiceRequestPolicy)->participatesInDecision($actor, $serviceRequest), 403, 'No tiene permiso para decidir esta solicitud.');
 
-        $data = $request->validate(['notes' => ['sometimes', 'nullable', 'string', 'max:1000']]);
+        $data = $request->validate([
+            'expected_status' => ['sometimes', 'nullable', 'string', 'max:40'],
+        ]);
 
-        $item = ServiceRequestApprovalService::approveItem($item, $actor, $data['notes'] ?? null);
+        $result = ServiceRequestDecisionService::approve($serviceRequest, $actor, $data['expected_status'] ?? null);
 
-        $this->logSecurityEvent(
-            $request, 'SERVICE_REQUEST_ITEM_APPROVED', 'SUCCESS',
-            "Ítem '{$item->id}' de la solicitud '{$item->service_request_id}' aprobado.", $actor,
-            ['service_request_item_id' => $item->id, 'service_request_id' => $item->service_request_id, 'organization_id' => $item->wasteTreatmentApproval?->organization_id],
-        );
+        $this->logDecision($request, $actor, $result);
 
-        return response()->json(['item' => $item->fresh(['itemStatus', 'serviceRequest.serviceStatus'])]);
+        return response()->json(['service_request' => $this->presentDetail($result['service_request'], $actor)]);
     }
 
     /**
-     * POST .../items/{item}/reject -- mismo criterio que approveItem(), pero
-     * exige `notes` (motivo de rechazo, mismo patrón que
-     * `WasteTreatmentApprovalController::rejectTechnical()` exige
-     * `technical_notes`).
+     * POST .../{serviceRequest}/reject -- spec 011 (FR-002, FR-006): rechaza
+     * la solicitud completa en cualquier paso, con motivo obligatorio. Mismos
+     * 403/409/422 de estado que `approve()`, sin la revisión de vínculos.
      */
-    public function rejectItem(Request $request, WasteServiceRequestItem $item)
+    public function reject(Request $request, WasteServiceRequest $serviceRequest)
     {
         $actor = $request->user();
-        abort_unless((new ServiceRequestPolicy)->evaluateItem($actor, $item), 403, 'No tiene permiso para evaluar este ítem.');
+        abort_unless((new ServiceRequestPolicy)->participatesInDecision($actor, $serviceRequest), 403, 'No tiene permiso para decidir esta solicitud.');
 
-        $data = $request->validate(['notes' => ['required', 'string', 'max:1000']]);
+        $data = $request->validate([
+            'expected_status' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'reason' => ['required', 'string', 'min:3', 'max:2000'],
+        ]);
 
-        $item = ServiceRequestApprovalService::rejectItem($item, $actor, $data['notes']);
+        $result = ServiceRequestDecisionService::reject($serviceRequest, $actor, $data['reason'], $data['expected_status'] ?? null);
 
-        $this->logSecurityEvent(
-            $request, 'SERVICE_REQUEST_ITEM_REJECTED', 'SUCCESS',
-            "Ítem '{$item->id}' de la solicitud '{$item->service_request_id}' rechazado: {$data['notes']}", $actor,
-            ['service_request_item_id' => $item->id, 'service_request_id' => $item->service_request_id, 'organization_id' => $item->wasteTreatmentApproval?->organization_id],
-        );
+        $this->logDecision($request, $actor, $result, $data['reason']);
 
-        return response()->json(['item' => $item->fresh(['itemStatus', 'serviceRequest.serviceStatus'])]);
+        return response()->json(['service_request' => $this->presentDetail($result['service_request'], $actor)]);
+    }
+
+    /**
+     * Spec 011 (FR-008): auditoría de cada decisión con el paso y la
+     * organización POR LA QUE se decidió (leída de la fila bloqueada) y,
+     * aparte, el tenant del actor -- distintos cuando decide el personal de
+     * EcoLink (mismo criterio que la solicitud de descargue, spec 009 N3).
+     *
+     * @param  array{service_request: WasteServiceRequest, from: string, to: string, decider_organization_id: int|null}  $result
+     */
+    private function logDecision(Request $request, User $actor, array $result, ?string $reason = null): void
+    {
+        $serviceRequest = $result['service_request'];
+
+        [$eventType, $description] = match ($result['to']) {
+            'INTERMEDIARY_APPROVED' => ['SERVICE_REQUEST_INTERMEDIARY_APPROVED', "Solicitud de cargue '{$serviceRequest->request_code}' aprobada por el Subgestor; pendiente de la aprobación final del Gestor."],
+            'APPROVED' => ['SERVICE_REQUEST_APPROVED', "Solicitud de cargue '{$serviceRequest->request_code}' aprobada."],
+            default => ['SERVICE_REQUEST_REJECTED', "Solicitud de cargue '{$serviceRequest->request_code}' rechazada."],
+        };
+
+        $this->logSecurityEvent($request, $eventType, 'SUCCESS', $description, $actor, array_filter([
+            'service_request_id' => $serviceRequest->id,
+            'from' => $result['from'],
+            'to' => $result['to'],
+            'decider_organization_id' => $result['decider_organization_id'],
+            'actor_tenant_organization_id' => $actor->tenant_organization_id,
+            'rejection_reason' => $reason,
+        ], fn ($value) => $value !== null));
     }
 
     /**
@@ -790,6 +996,7 @@ class ServiceRequestController extends Controller
     private function resolveAndValidateItems(array $items, int $organizationId): array
     {
         $resolved = [];
+        $errors = [];
 
         foreach ($items as $index => $itemData) {
             $waste = Waste::query()->find($itemData['waste_id']);
@@ -811,50 +1018,147 @@ class ServiceRequestController extends Controller
                     ]);
                 }
 
-                // Hallazgo Baja (especialista-seguridad, 2026-07-19): alineado con
-                // Waste::hasViableTreatment()/scopeWithViableTreatment(), que YA
-                // exigen is_active=true además de ambos ejes APPROVED -- esta
-                // validación de "aprobación viable" al crear un ítem se había
-                // quedado corta, permitiendo asignar una aprobación desactivada.
-                // El eje COMERCIAL dejo de exigirse (2026-08-14): se resuelve fuera
-                // de la plataforma y no bloquea. Lo que habilita una solicitud es
-                // que el RESIDUO este APROBADO -- un unico dato visible, en vez de
-                // una regla invisible sobre dos ejes de la evaluacion.
-                // `RESTRICTED` retirado (2026-08-18): ver docblock de
-                // `WasteTreatmentApprovalController::approveTechnical()`.
-                if ($approval->technical_status !== 'APPROVED') {
-                    throw ValidationException::withMessages([
-                        "items.{$index}.waste_treatment_approval_id" => ['La aprobación de tratamiento indicada no tiene el eje técnico aprobado.'],
-                    ]);
-                }
-
-                // Spec 008 (FR-007, R9): con Subgestor, también su aprobación
-                // técnica. Lo comercial sigue sin exigirse (FR-010).
-                if ($approval->is_active && ! $approval->isTechnicallyComplete()) {
-                    throw ValidationException::withMessages([
-                        "items.{$index}.waste_treatment_approval_id" => ['La evaluación indicada no tiene todas sus aprobaciones técnicas.'],
-                    ]);
-                }
-
-                if (! $approval->is_active) {
-                    throw ValidationException::withMessages([
-                        "items.{$index}.waste_treatment_approval_id" => ['La aprobación de tratamiento indicada no está vigente.'],
-                    ]);
-                }
-
-                if ($waste->status !== Waste::STATUS_APPROVED) {
-                    throw ValidationException::withMessages([
-                        "items.{$index}.waste_id" => ['Solo se pueden solicitar servicios para residuos en estado Aprobado.'],
-                    ]);
-                }
-
-                $this->assertCarteraNotBlocked($organizationId, $approval->organization_id, $index);
+                $errors = array_merge_recursive($errors, $this->approvalEligibilityErrors($index, $waste, $approval));
             }
 
             $resolved[$index] = ['waste' => $waste, 'approval' => $approval, 'data' => $itemData];
         }
 
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
         return $resolved;
+    }
+
+    /**
+     * Spec 011 (research R5): regla por ítem compartida por `store()` y
+     * `submit()` -- antes solo `store()` la aplicaba completa.
+     *
+     * Hallazgo Baja (especialista-seguridad, 2026-07-19): alineado con
+     * `Waste::hasViableTreatment()`, que exige `is_active=true` además del eje
+     * técnico APPROVED. El eje COMERCIAL dejó de exigirse (2026-08-14): lo que
+     * habilita una solicitud es que el RESIDUO esté APROBADO. `RESTRICTED`
+     * retirado (2026-08-18). Spec 008 (FR-007, R9): con Subgestor, también su
+     * aprobación técnica.
+     *
+     * @return array<string, list<string>>
+     */
+    private function approvalEligibilityErrors(int $index, Waste $waste, WasteTreatmentApproval $approval, string $prefix = ''): array
+    {
+        $errors = [];
+        $approvalKey = "items.{$index}.waste_treatment_approval_id";
+
+        if ($approval->technical_status !== 'APPROVED') {
+            $errors[$approvalKey][] = $prefix.'La aprobación de tratamiento indicada no tiene el eje técnico aprobado.';
+        } elseif (! $approval->is_active) {
+            $errors[$approvalKey][] = $prefix.'La aprobación de tratamiento indicada no está vigente.';
+        } elseif (! $approval->isTechnicallyComplete()) {
+            $errors[$approvalKey][] = $prefix.'La evaluación indicada no tiene todas sus aprobaciones técnicas.';
+        }
+
+        if ($waste->status !== Waste::STATUS_APPROVED) {
+            $errors["items.{$index}.waste_id"][] = $prefix.'Solo se pueden solicitar servicios para residuos en estado Aprobado.';
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Spec 011 (FR-016/FR-017, research R5): revalidación completa al enviar,
+     * sobre lo guardado, en un solo 422. Las condiciones pudieron cambiar
+     * desde que se guardó el Borrador. Cada error de un ítem nombra el residuo.
+     *
+     * @param  Collection<int, WasteServiceRequestItem>  $items  ordenados por `item_sequence`
+     * @return array<string, list<string>>
+     */
+    private function submitErrors(WasteServiceRequest $serviceRequest, Collection $items): array
+    {
+        $errors = [];
+        $generatorId = (int) $serviceRequest->organization_id;
+
+        // Vínculos (Generador <-> destinatario y, en la cadena, Subgestor <->
+        // Gestor) y cartera contra el destinatario. Las filas viejas sin
+        // destinatario no tienen con quién revisarlos.
+        if ($serviceRequest->counterparty_organization_id !== null) {
+            if (! ServiceRequestDecisionService::generatorLinkIsActive($serviceRequest)) {
+                $errors['counterparty_organization_id'][] = 'Ya no tiene una relación comercial activa con el destinatario de la solicitud.';
+            }
+
+            if ($serviceRequest->requiresIntermediaryApproval() && ! ServiceRequestDecisionService::chainLinkIsActive($serviceRequest)) {
+                $errors['relationship'][] = 'El vínculo entre el Subgestor y el Gestor que trata los residuos ya no está activo.';
+            }
+
+            $errors = array_merge_recursive($errors, $this->carteraErrors($generatorId, (int) $serviceRequest->counterparty_organization_id));
+        }
+
+        // La sede de origen sigue siendo del Generador.
+        $branch = Branch::query()->find($serviceRequest->branch_id);
+
+        // T035 (hallazgo 4): también activa.
+        if ($branch === null || (int) $branch->organization_id !== $generatorId || ! $branch->is_active) {
+            $errors['branch_id'][] = 'La sede de origen ya no es una sede activa de su organización.';
+        }
+
+        // La fecha deseada, si se indicó, no está en el pasado (en la zona de
+        // la organización del Generador).
+        if ($serviceRequest->requested_collection_date !== null
+            && $serviceRequest->requested_collection_date->toDateString() < $this->todayFor($generatorId)) {
+            $errors['requested_collection_date'][] = 'La fecha deseada de recolección ya pasó. Actualícela o déjela vacía antes de enviar la solicitud.';
+        }
+
+        $items->loadMissing(['waste', 'wasteTreatmentApproval', 'measurementUnit']);
+        $service = new CommercialCounterpartyService;
+
+        foreach ($items->values() as $index => $item) {
+            $prefix = '«'.($item->waste?->name ?? $item->waste_name_snapshot).'»: ';
+            $approval = $item->wasteTreatmentApproval;
+
+            if ($item->waste === null) {
+                $errors["items.{$index}.waste_id"][] = $prefix.'El residuo ya no existe.';
+            }
+
+            if ($approval === null) {
+                $errors["items.{$index}.waste_treatment_approval_id"][] = $prefix.'Debe asignar una aprobación de tratamiento vigente a este ítem antes de enviar la solicitud.';
+            } elseif ($item->waste !== null) {
+                $errors = array_merge_recursive($errors, $this->approvalEligibilityErrors($index, $item->waste, $approval, $prefix));
+
+                // Atribuible al MISMO destinatario y al MISMO Gestor de la
+                // cabecera (regla del destinatario único).
+                if ($serviceRequest->counterparty_organization_id !== null) {
+                    $destination = $service->resolveForApproval($approval);
+
+                    if ($destination['counterparty_organization_id'] !== (int) $serviceRequest->counterparty_organization_id
+                        || $destination['gestor_organization_id'] !== (int) $serviceRequest->gestor_organization_id) {
+                        $errors["items.{$index}.waste_id"][] = $prefix.'El tratamiento de este residuo no corresponde al destinatario de la solicitud.';
+                    }
+                }
+            }
+
+            if ($item->estimated_quantity === null) {
+                $errors["items.{$index}.estimated_quantity"][] = $prefix.'La cantidad estimada es obligatoria antes de enviar la solicitud.';
+            } elseif ((float) $item->estimated_quantity <= 0) {
+                $errors["items.{$index}.estimated_quantity"][] = $prefix.'La cantidad estimada debe ser mayor que cero.';
+            }
+
+            if ($item->measurement_unit_id === null) {
+                $errors["items.{$index}.measurement_unit_id"][] = $prefix.'La unidad de medida es obligatoria antes de enviar la solicitud.';
+            } elseif ($item->measurementUnit === null || ! $item->measurementUnit->is_active) {
+                $errors["items.{$index}.measurement_unit_id"][] = $prefix.'La unidad de medida ya no está disponible. Edite el ítem antes de enviar la solicitud.';
+            }
+        }
+
+        // Spec 005 (FR-012 "al enviar", RN-056): un residuo pudo excluirse de
+        // la sede después de guardar el borrador.
+        return array_merge_recursive($errors, $this->branchExclusionErrors((int) $serviceRequest->branch_id, $this->savedItemWastes($items)));
+    }
+
+    /** Spec 011 (FR-016, R5): "hoy" en la zona de la organización del Generador. */
+    private function todayFor(int $organizationId): string
+    {
+        $timezone = Organization::query()->whereKey($organizationId)->value('timezone') ?: Organization::DEFAULT_TIMEZONE;
+
+        return now($timezone)->toDateString();
     }
 
     /**
@@ -935,19 +1239,21 @@ class ServiceRequestController extends Controller
     }
 
     /**
-     * D-S04/D-S12: si existe una fila `organization_cartera_statuses`
-     * ACTIVA para el par Generador<->Gestor de este ítem y su estado
-     * bloquea nuevas solicitudes (`cartera_statuses.blocks_new_requests`),
-     * rechaza la creación completa con 422.
+     * Spec 011 (FR-014, research R4): el bloqueo de cartera se revisa contra
+     * el DESTINATARIO escogido (Subgestor o Gestor), como en la solicitud de
+     * descargue -- ya no contra el Gestor que evaluó cada residuo (D-S04/D-S12
+     * se conserva en la regla: una fila `organization_cartera_statuses` activa
+     * cuyo estado bloquea nuevas solicitudes).
+     *
+     * @return array<string, list<string>>
      */
-    private function assertCarteraNotBlocked(int $generatorOrganizationId, int $gestorOrganizationId, int $itemIndex): void
+    private function carteraErrors(int $generatorOrganizationId, int $counterpartyOrganizationId): array
     {
-        // Spec 009 (R6): la consulta vive en `WasteEligibilityService`.
-        if ((new WasteEligibilityService)->carteraBlocks($generatorOrganizationId, $gestorOrganizationId)) {
-            throw ValidationException::withMessages([
-                "items.{$itemIndex}.waste_treatment_approval_id" => ['No es posible crear solicitudes para este Gestor: el estado de cartera actual las bloquea.'],
-            ]);
+        if (! (new WasteEligibilityService)->carteraBlocks($generatorOrganizationId, $counterpartyOrganizationId)) {
+            return [];
         }
+
+        return ['counterparty_organization_id' => ['No es posible crear ni enviar solicitudes a este destinatario: el estado de cartera actual las bloquea.']];
     }
 
     private function assertOrganizationCanGenerateWaste(?int $organizationId): void
@@ -1039,7 +1345,7 @@ class ServiceRequestController extends Controller
     }
 
     /**
-     * @param  class-string<\Illuminate\Database\Eloquent\Model>  $modelClass
+     * @param  class-string<Model>  $modelClass
      */
     private function defaultCatalogId(string $modelClass, string $code, array $extraWhere = []): int
     {
@@ -1058,7 +1364,7 @@ class ServiceRequestController extends Controller
         return $id;
     }
 
-    private function headerValidationRules(bool $sometimes = false): array
+    private function headerValidationRules(bool $sometimes = false, ?int $organizationId = null): array
     {
         $required = $sometimes ? 'sometimes' : 'required';
 
@@ -1073,7 +1379,9 @@ class ServiceRequestController extends Controller
             'counterparty_organization_id' => $sometimes
                 ? ['sometimes', 'prohibited']
                 : ['required', 'integer', 'exists:organizations,id'],
-            'requested_collection_date' => ['sometimes', 'nullable', 'date'],
+            // Spec 011 (FR-016/FR-018): la fecha deseada no puede estar en el
+            // pasado, en la zona de la organización del Generador.
+            'requested_collection_date' => ['sometimes', 'nullable', 'date', 'after_or_equal:'.$this->todayFor((int) $organizationId)],
             'estimated_ready_date' => ['sometimes', 'nullable', 'date'],
             'scheduled_collection_date' => ['sometimes', 'nullable', 'date'],
             'estimated_total_weight' => ['sometimes', 'nullable', 'numeric', 'min:0'],
@@ -1084,6 +1392,9 @@ class ServiceRequestController extends Controller
             'requires_audit' => ['sometimes', 'boolean'],
             'requires_photo_record' => ['sometimes', 'boolean'],
             'requires_container_return' => ['sometimes', 'boolean'],
+            // Spec 011 (FR-029): servicio exclusivo; solo en Borrador (`update()`
+            // exige DRAFT), y queda fijo al enviar.
+            'is_exclusive_service' => ['sometimes', 'boolean'],
             'estimated_height' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'estimated_width' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'estimated_length' => ['sometimes', 'nullable', 'numeric', 'min:0'],
@@ -1095,13 +1406,25 @@ class ServiceRequestController extends Controller
         ];
     }
 
+    /**
+     * @return array<string, string>
+     */
+    private function validationMessages(): array
+    {
+        return [
+            'requested_collection_date.after_or_equal' => 'La fecha deseada de recolección no puede estar en el pasado.',
+            'items.*.estimated_quantity.gt' => 'La cantidad estimada debe ser mayor que cero.',
+        ];
+    }
+
     private function itemValidationRules(): array
     {
         return [
             'items' => ['required', 'array', 'min:1', 'max:100'],
             'items.*.waste_id' => ['required', 'integer', 'exists:wastes,id'],
             'items.*.waste_treatment_approval_id' => ['sometimes', 'nullable', 'integer', 'exists:waste_treatment_approvals,id'],
-            'items.*.estimated_quantity' => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            // Spec 011 (FR-018): mayor que cero.
+            'items.*.estimated_quantity' => ['sometimes', 'nullable', 'numeric', 'gt:0'],
             'items.*.actual_quantity' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'items.*.estimated_weight' => ['sometimes', 'nullable', 'numeric', 'min:0'],
             'items.*.actual_weight' => ['sometimes', 'nullable', 'numeric', 'min:0'],

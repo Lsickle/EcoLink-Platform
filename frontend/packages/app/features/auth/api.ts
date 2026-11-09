@@ -172,6 +172,11 @@ export type AuthUser = {
   // `GESTOR`, `SUBGESTOR`…), para ordenar las entradas de vínculos del menú
   // (FR-006). El nombre de arriba es editable; el código no.
   organization_primary_business_role_code?: string | null
+  // Spec 011 (FR-016, R5): zona horaria de la organización del tenant (o la
+  // zona por defecto si no tiene una); `null` para platform staff. El
+  // asistente de Solicitud de Cargue la usa para "hoy" en la fecha deseada,
+  // igual que el backend. Solo lo puebla GET /api/user (me()).
+  organization_timezone?: string | null
   // Reorganización del sidebar en 7 grupos temáticos (2026-09-28) -- códigos
   // de los `sidebar_modules` HABILITADOS para la organización del usuario
   // (ej. ["ORGANIZACION","RESIDUOS","ADMINISTRACION"]), o `[]` si no tiene

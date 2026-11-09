@@ -245,9 +245,9 @@ class RolePermissionSeeder extends Seeder
         // es el lado declarante": desde el destinatario unico (2026-08-18) una
         // solicitud puede ir dirigida a un SUBGESTOR, y el rol operativo de un
         // Subgestor es este. Concederlo a un GENERADOR no le habilita nada --
-        // el permiso por si solo no basta: `ServiceRequestPolicy::evaluateItem()`
+        // el permiso por si solo no basta: `ServiceRequestDecisionService`
         // exige ademas ser el destinatario de esa solicitud
-        // (`WasteServiceRequestItem::isEvaluableBy()`), y un Generador nunca lo
+        // (spec 011: la organización del paso actual), y un Generador nunca lo
         // es. Por eso `service_requests.evaluate` tampoco esta en
         // `Permission::GESTOR_ONLY_CODES`: si lo estuviera, una organizacion
         // Subgestora no podria recibirlo.

@@ -54,10 +54,10 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
         ->and(WorkflowTransition::query()->count())->toBe($transitionsBefore);
 });
 
-test('siembra exactamente 14 transiciones (1 submit + 1 automática + 2 revisión + 1 reapertura + 3 placeholder + 6 cancelación)', function () {
+test('siembra exactamente 18 transiciones (1 submit + 1 automática + 2 revisión + 3 del paso intermedio de la spec 011 + 1 reapertura + 3 placeholder + 7 cancelación)', function () {
     $version = Workflow::query()->where('code', 'SERVICE_REQUEST')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(14);
+    expect($version->transitions()->count())->toBe(18);
 });
 
 test('DRAFT -> SUBMITTED solo está autorizada para business_role GENERATOR', function () {
@@ -112,7 +112,7 @@ test('REJECTED -> DRAFT (reapertura, D-S23) requiere aprobación y está autoriz
 });
 
 dataset('estados no-finales que pueden cancelarse', [
-    ['DRAFT'], ['SUBMITTED'], ['UNDER_REVIEW'], ['APPROVED'], ['SCHEDULED'], ['IN_EXECUTION'],
+    ['DRAFT'], ['SUBMITTED'], ['UNDER_REVIEW'], ['INTERMEDIARY_APPROVED'], ['APPROVED'], ['SCHEDULED'], ['IN_EXECUTION'],
 ]);
 
 test('CANCELLED es alcanzable desde cada estado no-final, autorizado para GENERATOR (D-S25)', function (string $from) {

@@ -131,8 +131,8 @@ use Illuminate\Database\Seeder;
  * `service_requests.*` (Módulo Solicitudes de Servicio, Fase 1b, 2026-07-19):
  * mismo GAP ya documentado en el resto del catálogo -- sin fuente confirmada
  * en `Catálogo de Permisos.md`. Se separa `.evaluate` (las transiciones de
- * `item_status_id` por ítem, `ServiceRequestApprovalService::approveItem()`/
- * `rejectItem()`) de `.update` (edición de campos de cabecera en Borrador) --
+ * `item_status_id` por ítem; desde la spec 011, la decisión de la solicitud completa,
+ * `ServiceRequestDecisionService`) de `.update` (edición de campos de cabecera en Borrador) --
  * mismo criterio granular ya usado para `treatment_approvals.update` vs.
  * `.evaluate`: "aprobar/rechazar" es una acción de mayor impacto que "editar
  * un campo", y podría asignarse a un cargo distinto del Gestor sin dar

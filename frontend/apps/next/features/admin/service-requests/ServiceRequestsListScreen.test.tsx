@@ -17,7 +17,12 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-let currentUser: { id: number; is_platform_staff: boolean; permissions: string[] } | null = {
+let currentUser: {
+  id: number
+  is_platform_staff: boolean
+  permissions: string[]
+  organization_business_roles?: string[]
+} | null = {
   id: 1,
   is_platform_staff: false,
   permissions: ['service_requests.read'],
@@ -67,6 +72,7 @@ function serviceRequestsPage(overrides: Partial<Record<string, unknown>> = {}) {
         cancellation_details: null,
         cancelled_by: null,
         cancelled_at: null,
+        is_exclusive_service: false,
         is_active: true,
         metadata: null,
         created_at: '2026-07-01T00:00:00Z',
@@ -97,7 +103,7 @@ describe('ServiceRequestsListScreen', () => {
 
     await screen.findByText('SR-1-ABCDEFGH')
     expect(screen.getByText('Sede Principal')).toBeInTheDocument()
-    expect(screen.getByText('2026-08-01')).toBeInTheDocument()
+    expect(screen.getByText('01/08/2026')).toBeInTheDocument()
     expect(screen.getByText('Borrador')).toBeInTheDocument()
   })
 
@@ -152,7 +158,7 @@ describe('ServiceRequestsListScreen', () => {
     fetchServiceRequestsMock.mockResolvedValue(emptyPage)
     render(<ServiceRequestsListScreen />)
 
-    expect(await screen.findByText(/No hay solicitudes de servicio/i)).toBeInTheDocument()
+    expect(await screen.findByText(/No hay Solicitudes de Cargue/i)).toBeInTheDocument()
   })
 
   // Destinatario en el listado (2026-08-18): antes había que entrar solicitud
@@ -163,5 +169,86 @@ describe('ServiceRequestsListScreen', () => {
     await screen.findByText('SR-1-ABCDEFGH')
     expect(screen.getByRole('columnheader', { name: 'Destinatario' })).toBeInTheDocument()
     expect(screen.getByText('EcoGestor SAS')).toBeInTheDocument()
+  })
+
+  // Spec 011 (FR-026, FR-030): estado intermedio y servicio exclusivo.
+  test('filtra por "Aprobada por el Subgestor"', async () => {
+    render(<ServiceRequestsListScreen />)
+    await screen.findByText('SR-1-ABCDEFGH')
+    fetchServiceRequestsMock.mockClear()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    const option = await screen.findByRole('option', { name: 'Aprobada por el Subgestor' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+
+    expect(fetchServiceRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'INTERMEDIARY_APPROVED' }))
+  })
+
+  test('muestra el estado intermedio y la insignia de servicio exclusivo', async () => {
+    const page = serviceRequestsPage()
+    page.data[0] = {
+      ...page.data[0],
+      is_exclusive_service: true,
+      service_status: { id: 9, code: 'INTERMEDIARY_APPROVED', name: 'Aprobada por el Subgestor', sequence_order: 4, is_initial_status: false, is_terminal_status: false, is_system_status: true, blocks_editing: true },
+    }
+    fetchServiceRequestsMock.mockResolvedValue(page)
+    render(<ServiceRequestsListScreen />)
+
+    await screen.findByText('SR-1-ABCDEFGH')
+    expect(screen.getByText('Aprobada por el Subgestor')).toBeInTheDocument()
+    expect(screen.getByText('Servicio exclusivo')).toBeInTheDocument()
+  })
+
+  test('sin servicio exclusivo no muestra la insignia', async () => {
+    render(<ServiceRequestsListScreen />)
+
+    await screen.findByText('SR-1-ABCDEFGH')
+    expect(screen.queryByText('Servicio exclusivo')).not.toBeInTheDocument()
+  })
+
+  // Decisión del usuario (2026-11-09): el Generador nunca ve
+  // INTERMEDIARY_APPROVED (la API se lo devuelve como UNDER_REVIEW), así que
+  // no se le ofrece ese filtro.
+  async function openStatusFilter() {
+    render(<ServiceRequestsListScreen />)
+    await screen.findByText('SR-1-ABCDEFGH')
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    await screen.findByRole('option', { name: 'Aprobada' })
+  }
+
+  test('una organización Generadora no ve el filtro "Aprobada por el Subgestor"', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], organization_business_roles: ['GENERATOR'] }
+    await openStatusFilter()
+
+    expect(screen.queryByRole('option', { name: 'Aprobada por el Subgestor' })).not.toBeInTheDocument()
+  })
+
+  test('un Subgestor sí ve el filtro "Aprobada por el Subgestor"', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], organization_business_roles: ['SUBGESTOR'] }
+    await openStatusFilter()
+
+    expect(screen.getByRole('option', { name: 'Aprobada por el Subgestor' })).toBeInTheDocument()
+  })
+
+  test('una organización Generadora y Gestora sí ve el filtro (como Gestor recibe la cadena)', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['service_requests.read'],
+      organization_business_roles: ['GENERATOR', 'GESTOR'],
+    }
+    await openStatusFilter()
+
+    expect(screen.getByRole('option', { name: 'Aprobada por el Subgestor' })).toBeInTheDocument()
+  })
+
+  test('el personal de EcoLink sí ve el filtro', async () => {
+    currentUser = { id: 1, is_platform_staff: true, permissions: ['service_requests.read'], organization_business_roles: [] }
+    await openStatusFilter()
+
+    expect(screen.getByRole('option', { name: 'Aprobada por el Subgestor' })).toBeInTheDocument()
   })
 })

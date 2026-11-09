@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { fetchServiceRequests, type AdminServiceRequest } from 'app/features/admin/api'
+import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -29,6 +30,8 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'DRAFT', label: 'Borrador' },
   { value: 'SUBMITTED', label: 'Enviada' },
   { value: 'UNDER_REVIEW', label: 'En Revisión' },
+  // Spec 011 (FR-026): primer paso de la cadena aprobado, pendiente del Gestor.
+  { value: 'INTERMEDIARY_APPROVED', label: 'Aprobada por el Subgestor' },
   { value: 'APPROVED', label: 'Aprobada' },
   { value: 'REJECTED', label: 'Rechazada' },
   { value: 'SCHEDULED', label: 'Programada' },
@@ -41,12 +44,32 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   DRAFT: 'secondary',
   SUBMITTED: 'outline',
   UNDER_REVIEW: 'outline',
+  INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
   SCHEDULED: 'default',
   IN_EXECUTION: 'default',
   COMPLETED: 'default',
   CANCELLED: 'destructive',
+}
+
+/**
+ * Decisión del usuario (2026-11-09): el Generador nunca ve
+ * `INTERMEDIARY_APPROVED` (la API se lo devuelve como `UNDER_REVIEW`), así que
+ * el filtro no se le ofrece. Perspectiva por `organization_business_roles`
+ * (mismo criterio del sidebar): una organización que además es Gestor o
+ * Subgestor sí lo ve, porque desde esa perspectiva recibe solicitudes de la
+ * cadena. Platform staff siempre lo ve.
+ */
+function statusFilterOptionsFor(isPlatformStaff: boolean, businessRoles: string[]) {
+  const isGeneratorOnly =
+    !isPlatformStaff &&
+    businessRoles.includes('GENERATOR') &&
+    !businessRoles.includes('GESTOR') &&
+    !businessRoles.includes('SUBGESTOR')
+  return isGeneratorOnly
+    ? STATUS_FILTER_OPTIONS.filter((option) => option.value !== 'INTERMEDIARY_APPROVED')
+    : STATUS_FILTER_OPTIONS
 }
 
 function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {
@@ -67,6 +90,7 @@ export function ServiceRequestsListScreen() {
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('service_requests.read')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
+  const statusFilterOptions = statusFilterOptionsFor(isPlatformStaff, user?.organization_business_roles ?? [])
 
   const [serviceRequests, setServiceRequests] = useState<AdminServiceRequest[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -138,7 +162,7 @@ export function ServiceRequestsListScreen() {
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
             className="sm:max-w-xs"
-            aria-label="Buscar solicitudes de servicio"
+            aria-label="Buscar Solicitudes de Cargue"
           />
           {isPlatformStaff && (
             <div className="sm:w-64">
@@ -161,7 +185,7 @@ export function ServiceRequestsListScreen() {
             </div>
           )}
           <Select
-            items={STATUS_FILTER_OPTIONS}
+            items={statusFilterOptions}
             value={statusFilter}
             onValueChange={(value) => {
               if (!value) return
@@ -173,7 +197,7 @@ export function ServiceRequestsListScreen() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {STATUS_FILTER_OPTIONS.map((option) => (
+              {statusFilterOptions.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
@@ -209,7 +233,7 @@ export function ServiceRequestsListScreen() {
               {serviceRequests.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={isPlatformStaff ? 6 : 5} className="text-center text-muted-foreground">
-                    No hay solicitudes de servicio que coincidan con los filtros.
+                    No hay Solicitudes de Cargue que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
               )}
@@ -233,11 +257,15 @@ export function ServiceRequestsListScreen() {
                   <TableCell className="text-muted-foreground">
                     {serviceRequest.counterparty_organization?.legal_name ?? '—'}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">{serviceRequest.requested_collection_date ?? '—'}</TableCell>
+                  <TableCell className="text-muted-foreground">{serviceRequest.requested_collection_date ? formatDate(serviceRequest.requested_collection_date) : '—'}</TableCell>
                   <TableCell>
-                    <Badge variant={statusBadgeVariant(serviceRequest.service_status?.code)}>
-                      {serviceRequest.service_status?.name ?? '—'}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={statusBadgeVariant(serviceRequest.service_status?.code)}>
+                        {serviceRequest.service_status?.name ?? '—'}
+                      </Badge>
+                      {/* Spec 011 (FR-030) */}
+                      {serviceRequest.is_exclusive_service && <Badge variant="secondary">Servicio exclusivo</Badge>}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\WasteServiceRequestFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -45,6 +46,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'requires_photo_record', 'requires_container_return', 'estimated_height',
     'estimated_width', 'estimated_length', 'observations', 'request_source',
     'priority', 'requested_by', 'is_active', 'metadata',
+    // Spec 011 (FR-029): editable solo en Borrador (lo controla el controller).
+    'is_exclusive_service',
 ])]
 class WasteServiceRequest extends Model
 {
@@ -70,7 +73,22 @@ class WasteServiceRequest extends Model
             'cancelled_at' => 'datetime',
             'is_active' => 'boolean',
             'metadata' => 'array',
+            'is_exclusive_service' => 'boolean',
+            'intermediary_decided_at' => 'datetime',
+            'decided_at' => 'datetime',
         ];
+    }
+
+    /** Spec 011 (FR-008): usuario del Subgestor que aprobó el primer paso. */
+    public function intermediaryDecidedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'intermediary_decided_by');
+    }
+
+    /** Spec 011 (FR-008): quien tomó la decisión final (aprobación o rechazo). */
+    public function decidedByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'decided_by');
     }
 
     public function organization(): BelongsTo
@@ -149,5 +167,249 @@ class WasteServiceRequest extends Model
     public function isAccessibleBy(User $actor): bool
     {
         return $actor->isPlatformStaff() || $this->organization_id === $actor->tenant_organization_id;
+    }
+
+    /**
+     * Spec 011 (R2, FR-004): hay dos pasos si el destinatario escogido no es el
+     * Gestor que trata los residuos (un Subgestor en la cadena). Mismo criterio
+     * que `UnloadRequest::requiresIntermediaryApproval()` (spec 009), sin
+     * bandera guardada para que no se desincronice.
+     */
+    public function requiresIntermediaryApproval(): bool
+    {
+        return $this->counterparty_organization_id !== null
+            && $this->gestor_organization_id !== null
+            && $this->counterparty_organization_id !== $this->gestor_organization_id
+            && ! $this->isFullyDelegatedToCounterparty();
+    }
+
+    /** Memoria de {@see self::isFullyDelegatedToCounterparty()} por instancia. */
+    private ?bool $fullyDelegatedCache = null;
+
+    /**
+     * Spec 011 (decisión del usuario 2026-11-09): si TODOS los residuos de la
+     * solicitud se evaluaron por DELEGACIÓN del Subgestor destinatario
+     * (`delegated_by_organization_id`), el Gestor de referencia ya resolvió la
+     * evaluación fuera de EcoLink y basta la aprobación del Subgestor: un solo
+     * paso. Con al menos un residuo no delegado (reenviado), dos pasos.
+     *
+     * Los ítems no cambian después del Borrador (`update()` solo edita la
+     * cabecera), así que se memoriza por instancia.
+     */
+    public function isFullyDelegatedToCounterparty(): bool
+    {
+        if ($this->counterparty_organization_id === null || $this->id === null) {
+            return false;
+        }
+
+        // T035 (hallazgo 5): en el listado viene precalculado por
+        // `scopeWithDecisionAggregates()`, sin consultas por fila.
+        if (array_key_exists('non_delegated_items_count', $this->attributes)) {
+            return (int) $this->attributes['items_count'] > 0 && (int) $this->attributes['non_delegated_items_count'] === 0;
+        }
+
+        return $this->fullyDelegatedCache ??= $this->items()->exists()
+            && ! $this->items()
+                ->where(fn (Builder $query) => $query
+                    ->whereNull('waste_treatment_approval_id')
+                    ->orWhereDoesntHave('wasteTreatmentApproval', fn ($query) => $query
+                        ->where('delegated_by_organization_id', $this->counterparty_organization_id)))
+                ->exists();
+    }
+
+    /**
+     * Spec 011 (R2, FR-003/FR-004/FR-007): la organización que decide el paso
+     * ACTUAL, o NULL si no hay nada que decidir.
+     *   - SUBMITTED/UNDER_REVIEW en la cadena: el Subgestor (destinatario);
+     *   - SUBMITTED/UNDER_REVIEW en directo: el Gestor;
+     *   - INTERMEDIARY_APPROVED: el Gestor;
+     *   - filas viejas sin destinatario: la organización de la evaluación de
+     *     sus ítems si es una sola; si no, nadie.
+     */
+    public function pendingDeciderOrganizationId(): ?int
+    {
+        $this->loadMissing('serviceStatus');
+
+        return match ($this->serviceStatus?->code) {
+            // En directo destinatario = Gestor; en la delegada (un paso,
+            // decisión 2026-11-09) y en el primer paso de la cadena, decide el
+            // destinatario (Subgestor).
+            'SUBMITTED', 'UNDER_REVIEW' => $this->counterparty_organization_id === null
+                ? $this->legacyEvaluatorOrganizationId()
+                : $this->counterparty_organization_id,
+            'INTERMEDIARY_APPROVED' => $this->requiresIntermediaryApproval() ? $this->gestor_organization_id : null,
+            default => null,
+        };
+    }
+
+    /**
+     * Spec 011 (R2): en una fila anterior al destinatario único (2026-08-18),
+     * el Gestor de la evaluación de sus ítems, si todos comparten uno solo.
+     */
+    private function legacyEvaluatorOrganizationId(): ?int
+    {
+        // T035 (hallazgo 5): precalculado en el listado.
+        if (array_key_exists('legacy_evaluator_count', $this->attributes)) {
+            return (int) $this->attributes['legacy_evaluator_count'] === 1 ? (int) $this->attributes['legacy_evaluator_id'] : null;
+        }
+
+        $organizationIds = WasteTreatmentApproval::query()
+            ->whereIn('id', $this->items()->whereNotNull('waste_treatment_approval_id')->select('waste_treatment_approval_id'))
+            ->distinct()
+            ->pluck('organization_id');
+
+        return $organizationIds->count() === 1 ? (int) $organizationIds->first() : null;
+    }
+
+    /**
+     * Spec 011 (research R3, FR-011/FR-012/FR-013): quién VE la solicitud.
+     *   - platform staff y el Generador dueño: siempre;
+     *   - nadie más ve un Borrador;
+     *   - el destinatario, desde que se envía;
+     *   - el Gestor de la cadena, solo desde que el Subgestor aprobó el primer
+     *     paso (`intermediary_decided_at`); la conserva si después se rechaza
+     *     o se cancela, pero NO al reabrirla: `reopen()` limpia
+     *     `intermediary_decided_at` y el Borrador solo lo ve el dueño, así que
+     *     deja de verla hasta que el Subgestor vuelva a aprobar;
+     *   - en la delegada de un paso (decisión 2026-11-09) el Gestor de
+     *     referencia no la ve nunca;
+     *   - filas viejas sin destinatario: el Gestor de la evaluación de algún
+     *     ítem (criterio anterior, D-S25).
+     * Misma regla que el scope {@see self::scopeVisibleTo()}.
+     */
+    public function isVisibleTo(User $actor): bool
+    {
+        return $actor->isPlatformStaff() || $this->isVisibleToOrganization($actor->tenant_organization_id);
+    }
+
+    /**
+     * Misma regla que {@see self::isVisibleTo()}, por organización (sin el
+     * atajo de platform staff). La usa también Programación de Recolección
+     * (T033, hallazgo 2) para la organización POR LA QUE se programa.
+     */
+    public function isVisibleToOrganization(?int $tenantId): bool
+    {
+        if ($tenantId === null) {
+            return false;
+        }
+
+        if ($this->organization_id === $tenantId) {
+            return true;
+        }
+
+        $this->loadMissing('serviceStatus');
+
+        if ($this->serviceStatus?->code === 'DRAFT') {
+            return false;
+        }
+
+        if ($this->counterparty_organization_id === null) {
+            return $this->items()
+                ->whereHas('wasteTreatmentApproval', fn ($query) => $query->where('organization_id', $tenantId))
+                ->exists();
+        }
+
+        if ($this->counterparty_organization_id === $tenantId) {
+            return true;
+        }
+
+        return $this->gestor_organization_id === $tenantId && $this->intermediary_decided_at !== null;
+    }
+
+    /**
+     * Spec 011 (research R3): versión en consulta de {@see self::isVisibleTo()},
+     * para `index()`. Usa columnas indexadas (`organization_id`,
+     * `counterparty_organization_id`, `gestor_organization_id`).
+     */
+    /** Columnas que agrega {@see self::scopeWithDecisionAggregates()}; no se serializan. */
+    public const DECISION_AGGREGATE_COLUMNS = ['items_count', 'non_delegated_items_count', 'legacy_evaluator_count', 'legacy_evaluator_id'];
+
+    /**
+     * Spec 011 (T035, hallazgo 5): precalcula en la consulta del listado lo
+     * que necesitan `isFullyDelegatedToCounterparty()` y
+     * `legacyEvaluatorOrganizationId()`, para no hacer consultas por fila.
+     * Mismas reglas que esos métodos (ítems y evaluaciones sin borrar).
+     */
+    public function scopeWithDecisionAggregates(Builder $query): Builder
+    {
+        $evaluators = fn (string $aggregate) => WasteTreatmentApproval::query()
+            ->join('waste_service_request_items', 'waste_service_request_items.waste_treatment_approval_id', '=', 'waste_treatment_approvals.id')
+            ->whereColumn('waste_service_request_items.service_request_id', 'waste_service_requests.id')
+            ->whereNull('waste_service_request_items.deleted_at')
+            ->selectRaw($aggregate);
+
+        return $query
+            ->withCount([
+                'items',
+                'items as non_delegated_items_count' => fn (Builder $query) => $query->where(fn (Builder $query) => $query
+                    ->whereNull('waste_treatment_approval_id')
+                    ->orWhereDoesntHave('wasteTreatmentApproval', fn ($query) => $query
+                        ->whereColumn('waste_treatment_approvals.delegated_by_organization_id', 'waste_service_requests.counterparty_organization_id'))),
+            ])
+            ->addSelect([
+                'legacy_evaluator_count' => $evaluators('count(distinct waste_treatment_approvals.organization_id)'),
+                'legacy_evaluator_id' => $evaluators('min(waste_treatment_approvals.organization_id)'),
+            ]);
+    }
+
+    public function scopeVisibleTo(Builder $query, User $actor): Builder
+    {
+        if ($actor->isPlatformStaff()) {
+            return $query;
+        }
+
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId === null) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function (Builder $query) use ($tenantId) {
+            $query->where('organization_id', $tenantId)
+                ->orWhere(function (Builder $query) use ($tenantId) {
+                    $query->whereHas('serviceStatus', fn ($query) => $query->where('code', '!=', 'DRAFT'))
+                        ->where(function (Builder $query) use ($tenantId) {
+                            $query->where('counterparty_organization_id', $tenantId)
+                                ->orWhere(fn (Builder $query) => $query
+                                    ->where('gestor_organization_id', $tenantId)
+                                    ->whereNotNull('intermediary_decided_at'))
+                                ->orWhere(fn (Builder $query) => $query
+                                    ->whereNull('counterparty_organization_id')
+                                    ->whereHas('items.wasteTreatmentApproval', fn ($query) => $query->where('organization_id', $tenantId)));
+                        });
+                });
+        });
+    }
+
+    /**
+     * Spec 011 (contracts/api.md): el frontend muestra "Aprobar/Rechazar
+     * solicitud" según quién decide el paso actual. No va en `$appends`
+     * global (mismo criterio que `UnloadRequest`): `index()`/`show()` lo
+     * agregan con `append()`.
+     */
+    public function getPendingDeciderOrganizationIdAttribute(): ?int
+    {
+        return $this->pendingDeciderOrganizationId();
+    }
+
+    public function getRequiresIntermediaryApprovalAttribute(): bool
+    {
+        return $this->requiresIntermediaryApproval();
+    }
+
+    /**
+     * Spec 011 (data-model.md, FR-024): en qué paso se rechazó. En la cadena,
+     * sin aprobación del Subgestor lo rechazó el Subgestor (`INTERMEDIARY`); si
+     * no, el último paso (`FINAL`). NULL si no está Rechazada.
+     */
+    public function getRejectedStepAttribute(): ?string
+    {
+        $this->loadMissing('serviceStatus');
+
+        if ($this->serviceStatus?->code !== 'REJECTED') {
+            return null;
+        }
+
+        return $this->requiresIntermediaryApproval() && $this->intermediary_decided_at === null ? 'INTERMEDIARY' : 'FINAL';
     }
 }

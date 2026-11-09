@@ -33,6 +33,24 @@ class SubgestorGestorRelationship extends Model
     /** @use HasFactory<SubgestorGestorRelationshipFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    /**
+     * Spec 009 (FR-023) y spec 011 (FR-016/FR-019, T035): hay un vínculo
+     * ACTIVO entre el Subgestor y el Gestor. Punto único que usan la
+     * solicitud de descargue y la de cargue para revisar la cadena.
+     */
+    public static function isActiveBetween(?int $subgestorOrganizationId, ?int $gestorOrganizationId): bool
+    {
+        if ($subgestorOrganizationId === null || $gestorOrganizationId === null) {
+            return false;
+        }
+
+        return static::query()
+            ->where('subgestor_organization_id', $subgestorOrganizationId)
+            ->where('gestor_organization_id', $gestorOrganizationId)
+            ->where('is_active', true)
+            ->exists();
+    }
+
     protected function casts(): array
     {
         return [

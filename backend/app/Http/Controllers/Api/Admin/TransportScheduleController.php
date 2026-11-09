@@ -111,6 +111,9 @@ class TransportScheduleController extends Controller
 {
     use AssertsTransportPersonnelIsAssignable, LogsSecurityEvents;
 
+    /** Spec 011 (T033, hallazgo 3): un solo mensaje para "no existe", "no la ve" y "no está aprobada". */
+    private const UNAVAILABLE_SERVICE_REQUEST_MESSAGE = 'La solicitud de servicio indicada no está disponible para programarse desde su organización (debe existir, estar a su cargo y tener la aprobación final).';
+
     /**
      * Vista "Programación por Localidad" (mapa de Bogotá): filtros opcionales
      * `date` (`Y-m-d`, día calendario en America/Bogota -- ver
@@ -270,7 +273,23 @@ class TransportScheduleController extends Controller
         $this->assertOrganizationCanTransportWaste($organizationId);
 
         $wasteServiceRequestId = (int) $data['waste_service_request_id'];
-        $wasteServiceRequest = WasteServiceRequest::query()->findOrFail($wasteServiceRequestId);
+        // Spec 011 (T033, hallazgos 2 y 3): ANTES de cualquier otra validación,
+        // la solicitud debe existir, verse desde la organización que programa
+        // (o, en la "Modalidad 3", desde el Gestor que la autorizó; ver
+        // `resolveAndValidateItems()`) y tener la aprobación final. Un único
+        // 422 genérico para los tres casos: no confirma la existencia de una
+        // solicitud ajena. Cierra que el Gestor de REFERENCIA de una solicitud
+        // delegada (un solo paso, decisión 2026-11-09), que no la ve, la
+        // programe por ser el `organization_id` de la evaluación.
+        $wasteServiceRequest = WasteServiceRequest::query()->with('serviceStatus')->find($wasteServiceRequestId);
+
+        if ($wasteServiceRequest === null
+            || $wasteServiceRequest->serviceStatus?->code !== 'APPROVED'
+            || ! $this->canScheduleFor($wasteServiceRequest, $organizationId)) {
+            throw ValidationException::withMessages([
+                'waste_service_request_id' => [self::UNAVAILABLE_SERVICE_REQUEST_MESSAGE],
+            ]);
+        }
 
         // Consistencia mínima: el punto de recolección declarado debe ser el
         // mismo de la solicitud de origen -- evita que se programe un
@@ -599,7 +618,7 @@ class TransportScheduleController extends Controller
 
         foreach ($items as $index => $itemData) {
             $item = WasteServiceRequestItem::query()
-                ->with(['wasteTreatmentApproval', 'itemStatus'])
+                ->with(['wasteTreatmentApproval', 'itemStatus', 'serviceRequest.serviceStatus'])
                 ->find($itemData['waste_service_request_item_id']);
 
             if (! $item || (int) $item->service_request_id !== $wasteServiceRequestId) {
@@ -624,6 +643,15 @@ class TransportScheduleController extends Controller
                 ]);
             }
 
+            // Spec 011 (FR-027, research R9): defensa explícita -- solo se
+            // agenda una solicitud con aprobación FINAL. Una "Aprobada por el
+            // Subgestor" todavía no.
+            if ($item->serviceRequest?->serviceStatus?->code !== 'APPROVED') {
+                throw ValidationException::withMessages([
+                    "items.{$index}.waste_service_request_item_id" => ['La solicitud de este ítem todavía no tiene la aprobación final: no se puede programar.'],
+                ]);
+            }
+
             if ($this->itemAlreadyScheduled($item->id)) {
                 throw ValidationException::withMessages([
                     "items.{$index}.waste_service_request_item_id" => ['Este ítem ya está asignado a otra programación de transporte activa.'],
@@ -634,6 +662,27 @@ class TransportScheduleController extends Controller
         }
 
         return $resolved;
+    }
+
+    /**
+     * Spec 011 (T033, hallazgo 2): la organización que programa ve la
+     * solicitud (`WasteServiceRequest::isVisibleToOrganization()`), o es un
+     * transportador autorizado ("Modalidad 3") por un Gestor de sus ítems que
+     * sí la ve. La titularidad por ítem se sigue revisando en
+     * `resolveAndValidateItems()`.
+     */
+    private function canScheduleFor(WasteServiceRequest $wasteServiceRequest, int $organizationId): bool
+    {
+        if ($wasteServiceRequest->isVisibleToOrganization($organizationId)) {
+            return true;
+        }
+
+        return $wasteServiceRequest->items()
+            ->join('waste_treatment_approvals', 'waste_treatment_approvals.id', '=', 'waste_service_request_items.waste_treatment_approval_id')
+            ->distinct()
+            ->pluck('waste_treatment_approvals.organization_id')
+            ->contains(fn ($gestorOrganizationId) => $this->isAuthorizedCarrierFor($organizationId, (int) $gestorOrganizationId)
+                && $wasteServiceRequest->isVisibleToOrganization((int) $gestorOrganizationId));
     }
 
     /**
@@ -773,7 +822,9 @@ class TransportScheduleController extends Controller
         $required = $sometimes ? 'sometimes' : 'required';
 
         return [
-            'waste_service_request_id' => [$required, 'integer', 'exists:waste_service_requests,id'],
+            // T033 (hallazgo 3): sin `exists`, que confirmaba si el id existe;
+            // `store()` responde un 422 genérico (ver UNAVAILABLE_SERVICE_REQUEST_MESSAGE).
+            'waste_service_request_id' => [$required, 'integer'],
             'vehicle_id' => [$required, 'integer', 'exists:vehicles,id'],
             'transport_personnel_id' => [$required, 'integer', 'exists:transport_personnel,id'],
             'assistant_personnel_id' => ['sometimes', 'nullable', 'integer', 'exists:transport_personnel,id'],

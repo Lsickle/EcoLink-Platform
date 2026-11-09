@@ -1007,11 +1007,7 @@ class UnloadRequestController extends Controller
      */
     private function chainLinkIsActive(UnloadRequest $unloadRequest): bool
     {
-        return SubgestorGestorRelationship::query()
-            ->where('subgestor_organization_id', $unloadRequest->target_organization_id)
-            ->where('gestor_organization_id', $unloadRequest->receivingOrganizationId())
-            ->where('is_active', true)
-            ->exists();
+        return SubgestorGestorRelationship::isActiveBetween($unloadRequest->target_organization_id, $unloadRequest->receivingOrganizationId());
     }
 
     /**

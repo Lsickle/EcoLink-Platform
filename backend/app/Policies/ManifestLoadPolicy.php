@@ -70,8 +70,8 @@ class ManifestLoadPolicy
      * Autorización GRUESA (permiso + acceso al recurso, ambos lados) -- el
      * anti-IDOR FINO de "solo la organización correspondiente al tipo de
      * firmante" vive en `ManifestLoadSignatureService::assertActorCanSign()`,
-     * no aquí (mismo criterio de capas que `ServiceRequestPolicy::evaluateItem()`
-     * delega en `WasteServiceRequestItem::isEvaluableBy()`).
+     * no aquí (mismo criterio de capas que `ServiceRequestPolicy::participatesInDecision()`
+     * delega el paso actual en `WasteServiceRequest::pendingDeciderOrganizationId()`).
      */
     public function sign(User $actor, ManifestLoad $manifestLoad): bool
     {

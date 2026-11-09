@@ -8,8 +8,6 @@ use App\Models\CarteraStatus;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\MeasurementUnit;
-use App\Notifications\ServiceRequestDecidedNotification;
-use App\Notifications\ServiceRequestSubmittedNotification;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationCarteraStatus;
@@ -17,7 +15,9 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\RolePermission;
 use App\Models\SecurityLog;
+use App\Models\ServiceItemStatus;
 use App\Models\ServiceStatus;
+use App\Models\SubgestorGestorRelationship;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
@@ -25,7 +25,8 @@ use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WorkflowLog;
-use Illuminate\Support\Facades\Notification;
+use App\Notifications\ServiceRequestDecidedNotification;
+use App\Notifications\ServiceRequestSubmittedNotification;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CancellationReasonSeeder;
 use Database\Seeders\CarteraStatusSeeder;
@@ -38,6 +39,7 @@ use Database\Seeders\RoleSeeder;
 use Database\Seeders\ServiceItemStatusSeeder;
 use Database\Seeders\ServiceRequestWorkflowSeeder;
 use Database\Seeders\ServiceStatusSeeder;
+use Illuminate\Support\Facades\Notification;
 
 // Fase 1b del Módulo Solicitudes de Servicio (D-S01/D-S02/D-S04/D-S06/D-S09/
 // D-S12/D-S25/D-S27) -- controller + ServiceRequestApprovalService.
@@ -300,6 +302,8 @@ test('store rechaza un residuo que aún NO está Aprobado', function () {
     ])->assertUnprocessable()->assertJsonValidationErrors('items.0.waste_id');
 });
 
+// Spec 011 (FR-014): en el flujo directo el destinatario ES el Gestor; el
+// error se reporta en el destinatario, ya no en el ítem.
 test('store rechaza cuando la cartera Generador<->Gestor está bloqueada (D-S04/D-S12)', function () {
     $generator = srGeneratorOrganization();
     $gestor = srGestorOrganization();
@@ -320,7 +324,7 @@ test('store rechaza cuando la cartera Generador<->Gestor está bloqueada (D-S04/
         'branch_id' => $branch->id,
         'counterparty_organization_id' => $gestor->id,
         'items' => [srItemPayload($waste, $approval)],
-    ])->assertUnprocessable()->assertJsonValidationErrors('items.0.waste_treatment_approval_id');
+    ])->assertUnprocessable()->assertJsonValidationErrors('counterparty_organization_id');
 
     expect(WasteServiceRequest::query()->count())->toBe(0);
 });
@@ -454,79 +458,115 @@ function srSubmittedRequestWithTwoGestores(Organization $generator, Organization
     return $serviceRequest->fresh();
 }
 
-test('approveItem SOLO lo puede ejecutar el Gestor dueño de ese ítem (rechazo cross-Gestor con 403)', function () {
+/**
+ * Spec 011: solicitud VIEJA (sin destinatario) en UNDER_REVIEW con un solo
+ * Gestor -- decide la organización de la evaluación de sus ítems (R2).
+ */
+function srSubmittedLegacyRequestWithOneGestor(Organization $generator, Organization $gestor): WasteServiceRequest
+{
+    [$waste, $approval] = srViableItemFixture($generator, $gestor);
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+
+    $serviceRequest = WasteServiceRequest::factory()->create([
+        'organization_id' => $generator->id,
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => null,
+        'gestor_organization_id' => null,
+    ]);
+
+    $serviceRequest->forceFill([
+        'service_status_id' => ServiceStatus::query()->where('code', 'UNDER_REVIEW')->value('id'),
+    ])->save();
+
+    WasteServiceRequestItem::factory()->create([
+        'service_request_id' => $serviceRequest->id,
+        'item_sequence' => 1,
+        'waste_id' => $waste->id,
+        'waste_treatment_approval_id' => $approval->id,
+    ]);
+
+    return $serviceRequest->fresh();
+}
+
+/**
+ * Solicitud nueva DIRECTA (Generador -> Gestor) enviada por API, con
+ * `$itemsCount` residuos. Devuelve [$serviceRequest, $generator, $gestor].
+ */
+function srDirectSubmittedRequest(int $itemsCount = 1): array
+{
+    $generator = srGeneratorOrganization();
+    $gestor = srGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    $items = [];
+
+    for ($index = 0; $index < $itemsCount; $index++) {
+        [$waste, $approval] = srViableItemFixture($generator, $gestor);
+        $items[] = srItemPayload($waste, $approval);
+    }
+
+    $creador = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
+
+    $id = test()->actingAs($creador)->postJson('/api/admin/service-requests', [
+        'branch_id' => $branch->id,
+        'counterparty_organization_id' => $gestor->id,
+        'items' => $items,
+    ])->assertCreated()->json('service_request.id');
+
+    test()->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
+
+    return [WasteServiceRequest::query()->findOrFail($id), $generator, $gestor];
+}
+
+// D-S25 (aislamiento entre Gestores) reescrito a la decisión completa (spec
+// 011): antes se probaba sobre `items/{item}/approve`, retirado.
+test('spec 011 (D-S25): en una solicitud ANTERIOR, solo el Gestor de la evaluación decide; otro Gestor recibe 403', function () {
     $generator = srGeneratorOrganization();
     $gestorA = srGestorOrganization();
     $gestorB = srGestorOrganization();
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $itemA = $serviceRequest->items()->first();
+    $serviceRequest = srSubmittedLegacyRequestWithOneGestor($generator, $gestorA);
 
-    $foreignActor = srActor(['service_requests.evaluate'], $gestorB->id);
-    $this->actingAs($foreignActor)->postJson("/api/admin/service-requests/items/{$itemA->id}/approve")
+    $foreignActor = srActor(['service_requests.evaluate', 'service_requests.read'], $gestorB->id);
+    $this->actingAs($foreignActor)->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertForbidden();
 
-    $ownActor = srActor(['service_requests.evaluate'], $gestorA->id);
-    $this->actingAs($ownActor)->postJson("/api/admin/service-requests/items/{$itemA->id}/approve")
+    $ownActor = srActor(['service_requests.evaluate', 'service_requests.read'], $gestorA->id);
+    $this->actingAs($ownActor)->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertOk()
-        ->assertJsonPath('item.item_status.code', 'ACCEPTED');
+        ->assertJsonPath('service_request.service_status.code', 'APPROVED')
+        ->assertJsonPath('service_request.items.0.item_status.code', 'ACCEPTED');
 });
 
-test('rejectItem exige notes (motivo de rechazo)', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+test('spec 011 FR-002: reject exige reason (motivo de rechazo)', function () {
+    [$serviceRequest, , $gestor] = srDirectSubmittedRequest();
+    $actor = srActor(['service_requests.evaluate'], $gestor->id);
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $itemA = $serviceRequest->items()->first();
+    $this->actingAs($actor)->postJson("/api/admin/service-requests/{$serviceRequest->id}/reject")
+        ->assertUnprocessable()->assertJsonValidationErrors('reason');
 
-    $actor = srActor(['service_requests.evaluate'], $gestorA->id);
-
-    $this->actingAs($actor)->postJson("/api/admin/service-requests/items/{$itemA->id}/reject")
-        ->assertUnprocessable()->assertJsonValidationErrors('notes');
-
-    $this->actingAs($actor)->postJson("/api/admin/service-requests/items/{$itemA->id}/reject", [
-        'notes' => 'No cumple con la caracterización requerida.',
-    ])->assertOk()->assertJsonPath('item.item_status.code', 'REJECTED');
+    $this->actingAs($actor)->postJson("/api/admin/service-requests/{$serviceRequest->id}/reject", [
+        'reason' => 'No cumple con la caracterización requerida.',
+    ])->assertOk()->assertJsonPath('service_request.service_status.code', 'REJECTED');
 });
 
-test('recálculo de cabecera: 2 ítems de 2 Gestores distintos, AMBOS aprueban -> cabecera APPROVED', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+// Reemplaza el "recálculo de cabecera" por ítem (D-S01): la decisión es una
+// sola, sobre la solicitud completa.
+test('spec 011 FR-005: aprobar una solicitud de 2 residuos la deja APPROVED con AMBOS ítems ACCEPTED', function () {
+    [$serviceRequest, , $gestor] = srDirectSubmittedRequest(itemsCount: 2);
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $items = $serviceRequest->items()->get();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestor->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")->assertOk();
 
-    $actorA = srActor(['service_requests.evaluate'], $gestorA->id);
-    $actorB = srActor(['service_requests.evaluate'], $gestorB->id);
-
-    $this->actingAs($actorA)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-
-    // Con un solo ítem aprobado (el otro aún PENDING), la cabecera NO se
-    // mueve todavía (D-S01: espera a que TODOS los ítems tengan aprobación).
-    expect($serviceRequest->fresh()->serviceStatus->code)->toBe('UNDER_REVIEW');
-
-    $this->actingAs($actorB)->postJson("/api/admin/service-requests/items/{$items[1]->id}/approve")->assertOk();
-
-    expect($serviceRequest->fresh()->serviceStatus->code)->toBe('APPROVED');
+    expect($serviceRequest->fresh()->serviceStatus->code)->toBe('APPROVED')
+        ->and($serviceRequest->items()->with('itemStatus')->get()->pluck('itemStatus.code')->unique()->all())->toBe(['ACCEPTED']);
 });
 
-test('recálculo de cabecera: un Gestor aprueba, el OTRO rechaza -> cabecera REJECTED de inmediato', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+test('spec 011 FR-006: rechazar una solicitud de 2 residuos la deja REJECTED de inmediato', function () {
+    [$serviceRequest, , $gestor] = srDirectSubmittedRequest(itemsCount: 2);
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $items = $serviceRequest->items()->get();
-
-    $actorA = srActor(['service_requests.evaluate'], $gestorA->id);
-    $actorB = srActor(['service_requests.evaluate'], $gestorB->id);
-
-    $this->actingAs($actorA)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-    $this->actingAs($actorB)->postJson("/api/admin/service-requests/items/{$items[1]->id}/reject", [
-        'notes' => 'Excede la capacidad autorizada.',
-    ])->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestor->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/reject", ['reason' => 'Excede la capacidad autorizada.'])
+        ->assertOk();
 
     expect($serviceRequest->fresh()->serviceStatus->code)->toBe('REJECTED');
 });
@@ -563,14 +603,14 @@ test('cancel exige cancellation_reason_id y transiciona a CANCELLED', function (
 
 // ---- index(): visibilidad NO simétrica ----
 
-test('index: el Generador ve SUS solicitudes; un Gestor con >=1 ítem asignado también la ve; un Gestor ajeno NO', function () {
+test('index: el Generador ve SUS solicitudes; el Gestor destinatario la ve desde que se envía (no en Borrador); un Gestor ajeno NO', function () {
     $generator = srGeneratorOrganization();
     $gestorA = srGestorOrganization();
     $gestorB = srGestorOrganization();
 
     [$waste, $approval] = srViableItemFixture($generator, $gestorA);
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    $creator = srActor(['service_requests.create', 'service_requests.read'], $generator->id);
+    $creator = srActor(['service_requests.create', 'service_requests.read', 'service_requests.update'], $generator->id);
 
     $response = $this->actingAs($creator)->postJson('/api/admin/service-requests', [
         'branch_id' => $branch->id,
@@ -583,7 +623,13 @@ test('index: el Generador ve SUS solicitudes; un Gestor con >=1 ítem asignado t
     $generatorView = $this->actingAs($creator)->getJson('/api/admin/service-requests')->assertOk();
     expect(collect($generatorView->json('data'))->pluck('id'))->toContain($serviceRequestId);
 
+    // Spec 011 (research R3): el destinatario no ve los Borradores.
     $gestorAActor = srActor(['service_requests.read'], $gestorA->id);
+    expect(collect($this->actingAs($gestorAActor)->getJson('/api/admin/service-requests')->assertOk()->json('data'))->pluck('id'))
+        ->not->toContain($serviceRequestId);
+
+    $this->actingAs($creator)->postJson("/api/admin/service-requests/{$serviceRequestId}/submit")->assertOk();
+
     $gestorAView = $this->actingAs($gestorAActor)->getJson('/api/admin/service-requests')->assertOk();
     expect(collect($gestorAView->json('data'))->pluck('id'))->toContain($serviceRequestId);
 
@@ -723,19 +769,11 @@ test('cancel() escribe un WorkflowLog de la transición hacia CANCELLED', functi
         ->and($log->tenant_organization_id)->toBe($generator->id);
 });
 
-test('la aprobación de ítems que dispara el recálculo automático de cabecera escribe su propio WorkflowLog', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+test('spec 011: la aprobación de la solicitud completa escribe su propio WorkflowLog', function () {
+    [$serviceRequest, $generator, $gestor] = srDirectSubmittedRequest(itemsCount: 2);
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $items = $serviceRequest->items()->get();
-
-    $actorA = srActor(['service_requests.evaluate'], $gestorA->id);
-    $actorB = srActor(['service_requests.evaluate'], $gestorB->id);
-
-    $this->actingAs($actorA)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-    $this->actingAs($actorB)->postJson("/api/admin/service-requests/items/{$items[1]->id}/approve")->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestor->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")->assertOk();
 
     $log = WorkflowLog::query()
         ->where('process_type', 'SERVICE_REQUEST')
@@ -748,21 +786,12 @@ test('la aprobación de ítems que dispara el recálculo automático de cabecera
         ->and($log->tenant_organization_id)->toBe($generator->id);
 });
 
-test('el rechazo de un ítem que dispara REJECTED de cabecera escribe su propio WorkflowLog', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+test('spec 011: el rechazo de la solicitud completa escribe su propio WorkflowLog', function () {
+    [$serviceRequest, $generator, $gestor] = srDirectSubmittedRequest(itemsCount: 2);
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $items = $serviceRequest->items()->get();
-
-    $actorA = srActor(['service_requests.evaluate'], $gestorA->id);
-    $actorB = srActor(['service_requests.evaluate'], $gestorB->id);
-
-    $this->actingAs($actorA)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-    $this->actingAs($actorB)->postJson("/api/admin/service-requests/items/{$items[1]->id}/reject", [
-        'notes' => 'Excede la capacidad autorizada.',
-    ])->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestor->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/reject", ['reason' => 'Excede la capacidad autorizada.'])
+        ->assertOk();
 
     $log = WorkflowLog::query()
         ->where('process_type', 'SERVICE_REQUEST')
@@ -924,27 +953,21 @@ test('store rechaza una aprobación con is_active=false aunque ambos ejes estén
     ])->assertUnprocessable()->assertJsonValidationErrors('items.0.waste_treatment_approval_id');
 });
 
-test('approveItem/rejectItem registran organization_id en el metadata del SecurityLog', function () {
-    $generator = srGeneratorOrganization();
-    $gestorA = srGestorOrganization();
-    $gestorB = srGestorOrganization();
+test('spec 011 FR-008: approve/reject registran la organización que decidió en el metadata del SecurityLog', function () {
+    [$approvedRequest, , $gestorA] = srDirectSubmittedRequest();
+    [$rejectedRequest, , $gestorB] = srDirectSubmittedRequest();
 
-    $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $items = $serviceRequest->items()->get();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestorA->id))
+        ->postJson("/api/admin/service-requests/{$approvedRequest->id}/approve")->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $gestorB->id))
+        ->postJson("/api/admin/service-requests/{$rejectedRequest->id}/reject", ['reason' => 'Excede la capacidad autorizada.'])
+        ->assertOk();
 
-    $actorA = srActor(['service_requests.evaluate'], $gestorA->id);
-    $actorB = srActor(['service_requests.evaluate'], $gestorB->id);
+    $approvedLog = SecurityLog::query()->where('event_type', 'SERVICE_REQUEST_APPROVED')->firstOrFail();
+    $rejectedLog = SecurityLog::query()->where('event_type', 'SERVICE_REQUEST_REJECTED')->firstOrFail();
 
-    $this->actingAs($actorA)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-    $this->actingAs($actorB)->postJson("/api/admin/service-requests/items/{$items[1]->id}/reject", [
-        'notes' => 'Excede la capacidad autorizada.',
-    ])->assertOk();
-
-    $approvedLog = SecurityLog::query()->where('event_type', 'SERVICE_REQUEST_ITEM_APPROVED')->firstOrFail();
-    $rejectedLog = SecurityLog::query()->where('event_type', 'SERVICE_REQUEST_ITEM_REJECTED')->firstOrFail();
-
-    expect($approvedLog->metadata['organization_id'])->toBe($gestorA->id)
-        ->and($rejectedLog->metadata['organization_id'])->toBe($gestorB->id);
+    expect($approvedLog->metadata['decider_organization_id'])->toBe($gestorA->id)
+        ->and($rejectedLog->metadata['decider_organization_id'])->toBe($gestorB->id);
 });
 
 // ---------------------------------------------------------------------------
@@ -1018,8 +1041,12 @@ test('vía DELEGADA: la contraparte es el Subgestor y el Gestor de referencia qu
         'items' => [srItemPayload($waste, $approval)],
     ])->assertCreated();
 
+    // T033 (hallazgo 1): la respuesta al Generador lleva la máscara de la
+    // spec 006; el Gestor real queda guardado en la base.
     $response->assertJsonPath('service_request.counterparty_organization_id', $subgestor->id)
-        ->assertJsonPath('service_request.gestor_organization_id', $gestorExterno->id);
+        ->assertJsonPath('service_request.gestor_organization_id', $subgestor->id);
+
+    expect(WasteServiceRequest::query()->findOrFail($response->json('service_request.id'))->gestor_organization_id)->toBe($gestorExterno->id);
 });
 
 // Reenviado y delegado comparten la misma lógica comercial: el Generador nunca
@@ -1047,13 +1074,18 @@ test('vía REENVIADA: la contraparte también es el Subgestor', function () {
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     $actor = srActor(['service_requests.create'], $generator->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/service-requests', [
+    // T033 (hallazgo 1): la respuesta al Generador lleva la máscara de la
+    // spec 006; el Gestor real queda guardado en la base.
+    $id = $this->actingAs($actor)->postJson('/api/admin/service-requests', [
         'branch_id' => $branch->id,
         'counterparty_organization_id' => $subgestor->id,
         'items' => [srItemPayload($waste, $approval)],
     ])->assertCreated()
         ->assertJsonPath('service_request.counterparty_organization_id', $subgestor->id)
-        ->assertJsonPath('service_request.gestor_organization_id', $gestor->id);
+        ->assertJsonPath('service_request.gestor_organization_id', $subgestor->id)
+        ->json('service_request.id');
+
+    expect(WasteServiceRequest::query()->findOrFail($id)->gestor_organization_id)->toBe($gestor->id);
 });
 
 // Gana el intermediario aunque exista relación directa con el Gestor que
@@ -1188,14 +1220,23 @@ test('el Subgestor destinatario ve la solicitud y su detalle COMPLETO', function
         'subgestor_organization_id' => $subgestor->id,
     ]);
 
+    // Spec 011 (FR-016): el envío revalida el vínculo Subgestor <-> Gestor.
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestor->id,
+        'gestor_organization_id' => $gestorExterno->id,
+    ]);
+
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    $creator = srActor(['service_requests.create'], $generator->id);
+    $creator = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
 
     $id = $this->actingAs($creator)->postJson('/api/admin/service-requests', [
         'branch_id' => $branch->id,
         'counterparty_organization_id' => $subgestor->id,
         'items' => [srItemPayload($waste, $approval)],
     ])->assertCreated()->json('service_request.id');
+
+    // Spec 011 (research R3): el destinatario la ve desde que se envía.
+    $this->actingAs($creator)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
 
     // Antes esto era imposible: la visibilidad se derivaba del
     // `organization_id` de la evaluación, que aquí es el Gestor externo.
@@ -1310,6 +1351,14 @@ function srDelegatedSubmittedRequest(): array
         'subgestor_organization_id' => $subgestor->id,
     ]);
 
+    // Spec 011 (FR-019): aprobar en la cadena exige el vínculo Subgestor <->
+    // Gestor activo -- la vía delegada ya lo exige al registrar la evaluación
+    // (`WasteTreatmentApprovalController::storeDelegatedForWaste()`).
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestor->id,
+        'gestor_organization_id' => $gestorExterno->id,
+    ]);
+
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     $actor = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
 
@@ -1325,72 +1374,95 @@ function srDelegatedSubmittedRequest(): array
     return [WasteServiceRequest::query()->findOrFail($id), $subgestor, $gestorExterno];
 }
 
-test('el SUBGESTOR destinatario puede aprobar los ítems de su solicitud', function () {
+// Spec 011 (decisión del usuario 2026-11-09): la solicitud de residuos
+// evaluados TODOS por delegación la decide solo el Subgestor, en un paso.
+test('el SUBGESTOR destinatario aprueba su solicitud delegada en un solo paso (spec 011)', function () {
     [$serviceRequest, $subgestor] = srDelegatedSubmittedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
 
-    $subgestorActor = srActor(['service_requests.evaluate'], $subgestor->id);
+    $subgestorActor = srActor(['service_requests.evaluate', 'service_requests.read'], $subgestor->id);
 
     $this->actingAs($subgestorActor)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
-        ->assertOk();
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
+        ->assertOk()
+        ->assertJsonPath('service_request.service_status.code', 'APPROVED');
 
-    expect($item->fresh()->itemStatus->code)->toBe('ACCEPTED');
+    expect($serviceRequest->items()->firstOrFail()->itemStatus->code)->toBe('ACCEPTED');
 });
 
 test('el SUBGESTOR destinatario también puede rechazar', function () {
     [$serviceRequest, $subgestor] = srDelegatedSubmittedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
 
-    $subgestorActor = srActor(['service_requests.evaluate'], $subgestor->id);
+    $subgestorActor = srActor(['service_requests.evaluate', 'service_requests.read'], $subgestor->id);
 
     $this->actingAs($subgestorActor)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/reject", ['notes' => 'Sin cupo esta semana.'])
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/reject", ['reason' => 'Sin cupo esta semana.'])
         ->assertOk();
 
-    expect($item->fresh()->itemStatus->code)->toBe('REJECTED');
+    expect($serviceRequest->fresh()->serviceStatus->code)->toBe('REJECTED');
 });
 
-// "Se gestiona entre los dos": el Gestor que queda detrás conserva el acceso,
-// no se lo quita el hecho de que la contraparte sea el Subgestor.
-test('el GESTOR que queda detrás sigue pudiendo evaluar', function () {
-    [$serviceRequest, , $gestorExterno] = srDelegatedSubmittedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
+// Spec 011 (FR-004, FR-011): ya no "se gestiona entre los dos" a la vez. En
+// la cadena REENVIADA, el Gestor que queda detrás decide el paso final, y solo
+// después del Subgestor (la delegada es de un paso, decisión 2026-11-09).
+test('el GESTOR que queda detrás decide el paso final, después del Subgestor (spec 011)', function () {
+    // `scrScenario()` usa roles reales del seeder.
+    $this->seed(PermissionSeeder::class);
+    $this->seed(RolePermissionSeeder::class);
 
-    $gestorActor = srActor(['service_requests.evaluate'], $gestorExterno->id);
+    $scenario = scrScenario(chain: true);
+    $serviceRequest = scrSubmitted($scenario);
+    [$subgestor, $gestorExterno] = [$scenario['counterparty'], $scenario['gestor']];
+
+    $gestorActor = srActor(['service_requests.evaluate', 'service_requests.read'], $gestorExterno->id);
 
     $this->actingAs($gestorActor)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
+        ->assertForbidden();
+
+    $this->actingAs(srActor(['service_requests.evaluate', 'service_requests.read'], $subgestor->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertOk();
+
+    $this->actingAs($gestorActor)
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
+        ->assertOk()
+        ->assertJsonPath('service_request.service_status.code', 'APPROVED');
 });
 
 // El acceso lo da SER el destinatario, no ser Subgestor.
 test('un Subgestor AJENO a la solicitud sigue recibiendo 403', function () {
     [$serviceRequest] = srDelegatedSubmittedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
 
     $ajeno = srSubgestorOrganization();
-    $ajenoActor = srActor(['service_requests.evaluate'], $ajeno->id);
+    $ajenoActor = srActor(['service_requests.evaluate', 'service_requests.read'], $ajeno->id);
 
     $this->actingAs($ajenoActor)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertForbidden();
 });
 
-// D-S25 sigue protegiendo lo único que puede protegerse ya: las solicitudes
-// anteriores al destinatario único, que sí mezclaban Gestores.
-test('en una solicitud ANTERIOR al destinatario único, un Gestor sigue sin poder evaluar el ítem de otro', function () {
+// D-S25 sigue protegiendo las solicitudes anteriores al destinatario único,
+// que sí mezclaban Gestores. Spec 011 (R2): con la decisión completa, si sus
+// ítems son de dos Gestores no hay decisor único -- ninguno puede aprobar la
+// del otro (se cancelan o se recrean).
+test('en una solicitud ANTERIOR con dos Gestores, ninguno decide la solicitud completa (spec 011)', function () {
     $generator = srGeneratorOrganization();
     $gestorA = srGestorOrganization();
     $gestorB = srGestorOrganization();
 
     $serviceRequest = srSubmittedRequestWithTwoGestores($generator, $gestorA, $gestorB);
-    $itemA = $serviceRequest->items()->orderBy('item_sequence')->first();
 
-    $foreignActor = srActor(['service_requests.evaluate'], $gestorB->id);
-    $this->actingAs($foreignActor)
-        ->postJson("/api/admin/service-requests/items/{$itemA->id}/approve")
+    foreach ([$gestorA, $gestorB] as $gestor) {
+        $this->actingAs(srActor(['service_requests.evaluate', 'service_requests.read'], $gestor->id))
+            ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
+            ->assertUnprocessable()->assertJsonValidationErrors('service_status');
+    }
+
+    $this->actingAs(srActor(['service_requests.evaluate', 'service_requests.read'], srGestorOrganization()->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertForbidden();
+
+    expect($serviceRequest->fresh()->serviceStatus->code)->toBe('UNDER_REVIEW');
 });
 
 // ---------------------------------------------------------------------------
@@ -1447,6 +1519,12 @@ test('con Subgestor de por medio, el aviso va al Subgestor y no al Gestor extern
         'subgestor_organization_id' => $subgestor->id,
     ]);
 
+    // Spec 011 (FR-016): el envío revalida el vínculo Subgestor <-> Gestor.
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestor->id,
+        'gestor_organization_id' => $gestorExterno->id,
+    ]);
+
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     $creador = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
     $subgestorEvaluador = srActor(['service_requests.evaluate'], $subgestor->id);
@@ -1486,9 +1564,7 @@ test('al resolverse, se avisa al GENERADOR', function () {
 
     $this->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
 
-    $item = WasteServiceRequest::query()->findOrFail($id)->items()->firstOrFail();
-
-    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/items/{$item->id}/approve")->assertOk();
+    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/{$id}/approve")->assertOk();
 
     Notification::assertSentTo($lector, ServiceRequestDecidedNotification::class);
 });
@@ -1515,42 +1591,30 @@ test('el rechazo también se avisa al Generador', function () {
 
     $this->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
 
-    $item = WasteServiceRequest::query()->findOrFail($id)->items()->firstOrFail();
-
     $this->actingAs($evaluador)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/reject", ['notes' => 'Sin capacidad.'])
+        ->postJson("/api/admin/service-requests/{$id}/reject", ['reason' => 'Sin capacidad.'])
         ->assertOk();
 
     Notification::assertSentTo($lector, ServiceRequestDecidedNotification::class);
 });
 
-// La cabecera solo se mueve cuando TODOS los ítems están decididos (D-S01), y
-// el aviso debe seguir esa misma regla: avisar a medias sería peor que no
-// avisar.
-test('con ítems todavía pendientes NO se avisa al Generador', function () {
+// Spec 011: ya no hay decisiones "a medias" por ítem (D-S01 retirado), pero la
+// regla de fondo se conserva -- avisar a medias sería peor que no avisar: en la
+// cadena, la aprobación del Subgestor no es la decisión final.
+test('con la aprobación final todavía pendiente del Gestor NO se avisa al Generador de la decisión', function () {
+    // `scrScenario()` usa roles reales del seeder.
+    $this->seed(PermissionSeeder::class);
+    $this->seed(RolePermissionSeeder::class);
+
     Notification::fake();
 
-    $generator = srGeneratorOrganization();
-    $gestor = srGestorOrganization();
-    [$wasteA, $approvalA] = srViableItemFixture($generator, $gestor);
-    [$wasteB, $approvalB] = srViableItemFixture($generator, $gestor);
-    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    // Cadena REENVIADA: la delegada es de un paso (decisión 2026-11-09).
+    $scenario = scrScenario(chain: true);
+    $serviceRequest = scrSubmitted($scenario);
+    $lector = srActor(['service_requests.read'], $serviceRequest->organization_id);
 
-    $creador = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
-    $lector = srActor(['service_requests.read'], $generator->id);
-    $evaluador = srActor(['service_requests.evaluate'], $gestor->id);
-
-    $id = $this->actingAs($creador)->postJson('/api/admin/service-requests', [
-        'branch_id' => $branch->id,
-        'counterparty_organization_id' => $gestor->id,
-        'items' => [srItemPayload($wasteA, $approvalA), srItemPayload($wasteB, $approvalB)],
-    ])->assertCreated()->json('service_request.id');
-
-    $this->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
-
-    $primerItem = WasteServiceRequest::query()->findOrFail($id)->items()->orderBy('item_sequence')->first();
-
-    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/items/{$primerItem->id}/approve")->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $scenario['counterparty']->id))
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")->assertOk();
 
     Notification::assertNotSentTo($lector, ServiceRequestDecidedNotification::class);
 });
@@ -1617,10 +1681,8 @@ function srRejectedRequest(): array
 
     test()->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
 
-    $item = WasteServiceRequest::query()->findOrFail($id)->items()->firstOrFail();
-
     test()->actingAs($evaluador)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/reject", ['notes' => 'Sin capacidad esta semana.'])
+        ->postJson("/api/admin/service-requests/{$id}/reject", ['reason' => 'Sin capacidad esta semana.'])
         ->assertOk();
 
     return [WasteServiceRequest::query()->findOrFail($id), $generator, $gestor, $creador];
@@ -1640,60 +1702,46 @@ test('el Generador reabre su solicitud rechazada y vuelve a Borrador', function 
 });
 
 // Sin esto la solicitud reabierta seria OTRO callejon sin salida: volveria a
-// Borrador con sus items ya rechazados, y al reenviarla el destinatario no
-// tendria nada que evaluar.
+// Borrador con sus items ya decididos. Spec 011: con el rechazo de la solicitud
+// completa los ítems ya quedan PENDING; se fuerza aquí un ítem REJECTED, como
+// los que dejaba la decisión por ítem antes de la spec 011.
 test('los ítems rechazados vuelven a Pendiente al reabrir', function () {
     [$serviceRequest, , , $creador] = srRejectedRequest();
     $item = $serviceRequest->items()->firstOrFail();
-
-    expect($item->itemStatus->code)->toBe('REJECTED');
+    $item->forceFill(['item_status_id' => ServiceItemStatus::query()->where('code', 'REJECTED')->value('id')])->save();
 
     $this->actingAs($creador)->postJson("/api/admin/service-requests/{$serviceRequest->id}/reopen")->assertOk();
 
     expect($item->fresh()->itemStatus->code)->toBe('PENDING');
 });
 
-// La observación del rechazo NO se borra: es la trazabilidad de por qué se
-// reabrió.
-test('reabrir conserva el motivo del rechazo en el ítem', function () {
+// Spec 011 (FR-009, data-model.md): reabrir limpia el motivo de la cabecera
+// (la solicitud vuelve a empezar), pero la trazabilidad de por qué se reabrió
+// se conserva en `security_logs` (motivo) y `workflow_logs` (transición).
+// Antes el motivo vivía en `observations` del ítem rechazado.
+test('reabrir conserva la trazabilidad del motivo del rechazo', function () {
     [$serviceRequest, , , $creador] = srRejectedRequest();
+
+    expect($serviceRequest->rejection_reason)->toBe('Sin capacidad esta semana.');
 
     $this->actingAs($creador)->postJson("/api/admin/service-requests/{$serviceRequest->id}/reopen")->assertOk();
 
-    expect($serviceRequest->items()->firstOrFail()->observations)->toBe('Sin capacidad esta semana.');
+    expect($serviceRequest->fresh()->rejection_reason)->toBeNull()
+        ->and(SecurityLog::query()->where('event_type', 'SERVICE_REQUEST_REJECTED')->firstOrFail()->metadata['rejection_reason'])->toBe('Sin capacidad esta semana.')
+        ->and(WorkflowLog::query()->where('process_id', $serviceRequest->id)->where('new_status', 'REJECTED')->exists())->toBeTrue();
 });
 
-// SUPUESTO señalado al usuario: se corrige lo rechazado sin obligar al
-// destinatario a reevaluar lo que ya había dado por bueno.
-test('los ítems ya ACEPTADOS se conservan al reabrir', function () {
-    $generator = srGeneratorOrganization();
-    $gestor = srGestorOrganization();
-    [$wasteA, $approvalA] = srViableItemFixture($generator, $gestor);
-    [$wasteB, $approvalB] = srViableItemFixture($generator, $gestor);
-    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+// REEMPLAZA el supuesto anterior ("los ítems ya ACEPTADOS se conservan al
+// reabrir"): spec 011 (FR-009) -- al reabrir se pierden TODAS las decisiones
+// anteriores y la solicitud se vuelve a decidir completa.
+test('spec 011 FR-009: al reabrir, también los ítems ACEPTADOS vuelven a Pendiente', function () {
+    [$serviceRequest, , , $creador] = srRejectedRequest();
+    $item = $serviceRequest->items()->firstOrFail();
+    $item->forceFill(['item_status_id' => ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id')])->save();
 
-    $creador = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
-    $evaluador = srActor(['service_requests.evaluate'], $gestor->id);
+    $this->actingAs($creador)->postJson("/api/admin/service-requests/{$serviceRequest->id}/reopen")->assertOk();
 
-    $id = $this->actingAs($creador)->postJson('/api/admin/service-requests', [
-        'branch_id' => $branch->id,
-        'counterparty_organization_id' => $gestor->id,
-        'items' => [srItemPayload($wasteA, $approvalA), srItemPayload($wasteB, $approvalB)],
-    ])->assertCreated()->json('service_request.id');
-
-    $this->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
-
-    $items = WasteServiceRequest::query()->findOrFail($id)->items()->orderBy('item_sequence')->get();
-
-    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/items/{$items[0]->id}/approve")->assertOk();
-    $this->actingAs($evaluador)
-        ->postJson("/api/admin/service-requests/items/{$items[1]->id}/reject", ['notes' => 'No aplica.'])
-        ->assertOk();
-
-    $this->actingAs($creador)->postJson("/api/admin/service-requests/{$id}/reopen")->assertOk();
-
-    expect($items[0]->fresh()->itemStatus->code)->toBe('ACCEPTED')
-        ->and($items[1]->fresh()->itemStatus->code)->toBe('PENDING');
+    expect($item->fresh()->itemStatus->code)->toBe('PENDING');
 });
 
 // El destinatario rechazó: la decisión de reintentar es de quien pide el
@@ -1737,10 +1785,9 @@ test('una solicitud reabierta se puede volver a enviar y resolver', function () 
     $this->actingAs($creador)->postJson("/api/admin/service-requests/{$serviceRequest->id}/submit")
         ->assertOk()->assertJsonPath('service_request.service_status.code', 'UNDER_REVIEW');
 
-    $item = $serviceRequest->items()->firstOrFail();
     $evaluador = srActor(['service_requests.evaluate'], $gestor->id);
 
-    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/items/{$item->id}/approve")->assertOk();
+    $this->actingAs($evaluador)->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")->assertOk();
 
     expect($serviceRequest->fresh()->serviceStatus->code)->toBe('APPROVED');
 });
@@ -1806,9 +1853,7 @@ test('TECNICO_AMBIENTAL puede evaluar con los permisos reales del seeder', funct
 
     $this->actingAs($operaciones)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
 
-    $item = WasteServiceRequest::query()->findOrFail($id)->items()->firstOrFail();
-
-    $this->actingAs($tecnico)->postJson("/api/admin/service-requests/items/{$item->id}/approve")->assertOk();
+    $this->actingAs($tecnico)->postJson("/api/admin/service-requests/{$id}/approve")->assertOk();
 });
 
 // El caso que motivó dar `evaluate` también a OPERACIONES: el rol operativo de
@@ -1819,12 +1864,11 @@ test('OPERACIONES de un SUBGESTOR destinatario puede evaluar', function () {
     $this->seed(RolePermissionSeeder::class);
 
     [$serviceRequest, $subgestor] = srDelegatedSubmittedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
 
     $operacionesSubgestor = srUserWithSeededRole('OPERACIONES', $subgestor->id);
 
     $this->actingAs($operacionesSubgestor)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertOk();
 });
 
@@ -1834,14 +1878,13 @@ test('OPERACIONES de un tercero NO puede evaluar aunque tenga el permiso', funct
     $this->seed(PermissionSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    [$serviceRequest] = srRejectedRequest();
-    $item = $serviceRequest->items()->firstOrFail();
+    [$serviceRequest] = srDirectSubmittedRequest();
 
     $ajeno = srGestorOrganization();
     $operacionesAjeno = srUserWithSeededRole('OPERACIONES', $ajeno->id);
 
     $this->actingAs($operacionesAjeno)
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertForbidden();
 });
 
@@ -1854,15 +1897,16 @@ test('el correo de decisión usa participio en el asunto y verbo en el cuerpo', 
     $serviceRequest = WasteServiceRequest::factory()->create(['request_code' => 'SR-9-TEST']);
     $destinatario = User::factory()->create();
 
+    // Spec 011 (supuesto "Renombre"): los correos dicen "Solicitud de Cargue".
     $rechazo = (new ServiceRequestDecidedNotification($serviceRequest, 'EcoTrata S.A.S.', false))->toMail($destinatario);
-    expect($rechazo->subject)->toBe('Su solicitud SR-9-TEST fue rechazada')
-        ->and($rechazo->introLines[0])->toContain('"EcoTrata S.A.S." rechazó la solicitud')
-        ->and($rechazo->introLines[0])->not->toContain('rechazada la solicitud');
+    expect($rechazo->subject)->toBe('Su Solicitud de Cargue SR-9-TEST fue rechazada')
+        ->and($rechazo->introLines[0])->toContain('"EcoTrata S.A.S." rechazó la Solicitud de Cargue')
+        ->and($rechazo->introLines[0])->not->toContain('rechazada la Solicitud');
 
     $aprobacion = (new ServiceRequestDecidedNotification($serviceRequest, 'EcoTrata S.A.S.', true))->toMail($destinatario);
-    expect($aprobacion->subject)->toBe('Su solicitud SR-9-TEST fue aprobada')
-        ->and($aprobacion->introLines[0])->toContain('"EcoTrata S.A.S." aprobó la solicitud')
-        ->and($aprobacion->introLines[0])->not->toContain('aprobada la solicitud');
+    expect($aprobacion->subject)->toBe('Su Solicitud de Cargue SR-9-TEST fue aprobada')
+        ->and($aprobacion->introLines[0])->toContain('"EcoTrata S.A.S." aprobó la Solicitud de Cargue')
+        ->and($aprobacion->introLines[0])->not->toContain('aprobada la Solicitud');
 });
 
 // Mismo criterio para el otro correo: singular/plural del conteo de residuos.
@@ -1994,9 +2038,11 @@ test('spec 005 FR-014: una solicitud que ya salió de borrador no se afecta si e
     srExcludeWasteFromBranch($serviceRequest->branch, $item->waste);
 
     $this->actingAs(srActor(['service_requests.evaluate'], $subgestor->id))
-        ->postJson("/api/admin/service-requests/items/{$item->id}/approve")
+        ->postJson("/api/admin/service-requests/{$serviceRequest->id}/approve")
         ->assertOk();
 
+    // Spec 011: delegada, el Subgestor la aprueba en un paso; al decidir solo
+    // se revisan los vínculos (FR-019), no las exclusiones de sede.
     expect($serviceRequest->items()->count())->toBe(1)
         ->and($item->fresh()->itemStatus->code)->toBe('ACCEPTED');
 });
@@ -2127,11 +2173,22 @@ test('T031 A1: en el detalle de una solicitud, el Gestor destino no recibe campo
     $approval->forceFill(['intermediary_technical_status' => 'APPROVED', 'intermediary_unit_price' => 555.55])->save();
 
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    $id = $this->actingAs(srActor(['service_requests.create'], $generator->id))->postJson('/api/admin/service-requests', [
+    $creator = srActor(['service_requests.create', 'service_requests.update'], $generator->id);
+    $id = $this->actingAs($creator)->postJson('/api/admin/service-requests', [
         'branch_id' => $branch->id,
         'counterparty_organization_id' => $subgestor->id,
         'items' => [srItemPayload($waste, $approval)],
     ])->assertCreated()->json('service_request.id');
+
+    // Spec 011 (FR-011): el Gestor de la cadena ve la solicitud solo después
+    // de que el Subgestor apruebe el primer paso.
+    SubgestorGestorRelationship::factory()->create([
+        'subgestor_organization_id' => $subgestor->id,
+        'gestor_organization_id' => $approval->organization_id,
+    ]);
+    $this->actingAs($creator)->postJson("/api/admin/service-requests/{$id}/submit")->assertOk();
+    $this->actingAs(srActor(['service_requests.evaluate'], $subgestor->id))
+        ->postJson("/api/admin/service-requests/{$id}/approve")->assertOk();
 
     $gestorItem = $this->actingAs(srActor(['service_requests.read'], $approval->organization_id))
         ->getJson("/api/admin/service-requests/{$id}")->assertOk()

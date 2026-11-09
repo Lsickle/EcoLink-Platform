@@ -107,7 +107,6 @@ import type {
   AssignRolePayload,
   AssignTransportScheduleToRoutePayload,
   AvailableBranchTreatment,
-  ApproveServiceRequestItemPayload,
   BranchKpis,
   BranchTreatmentKpis,
   CancelServiceRequestPayload,
@@ -163,7 +162,6 @@ import type {
   PreapprovedCatalogItem,
   AdminWasteWithPreapprovedSource,
   RejectInvitationRequestPayload,
-  RejectServiceRequestItemPayload,
   RejectTreatmentApprovalCommercialPayload,
   RejectTreatmentApprovalIntermediaryPayload,
   RejectTreatmentApprovalTechnicalPayload,
@@ -2998,23 +2996,31 @@ export async function fetchCancellationReasons(
   return apiFetch(`/api/admin/cancellation-reasons${query}`)
 }
 
-// POST /api/admin/service-requests/items/{item}/approve -- SOLO el Gestor
-// dueño de ESE ítem específico (o platform staff), ver
-// `WasteServiceRequestItem::isEvaluableBy()`.
-export async function approveServiceRequestItem(
-  itemId: number | string,
-  payload: ApproveServiceRequestItemPayload = {}
-): Promise<{ item: AdminServiceRequestDetail['items'][number] }> {
-  return apiFetch(`/api/admin/service-requests/items/${itemId}/approve`, { method: 'POST', body: JSON.stringify(payload) })
+// Spec 011 (FR-001, contracts/api.md): la decisión es sobre la solicitud
+// COMPLETA -- se retiraron `POST /items/{item}/approve|reject`.
+// `expectedStatus` es el estado que el usuario vio (FR-010): si otra persona
+// decidió primero, el backend responde 409 -> `ConflictError` (api-client.ts).
+// 403 si el actor no es de la organización a la que le toca el paso
+// (`pending_decider_organization_id`) o no tiene `service_requests.evaluate`.
+export async function approveServiceRequest(
+  id: number | string,
+  params: { expectedStatus: string }
+): Promise<{ service_request: AdminServiceRequestDetail }> {
+  return apiFetch(`/api/admin/service-requests/${id}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_status: params.expectedStatus }),
+  })
 }
 
-// POST /api/admin/service-requests/items/{item}/reject -- mismo criterio que
-// approveServiceRequestItem(), `notes` es OBLIGATORIO (motivo de rechazo).
-export async function rejectServiceRequestItem(
-  itemId: number | string,
-  payload: RejectServiceRequestItemPayload
-): Promise<{ item: AdminServiceRequestDetail['items'][number] }> {
-  return apiFetch(`/api/admin/service-requests/items/${itemId}/reject`, { method: 'POST', body: JSON.stringify(payload) })
+// Spec 011 (FR-002): `reason` obligatorio, 3–2000 caracteres.
+export async function rejectServiceRequest(
+  id: number | string,
+  params: { expectedStatus: string; reason: string }
+): Promise<{ service_request: AdminServiceRequestDetail }> {
+  return apiFetch(`/api/admin/service-requests/${id}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_status: params.expectedStatus, reason: params.reason }),
+  })
 }
 
 // ---- Programación de Recolección (/api/admin/transport-schedules) --------

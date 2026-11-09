@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { SetPageTitle } from '@/components/page-title'
 import { ServiceRequestDetailScreen } from '@/features/admin/service-requests/ServiceRequestDetailScreen'
 
-export const metadata: Metadata = { title: 'Detalle de Solicitud de Servicio' }
+export const metadata: Metadata = { title: 'Detalle de Solicitud de Cargue' }
 
 export default async function AdminServiceRequestDetailPage({
   params,
@@ -13,7 +13,7 @@ export default async function AdminServiceRequestDetailPage({
 
   return (
     <>
-      <SetPageTitle title="Detalle de Solicitud de Servicio" />
+      <SetPageTitle title="Detalle de Solicitud de Cargue" />
       <ServiceRequestDetailScreen serviceRequestId={id} />
     </>
   )

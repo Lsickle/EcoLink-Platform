@@ -5,23 +5,26 @@ import { ClipboardListIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   ApiValidationError,
-  approveServiceRequestItem,
+  approveServiceRequest,
   cancelServiceRequest,
+  ConflictError,
   fetchCancellationReasons,
   fetchServiceRequest,
-  rejectServiceRequestItem,
+  rejectServiceRequest,
   reopenServiceRequest,
   submitServiceRequest,
   type AdminCancellationReason,
   type AdminServiceRequestDetail,
   type AdminServiceRequestItem,
   type AdminServiceRequestItemReduced,
+  type ServiceRequestDecider,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
@@ -57,12 +60,89 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   DRAFT: 'secondary',
   SUBMITTED: 'outline',
   UNDER_REVIEW: 'outline',
+  INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
   SCHEDULED: 'default',
   IN_EXECUTION: 'default',
   COMPLETED: 'default',
   CANCELLED: 'destructive',
+}
+
+// Spec 011 (FR-010): aviso cuando otra persona decidió primero (409).
+const CONFLICT_NOTICE =
+  'La solicitud cambió mientras la revisabas (otra persona ya la decidió). Se recargó con su estado actual.'
+
+// Spec 011 (FR-002): mismo rango que `ServiceRequestController::reject()`.
+const REJECTION_REASON_MIN = 3
+const REJECTION_REASON_MAX = 2000
+
+// Estados con un paso pendiente de decisión (spec 011, FR-007): nunca
+// Borrador, Aprobada, Rechazada ni Cancelada.
+const DECIDABLE_STATUS_CODES = ['SUBMITTED', 'UNDER_REVIEW', 'INTERMEDIARY_APPROVED']
+
+// Fecha y hora de una decisión, en la hora de Colombia.
+function formatDecisionDateTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('es-CO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Bogota',
+  }).format(date)
+}
+
+/**
+ * Spec 011 (FR-024): texto claro del paso actual. En la vía directa el
+ * destinatario es el Gestor; en la cadena primero decide el Subgestor y luego
+ * el Gestor. `rejected_step` dice en qué paso se rechazó.
+ */
+function decisionStepLabel(detail: AdminServiceRequestDetail, isGeneratorView: boolean): string | null {
+  const code = detail.service_status?.code
+  switch (code) {
+    case 'SUBMITTED':
+    case 'UNDER_REVIEW':
+      // Decisión del usuario (2026-11-09): el Generador no ve los pasos de la
+      // cadena, solo "En revisión" (el backend le devuelve UNDER_REVIEW en vez
+      // de INTERMEDIARY_APPROVED y `requires_intermediary_approval: false`).
+      if (isGeneratorView) return 'En revisión'
+      return detail.requires_intermediary_approval ? 'Pendiente del Subgestor' : 'Pendiente del Gestor'
+    case 'INTERMEDIARY_APPROVED':
+      // Defensivo: el backend ya no se lo envía al Generador.
+      if (isGeneratorView) return 'En revisión'
+      return 'Pendiente de la aprobación final del Gestor'
+    case 'APPROVED':
+      return 'Aprobada'
+    case 'REJECTED':
+      if (isGeneratorView) return 'Rechazada'
+      if (detail.rejected_step === 'INTERMEDIARY') return 'Rechazada por el Subgestor'
+      if (detail.rejected_step === 'FINAL') return 'Rechazada por el Gestor'
+      return 'Rechazada'
+    default:
+      return null
+  }
+}
+
+function DecisionRecord({
+  label,
+  user,
+  at,
+}: {
+  label: string
+  user: ServiceRequestDecider | null | undefined
+  at: string
+}) {
+  // `user` llega `null` para el Generador cuando decidió el Gestor detrás de
+  // su Subgestor (máscara de la spec 006, FR-013): se muestra solo la fecha.
+  return (
+    <InfoField label={label}>
+      {user ? `${user.username} · ` : ''}
+      {formatDecisionDateTime(at)}
+    </InfoField>
+  )
 }
 
 /**
@@ -73,12 +153,11 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
  * con al menos un ítem propio ve SOLO sus propios ítems completos, los
  * ajenos se reducen a `{id, item_sequence}` + `other_items_count` agregado.
  *
- * Acciones "Aprobar"/"Rechazar" por ítem: para el destinatario de la cabecera
- * (contraparte y Gestor detrás, 2026-08-19) y, en solicitudes anteriores al
- * destinatario único, para el Gestor
- * dueño de ESE ítem específico (`item.waste_treatment_approval.organization.id
- * === user.tenant_organization_id`) o platform staff, y solo mientras el
- * ítem siga `PENDING` (D-S25, `WasteServiceRequestItem::isEvaluableBy()`).
+ * Spec 011 (FR-001, FR-025): la decisión es sobre la solicitud COMPLETA
+ * ("Aprobar solicitud"/"Rechazar solicitud"), solo para la organización a la
+ * que le toca el paso actual (`pending_decider_organization_id`) con
+ * `service_requests.evaluate`, o platform staff. Se retiraron las acciones
+ * por ítem.
  * Acciones de cabecera "Enviar"/"Cancelar": visibles solo para el Generador
  * dueño (o platform staff).
  */
@@ -102,10 +181,12 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [isConfirmingCancel, setIsConfirmingCancel] = useState(false)
 
-  const [evaluatingItemId, setEvaluatingItemId] = useState<number | null>(null)
-  const [rejectingItemId, setRejectingItemId] = useState<number | null>(null)
+  // Spec 011: decisión de la solicitud completa.
+  const [isDeciding, setIsDeciding] = useState(false)
+  const [isRejectDialogOpen, setIsRejectDialogOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
-  const [itemActionError, setItemActionError] = useState<string | null>(null)
+  const [decisionError, setDecisionError] = useState<string | null>(null)
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null)
 
   function reload() {
     return fetchServiceRequest(serviceRequestId).then((result) => {
@@ -218,31 +299,52 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
     }
   }
 
-  async function handleApproveItem(itemId: number) {
-    setItemActionError(null)
-    setEvaluatingItemId(itemId)
+  // Spec 011 (FR-010): ante un 409 se avisa y se recarga la versión vigente;
+  // cualquier otro error (403, 422 de vínculo inactivo, FR-019) se muestra.
+  async function handleDecisionError(error: unknown, key: string) {
+    if (error instanceof ConflictError) {
+      setConflictNotice(CONFLICT_NOTICE)
+      setIsRejectDialogOpen(false)
+      setRejectReason('')
+      await reload().catch(() => undefined)
+      return
+    }
+    setDecisionError(
+      error instanceof ApiValidationError
+        ? error.firstError(key) ?? error.firstError('relationship') ?? error.firstError('service_status') ?? error.message
+        : error instanceof Error
+          ? error.message
+          : 'Error inesperado.'
+    )
+  }
+
+  async function handleApprove(expectedStatus: string) {
+    setDecisionError(null)
+    setConflictNotice(null)
+    setIsDeciding(true)
     try {
-      await approveServiceRequestItem(itemId)
+      await approveServiceRequest(serviceRequestId, { expectedStatus })
       await reload()
     } catch (error) {
-      setItemActionError(errorMessage(error, 'notes'))
+      await handleDecisionError(error, 'expected_status')
     } finally {
-      setEvaluatingItemId(null)
+      setIsDeciding(false)
     }
   }
 
-  async function handleConfirmRejectItem(itemId: number) {
-    setItemActionError(null)
-    setEvaluatingItemId(itemId)
+  async function handleConfirmReject(expectedStatus: string) {
+    setDecisionError(null)
+    setConflictNotice(null)
+    setIsDeciding(true)
     try {
-      await rejectServiceRequestItem(itemId, { notes: rejectReason })
+      await rejectServiceRequest(serviceRequestId, { expectedStatus, reason: rejectReason.trim() })
       await reload()
-      setRejectingItemId(null)
+      setIsRejectDialogOpen(false)
       setRejectReason('')
     } catch (error) {
-      setItemActionError(errorMessage(error, 'notes'))
+      await handleDecisionError(error, 'reason')
     } finally {
-      setEvaluatingItemId(null)
+      setIsDeciding(false)
     }
   }
 
@@ -274,24 +376,25 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
 
   const statusBadgeVariant = (detail.service_status?.code && STATUS_BADGE_VARIANT[detail.service_status.code]) || 'outline'
 
-  // Espeja `WasteServiceRequestItem::isEvaluableBy()`. El destinatario de la
-  // CABECERA -- contraparte comercial y Gestor detrás -- evalúa (2026-08-19):
-  // cuando intermedió un Subgestor, la solicitud se gestiona entre los dos.
-  //
-  // La comparación contra el `organization_id` de la evaluación se conserva
-  // como último criterio, y ya solo alcanza a las solicitudes anteriores al
-  // destinatario único, que podían mezclar Gestores.
-  function canEvaluateItem(item: AdminServiceRequestItem): boolean {
-    if (!permissions.includes('service_requests.evaluate')) return false
-    if (isPlatformStaff) return true
+  // Spec 011 (FR-007, FR-025): espeja `ServiceRequestPolicy`/
+  // `ServiceRequestDecisionService` -- decide la organización a la que le toca
+  // el paso actual, con `service_requests.evaluate`; platform staff también.
+  // Para el Generador, en el paso del Gestor, `pending_decider_organization_id`
+  // llega enmascarado con el id del Subgestor: nunca coincide con su tenant.
+  const statusCode = detail.service_status?.code ?? ''
+  const canDecide =
+    permissions.includes('service_requests.evaluate') &&
+    DECIDABLE_STATUS_CODES.includes(statusCode) &&
+    detail.pending_decider_organization_id != null &&
+    (isPlatformStaff || detail.pending_decider_organization_id === user?.tenant_organization_id)
 
-    const tenantId = user?.tenant_organization_id
-    if (tenantId == null) return false
-
-    if (tenantId === detail?.counterparty_organization_id || tenantId === detail?.gestor_organization_id) return true
-
-    return item.waste_treatment_approval?.organization?.id === tenantId
-  }
+  // El Generador dueño (no staff): sin pasos de la cadena (decisión del
+  // usuario 2026-11-09). Subgestor, Gestor y staff ven el estado real.
+  const isGeneratorView = !isPlatformStaff && detail.organization_id === user?.tenant_organization_id
+  const stepLabel = decisionStepLabel(detail, isGeneratorView)
+  const showIntermediaryRecord = !isGeneratorView && detail.intermediary_decided_at != null
+  const trimmedRejectReason = rejectReason.trim()
+  const canConfirmReject = trimmedRejectReason.length >= REJECTION_REASON_MIN && !isDeciding
 
   return (
     <div className="flex flex-col gap-4">
@@ -305,7 +408,10 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-xl">{detail.request_code}</CardTitle>
                 <Badge variant={statusBadgeVariant}>{detail.service_status?.name ?? '—'}</Badge>
+                {/* Spec 011 (FR-030) */}
+                {detail.is_exclusive_service && <Badge variant="secondary">Servicio exclusivo</Badge>}
               </div>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Solicitud de Cargue</p>
               <p className="text-sm text-muted-foreground">
                 {detail.organization.legal_name} · {detail.branch.name}
               </p>
@@ -322,6 +428,24 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                 {isReopening ? 'Reabriendo…' : 'Reabrir Solicitud'}
               </Button>
             )}
+            {canDecide && (
+              <>
+                <Button size="sm" disabled={isDeciding} onClick={() => handleApprove(statusCode)}>
+                  {isDeciding && !isRejectDialogOpen ? 'Aprobando…' : 'Aprobar solicitud'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isDeciding}
+                  onClick={() => {
+                    setDecisionError(null)
+                    setIsRejectDialogOpen(true)
+                  }}
+                >
+                  Rechazar solicitud
+                </Button>
+              </>
+            )}
             {canCancel && !isCancelling && (
               <Button size="sm" variant="outline" onClick={() => setIsCancelling(true)}>
                 Cancelar Solicitud
@@ -330,6 +454,59 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 pb-4">
+          {/* Spec 011 (FR-024): paso actual, quién decidió cada paso y motivo. */}
+          {stepLabel && (
+            <div
+              className={
+                statusCode === 'REJECTED'
+                  ? 'flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3'
+                  : 'flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3'
+              }
+            >
+              <p className="text-sm">
+                <span className="font-medium">{isGeneratorView ? 'Estado: ' : 'Paso actual: '}</span>
+                <span data-slot="decision-step" className="font-semibold">
+                  {stepLabel}
+                </span>
+              </p>
+              {(showIntermediaryRecord || detail.decided_at || detail.rejection_reason) && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {showIntermediaryRecord && detail.intermediary_decided_at && (
+                    <DecisionRecord
+                      label="Aprobación del Subgestor"
+                      user={detail.intermediary_decided_by_user}
+                      at={detail.intermediary_decided_at}
+                    />
+                  )}
+                  {detail.decided_at && (
+                    <DecisionRecord
+                      label={statusCode === 'REJECTED' ? 'Rechazo' : isGeneratorView ? 'Aprobación' : 'Aprobación final'}
+                      user={detail.decided_by_user}
+                      at={detail.decided_at}
+                    />
+                  )}
+                  {detail.rejection_reason && (
+                    <InfoField label="Motivo del rechazo">
+                      <span className="whitespace-pre-line">{detail.rejection_reason}</span>
+                    </InfoField>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {conflictNotice && (
+            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="status">
+              {conflictNotice}
+            </p>
+          )}
+
+          {decisionError && (
+            <p className="text-sm text-destructive" role="alert">
+              {decisionError}
+            </p>
+          )}
+
           {submitError && (
             <p className="text-sm text-destructive" role="alert">
               {submitError}
@@ -402,7 +579,7 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
               detail.gestor_organization.id !== detail.counterparty_organization?.id && (
                 <InfoField label="Gestor que trata">{detail.gestor_organization.legal_name}</InfoField>
               )}
-            <InfoField label="Fecha Deseada de Recolección">{detail.requested_collection_date ?? '—'}</InfoField>
+            <InfoField label="Fecha Deseada de Recolección">{detail.requested_collection_date ? formatDate(detail.requested_collection_date) : '—'}</InfoField>
             <InfoField label="Fecha Disponibilidad de Residuos">{detail.estimated_ready_date ?? '—'}</InfoField>
             <InfoField label="Prioridad">{detail.priority}</InfoField>
             <InfoField label="Origen de Solicitud">{detail.request_source}</InfoField>
@@ -426,12 +603,6 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
             )}
           </div>
 
-          {itemActionError && (
-            <p className="text-sm text-destructive" role="alert">
-              {itemActionError}
-            </p>
-          )}
-
           <div className="overflow-hidden rounded-xl ring-1 ring-foreground/10">
             <Table>
               <TableHeader>
@@ -441,7 +612,6 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                   <TableHead>Tratamiento</TableHead>
                   <TableHead>Cantidad</TableHead>
                   <TableHead>Estado</TableHead>
-                  <TableHead className="text-right">Acciones</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -450,14 +620,12 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                     return (
                       <TableRow key={item.id}>
                         <TableCell>{item.item_sequence}</TableCell>
-                        <TableCell colSpan={5} className="text-muted-foreground">
+                        <TableCell colSpan={4} className="text-muted-foreground">
                           Ítem de otro Gestor -- sin acceso al detalle.
                         </TableCell>
                       </TableRow>
                     )
                   }
-
-                  const evaluable = canEvaluateItem(item) && item.item_status?.code === 'PENDING'
 
                   return (
                     <TableRow key={item.id}>
@@ -476,45 +644,6 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                       <TableCell>
                         <Badge variant="outline">{item.item_status?.name ?? '—'}</Badge>
                       </TableCell>
-                      <TableCell className="text-right">
-                        {evaluable && rejectingItemId !== item.id && (
-                          <div className="flex justify-end gap-2">
-                            <Button size="sm" disabled={evaluatingItemId === item.id} onClick={() => handleApproveItem(item.id)}>
-                              Aprobar
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={evaluatingItemId === item.id}
-                              onClick={() => setRejectingItemId(item.id)}
-                            >
-                              Rechazar
-                            </Button>
-                          </div>
-                        )}
-                        {rejectingItemId === item.id && (
-                          <div className="flex flex-col items-end gap-2">
-                            <Input
-                              placeholder="Motivo del rechazo"
-                              value={rejectReason}
-                              onChange={(event) => setRejectReason(event.target.value)}
-                              aria-label={`Motivo del rechazo para el ítem ${item.item_sequence}`}
-                            />
-                            <div className="flex gap-2">
-                              <Button
-                                size="sm"
-                                disabled={evaluatingItemId === item.id || !rejectReason.trim()}
-                                onClick={() => handleConfirmRejectItem(item.id)}
-                              >
-                                Confirmar Rechazo
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={() => setRejectingItemId(null)}>
-                                Cancelar
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                      </TableCell>
                     </TableRow>
                   )
                 })}
@@ -523,6 +652,64 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           </div>
         </CardContent>
       </Card>
+
+      {/* Spec 011 (FR-002): rechazar exige motivo (3–2000 caracteres). */}
+      <Dialog
+        open={isRejectDialogOpen}
+        onOpenChange={(open) => {
+          if (isDeciding) return
+          setIsRejectDialogOpen(open)
+          if (!open) setRejectReason('')
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rechazar Solicitud de Cargue</DialogTitle>
+            <DialogDescription>
+              El motivo queda guardado en la solicitud y lo verán el Generador y las organizaciones que participaron.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="rejectionReason" required>
+              Motivo del rechazo
+            </Label>
+            <textarea
+              id="rejectionReason"
+              required
+              aria-required="true"
+              aria-describedby="rejectionReasonHint"
+              maxLength={REJECTION_REASON_MAX}
+              className="min-h-24 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              value={rejectReason}
+              onChange={(event) => setRejectReason(event.target.value)}
+            />
+            <p id="rejectionReasonHint" className="text-xs text-muted-foreground">
+              Mínimo {REJECTION_REASON_MIN} caracteres ({trimmedRejectReason.length}/{REJECTION_REASON_MAX}).
+            </p>
+          </div>
+          {decisionError && (
+            <p className="text-sm text-destructive" role="alert">
+              {decisionError}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeciding}
+              onClick={() => {
+                setIsRejectDialogOpen(false)
+                setRejectReason('')
+              }}
+            >
+              Volver
+            </Button>
+            <Button type="button" variant="destructive" disabled={!canConfirmReject} onClick={() => handleConfirmReject(statusCode)}>
+              {isDeciding ? 'Rechazando…' : 'Confirmar rechazo'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

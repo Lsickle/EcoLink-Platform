@@ -737,3 +737,22 @@ test('A1 GET /api/user lleva la organización del usuario solo con id y legal_na
 
     expect($organizationJson)->toBe(['id' => $organization->id, 'legal_name' => 'Organización Mínima S.A.S.']);
 });
+
+// Spec 011 (FR-016/FR-018): el asistente web calcula "hoy" con la misma zona
+// que el servidor (la de la organización del tenant). `null` para el staff.
+test('GET /api/user expone organization_timezone de la organización del tenant, o null para el staff', function () {
+    $organization = Organization::factory()->create(['timezone' => 'America/Lima']);
+    createActiveUser(['tenant_organization_id' => $organization->id]);
+
+    $login = $this->postJson('/api/login', ['login' => 'ana.gomez', 'password' => 'Passw0rd123', 'device_name' => 'web'])->assertOk();
+
+    $this->withHeader('Authorization', "Bearer {$login->json('token')}")
+        ->getJson('/api/user')
+        ->assertOk()
+        ->assertJsonPath('user.organization_timezone', 'America/Lima');
+
+    $platform = Organization::factory()->create(['is_platform_tenant' => true, 'timezone' => 'America/Bogota']);
+    $staff = User::factory()->create(['tenant_organization_id' => $platform->id]);
+
+    $this->actingAs($staff)->getJson('/api/user')->assertOk()->assertJsonPath('user.organization_timezone', null);
+});

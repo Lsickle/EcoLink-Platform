@@ -540,7 +540,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Módulo Solicitudes de Servicio, Fase 1b (D-S01/D-S02/D-S04/D-S06/
         // D-S09/D-S12/D-S25/D-S27) -- CRUD + ciclo de vida temprano
         // (DRAFT->SUBMITTED->UNDER_REVIEW->APPROVED/REJECTED, CANCELLED) +
-        // aprobación/rechazo por ítem. Las transiciones
+        // aprobación/rechazo de la solicitud completa (spec 011). Las transiciones
         // APPROVED->SCHEDULED->IN_EXECUTION->COMPLETED pertenecen al futuro
         // módulo de Programación/Dispatch (Fase 2), sin endpoint todavía --
         // ver docblock de ServiceRequestController.
@@ -555,8 +555,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('service-requests/{serviceRequest}/submit', [ServiceRequestController::class, 'submit'])->name('service-requests.submit');
         Route::post('service-requests/{serviceRequest}/cancel', [ServiceRequestController::class, 'cancel'])->name('service-requests.cancel');
         Route::post('service-requests/{serviceRequest}/reopen', [ServiceRequestController::class, 'reopen'])->name('service-requests.reopen');
-        Route::post('service-requests/items/{item}/approve', [ServiceRequestController::class, 'approveItem'])->name('service-requests.items.approve');
-        Route::post('service-requests/items/{item}/reject', [ServiceRequestController::class, 'rejectItem'])->name('service-requests.items.reject');
+        // Spec 011 (FR-001, R1): decisión sobre la solicitud COMPLETA, en uno o
+        // dos pasos. Las rutas por ítem (items/{item}/approve|reject) se
+        // eliminaron: dejarlas permitiría saltarse el paso del Subgestor.
+        Route::post('service-requests/{serviceRequest}/approve', [ServiceRequestController::class, 'approve'])->name('service-requests.approve');
+        Route::post('service-requests/{serviceRequest}/reject', [ServiceRequestController::class, 'reject'])->name('service-requests.reject');
 
         // Catálogo de solo lectura de motivos de cancelación (D-S09) -- ver
         // docblock de CancellationReasonController.

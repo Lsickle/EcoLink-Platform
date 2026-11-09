@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Models\Organization;
 use App\Models\PlantReceptionScheduleNotification;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
 use App\Notifications\Concerns\EscapesMarkdown;
@@ -34,8 +35,6 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
-    /** Zona por defecto de `organizations.timezone`. */
-    private const DEFAULT_TIMEZONE = 'America/Bogota';
 
     public function __construct(
         public readonly PlantReceptionScheduleNotificationRecipient $recipient,
@@ -63,7 +62,7 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
         $schedule = $notification->schedule;
         $unloadRequest = $schedule->unloadRequest;
         $branch = $schedule->receivingBranch;
-        $timezone = $branch?->organization?->timezone ?: self::DEFAULT_TIMEZONE;
+        $timezone = $branch?->organization?->timezone ?: Organization::DEFAULT_TIMEZONE;
         $requestNumber = $this->foreignText($unloadRequest?->request_number);
         $generator = $unloadRequest?->originBranch?->organization ?? $unloadRequest?->carrierOrganization;
 

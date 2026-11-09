@@ -9,6 +9,7 @@ use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationContact;
 use App\Models\Role;
 use App\Models\ServiceItemStatus;
+use App\Models\ServiceStatus;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
@@ -183,9 +184,12 @@ function tsAcceptedItemFixture(Organization $generator, Organization $gestor, Br
         'waste_id' => $waste->id,
     ]);
 
+    // Spec 011 (FR-027): un ítem ACEPTADO solo existe con la aprobación final
+    // de la cabecera, y Programación lo exige.
     $serviceRequest = WasteServiceRequest::factory()->create([
         'organization_id' => $generator->id,
         'branch_id' => $branch->id,
+        'service_status_id' => ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
     ]);
 
     $acceptedStatusId = ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id');
@@ -294,7 +298,7 @@ test('store rechaza un ítem cuya aprobación pertenece a OTRO Gestor (anti-IDOR
 
     $this->actingAs($actor)->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
         ->assertUnprocessable()
-        ->assertJsonValidationErrors('items.0.waste_service_request_item_id');
+        ->assertJsonValidationErrors('waste_service_request_id'); // T033 (hallazgo 3): 422 genérico antes de mirar el ítem.
 
     expect(TransportSchedule::query()->count())->toBe(0);
 });
@@ -320,7 +324,7 @@ test('store (Modalidad 3, a): un Transportador independiente SIN autorización v
 
     $this->actingAs($actor)->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
         ->assertUnprocessable()
-        ->assertJsonValidationErrors('items.0.waste_service_request_item_id');
+        ->assertJsonValidationErrors('waste_service_request_id'); // T033 (hallazgo 3): 422 genérico antes de mirar el ítem.
 
     expect(TransportSchedule::query()->count())->toBe(0);
 });
@@ -390,7 +394,7 @@ test('store (Modalidad 3, c): revocar la autorización bloquea programaciones NU
 
     $this->actingAs($actor)->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequestB, $itemB, $vehicleB, $personnelB, $branch))
         ->assertUnprocessable()
-        ->assertJsonValidationErrors('items.0.waste_service_request_item_id');
+        ->assertJsonValidationErrors('waste_service_request_id'); // T033 (hallazgo 3): 422 genérico antes de mirar el ítem.
 
     // La programación creada ANTES de revocar sigue existiendo y accesible.
     expect(TransportSchedule::query()->count())->toBe(1);
@@ -404,7 +408,8 @@ test('store rechaza un ítem que NO está en estado ACCEPTED', function () {
 
     $waste = Waste::factory()->create(['organization_id' => $generator->id]);
     $approval = WasteTreatmentApproval::factory()->viable()->create(['organization_id' => $gestor->id, 'waste_id' => $waste->id]);
-    $serviceRequest = WasteServiceRequest::factory()->create(['organization_id' => $generator->id, 'branch_id' => $branch->id]);
+    // Cabecera APROBADA: lo que se prueba es el estado del ÍTEM (spec 011 / T033).
+    $serviceRequest = WasteServiceRequest::factory()->create(['organization_id' => $generator->id, 'branch_id' => $branch->id, 'service_status_id' => ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id')]);
     $pendingStatusId = ServiceItemStatus::query()->where('code', 'PENDING')->value('id');
     $item = WasteServiceRequestItem::factory()->create([
         'service_request_id' => $serviceRequest->id,
@@ -420,6 +425,113 @@ test('store rechaza un ítem que NO está en estado ACCEPTED', function () {
     $this->actingAs($actor)->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
         ->assertUnprocessable()
         ->assertJsonValidationErrors('items.0.waste_service_request_item_id');
+});
+
+// Spec 011 (FR-027, research R9): defensa explícita -- además del ítem
+// ACEPTADO, la cabecera debe tener la aprobación final. Una solicitud
+// "Aprobada por el Subgestor" todavía no se puede agendar.
+test('spec 011 FR-027: store rechaza un ítem aceptado de una solicitud sin aprobación final', function (string $headerCode) {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$serviceRequest, $item] = tsAcceptedItemFixture($generator, $gestor, $branch);
+    $serviceRequest->forceFill(['service_status_id' => ServiceStatus::query()->whereNull('organization_id')->where('code', $headerCode)->value('id')])->save();
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $gestor->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
+    $actor = tsActor(['transport_schedules.create'], $gestor->id);
+
+    $this->actingAs($actor)->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_service_request_id');
+})->with(['UNDER_REVIEW', 'INTERMEDIARY_APPROVED']);
+
+/**
+ * Spec 011 (T033, hallazgo 2): solicitud APROBADA dirigida a un Subgestor,
+ * con el ítem evaluado por `$gestor` por delegación (un paso) o por reenvío
+ * (cadena, ya aprobada por el Subgestor).
+ *
+ * @return array{0: WasteServiceRequest, 1: WasteServiceRequestItem}
+ */
+function tsChainApprovedFixture(Organization $generator, Organization $gestor, Branch $branch, bool $delegated): array
+{
+    $subgestor = Organization::factory()->create();
+    [$serviceRequest, $item] = tsAcceptedItemFixture($generator, $gestor, $branch);
+
+    $serviceRequest->forceFill([
+        'counterparty_organization_id' => $subgestor->id,
+        'gestor_organization_id' => $gestor->id,
+        'intermediary_decided_at' => $delegated ? null : now(),
+    ])->save();
+    // La evaluación con intermediario nace con sus estados intermedios (CHECK
+    // de la tabla): se crea una nueva y se le asigna al ítem.
+    $approval = WasteTreatmentApproval::factory()->viable()->create([
+        'organization_id' => $gestor->id,
+        'waste_id' => $item->waste_id,
+        'delegated_by_organization_id' => $delegated ? $subgestor->id : null,
+        'forwarded_by_organization_id' => $delegated ? null : $subgestor->id,
+    ]);
+    $item->forceFill(['waste_treatment_approval_id' => $approval->id])->save();
+
+    return [$serviceRequest->fresh(), $item->fresh()];
+}
+
+test('T033 hallazgo 2: el Gestor de referencia de una solicitud delegada no la puede programar', function () {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$serviceRequest, $item] = tsChainApprovedFixture($generator, $gestor, $branch, delegated: true);
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $gestor->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
+
+    $this->actingAs(tsActor(['transport_schedules.create'], $gestor->id))
+        ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_service_request_id');
+
+    expect(TransportSchedule::query()->count())->toBe(0);
+});
+
+test('T033 hallazgo 2: en la cadena aprobada el Gestor que ya ve la solicitud sigue programando', function () {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$serviceRequest, $item] = tsChainApprovedFixture($generator, $gestor, $branch, delegated: false);
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $gestor->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
+
+    $this->actingAs(tsActor(['transport_schedules.create'], $gestor->id))
+        ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertCreated();
+});
+
+test('T033 hallazgo 3: una solicitud inexistente y una ajena responden el mismo 422, antes de validar la sede', function () {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $otherGestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$foreignRequest, $foreignItem] = tsAcceptedItemFixture($generator, $otherGestor, $branch);
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $gestor->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
+    $actor = tsActor(['transport_schedules.create'], $gestor->id);
+    $otherBranch = Branch::factory()->create();
+
+    $errorFor = function (array $payload) use ($actor) {
+        $response = $this->actingAs($actor)->postJson('/api/admin/transport-schedules', $payload)->assertUnprocessable();
+
+        expect($response->json('errors'))->toHaveKey('waste_service_request_id')
+            ->not->toHaveKey('source_branch_id');
+
+        return $response->json('errors.waste_service_request_id');
+    };
+
+    $foreign = $errorFor([...tsStorePayload($foreignRequest, $foreignItem, $vehicle, $personnel, $branch), 'source_branch_id' => $otherBranch->id]);
+    $missing = $errorFor([...tsStorePayload($foreignRequest, $foreignItem, $vehicle, $personnel, $branch), 'waste_service_request_id' => 999999, 'source_branch_id' => $otherBranch->id]);
+
+    expect($foreign)->toBe($missing);
 });
 
 test('store rechaza un vehicle_id que pertenece a OTRA organización', function () {

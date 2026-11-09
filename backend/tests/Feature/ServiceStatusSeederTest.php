@@ -3,19 +3,20 @@
 use App\Models\ServiceStatus;
 use Database\Seeders\ServiceStatusSeeder;
 
-// Catálogo BASE "service_statuses" (D-S02) -- 9 filas, organization_id=NULL.
+// Catálogo BASE "service_statuses" (D-S02) -- 10 filas (9 de D-S02 + INTERMEDIARY_APPROVED,
+// spec 011 R2), organization_id=NULL.
 
-test('siembra exactamente 9 estados globales', function () {
+test('siembra exactamente 10 estados globales (spec 011 suma INTERMEDIARY_APPROVED)', function () {
     $this->seed(ServiceStatusSeeder::class);
 
-    expect(ServiceStatus::query()->whereNull('organization_id')->count())->toBe(9);
+    expect(ServiceStatus::query()->whereNull('organization_id')->count())->toBe(10);
 });
 
 test('el seeder es idempotente (correr dos veces no duplica filas)', function () {
     $this->seed(ServiceStatusSeeder::class);
     $this->seed(ServiceStatusSeeder::class);
 
-    expect(ServiceStatus::query()->count())->toBe(9);
+    expect(ServiceStatus::query()->count())->toBe(10);
 });
 
 dataset('estados esperados', [
@@ -28,6 +29,7 @@ dataset('estados esperados', [
     'IN_EXECUTION' => ['IN_EXECUTION', 7, false, false, true],
     'COMPLETED' => ['COMPLETED', 8, false, true, true],
     'CANCELLED' => ['CANCELLED', 9, false, true, true],
+    'INTERMEDIARY_APPROVED (spec 011)' => ['INTERMEDIARY_APPROVED', 10, false, false, true],
 ]);
 
 test('cada estado tiene la semántica exacta de D-S02/D-S17', function (

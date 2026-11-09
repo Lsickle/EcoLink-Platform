@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Organization;
 use App\Models\PasswordHistory;
 use App\Models\SecurityLog;
 use App\Models\User;
@@ -235,6 +236,13 @@ class AuthController extends Controller
                 // organización asociada. Ver
                 // Organization::enabledSidebarModuleCodes().
                 'organization_enabled_sidebar_modules' => $tenantOrganization?->enabledSidebarModuleCodes() ?? [],
+                // Spec 011 (FR-016/FR-018): zona de la organización del tenant,
+                // para que el asistente web calcule "hoy" igual que el servidor
+                // (`ServiceRequestController::todayFor()`). `null` para el
+                // staff de EcoLink o sin organización.
+                'organization_timezone' => $tenantOrganization === null || $user->isPlatformStaff()
+                    ? null
+                    : ($tenantOrganization->timezone ?: Organization::DEFAULT_TIMEZONE),
             ],
         ]);
     }
