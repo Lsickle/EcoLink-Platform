@@ -87,6 +87,7 @@ export function VehicleDetailScreen({ vehicleId }: { vehicleId: number | string 
   const [manufacturingYear, setManufacturingYear] = useState('')
   const [maxLoadCapacity, setMaxLoadCapacity] = useState('')
   const [capacityUnit, setCapacityUnit] = useState('KG')
+  const [maxVolumeM3, setMaxVolumeM3] = useState('')
   const [supportsHazmat, setSupportsHazmat] = useState(false)
   const [hasGps, setHasGps] = useState(false)
   const [soatExpirationDate, setSoatExpirationDate] = useState('')
@@ -124,6 +125,7 @@ export function VehicleDetailScreen({ vehicleId }: { vehicleId: number | string 
         setManufacturingYear(v.manufacturing_year != null ? String(v.manufacturing_year) : '')
         setMaxLoadCapacity(v.max_load_capacity != null ? String(v.max_load_capacity) : '')
         setCapacityUnit(v.capacity_unit)
+        setMaxVolumeM3(v.max_volume_m3 != null ? String(Number(v.max_volume_m3)) : '')
         setSupportsHazmat(v.supports_hazmat)
         setHasGps(v.has_gps)
         setSoatExpirationDate(v.soat_expiration_date ?? '')
@@ -182,6 +184,8 @@ export function VehicleDetailScreen({ vehicleId }: { vehicleId: number | string 
         manufacturing_year: manufacturingYear ? Number(manufacturingYear) : undefined,
         max_load_capacity: maxLoadCapacity ? Number(maxLoadCapacity) : undefined,
         capacity_unit: capacityUnit,
+        // Spec 012 (FR-010): vacío = sin capacidad en m³.
+        max_volume_m3: maxVolumeM3 ? Number(maxVolumeM3) : null,
         supports_hazmat: supportsHazmat,
         has_gps: hasGps,
         soat_expiration_date: soatExpirationDate || undefined,
@@ -376,6 +380,17 @@ export function VehicleDetailScreen({ vehicleId }: { vehicleId: number | string 
                     <Input id="capacityUnit" aria-required="true" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
                   </div>
                 </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="maxVolumeM3">Capacidad (m³)</Label>
+                  <Input
+                    id="maxVolumeM3"
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={maxVolumeM3}
+                    onChange={(event) => setMaxVolumeM3(event.target.value)}
+                  />
+                </div>
 
                 <div className="flex items-center gap-2">
                   <Checkbox
@@ -451,7 +466,10 @@ export function VehicleDetailScreen({ vehicleId }: { vehicleId: number | string 
                 <TabsContent value="general" className="pt-4 text-sm text-muted-foreground">
                   {vehicle.max_load_capacity != null
                     ? `Capacidad máxima: ${vehicle.max_load_capacity} ${vehicle.capacity_unit}.`
-                    : 'Sin capacidad máxima registrada.'}
+                    : 'Sin capacidad máxima registrada.'}{' '}
+                  {vehicle.max_volume_m3 != null
+                    ? `Capacidad en volumen: ${Number(vehicle.max_volume_m3).toLocaleString('es-CO')} m³.`
+                    : 'Sin capacidad en m³ registrada.'}
                 </TabsContent>
 
                 <TabsContent value="auditoria" className="flex flex-col gap-3 pt-4">

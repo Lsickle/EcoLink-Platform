@@ -6,7 +6,6 @@ use App\Http\Controllers\Concerns\AssertsTransportPersonnelIsAssignable;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
-use App\Models\GestorCarrierAuthorization;
 use App\Models\Organization;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
@@ -18,6 +17,7 @@ use App\Models\Vehicle;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Policies\TransportSchedulePolicy;
+use App\Services\SchedulingAuthorization;
 use App\Services\TransportScheduleWorkflowService;
 use App\Services\UnloadRequestAutomationService;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -122,6 +122,12 @@ class TransportScheduleController extends Controller
      * receptora del Gestor). Una sede sin `locality_id` (Medellín/Cali en los
      * datos demo, ver `DemoOrganizationsSeeder`) simplemente nunca calza con
      * ningún `locality_id` filtrado -- vacío, no error.
+     *
+     * Spec 012 (FR-033, contracts/api.md): cada fila trae `collection_route`
+     * (`{id, route_code}` | null) si es la recolección de un recorrido del
+     * planificador (`route_kind = TRIP`); `in_collection_route=0|1` (opcional)
+     * deja solo las que están fuera o dentro de uno. Sin el parámetro, el
+     * listado no cambia (Calendario y listado viejos).
      */
     public function index(Request $request)
     {
@@ -131,6 +137,7 @@ class TransportScheduleController extends Controller
         $filters = $request->validate([
             'date' => ['sometimes', 'date_format:Y-m-d'],
             'locality_id' => ['sometimes', 'integer', 'exists:localities,id'],
+            'in_collection_route' => ['sometimes', 'boolean'],
         ]);
 
         $organizationId = $request->input('organization_id');
@@ -151,9 +158,22 @@ class TransportScheduleController extends Controller
             ->when($filters['locality_id'] ?? null, function ($query, $localityId) {
                 $query->whereHas('sourceBranch', fn ($query) => $query->where('locality_id', $localityId));
             })
-            ->with(['organization:id,legal_name', 'wasteServiceRequest:id,request_code', 'transportStatus', 'vehicle:id,plate_number', 'sourceBranch:id,name', 'destinationBranch:id,name'])
+            ->when(array_key_exists('in_collection_route', $filters), function ($query) use ($filters) {
+                $inTrip = fn ($query) => $query->whereHas('transportRoute', fn ($query) => $query->trips());
+                filter_var($filters['in_collection_route'], FILTER_VALIDATE_BOOLEAN)
+                    ? $query->whereHas('routeStop', $inTrip)
+                    : $query->whereDoesntHave('routeStop', $inTrip);
+            })
+            ->with(['organization:id,legal_name', 'wasteServiceRequest:id,request_code', 'transportStatus', 'vehicle:id,plate_number', 'sourceBranch:id,name', 'destinationBranch:id,name', 'routeStop.transportRoute:id,route_code,route_kind'])
             ->orderByDesc('created_at')
-            ->paginate($request->integer('per_page', 15));
+            ->paginate($request->integer('per_page', 15))
+            ->through(function (TransportSchedule $schedule) {
+                $route = $schedule->routeStop?->transportRoute;
+                $row = [...$schedule->toArray(), 'collection_route' => $route !== null && $route->isTrip() ? ['id' => $route->id, 'route_code' => $route->route_code] : null];
+                unset($row['route_stop']);
+
+                return $row;
+            });
 
         return response()->json($schedules);
     }
@@ -242,7 +262,32 @@ class TransportScheduleController extends Controller
             'routeStop.transportRoute',
         ]);
 
-        return response()->json(['transport_schedule' => $schedule]);
+        // Spec 012 (contracts/api.md): si es la recolección de un recorrido
+        // del planificador, cuál (las acciones viejas no la gestionan).
+        $route = $schedule->routeStop?->transportRoute;
+        $payload = $schedule->toArray();
+        $payload['collection_route'] = $route !== null && $route->isTrip() ? ['id' => $route->id, 'route_code' => $route->route_code] : null;
+
+        return response()->json(['transport_schedule' => $payload]);
+    }
+
+    /**
+     * Spec 012 (FR-033, research R1): una recolección de un recorrido del
+     * planificador solo se gestiona desde el planificador. Así el `confirm()`
+     * viejo nunca crea una Solicitud de Descargue por programación para ella.
+     */
+    private function assertNotPartOfCollectionRoute(TransportSchedule $schedule): void
+    {
+        $isTripStop = TransportRouteStop::query()
+            ->where('transport_schedule_id', $schedule->id)
+            ->whereHas('transportRoute', fn ($query) => $query->trips())
+            ->exists();
+
+        if ($isTripStop) {
+            throw ValidationException::withMessages([
+                'transport_schedule' => ['Esta recolección pertenece a un recorrido; gestiónela desde el planificador.'],
+            ]);
+        }
     }
 
     /**
@@ -285,7 +330,10 @@ class TransportScheduleController extends Controller
 
         if ($wasteServiceRequest === null
             || $wasteServiceRequest->serviceStatus?->code !== 'APPROVED'
-            || ! $this->canScheduleFor($wasteServiceRequest, $organizationId)) {
+            // Spec 012 (FR-013, S8, SC-003): quién programa según el flujo
+            // fijado al enviar (`SchedulingAuthorization`); en la cadena y la
+            // delegada, el Subgestor, no el Gestor.
+            || ! SchedulingAuthorization::canSchedule($wasteServiceRequest, $organizationId)) {
             throw ValidationException::withMessages([
                 'waste_service_request_id' => [self::UNAVAILABLE_SERVICE_REQUEST_MESSAGE],
             ]);
@@ -394,6 +442,7 @@ class TransportScheduleController extends Controller
     {
         $actor = $request->user();
         abort_unless((new TransportSchedulePolicy)->update($actor, $schedule), 403, 'No tiene acceso a esta programación de transporte.');
+        $this->assertNotPartOfCollectionRoute($schedule);
 
         $currentCode = $schedule->transportStatus?->code;
 
@@ -457,6 +506,7 @@ class TransportScheduleController extends Controller
     {
         $actor = $request->user();
         abort_unless((new TransportSchedulePolicy)->update($actor, $schedule), 403, 'No tiene acceso a esta programación de transporte.');
+        $this->assertNotPartOfCollectionRoute($schedule);
 
         if ($schedule->transportStatus?->code !== 'BOR') {
             throw ValidationException::withMessages([
@@ -492,6 +542,7 @@ class TransportScheduleController extends Controller
     {
         $actor = $request->user();
         abort_unless((new TransportSchedulePolicy)->update($actor, $schedule), 403, 'No tiene acceso a esta programación de transporte.');
+        $this->assertNotPartOfCollectionRoute($schedule);
 
         $currentCode = $schedule->transportStatus?->code;
 
@@ -555,6 +606,16 @@ class TransportScheduleController extends Controller
     {
         $actor = $request->user();
         abort_unless((new TransportSchedulePolicy)->cancel($actor, $schedule), 403, 'No tiene acceso a esta programación de transporte.');
+        $this->assertNotPartOfCollectionRoute($schedule);
+
+        // Spec 012 (R6): `EJEC->CANC` existe ahora en el workflow SOLO para el
+        // "No recogido" del recorrido; desde esta pantalla una programación en
+        // ejecución sigue sin poder cancelarse (comportamiento anterior, FR-033).
+        if ($schedule->transportStatus?->code === 'EJEC') {
+            throw ValidationException::withMessages([
+                'transport_status' => ['Una programación en ejecución no se puede cancelar.'],
+            ]);
+        }
 
         $schedule = TransportScheduleWorkflowService::transition($schedule, $actor, 'CANC');
 
@@ -578,6 +639,7 @@ class TransportScheduleController extends Controller
     {
         $actor = $request->user();
         abort_unless((new TransportSchedulePolicy)->update($actor, $schedule), 403, 'No tiene acceso a esta programación de transporte.');
+        $this->assertNotPartOfCollectionRoute($schedule);
 
         $data = $request->validate([
             'transport_route_id' => ['required', 'integer', 'exists:transport_routes,id'],
@@ -589,6 +651,14 @@ class TransportScheduleController extends Controller
         if ((int) $route->organization_id !== (int) $schedule->organization_id) {
             throw ValidationException::withMessages([
                 'transport_route_id' => ['La ruta indicada no pertenece a la misma organización que la programación.'],
+            ]);
+        }
+
+        // Spec 012 (research R1): los recorridos del planificador (`TRIP`) se
+        // arman desde el planificador, no desde el Tablero de Despacho.
+        if ($route->isTrip()) {
+            throw ValidationException::withMessages([
+                'transport_route_id' => ['La ruta indicada es un recorrido del planificador; agregue la recolección desde allí.'],
             ]);
         }
 
@@ -627,11 +697,11 @@ class TransportScheduleController extends Controller
                 ]);
             }
 
-            $gestorOrganizationId = $item->wasteTreatmentApproval?->organization_id;
-
-            if ($gestorOrganizationId === null
-                || ((int) $gestorOrganizationId !== $organizationId && ! $this->isAuthorizedCarrierFor($organizationId, (int) $gestorOrganizationId))
-            ) {
+            // Spec 012 (R2): titularidad con `SchedulingAuthorization` -- en
+            // las solicitudes con destinatario la decide la cabecera; en las
+            // filas viejas, la evaluación de cada ítem (criterio anterior).
+            if ($item->wasteTreatmentApproval?->organization_id === null
+                || ! SchedulingAuthorization::canScheduleItem($item, $item->serviceRequest, $organizationId)) {
                 throw ValidationException::withMessages([
                     "items.{$index}.waste_service_request_item_id" => ['El ítem indicado no pertenece a su organización.'],
                 ]);
@@ -665,57 +735,17 @@ class TransportScheduleController extends Controller
     }
 
     /**
-     * Spec 011 (T033, hallazgo 2): la organización que programa ve la
-     * solicitud (`WasteServiceRequest::isVisibleToOrganization()`), o es un
-     * transportador autorizado ("Modalidad 3") por un Gestor de sus ítems que
-     * sí la ve. La titularidad por ítem se sigue revisando en
-     * `resolveAndValidateItems()`.
-     */
-    private function canScheduleFor(WasteServiceRequest $wasteServiceRequest, int $organizationId): bool
-    {
-        if ($wasteServiceRequest->isVisibleToOrganization($organizationId)) {
-            return true;
-        }
-
-        return $wasteServiceRequest->items()
-            ->join('waste_treatment_approvals', 'waste_treatment_approvals.id', '=', 'waste_service_request_items.waste_treatment_approval_id')
-            ->distinct()
-            ->pluck('waste_treatment_approvals.organization_id')
-            ->contains(fn ($gestorOrganizationId) => $this->isAuthorizedCarrierFor($organizationId, (int) $gestorOrganizationId)
-                && $wasteServiceRequest->isVisibleToOrganization((int) $gestorOrganizationId));
-    }
-
-    /**
-     * "Modalidad 3": true si `$carrierOrganizationId` (la organización
-     * actora que programa) tiene una `GestorCarrierAuthorization` VIGENTE
-     * (`is_active=true`) otorgada por `$gestorOrganizationId` -- ver
-     * docblock de la clase y de `GestorCarrierAuthorizationController`.
-     */
-    private function isAuthorizedCarrierFor(int $carrierOrganizationId, int $gestorOrganizationId): bool
-    {
-        return GestorCarrierAuthorization::query()
-            ->where('gestor_organization_id', $gestorOrganizationId)
-            ->where('carrier_organization_id', $carrierOrganizationId)
-            ->where('is_active', true)
-            ->exists();
-    }
-
-    /**
-     * "Activa" = pertenece a una `transport_schedule` `is_active=true` cuyo
-     * `transport_status` NO es final (`FIN`/`CANC` no bloquean re-programar
-     * el mismo ítem -- una vez cancelada o finalizada esa programación, el
-     * ítem queda libre de nuevo). Decisión de diseño de este lote, sin más
-     * detalle especificado en la tarea.
+     * Spec 012 (research R2/R6, data-model.md): "programado" = tiene una fila
+     * ACTIVA y no borrada en `transport_schedule_items` -- la misma condición
+     * del índice único parcial `transport_schedule_items_active_unique`. Los
+     * ítems se apagan solo al cancelar la programación (`CANC`); en `FIN`
+     * (Recogido) siguen activos y el residuo no vuelve a pendientes.
      */
     private function itemAlreadyScheduled(int $wasteServiceRequestItemId): bool
     {
         return TransportScheduleItem::query()
             ->where('waste_service_request_item_id', $wasteServiceRequestItemId)
             ->where('is_active', true)
-            ->whereHas('transportSchedule', function ($query) {
-                $query->where('is_active', true)
-                    ->whereHas('transportStatus', fn ($query) => $query->where('is_final', false));
-            })
             ->exists();
     }
 

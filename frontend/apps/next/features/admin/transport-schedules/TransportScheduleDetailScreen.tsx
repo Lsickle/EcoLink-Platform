@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { TruckIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -236,10 +237,13 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
   const statusCode = detail.transport_status?.code
   const isFinal = detail.transport_status?.is_final === true
 
-  const canUpdate = isOwner && permissions.includes('transport_schedules.update') && !isFinal
+  // Spec 012 (FR-033): las acciones viejas no aplican a una recolección de un
+  // recorrido (el backend responde 422); se gestiona desde el planificador.
+  const collectionRoute = detail.collection_route ?? null
+  const canUpdate = isOwner && permissions.includes('transport_schedules.update') && !isFinal && !collectionRoute
   const canSubmit = canUpdate && statusCode === 'BOR'
   const canConfirm = canUpdate && (statusCode === 'PEND' || statusCode === 'PROG')
-  const canCancel = isOwner && permissions.includes('transport_schedules.cancel') && !isFinal
+  const canCancel = isOwner && permissions.includes('transport_schedules.cancel') && !isFinal && !collectionRoute
   // Ver AVISO completo en el docblock del componente -- precondición de
   // estado (`CONF`) decidida en este lote, no impuesta por el backend.
   const canCreateManifest = isOwner && permissions.includes('manifest_loads.create') && statusCode === 'CONF'
@@ -348,6 +352,19 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
             )}
           </div>
         </CardHeader>
+        {collectionRoute && (
+          <CardContent className="pb-4">
+            <p className="rounded-md border border-border bg-muted/40 p-3 text-sm">
+              Esta recolección es parte de un recorrido: gestiónela desde el planificador.{' '}
+              <Link
+                href={`/admin/collection-routes/${collectionRoute.id}`}
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                {collectionRoute.route_code}
+              </Link>
+            </p>
+          </CardContent>
+        )}
         <CardContent className="pb-4">
           {transitionError && (
             <p className="text-sm text-destructive" role="alert">
@@ -368,7 +385,7 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
               {detail.transport_personnel.license_number}
             </InfoField>
             <InfoField label="Sede de Origen">{detail.source_branch.name}</InfoField>
-            <InfoField label="Sede de Destino">{detail.destination_branch.name}</InfoField>
+            <InfoField label="Sede de Destino">{detail.destination_branch?.name ?? '—'}</InfoField>
             <InfoField label="Fecha Programada de Recolección">{formatDate(detail.scheduled_pickup_at)}</InfoField>
             <InfoField label="Prioridad">{detail.priority}</InfoField>
             {detail.route_stop && (

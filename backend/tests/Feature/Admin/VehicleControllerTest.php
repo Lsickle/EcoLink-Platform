@@ -481,3 +481,30 @@ test('index filtra por is_active', function () {
 
     expect($this->actingAs($actor)->getJson('/api/admin/vehicles?is_active=1')->json('total'))->toBe(2);
 });
+
+// ---- Spec 012 (FR-010, research R4, T019): capacidad en m3 ----
+
+test('spec 012 FR-010: store y update aceptan max_volume_m3 (nullable, min 0.001) y lo devuelven', function () {
+    $organization = Organization::factory()->create();
+    $vehicleType = VehicleType::factory()->create();
+    $actor = vehicleActor(['vehicles.create', 'vehicles.update', 'vehicles.read'], $organization->id);
+
+    $created = $this->actingAs($actor)->postJson('/api/admin/vehicles', [
+        'vehicle_type_id' => $vehicleType->id,
+        'plate_number' => 'MTQ123',
+        'max_volume_m3' => 10.5,
+    ])->assertCreated()->assertJsonPath('vehicle.max_volume_m3', '10.500');
+
+    $vehicleId = $created->json('vehicle.id');
+
+    $this->actingAs($actor)->putJson("/api/admin/vehicles/{$vehicleId}", ['max_volume_m3' => 0])
+        ->assertUnprocessable()->assertJsonValidationErrors('max_volume_m3');
+
+    $this->actingAs($actor)->putJson("/api/admin/vehicles/{$vehicleId}", ['max_volume_m3' => null])
+        ->assertOk()->assertJsonPath('vehicle.max_volume_m3', null);
+
+    $this->actingAs($actor)->putJson("/api/admin/vehicles/{$vehicleId}", ['max_volume_m3' => 7])
+        ->assertOk()->assertJsonPath('vehicle.max_volume_m3', '7.000');
+
+    $this->actingAs($actor)->getJson("/api/admin/vehicles/{$vehicleId}")->assertOk()->assertJsonPath('vehicle.max_volume_m3', '7.000');
+});

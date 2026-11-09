@@ -26,6 +26,8 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'INTERMEDIARY_APPROVED', label: 'Pendiente del Gestor' },
   { value: 'APPROVED', label: 'Aprobada' },
   { value: 'REJECTED', label: 'Rechazada' },
+  // Spec 012 (D5): estado final nuevo.
+  { value: 'CANCELLED', label: 'Cancelada' },
 ]
 
 const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
@@ -34,6 +36,7 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
+  CANCELLED: 'destructive',
 }
 
 function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {

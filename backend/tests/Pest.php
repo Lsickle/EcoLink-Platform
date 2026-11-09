@@ -374,3 +374,14 @@ function scrExtraChainItem(array $scenario, bool $delegated): array
         'measurement_unit_id' => $scenario['unit_id'],
     ];
 }
+
+/**
+ * Texto de un correo renderizado con las entidades HTML ya decodificadas.
+ * El inliner de CSS reescribe el HTML y no conserva la entidad de `e()`
+ * (un apóstrofo sale literal, `&` como `&amp;`), así que comparar contra
+ * `e($nombre)` falla con razones sociales de faker como "O'Connell".
+ */
+function mailText(string $html): string
+{
+    return html_entity_decode($html, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+}

@@ -242,7 +242,7 @@ class PlantReceptionScheduleService
             // T033c (B2): primero la solicitud, luego la cita (mismo orden que create() y el manifiesto).
             $unloadRequest = self::lockUnloadRequestStillOpen($schedule);
             $locked = self::lockUnchanged($schedule, $actor, $expectedUpdatedAt);
-            $recipients = self::recipientsOrFail($unloadRequest);
+            $recipients = self::recipientsOrFail($unloadRequest, includeFormerGenerators: true);
 
             $notification = self::recordNotification(
                 $locked, $unloadRequest, $actor, $recipients, PlantReceptionScheduleNotification::KIND_CANCELLED,
@@ -276,12 +276,83 @@ class PlantReceptionScheduleService
     }
 
     /**
+     * Spec 012 (research R17, decisión del usuario D5, T049): la Solicitud de
+     * Descargue volvió a "Enviada" (el transportador reprogramó el recorrido)
+     * o se canceló (la planta salió del recorrido o se canceló el recorrido).
+     * Una cita solo puede existir sobre una UR Aprobada (RN-RCP-015,
+     * `assertUnloadRequestApproved()`), así que la vigente se ANULA; la
+     * planta crea una nueva tras reaprobar:
+     *   - Borrador (nunca notificada): se anula sin correo;
+     *   - Programada: `CANCELLED` + correo de cita cancelada a los
+     *     destinatarios de siempre (en una UR agrupada, cada Generador
+     *     incluido, R16), por el mismo camino que `cancel()` (decisión 13 de
+     *     la spec 010).
+     *
+     * Método INTERNO: no pasa por `PlantReceptionSchedulePolicy` porque el
+     * actor es el transportador, no la planta (lo autoriza
+     * `CollectionRoutePolicy` en el llamador); queda en `workflow_logs`.
+     * Corre en la transacción del llamador; los correos, después del commit.
+     */
+    public static function voidForUnloadRequestReset(UnloadRequest $unloadRequest, User $actor, string $reason): ?PlantReceptionSchedule
+    {
+        $schedule = PlantReceptionSchedule::query()
+            ->where('unload_request_id', $unloadRequest->id)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->first();
+
+        if ($schedule === null) {
+            return null;
+        }
+
+        if ($schedule->status !== PlantReceptionSchedule::STATUS_SCHEDULED) {
+            $previousStatus = $schedule->status;
+            $schedule->forceFill(['is_active' => false, 'updated_by' => $actor->id])->save();
+            $schedule->delete();
+
+            self::log($schedule, $actor, 'VOIDED', $previousStatus, "Cita de recepción anulada sin notificar: {$reason}", ['from' => self::slotOf($schedule)]);
+
+            return $schedule;
+        }
+
+        $recipients = ReceptionScheduleRecipientResolver::resolve($unloadRequest, includeFormerGenerators: true);
+        $notification = $recipients->isEmpty() ? null : self::recordNotification(
+            $schedule, $unloadRequest, $actor, $recipients, PlantReceptionScheduleNotification::KIND_CANCELLED,
+            $schedule->last_notified_start_at ?? $schedule->scheduled_start_at,
+            $schedule->last_notified_end_at ?? $schedule->scheduled_end_at,
+            null, null,
+        );
+
+        $schedule->forceFill([
+            'status' => PlantReceptionSchedule::STATUS_CANCELLED,
+            'is_active' => false,
+            'has_unnotified_changes' => false,
+            'cancelled_at' => now(),
+            'cancelled_by' => $actor->id,
+            'last_notified_at' => $notification?->notified_at ?? $schedule->last_notified_at,
+            'last_notified_by' => $notification === null ? $schedule->last_notified_by : $actor->id,
+            'updated_by' => $actor->id,
+        ])->save();
+
+        self::log($schedule, $actor, 'VOIDED', PlantReceptionSchedule::STATUS_SCHEDULED, "Cita de recepción anulada y notificada a {$recipients->count()} destinatario(s): {$reason}", [
+            'notification_id' => $notification?->id,
+            'from' => self::slotOf($schedule),
+        ]);
+
+        if ($notification !== null) {
+            DB::afterCommit(fn () => self::dispatchMails($notification));
+        }
+
+        return $schedule;
+    }
+
+    /**
      * @return Collection<int, array{email: string, user_id: ?int, source: string}>
      */
-    private static function recipientsOrFail(UnloadRequest $unloadRequest): Collection
+    private static function recipientsOrFail(UnloadRequest $unloadRequest, bool $includeFormerGenerators = false): Collection
     {
         // Code-review 9: la solicitud ya bloqueada, sin volver a leerla.
-        $recipients = ReceptionScheduleRecipientResolver::resolve($unloadRequest);
+        $recipients = ReceptionScheduleRecipientResolver::resolve($unloadRequest, $includeFormerGenerators);
 
         if ($recipients->isEmpty()) {
             throw ValidationException::withMessages([

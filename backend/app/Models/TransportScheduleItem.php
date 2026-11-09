@@ -37,6 +37,10 @@ class TransportScheduleItem extends Model
             'requires_special_handling' => 'boolean',
             'is_active' => 'boolean',
             'metadata' => 'array',
+            // Spec 012 (FR-028): cantidad real al marcar Recogido y su conversión.
+            'actual_quantity' => 'decimal:3',
+            'actual_weight_kg' => 'decimal:3',
+            'actual_volume_m3' => 'decimal:3',
         ];
     }
 

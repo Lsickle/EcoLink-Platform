@@ -128,13 +128,20 @@ export function useTransportScheduleCalendarState({
     // Sin filtro `status` a propósito -- ver mismo AVISO de
     // `CreateTransportScheduleForm.tsx`: la elegibilidad real es por ítem,
     // nunca por el estado de cabecera.
+    // Spec 012 (hallazgo 2026-11-09): `schedulable=1` deja solo las que esta
+    // organización puede programar (el Gestor ya no ve las de cadena, que
+    // programa el Subgestor). Para EcoLink, `organization_id` es entonces la
+    // organización que programa (la elegida), no el Generador.
     fetchServiceRequests({
       perPage: 50,
       organizationId: isPlatformStaff ? effectiveOrganizationId : undefined,
+      schedulable: true,
     })
       .then((result) => {
         if (cancelled) return
-        setPendingRequests(sortByRequestedAtAscending(result.data))
+        // Spec 012 (FR-033): una solicitud ya programada por completo (en un
+        // recorrido o aquí) no se ofrece de nuevo.
+        setPendingRequests(sortByRequestedAtAscending(result.data.filter((request) => request.scheduling_status !== 'SCHEDULED')))
       })
       .catch(() => {
         if (cancelled) return
@@ -184,7 +191,7 @@ export function useTransportScheduleCalendarState({
         .then((result) => {
           const detail = result.service_request
           const eligibleItems = (detail.items ?? []).filter(
-            (item): item is AdminServiceRequestItem => isFullServiceRequestItem(item) && item.item_status?.code === 'ACCEPTED'
+            (item): item is AdminServiceRequestItem => isFullServiceRequestItem(item) && item.item_status?.code === 'ACCEPTED' && !item.is_scheduled
           )
           setPendingDrop((current) =>
             current && current.request.id === requestId

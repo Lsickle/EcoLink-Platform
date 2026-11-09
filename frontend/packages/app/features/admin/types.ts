@@ -1558,6 +1558,8 @@ export type AdminVehicle = {
   manufacturing_year: number | null
   max_load_capacity: number | string | null
   capacity_unit: string
+  // Spec 012 (FR-010, research R4): capacidad en m³, opcional.
+  max_volume_m3?: number | string | null
   supports_hazmat: boolean
   has_gps: boolean
   operational_status: VehicleOperationalStatus
@@ -1614,6 +1616,8 @@ export type CreateVehiclePayload = {
   manufacturing_year?: number
   max_load_capacity?: number
   capacity_unit?: string
+  // Spec 012 (FR-010): `numeric|min:0.001|nullable`; `null` la borra.
+  max_volume_m3?: number | null
   supports_hazmat?: boolean
   has_gps?: boolean
   soat_expiration_date?: string
@@ -3118,6 +3122,9 @@ export type EligibleWasteForCounterparty = {
 }
 
 export type AdminServiceRequest = {
+  // Spec 012 (FR-007): estado de programación, solo en una solicitud Aprobada.
+  scheduling_status?: ServiceRequestSchedulingStatus | null
+  unscheduled_items_count?: number | null
   id: number
   uuid: string
   organization_id: number
@@ -3204,8 +3211,31 @@ export type AdminServiceRequestDetail = Omit<AdminServiceRequest, 'organization'
   cancellation_reason: AdminCancellationReason | null
   measurement_unit: AdminMeasurementUnit | null
   requested_by_user?: { id: number; username: string } | null
-  items: Array<AdminServiceRequestItem | AdminServiceRequestItemReduced>
+  items: Array<(AdminServiceRequestItem | AdminServiceRequestItemReduced) & { is_scheduled?: boolean }>
   other_items_count?: number
+  // Spec 012 (FR-007): solo en una solicitud Aprobada.
+  scheduling_status?: ServiceRequestSchedulingStatus | null
+  unscheduled_items_count?: number | null
+  // Spec 012 (FR-018, D9): solo para el Generador dueño.
+  collections?: ServiceRequestCollection[]
+}
+
+export type ServiceRequestSchedulingStatus = 'UNSCHEDULED' | 'PARTIAL' | 'SCHEDULED'
+
+// `GeneratorCollectionsView.php`: sin código de recorrido ni otras paradas;
+// `plant` SOLO en el flujo directo (en la cadena no viene, D9).
+export type ServiceRequestCollection = {
+  transport_schedule_id: number
+  date: string | null
+  pickup_window_start: string | null
+  pickup_window_end: string | null
+  status: 'CONFIRMED' | 'IN_ROUTE' | 'COLLECTED' | 'NOT_COLLECTED' | 'CANCELLED'
+  vehicle: { plate_number: string } | null
+  driver: { full_name: string } | null
+  items: Array<{ waste_service_request_item_id: number; scheduled_quantity: number | null; actual_quantity: number | null }>
+  not_collected_reason: string | null
+  reception: { status: string; date: string | null; start_at: string | null; end_at: string | null } | null
+  plant?: { name: string; address: string | null } | null
 }
 
 export type ServiceRequestItemPayload = {
@@ -3354,6 +3384,10 @@ export type AdminTransportSchedule = {
   vehicle?: { id: number; plate_number: string }
   source_branch?: { id: number; name: string }
   destination_branch?: { id: number; name: string }
+  // Spec 012: recorrido del planificador al que pertenece la recolección
+  // (`null` si no está en ninguno). Las que tienen recorrido no se asignan
+  // desde el Tablero de Despacho viejo (el backend responde 422).
+  collection_route?: { id: number; route_code: string } | null
 }
 
 // Fila de `GET /api/admin/transport-schedules/locality-summary` -- vista
@@ -3407,7 +3441,9 @@ export type AdminTransportScheduleDetail = Omit<
   waste_service_request: { id: number; request_code: string; organization_id: number }
   transport_status: AdminTransportStatus
   source_branch: { id: number; name: string }
-  destination_branch: { id: number; name: string }
+  // Spec 012 (R15): NULL-able -- una recolección de recorrido en Borrador aún
+  // sin descargue asignado.
+  destination_branch: { id: number; name: string } | null
   vehicle: AdminVehicle
   transport_personnel: {
     id: number
@@ -3419,6 +3455,8 @@ export type AdminTransportScheduleDetail = Omit<
   responsible_user: { id: number; username: string } | null
   items: AdminTransportScheduleItem[]
   route_stop: { id: number; stop_sequence: number; transport_route: { id: number; route_code: string } } | null
+  // Spec 012 (FR-033): el recorrido al que pertenece; solo se gestiona allí.
+  collection_route?: { id: number; route_code: string } | null
 }
 
 export type TransportScheduleItemPayload = {
@@ -3824,7 +3862,10 @@ export type AdminUnloadRequest = {
   receiving_branch_id: number
   manifest_load_id: number | null
   transport_schedule_id: number | null
+  // Spec 012: NULL en las UR agrupadas de un recorrido (`transport_route_id`
+  // no nulo); ahí cada línea trae su sede y su Generador.
   origin_branch_id: number | null
+  transport_route_id?: number | null
   carrier_organization_id: number | null
   vehicle_id: number | null
   transport_personnel_id: number | null
@@ -3876,6 +3917,11 @@ export type AdminUnloadRequestItem = {
   line_number: number
   is_active: boolean
   waste?: { id: number; name: string; code: string | null }
+  // Spec 012: en las UR de un recorrido, la sede y el Generador de cada línea.
+  origin_branch_id?: number | null
+  generator_organization_id?: number | null
+  origin_branch?: { id: number; name: string; organization_id?: number } | null
+  generator_organization?: { id: number; legal_name: string } | null
 }
 
 // ---- Spec 010: cita de recepción programada por la planta -----------------
@@ -3890,7 +3936,9 @@ export type ReceptionScheduleStatus = 'DRAFT' | 'SCHEDULED' | 'CANCELLED'
 export type AdminReceptionSchedule = {
   id: number
   unload_request_id: number
-  receiving_branch_id: number
+  // Revisión de seguridad 2026-11-09 (BAJO 5, D9/D10): no viaja para el
+  // Generador de una UR de recorrido que no es del flujo directo.
+  receiving_branch_id?: number
   status: ReceptionScheduleStatus
   scheduled_date: string
   scheduled_start_at: string
@@ -3909,7 +3957,10 @@ export type AdminReceptionSchedule = {
     request_number: string
     service_modality: 'COLLECTION' | 'SELF_TRANSPORT'
     estimated_arrival_at: string | null
+    // NULL en una UR de recorrido (varios Generadores).
     generator_organization: { id: number; legal_name: string } | null
+    // Spec 012: hoy el presentador no lo envía; si llega, marca la UR de recorrido.
+    transport_route_id?: number | null
   }
 }
 
@@ -4013,6 +4064,9 @@ export type AdminUnloadRequestDetail = Omit<
   manifest_load: { id: number; manifest_number: string } | null
   transport_schedule: { id: number; schedule_number: string; organization_id: number } | null
   origin_branch: { id: number; name: string; organization_id: number } | null
+  // Spec 012 (contracts/api.md): recorrido del que sale; solo para el
+  // transportador, la receptora y EcoLink.
+  transport_route?: { id: number; route_code: string; departure_at: string | null } | null
   carrier_organization: { id: number; legal_name: string } | null
   // Spec 009 (decisión 15, T044b, Ley 1581): forma reducida -- del vehículo
   // solo placa, tipo y estado; del personal solo licencia y nombre/documento.
@@ -4026,6 +4080,45 @@ export type AdminUnloadRequestDetail = Omit<
   // Spec 010: cita vigente (DRAFT o SCHEDULED) con el presentador común. NULL
   // si no hay; el lado que pide nunca recibe un DRAFT (FR-003).
   active_reception_schedule: AdminReceptionSchedule | null
+}
+
+// Spec 012 (FR-018a, D4, D9, research R16): la Solicitud de Descargue
+// agrupada tal como la ve UNO de sus Generadores (`UnloadRequestGeneratorView`,
+// armada desde cero en el backend): solo sus líneas y su sede, sin totales,
+// recorrido, notas ni auditoría. `receiving_branch` solo en el flujo directo;
+// en la cadena no viene (D9). Sin acciones sobre la UR ni la cita.
+export type AdminUnloadRequestGeneratorView = {
+  id: number
+  request_number: string
+  is_generator_view: true
+  unload_request_status: { code: string; name: string } | null
+  service_modality: string | null
+  estimated_arrival_at: string | null
+  submitted_at: string | null
+  carrier_organization: { id: number; legal_name: string } | null
+  vehicle: { plate_number: string; vehicle_type: { id: number; name: string } | null } | null
+  transport_personnel: { id: number; person: { full_name: string | null } | null } | null
+  assistant_personnel: { id: number; person: { full_name: string | null } | null } | null
+  origin_branch: { id: number; name: string } | null
+  origin_organization: { id: number; legal_name: string } | null
+  items: Array<{
+    id: number
+    line_number: number
+    waste: { id: number; name: string; code: string | null } | null
+    requested_quantity: number | null
+    unit_of_measure: string | null
+    packaging_type: string | null
+    // Sede de origen de la línea (un Generador puede tener residuos en varias
+    // sedes). Opcional: el presentador del backend aún no la manda por línea.
+    origin_branch?: { id: number; name: string } | null
+  }>
+  active_reception_schedule: {
+    status: string
+    scheduled_date: string | null
+    scheduled_start_at: string | null
+    scheduled_end_at: string | null
+  } | null
+  receiving_branch?: { id: number; name: string; address: string | null; organization: { id: number; legal_name: string } | null }
 }
 
 // POST /api/admin/unload-requests -- creación MANUAL, caso "anticipada"

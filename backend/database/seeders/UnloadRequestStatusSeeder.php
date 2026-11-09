@@ -31,6 +31,9 @@ class UnloadRequestStatusSeeder extends Seeder
         'INTERMEDIARY_APPROVED' => ['Pendiente del Gestor', 3, false, false],
         'APPROVED' => ['Aprobada', 4, false, true],
         'REJECTED' => ['Rechazada', 5, false, true],
+        // Spec 012 (research R5, D5): planta que sale de un recorrido o
+        // recorrido cancelado.
+        'CANCELLED' => ['Cancelada', 6, false, true],
     ];
 
     public function run(): void

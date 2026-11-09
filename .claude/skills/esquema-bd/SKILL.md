@@ -219,7 +219,9 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 18. **Módulo Programación Logística — resuelve D-PRG-01 a D-PRG-08** (2026-07-07, decisión de proceso del usuario + auditoría `arquitecto-datos` — `docs\_migracion\programacion-logistica\`). Decisión central: **dos modalidades de transporte** (recolección por Gestor/Subgestor vs. autotransporte del Generador) unificadas por un mecanismo de **coordinación bilateral de cita de recepción en planta** (propuesta + confirmación/contrapropuesta), en vez de agendas aisladas como hoy.
     - **`unload_requests`** (**nueva**, D-PRG-02): `id, uuid, tenant_organization_id, request_number, receiving_branch_id FK branches, manifest_load_id FK manifest_loads NULL (NULL = anticipada o autotransporte sin cargue), transport_schedule_id FK transport_schedules NULL (bridge nuevo hacia Programación Logística), origin_branch_id NULL, carrier_organization_id NULL, vehicle_id NULL, transport_personnel_id NULL, estimated_arrival_at, priority, status, submitted_at, decided_by, decided_at, rejection_reason, transport_discrepancy_notes, auditoría`. Gobernada por el motor de Workflow (`workflows`/`workflow_transitions`, `entity_type` ampliado) para su grafo grueso Borrador→Enviada→Aprobada/Rechazada.
       - **ACTUALIZADO spec 009 (2026-11-06/07)**: 4 columnas nuevas y un estado intermedio -- ver punto **20**.
+      - **ACTUALIZADO spec 012 (2026-11-10)**: `transport_route_id`, UNIQUE parcial por planta y recorrido, estado `CANCELLED` y aristas nuevas -- ver punto **22**.
     - **`unload_request_items`** (**nueva**, D-PRG-02): `id, uuid, tenant_organization_id, unload_request_id FK ON DELETE CASCADE, manifest_load_item_id FK manifest_load_items NULL, waste_id FK wastes, requested_quantity, unit_of_measure, packaging_type, line_number, auditoría`.
+      - **ACTUALIZADO spec 012 (2026-11-10)**: `transport_schedule_item_id`, `origin_branch_id`, `generator_organization_id` -- ver punto **22**.
     - **`plant_reception_schedules`** (**nueva**, D-PRG-02): `id, uuid, tenant_organization_id, unload_request_id FK (solo sobre solicitudes Aprobadas, RN-RCP-015), receiving_branch_id, dock_location_id FK branch_locations ("muelle"), scheduled_date, scheduled_start_at, scheduled_end_at, proposed_by_role (LOGISTICS_COORDINATOR/GENERATOR/RECEPTION_COORDINATOR, + INTERMEDIARY desde la spec 009 -- ver punto **20**), proposed_by_user_id, proposed_at, counter_proposed_date, counter_proposed_start_at, counter_proposed_end_at, counter_proposed_by, counter_proposed_at, confirmed_by, confirmed_at, status, reschedule_reason, rejection_reason, version_number, parent_schedule_id (historial de reprogramaciones), auditoría`. A diferencia de `unload_requests`, la franja propuesta/contrapropuesta vive en campos dedicados, no en el motor de Workflow (el motor no transporta payload de negocio) — patrón híbrido, mismo criterio que `waste_service_requests` (D-S09).
       - **ACTUALIZADO spec 010 (2026-11-07)**: la cita ya no es bilateral; la programa solo la planta receptora. Estados, columnas nuevas y 2 tablas de notificación -- ver punto **21**.
     - **`transport_schedules.vehicle_id`/`transport_personnel_id` en autotransporte** (D-PRG-03): **no quedan NULL** — el Generador registra sus propios vehículo/conductor y quedan asignados igual que en recolección. La modalidad se infiere por la organización propietaria del recurso asignado, no por un campo discriminador aparte.
@@ -269,10 +271,21 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
       - `updated_at` pasa a `TIMESTAMPTZ(6)` (`2026_11_08_000008_increase_updated_at_precision_on_plant_reception_schedules_table.php`): la API acepta `expected_updated_at` en PATCH/notify/DELETE (concurrencia optimista, 409 si no coincide) y dos cambios en el mismo segundo deben distinguirse.
     - **Columnas sin uso desde la spec 010** (se conservan como historial, no se eliminan): `counter_proposed_date`, `counter_proposed_start_at`, `counter_proposed_end_at`, `counter_proposed_by`, `counter_proposed_at`, `counter_proposed_by_role`, `confirmed_by`, `confirmed_at`, `reschedule_reason`, `version_number`, `parent_schedule_id`. Mover la cita ya no crea filas nuevas (R2): el historial de horarios queda en `workflow_logs` (`process_type = PLANT_RECEPTION_SCHEDULE`, metadata `{from, to}`) y en la tabla de notificaciones. `proposed_by_role`/`proposed_by_user_id` siguen NOT NULL: las filas nuevas llevan `RECEPTION_COORDINATOR` y el actor. `dock_location_id` deja de aceptarse por la API (no hay muelles por ahora).
     - **`plant_reception_schedule_notifications`** (**nueva**, R3, FR-017): `id, uuid, tenant_organization_id FK organizations.id ON DELETE RESTRICT (la receptora; RESTRICT por la revisión de seguridad S3, para no borrar en silencio el historial), plant_reception_schedule_id FK plant_reception_schedules.id ON DELETE RESTRICT, kind VARCHAR(20) (SCHEDULED / CHANGED / CANCELLED), slot_start_at TIMESTAMPTZ, slot_end_at TIMESTAMPTZ, previous_start_at TIMESTAMPTZ NULL, previous_end_at TIMESTAMPTZ NULL, notified_by BIGINT NULL FK users.id ON DELETE SET NULL, notified_at TIMESTAMPTZ, is_migrated BOOLEAN NOT NULL DEFAULT false, created_at, updated_at`. INDEX `(plant_reception_schedule_id, notified_at)`. `kind`: SCHEDULED en el primer envío o un reenvío sin cambios; CHANGED si el horario difiere del último notificado; CANCELLED en la cancelación. `is_migrated` (decisión 17): entrada SCHEDULED "Migrada desde el flujo anterior (confirmada el …)" que la migración `2026_11_08_000007_add_migrated_notifications_to_plant_reception_schedules.php` crea para cada Programada vigente sin ningún envío (las migradas desde Confirmada), sin destinatarios, con `notified_by` NULL y `notified_at = COALESCE(confirmed_at, last_notified_at, updated_at)`, el mismo criterio que la 000006; esas citas quedan con `last_notified_by` NULL. Idempotente, recorrida con `chunkById`.
-    - **`plant_reception_schedule_notification_recipients`** (**nueva**, R3/R4): `id, notification_id FK plant_reception_schedule_notifications.id ON DELETE CASCADE, email VARCHAR(255), user_id BIGINT NULL FK users.id ON DELETE SET NULL, source VARCHAR(20) (CREATOR / LOGISTICS / ADMIN / DRIVER / INTERMEDIARY), status VARCHAR(20) DEFAULT 'QUEUED' (QUEUED / SENT / FAILED), sent_at TIMESTAMPTZ NULL, failed_at TIMESTAMPTZ NULL, error VARCHAR(500) NULL, created_at, updated_at`. UNIQUE `(notification_id, lower(email))` (`prs_notification_recipients_email_unique`). SENT lo marca un listener de `NotificationSent`; FAILED, el `failed()` de la notificación en cola. Solo los ven la receptora y el personal de EcoLink (correo enmascarado para la receptora).
+    - **`plant_reception_schedule_notification_recipients`** (**nueva**, R3/R4): `id, notification_id FK plant_reception_schedule_notifications.id ON DELETE CASCADE, email VARCHAR(255), user_id BIGINT NULL FK users.id ON DELETE SET NULL, source VARCHAR(20) (CREATOR / LOGISTICS / ADMIN / DRIVER / INTERMEDIARY), status VARCHAR(20) DEFAULT 'QUEUED' (QUEUED / SENT / FAILED), sent_at TIMESTAMPTZ NULL, failed_at TIMESTAMPTZ NULL, error VARCHAR(500) NULL, created_at, updated_at`. UNIQUE `(notification_id, lower(email))` (`prs_notification_recipients_email_unique`; **spec 012**: pasa a incluir `COALESCE(recipient_organization_id, 0)` y se agrega `recipient_organization_id` -- ver punto **22**). SENT lo marca un listener de `NotificationSent`; FAILED, el `failed()` de la notificación en cola. Solo los ven la receptora y el personal de EcoLink (correo enmascarado para la receptora).
     - **Destinatarios** (R4, decisiones 9, 10 y 14): la organización "Generadora" es la dueña de `unload_requests.origin_branch_id`. Reciben: `created_by` si es usuario activo del Generador; usuarios activos del Generador con rol `LOGÍSTICA` y con rol `ADMINISTRADOR`; `people.email` del conductor asignado (`transport_personnel_id`) si la persona está activa; en la cadena (`target_organization_id` distinto del dueño de la sede receptora), usuarios activos del Subgestor con rol `LOGÍSTICA`, `ADMINISTRADOR` u `OPERACIONES`. Sin repetidos (en minúsculas) ni correos de relleno (`sin-correo.invalid`). La zona horaria del correo es `organizations.timezone` de la receptora.
     - **API**: se **retiran** `POST plant-reception-schedules/{id}/counter-propose`, `/confirm` y `/reschedule`. Quedan `POST unload-requests/{id}/reception-schedule` (crea DRAFT), `PATCH plant-reception-schedules/{id}` (mueve), `DELETE plant-reception-schedules/{id}` (quita el DRAFT o cancela y notifica la SCHEDULED), `POST plant-reception-schedules/{id}/notify`, `GET plant-reception-schedules/{id}/notifications` y `GET plant-reception-schedules/branches` (sedes del selector del calendario).
     - **Permisos** (R12): se reutilizan `plant_reception_schedules.read`/`.manage`; el nombre visible de `.manage` pasa a «Programar y notificar citas de recepción en planta». Los roles no cambian.
+
+22. **Spec 012 — Programación de recorridos de recolección** (2026-11-10, `specs/012-programacion-recorridos/data-model.md`, research R1–R17, decisiones del usuario D3/D4/D5/D9/D10). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_10_000001` a `000008` (000007 y 000008 son migraciones de datos, `down()` vacío). `transport_routes`, `transport_route_stops`, `transport_schedules`, `transport_schedule_items`, `vehicles` y `waste_service_requests` ya están actualizadas en sus bloques `CREATE TABLE`; los workflows y estados nuevos, en la nota encima de `waste_service_requests`. Aquí lo que solo vive en prosa:
+    - **`unload_requests.transport_route_id`** `BIGINT NULL FK transport_routes.id ON DELETE SET NULL` -- UR creada por un recorrido (`transport_schedule_id` queda NULL en ellas). UNIQUE parcial `unload_requests_route_branch_active_unique (transport_route_id, receiving_branch_id) WHERE deleted_at IS NULL AND is_active = true AND transport_route_id IS NOT NULL` -- una UR activa por planta y recorrido (SC-006).
+    - **`unload_requests.origin_branch_id` siempre NULL en las UR de recorrido** (D9, revisión de seguridad 2026-11-09): cada línea lleva su sede. La migración 000008 limpia las que se crearon con la sede del primer Generador.
+    - **`unload_request_items`** -- columnas nuevas, todas NULL (R16, D4):
+      - `transport_schedule_item_id BIGINT NULL FK transport_schedule_items.id ON DELETE SET NULL` -- trazabilidad por residuo; cantidades reales al Descargado.
+      - `origin_branch_id BIGINT NULL FK branches.id ON DELETE RESTRICT` -- sede de recolección de la línea (denormalizada al crear, inmutable).
+      - `generator_organization_id BIGINT NULL FK organizations.id ON DELETE RESTRICT` + INDEX `(unload_request_id, generator_organization_id)` e INDEX `(generator_organization_id)` -- Generador dueño de la línea: cada Generador ve solo lo suyo (D4). NULL en UR viejas (rige `origin_branch_id` de la cabecera).
+    - **`plant_reception_schedule_notification_recipients.recipient_organization_id`** `BIGINT NULL FK organizations.id ON DELETE SET NULL` -- Generador para el que se armó el correo de la cita (personalizado, R16). El UNIQUE `prs_notification_recipients_email_unique` pasa a `(notification_id, lower(email), COALESCE(recipient_organization_id, 0))`: un mismo correo en dos Generadores recibe dos correos.
+    - **Cita de recepción** al volver la UR a SUBMITTED o cancelarse (R17): `DRAFT` se anula sin correo (`is_active = false`); `SCHEDULED` pasa a `CANCELLED` con correo de cancelación a cada Generador incluido. La planta crea una cita nueva después de reaprobar.
+    - Sin cambios: `manifest_unloads`, `manifest_loads` (R5).
 
 ## Convención de este documento
 
@@ -1528,6 +1541,101 @@ CREATE TABLE service_statuses (
 );
   -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
+-- transport_route_stops: Paradas de una agrupación (GROUP) o de un recorrido (TRIP)
+-- Migraciones 2026_07_20_000017 (base) y 2026_11_10_000002 (spec 012, R1/R6/R9/R12/R15).
+-- Filas anteriores a la spec 012: stop_type PICKUP, execution_status NULL.
+CREATE TABLE transport_route_stops (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NULL,
+  transport_route_id BIGINT NOT NULL,
+  transport_schedule_id BIGINT NULL UNIQUE,       -- spec 012: pasa a NULL-able (NULL en descargues); conserva el UNIQUE (una programación en una sola parada)
+  stop_sequence INTEGER NOT NULL,
+  observations TEXT NULL,
+  stop_type VARCHAR(20) NOT NULL DEFAULT 'PICKUP', -- spec 012: PICKUP (recolección) | UNLOAD (descargue en planta)
+  unload_branch_id BIGINT NULL,                   -- spec 012: planta del descargue (solo UNLOAD)
+  unload_stop_id BIGINT NULL,                     -- spec 012 (FR-004): en PICKUP, descargue asignado (primer descargue posterior compatible); lo calcula el servidor
+  unload_request_id BIGINT NULL,                  -- spec 012: en UNLOAD, la UR de esa planta (al confirmar)
+  planned_arrival_at TIMESTAMPTZ NULL,            -- spec 012: llegada estimada a la planta (UNLOAD) -> unload_requests.estimated_arrival_at
+  leg_km DECIMAL(10,2) NULL,                      -- spec 012: km del tramo desde la parada anterior (o la base)
+  execution_status VARCHAR(20) NULL,              -- spec 012: NULL en GROUP. PICKUP: PENDING -> COLLECTED | NOT_COLLECTED | CANCELLED; UNLOAD: PENDING -> UNLOADED | SKIPPED
+  not_collected_reason TEXT NULL,                 -- spec 012: obligatorio en NOT_COLLECTED
+  executed_at TIMESTAMPTZ NULL,                   -- spec 012: ejecución web en nombre del conductor
+  executed_by BIGINT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- CONSTRAINT transport_route_stops_route_sequence_unique UNIQUE (transport_route_id, stop_sequence) DEFERRABLE INITIALLY DEFERRED  -- spec 012 (R9): renumerar en una transacción sin colisiones
+  -- CHECK transport_route_stops_type_check: (stop_type = 'PICKUP' AND transport_schedule_id IS NOT NULL AND unload_branch_id IS NULL) OR (stop_type = 'UNLOAD' AND transport_schedule_id IS NULL AND unload_branch_id IS NOT NULL)
+  -- CHECK transport_route_stops_execution_status_check: execution_status IS NULL OR IN ('PENDING','COLLECTED','NOT_COLLECTED','CANCELLED','UNLOADED','SKIPPED')
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK transport_route_id -> transport_routes.id  ON DELETE CASCADE
+  -- FK transport_schedule_id -> transport_schedules.id  ON DELETE RESTRICT
+  -- FK unload_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK unload_stop_id -> transport_route_stops.id  ON DELETE SET NULL
+  -- FK unload_request_id -> unload_requests.id  ON DELETE SET NULL
+  -- FK executed_by -> users.id  ON DELETE SET NULL
+
+-- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
+-- Migraciones 2026_07_20_000016 (base) y 2026_11_10_000001 (spec 012, R1). Filas anteriores: GROUP.
+-- Workflow TRANSPORT_ROUTE (binding transport_status_id -> transport_statuses), solo para TRIP.
+CREATE TABLE transport_routes (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NULL,
+  organization_id BIGINT NOT NULL,
+  route_code VARCHAR(50) NOT NULL UNIQUE,
+  name VARCHAR(150) NOT NULL,
+  route_date DATE NULL,                           -- en TRIP: día de departure_at en America/Bogota
+  observations TEXT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  metadata JSONB NULL DEFAULT {},
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ NULL,
+  created_by BIGINT NULL,
+  updated_by BIGINT NULL,
+  route_kind VARCHAR(20) NOT NULL DEFAULT 'GROUP', -- spec 012: GROUP | TRIP
+  transport_status_id BIGINT NULL,                -- spec 012: BOR, CONF, EJEC, FIN, CANC; NULL en GROUP
+  vehicle_id BIGINT NULL,                         -- spec 012 (FR-001)
+  transport_personnel_id BIGINT NULL,             -- spec 012: conductor
+  assistant_personnel_id BIGINT NULL,             -- spec 012: auxiliar opcional, distinto del conductor
+  start_branch_id BIGINT NULL,                    -- spec 012 (FR-002): punto de partida; default vehicles.branch_id
+  departure_at TIMESTAMPTZ NULL,
+  planned_end_at TIMESTAMPTZ NULL,                -- spec 012 (FR-005): para advertir cruces
+  return_leg_km DECIMAL(10,2) NULL,               -- spec 012: tramo de regreso a la base, opcional
+  total_km DECIMAL(10,2) NULL,                    -- spec 012: suma de tramos (precalculado)
+  km_is_partial BOOLEAN NOT NULL DEFAULT true,    -- spec 012 (US8): algún tramo sin km
+  pickup_count INTEGER NOT NULL DEFAULT 0,        -- spec 012: precalculado para el tablero
+  unload_count INTEGER NOT NULL DEFAULT 0,
+  planned_max_load_kg DECIMAL(18,3) NULL,         -- spec 012 (FR-012): máximo de carga a bordo; en ejecución usa lo real
+  planned_max_load_m3 DECIMAL(18,3) NULL,
+  has_missing_weight BOOLEAN NOT NULL DEFAULT false,
+  has_missing_volume BOOLEAN NOT NULL DEFAULT false,
+  version INTEGER NOT NULL DEFAULT 1,             -- spec 012 (FR-026): concurrencia optimista (expected_version, 409)
+  confirmed_at TIMESTAMPTZ NULL,
+  confirmed_by BIGINT NULL,
+  started_at TIMESTAMPTZ NULL,
+  started_by BIGINT NULL,
+  finished_at TIMESTAMPTZ NULL,
+  finished_by BIGINT NULL,
+  cancelled_at TIMESTAMPTZ NULL,
+  cancelled_by BIGINT NULL,
+  cancellation_reason TEXT NULL                   -- spec 012 (FR-024): obligatorio al cancelar
+);
+  -- CHECK transport_routes_route_kind_check: route_kind IN ('GROUP','TRIP')
+  -- CHECK transport_routes_trip_required_check: route_kind <> 'TRIP' OR (transport_status_id, vehicle_id, transport_personnel_id, start_branch_id, departure_at NOT NULL)  -- D-PRG-03: vehículo y conductor nunca NULL, también en Borrador
+  -- CHECK transport_routes_assistant_differs_check: assistant_personnel_id IS NULL OR assistant_personnel_id <> transport_personnel_id
+  -- INDEX (organization_id, route_kind, route_date), (vehicle_id, route_date), (transport_personnel_id, route_date)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK transport_status_id -> transport_statuses.id  ON DELETE RESTRICT
+  -- FK vehicle_id -> vehicles.id  ON DELETE RESTRICT
+  -- FK transport_personnel_id -> transport_personnel.id  ON DELETE RESTRICT
+  -- FK assistant_personnel_id -> transport_personnel.id  ON DELETE RESTRICT
+  -- FK start_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK created_by / updated_by / confirmed_by / started_by / finished_by / cancelled_by -> users.id  ON DELETE SET NULL
+
 -- transport_schedule_items: Detalle de residuos programados para transporte
 CREATE TABLE transport_schedule_items (
   id BIGINT PK AUTOINCREMENT,
@@ -1539,7 +1647,10 @@ CREATE TABLE transport_schedule_items (
   scheduled_quantity NUMERIC(18,3) NOT NULL DEFAULT 0,
   unit_of_measure VARCHAR(20) NOT NULL DEFAULT KG,
   estimated_weight_kg NUMERIC(18,3) NULL,
-  estimated_volume_m3 NUMERIC(18,3) NULL,
+  estimated_volume_m3 NUMERIC(18,3) NULL,         -- spec 012 (R4): lo calcula el servidor (LoadMeasurementService); NULL = sin dato
+  actual_quantity NUMERIC(18,3) NULL,             -- spec 012 (FR-028, migración 2026_11_10_000003): cantidad real al marcar Recogido, en la unidad del ítem
+  actual_weight_kg NUMERIC(18,3) NULL,            -- spec 012: real convertido a kg (NULL = sin dato)
+  actual_volume_m3 NUMERIC(18,3) NULL,            -- spec 012: real convertido a m³ (NULL = sin dato)
   container_quantity INTEGER NULL,
   packaging_type VARCHAR(100) NULL,
   length_cm NUMERIC(10,2) NULL,
@@ -1548,7 +1659,7 @@ CREATE TABLE transport_schedule_items (
   requires_special_handling BOOLEAN NOT NULL DEFAULT FALSE,
   observations TEXT NULL,
   route_sequence INTEGER NULL,
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,        -- spec 012: se apaga solo al pasar la programación a CANC (libera el índice transport_schedule_items_active_unique); en FIN sigue activo
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1568,7 +1679,7 @@ CREATE TABLE transport_schedules (
   transport_status_id BIGINT NOT NULL,
   schedule_number VARCHAR(50) NOT NULL UNIQUE,
   source_branch_id BIGINT NOT NULL,
-  destination_branch_id BIGINT NOT NULL,
+  destination_branch_id BIGINT NULL,              -- spec 012 (migración 2026_11_10_000003): NULL-able; recolección en Borrador sin descargue aún. En recorridos = unload_branch_id del descargue asignado; el flujo viejo lo sigue exigiendo por validación
   vehicle_id BIGINT NULL,
   transport_personnel_id BIGINT NULL,
   assistant_personnel_id BIGINT NULL, -- auxiliar de transporte (decisión del usuario 2026-09-28; opcional, sin RN que lo exija)
@@ -1717,6 +1828,7 @@ CREATE TABLE vehicles (
   manufacturing_year INTEGER NULL,
   max_load_capacity DECIMAL(12,2) NULL DEFAULT 0,
   capacity_unit VARCHAR(20) NOT NULL DEFAULT KG,
+  max_volume_m3 DECIMAL(12,3) NULL,               -- spec 012 (FR-010, R4, migración 2026_11_10_000004): capacidad en m³, opcional. La capacidad en kg sale de max_load_capacity solo con capacity_unit KG/TON (S2)
   supports_hazmat BOOLEAN NOT NULL DEFAULT false,
   has_gps BOOLEAN NOT NULL DEFAULT false,
   operational_status VARCHAR(30) NOT NULL DEFAULT ACTIVE,
@@ -1790,6 +1902,24 @@ CREATE TABLE waste_service_request_items (
 -- service_statuses: nuevo código global INTERMEDIARY_APPROVED ("Aprobada por el Subgestor").
 -- Cadena = counterparty <> gestor, salvo que todos los ítems estén delegados al
 -- destinatario (waste_treatment_approvals.delegated_by_organization_id): un paso.
+-- Spec 012 (migraciones 2026_11_10_000001 a 000008) agrega:
+--   flow_type VARCHAR(20) NULL CHECK (NULL | DIRECT | CHAIN | DELEGATED)  (FR-014: lo fija submit(),
+--     NULL en DRAFT, reopen() lo limpia; backfill 000007 con la regla de la spec 011). INDEX (flow_type, service_status_id).
+--     Decide quién programa (DIRECT: Gestor; CHAIN/DELEGATED: Subgestor; o su transportador autorizado, D3) y dónde
+--     se descarga (sedes propias de quien programa; en CHAIN también las del gestor_organization_id; en
+--     DELEGATED solo plantas del Subgestor, D10).
+--   Estado de programación (FR-007): derivado, no guardado (scheduling_status UNSCHEDULED/PARTIAL/SCHEDULED).
+-- unload_request_statuses: nuevo código CANCELLED ("Cancelada", sort_order 6, final): planta que sale
+--   del recorrido o recorrido cancelado (is_active = false).
+-- Workflow nuevo TRANSPORT_ROUTE (transport_routes.transport_status_id, entity_type SCHEDULING):
+--   BOR->CONF->EJEC->FIN, BOR->CANC, CONF->CANC; ADMINISTRADOR y LOGÍSTICA en todas (FR-013).
+-- Aristas nuevas en TRANSPORT_SCHEDULE: BOR->CONF directo y EJEC->CANC (No recogido), más CONF->EJEC y
+--   EJEC->FIN para LOGÍSTICA; ADMINISTRADOR también en BOR->CANC y CONF->CANC.
+-- Aristas nuevas en UNLOAD_REQUEST (LOGÍSTICA y ADMINISTRADOR, D5): APPROVED|INTERMEDIARY_APPROVED->SUBMITTED
+--   (reprogramación; limpia decisiones) y SUBMITTED|INTERMEDIARY_APPROVED|APPROVED->CANCELLED.
+-- Liberación de ítems: FIN (Recogido) ya NO libera transport_schedule_items (siguen is_active); CANC sí.
+-- UR de recorrido: unload_requests.transport_route_id; origin_branch_id siempre NULL en la cabecera
+--   (D9; cada línea lleva origin_branch_id/generator_organization_id, D4). Ver punto 22.
 CREATE TABLE waste_service_requests (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -1816,6 +1946,7 @@ CREATE TABLE waste_service_requests (
   observations TEXT NULL,
   request_source VARCHAR(30) NOT NULL DEFAULT PORTAL,
   priority VARCHAR(20) NOT NULL DEFAULT NORMAL,
+  flow_type VARCHAR(20) NULL,                     -- spec 012 (FR-014, R2, migración 2026_11_10_000006): DIRECT | CHAIN | DELEGATED; decide quién programa
   is_active BOOLEAN NOT NULL DEFAULT true,
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

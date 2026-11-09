@@ -134,6 +134,27 @@ describe('TransportDispatchBoardScreen', () => {
     expect(screen.queryByText('PRG-10-CCCCCCCC')).not.toBeInTheDocument()
   })
 
+  test('spec 012: excludes schedules that belong to a collection route and shows them apart, without Asignar', async () => {
+    fetchTransportSchedulesMock.mockResolvedValue({
+      ...emptyPage,
+      data: [
+        schedule({ id: 10, schedule_number: 'PRG-10-BBBBBBBB', collection_route: null }),
+        schedule({ id: 12, schedule_number: 'PRG-10-DDDDDDDD', collection_route: { id: 77, route_code: 'REC-0077' } }),
+      ],
+      total: 2,
+    })
+    render(<TransportDispatchBoardScreen />)
+    await screen.findByText('PRG-10-BBBBBBBB')
+
+    // Solo la que no está en recorrido tiene selector/botón Asignar.
+    expect(screen.getAllByRole('button', { name: 'Asignar' })).toHaveLength(1)
+    expect(screen.queryByLabelText('Ruta para PRG-10-DDDDDDDD')).not.toBeInTheDocument()
+
+    expect(screen.getByText('PRG-10-DDDDDDDD')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'En recorrido REC-0077' })
+    expect(link).toHaveAttribute('href', '/admin/collection-routes/77')
+  })
+
   test('lists existing routes with their stop count', async () => {
     render(<TransportDispatchBoardScreen />)
 

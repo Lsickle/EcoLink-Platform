@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 // esquema-bd (Módulo Solicitudes de Servicio, detalle):
@@ -89,4 +90,14 @@ class WasteServiceRequestItem extends Model
         return $this->belongsTo(ServiceItemStatus::class, 'item_status_id');
     }
 
+    /**
+     * Spec 012 (FR-006, FR-033, research R2/R6): la fila ACTIVA de
+     * programación del residuo (recorrido o pantalla vieja), la misma
+     * condición del índice único parcial `transport_schedule_items_active_unique`.
+     * Sin ella, el residuo está pendiente de programar.
+     */
+    public function activeTransportScheduleItem(): HasOne
+    {
+        return $this->hasOne(TransportScheduleItem::class)->where('is_active', true);
+    }
 }

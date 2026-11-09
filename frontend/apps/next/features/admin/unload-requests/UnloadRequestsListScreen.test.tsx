@@ -159,4 +159,24 @@ describe('UnloadRequestsListScreen', () => {
 
     expect(await screen.findByText(/No hay solicitudes de descargue/i)).toBeInTheDocument()
   })
+
+  // Spec 012 (D5, T089): estado nuevo "Cancelada".
+  test('el filtro de estado incluye "Cancelada" y la fila muestra su etiqueta', async () => {
+    const page = unloadRequestsPage()
+    page.data[0] = { ...page.data[0]!, unload_request_status: { id: 9, code: 'CANCELLED', name: 'Cancelada', sort_order: 9, is_initial: false, is_final: true, is_active: true } }
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+    render(<UnloadRequestsListScreen />)
+    await screen.findByText('SOL-1-ABCDEFGH')
+    expect(screen.getByText('Cancelada')).toBeInTheDocument()
+    fetchUnloadRequestsMock.mockClear()
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    const option = await screen.findByRole('option', { name: 'Cancelada' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'CANCELLED' }))
+  })
 })

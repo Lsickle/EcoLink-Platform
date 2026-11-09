@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\Organization;
 use App\Models\PlantReceptionScheduleNotification;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
+use App\Models\User;
 use App\Notifications\Concerns\EscapesMarkdown;
 use App\Notifications\Support\MailBlock;
 use Carbon\CarbonInterface;
@@ -35,7 +36,6 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
-
     public function __construct(
         public readonly PlantReceptionScheduleNotificationRecipient $recipient,
     ) {}
@@ -65,6 +65,27 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
         $timezone = $branch?->organization?->timezone ?: Organization::DEFAULT_TIMEZONE;
         $requestNumber = $this->foreignText($unloadRequest?->request_number);
         $generator = $unloadRequest?->originBranch?->organization ?? $unloadRequest?->carrierOrganization;
+        $generatorName = $generator?->legal_name;
+        $hidePlant = false;
+
+        // Spec 012 (D4, D9, research R16): en una UR agrupada de un recorrido,
+        // cada Generador recibe SU razón social, sin los demás; en la cadena,
+        // sin nombre, dirección ni organización de la planta. El conductor ve
+        // "Varios" si hay más de un Generador.
+        if ($unloadRequest?->transport_route_id !== null) {
+            $recipientOrganizationId = $this->recipient->recipient_organization_id;
+            // Revisión de seguridad 2026-11-09 (ALTO 1): si ya no queda ninguna
+            // línea activa (cita cancelada), cuentan las que hubo.
+            $included = $unloadRequest->includedGeneratorOrganizationIds() ?: $unloadRequest->allGeneratorOrganizationIds();
+
+            if ($recipientOrganizationId !== null) {
+                $generatorName = Organization::query()->whereKey($recipientOrganizationId)->value('legal_name');
+                // Falla cerrado (BAJO 6): sin líneas directas demostrables, sin planta.
+                $hidePlant = $unloadRequest->isChainForGenerator((int) $recipientOrganizationId);
+            } else {
+                $generatorName = count($included) === 1 ? Organization::query()->whereKey($included[0])->value('legal_name') : 'Varios';
+            }
+        }
 
         [$subjectVerb, $opening] = match ($notification->kind) {
             PlantReceptionScheduleNotification::KIND_CHANGED => ['modificada', "La planta receptora cambió la cita de recepción de la solicitud de descargue {$requestNumber}."],
@@ -85,14 +106,23 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
             ->line($opening)
             ->line(MailBlock::details([
                 'Solicitud' => $unloadRequest?->request_number,
-                'Generador' => $generator?->legal_name,
-                'Sede receptora' => $branch?->name ?? '(sin sede)',
-                'Dirección' => $this->branchPlace($branch),
+                'Generador' => $generatorName,
+                'Sede receptora' => $hidePlant ? null : ($branch?->name ?? '(sin sede)'),
+                'Dirección' => $hidePlant ? null : $this->branchPlace($branch),
                 $isCancelled ? 'Horario cancelado' : 'Horario' => $this->slotLabel($notification->slot_start_at, $notification->slot_end_at, $timezone),
                 'Horario anterior' => $previousSlot,
-                'Zona horaria' => "Hora local de la planta ({$timezone})",
-            ], 'Detalle de la cita'))
-            ->line(MailBlock::note('Si no está de acuerdo, comuníquese directamente con la planta receptora.'));
+                'Zona horaria' => $hidePlant ? "Hora local ({$timezone})" : "Hora local de la planta ({$timezone})",
+            ], 'Detalle de la cita'));
+
+        // Spec 012 (R17): la anuló el transportador al reprogramar el recorrido.
+        if ($isCancelled && $unloadRequest?->transport_route_id !== null && $schedule->cancelled_by !== null
+            && User::query()->whereKey($schedule->cancelled_by)->value('tenant_organization_id') === $unloadRequest->carrier_organization_id) {
+            $mail->line(MailBlock::note('El transportador reprogramó el recorrido; la planta volverá a agendar la recepción.'));
+        }
+
+        $mail->line(MailBlock::note($hidePlant
+            ? 'Si tiene dudas, comuníquese con quien programó su recolección.'
+            : 'Si no está de acuerdo, comuníquese directamente con la planta receptora.'));
 
         if ($unloadRequest !== null) {
             $mail->action('Ver la solicitud', rtrim((string) config('app.frontend_url'), '/')."/admin/unload-requests/{$unloadRequest->id}");

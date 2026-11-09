@@ -6,6 +6,7 @@ use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\Role;
 use App\Models\ServiceItemStatus;
+use App\Models\ServiceStatus;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\User;
@@ -205,7 +206,7 @@ test('una ruta recién creada puede recibir programaciones vía TransportSchedul
     // Spec 011 (FR-027): Programación exige la aprobación final de la cabecera.
     $serviceRequest = WasteServiceRequest::factory()->create([
         'organization_id' => $generator->id, 'branch_id' => $branch->id,
-        'service_status_id' => \App\Models\ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
+        'service_status_id' => ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
     ]);
     $acceptedStatusId = ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id');
     $item = WasteServiceRequestItem::factory()->create([
@@ -234,4 +235,19 @@ test('una ruta recién creada puede recibir programaciones vía TransportSchedul
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$scheduleResponse->json('transport_schedule.id')}/route", [
         'transport_route_id' => $routeId,
     ])->assertOk()->assertJsonPath('route_stop.stop_sequence', 1);
+});
+
+// Spec 012 (research R1, FR-033, T053): el Tablero de Despacho no ve los
+// recorridos del planificador (`route_kind = TRIP`).
+test('spec 012: GET /transport-routes no lista recorridos TRIP y show responde 404 para uno', function () {
+    $this->seed(TransportStatusSeeder::class);
+    $gestor = trGestorOrganization();
+    $actor = trLogisticaActor($gestor->id);
+    $group = TransportRoute::factory()->create(['organization_id' => $gestor->id]);
+    $trip = TransportRoute::factory()->trip()->create(['organization_id' => $gestor->id]);
+
+    $ids = collect($this->actingAs($actor)->getJson('/api/admin/transport-routes')->assertOk()->json('data'))->pluck('id');
+
+    expect($ids)->toContain($group->id)->not->toContain($trip->id);
+    $this->actingAs($actor)->getJson("/api/admin/transport-routes/{$trip->id}")->assertNotFound();
 });

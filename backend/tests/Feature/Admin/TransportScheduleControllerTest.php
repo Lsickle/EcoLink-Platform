@@ -451,17 +451,28 @@ test('spec 011 FR-027: store rechaza un ítem aceptado de una solicitud sin apro
  * con el ítem evaluado por `$gestor` por delegación (un paso) o por reenvío
  * (cadena, ya aprobada por el Subgestor).
  *
- * @return array{0: WasteServiceRequest, 1: WasteServiceRequestItem}
+ * Spec 012 (FR-013, FR-014): el Subgestor tiene rol de negocio SUBGESTOR
+ * (con `can_transport_waste`, BusinessRoleSeeder) porque desde esta spec es
+ * él quien programa en la cadena y en la delegada.
+ *
+ * @return array{0: WasteServiceRequest, 1: WasteServiceRequestItem, 2: Organization}
  */
 function tsChainApprovedFixture(Organization $generator, Organization $gestor, Branch $branch, bool $delegated): array
 {
     $subgestor = Organization::factory()->create();
+    OrganizationBusinessRole::query()->create([
+        'organization_id' => $subgestor->id,
+        'business_role_id' => BusinessRole::query()->where('code', 'SUBGESTOR')->firstOrFail()->id,
+        'assigned_at' => now(),
+        'is_active' => true,
+    ]);
     [$serviceRequest, $item] = tsAcceptedItemFixture($generator, $gestor, $branch);
 
     $serviceRequest->forceFill([
         'counterparty_organization_id' => $subgestor->id,
         'gestor_organization_id' => $gestor->id,
         'intermediary_decided_at' => $delegated ? null : now(),
+        'flow_type' => $delegated ? 'DELEGATED' : 'CHAIN',
     ])->save();
     // La evaluación con intermediario nace con sus estados intermedios (CHECK
     // de la tabla): se crea una nueva y se le asigna al ítem.
@@ -473,7 +484,7 @@ function tsChainApprovedFixture(Organization $generator, Organization $gestor, B
     ]);
     $item->forceFill(['waste_treatment_approval_id' => $approval->id])->save();
 
-    return [$serviceRequest->fresh(), $item->fresh()];
+    return [$serviceRequest->fresh(), $item->fresh(), $subgestor->fresh()];
 }
 
 test('T033 hallazgo 2: el Gestor de referencia de una solicitud delegada no la puede programar', function () {
@@ -493,7 +504,11 @@ test('T033 hallazgo 2: el Gestor de referencia de una solicitud delegada no la p
     expect(TransportSchedule::query()->count())->toBe(0);
 });
 
-test('T033 hallazgo 2: en la cadena aprobada el Gestor que ya ve la solicitud sigue programando', function () {
+// Spec 012 (FR-013, S8, SC-003; reescribe "en la cadena aprobada el Gestor
+// que ya ve la solicitud sigue programando", que contradice la decisión 1):
+// en la cadena el Gestor ya NO programa desde las pantallas viejas, aunque
+// vea la solicitud; responde el mismo 422 genérico de T033.
+test('spec 012 FR-013: en la cadena aprobada el Gestor ya no programa desde el Calendario (422 genérico)', function () {
     $generator = tsGeneratorOrganization();
     $gestor = tsGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
@@ -503,6 +518,49 @@ test('T033 hallazgo 2: en la cadena aprobada el Gestor que ya ve la solicitud si
     $personnel = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
 
     $this->actingAs(tsActor(['transport_schedules.create'], $gestor->id))
+        ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_service_request_id');
+
+    expect(TransportSchedule::query()->count())->toBe(0);
+});
+
+test('spec 012 FR-013: en la cadena y en la delegada programa el Subgestor con sus recursos (deuda spec 011 resuelta)', function (bool $delegated) {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$serviceRequest, $item, $subgestor] = tsChainApprovedFixture($generator, $gestor, $branch, delegated: $delegated);
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $subgestor->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $subgestor->id]);
+
+    $this->actingAs(tsActor(['transport_schedules.create'], $subgestor->id))
+        ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertCreated()
+        ->assertJsonPath('transport_schedule.organization_id', $subgestor->id);
+})->with(['cadena' => [false], 'delegada' => [true]]);
+
+test('spec 012 D3: un transportador autorizado solo por el Gestor ya no programa una solicitud de cadena; uno autorizado por el Subgestor sí', function () {
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$serviceRequest, $item, $subgestor] = tsChainApprovedFixture($generator, $gestor, $branch, delegated: false);
+
+    $carrier = tsCarrierOrganization();
+    GestorCarrierAuthorization::factory()->create(['gestor_organization_id' => $gestor->id, 'carrier_organization_id' => $carrier->id, 'is_active' => true]);
+
+    $vehicle = Vehicle::factory()->create(['organization_id' => $carrier->id]);
+    $personnel = TransportPersonnel::factory()->create(['organization_id' => $carrier->id]);
+    $actor = tsActor(['transport_schedules.create'], $carrier->id);
+
+    $this->actingAs($actor)
+        ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('waste_service_request_id');
+
+    GestorCarrierAuthorization::factory()->create(['gestor_organization_id' => $subgestor->id, 'carrier_organization_id' => $carrier->id, 'is_active' => true]);
+
+    $this->actingAs($actor)
         ->postJson('/api/admin/transport-schedules', tsStorePayload($serviceRequest, $item, $vehicle, $personnel, $branch))
         ->assertCreated();
 });
@@ -1798,4 +1856,80 @@ test('GET transport-schedules/locality-summary no es capturada por el route-mode
         ->assertOk();
 
     expect($response->json())->toHaveKey('data');
+});
+
+// ---- Spec 012 (FR-033, research R1 "Guardas en pantallas viejas", T053) ----
+
+/** Programación que es la recolección de un recorrido (TRIP) del planificador. */
+function tsCollectionRouteSchedule(): array
+{
+    $generator = tsGeneratorOrganization();
+    $gestor = tsGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [, $item] = tsAcceptedItemFixture($generator, $gestor, $branch);
+    $schedule = tsCreateSchedule($gestor, $branch, Branch::factory()->create(['organization_id' => $gestor->id]), $item, Carbon::now()->addDay(), 'PEND');
+
+    $route = TransportRoute::factory()->trip()->create(['organization_id' => $gestor->id]);
+    TransportRouteStop::factory()->pickup()->create(['transport_route_id' => $route->id, 'transport_schedule_id' => $schedule->id, 'stop_sequence' => 1]);
+
+    return [$schedule, $route, tsActor(['transport_schedules.update'], $gestor->id), $gestor];
+}
+
+test('spec 012 FR-033: update, submit, confirm, cancel y route sobre una recolección de recorrido -> 422 (se gestiona desde el planificador)', function () {
+    [$schedule, , $actor, $gestor] = tsCollectionRouteSchedule();
+    $group = TransportRoute::factory()->create(['organization_id' => $gestor->id]);
+
+    $this->actingAs($actor)->putJson("/api/admin/transport-schedules/{$schedule->id}", ['observations' => 'x'])->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/submit")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/cancel")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/route", ['transport_route_id' => $group->id])->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+
+    expect($schedule->fresh()->transportStatus->code)->toBe('PEND')
+        ->and(UnloadRequest::query()->count())->toBe(0);
+});
+
+test('spec 012 FR-033: assignToRoute rechaza una ruta TRIP del planificador', function () {
+    [, $route, $actor, $gestor] = tsCollectionRouteSchedule();
+    $generator = tsGeneratorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [, $item] = tsAcceptedItemFixture($generator, $gestor, $branch);
+    $loose = tsCreateSchedule($gestor, $branch, Branch::factory()->create(['organization_id' => $gestor->id]), $item, Carbon::now()->addDay());
+
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$loose->id}/route", ['transport_route_id' => $route->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('transport_route_id');
+});
+
+test('spec 012 FR-033: GET /transport-schedules/{id} trae collection_route', function () {
+    [$schedule, $route, $actor] = tsCollectionRouteSchedule();
+
+    $this->actingAs($actor)->getJson("/api/admin/transport-schedules/{$schedule->id}")
+        ->assertOk()
+        ->assertJsonPath('transport_schedule.collection_route', ['id' => $route->id, 'route_code' => $route->route_code]);
+
+    [$loose] = [tsCreateSchedule(Organization::query()->find($schedule->organization_id), $schedule->sourceBranch, $schedule->destinationBranch, WasteServiceRequestItem::query()->firstOrFail(), Carbon::now()->addDay())];
+    $this->actingAs($actor)->getJson("/api/admin/transport-schedules/{$loose->id}")->assertOk()->assertJsonPath('transport_schedule.collection_route', null);
+});
+
+test('spec 012 FR-033: GET /transport-schedules marca collection_route por fila y filtra con in_collection_route', function () {
+    [$schedule, $route, , $gestor] = tsCollectionRouteSchedule();
+    $loose = tsCreateSchedule($gestor, $schedule->sourceBranch, $schedule->destinationBranch, WasteServiceRequestItem::query()->firstOrFail(), Carbon::now()->addDay());
+    $group = TransportRoute::factory()->create(['organization_id' => $gestor->id]);
+    $grouped = tsCreateSchedule($gestor, $schedule->sourceBranch, $schedule->destinationBranch, WasteServiceRequestItem::query()->firstOrFail(), Carbon::now()->addDay());
+    TransportRouteStop::factory()->create(['transport_route_id' => $group->id, 'transport_schedule_id' => $grouped->id, 'stop_sequence' => 1]);
+    $actor = tsActor(['transport_schedules.read'], $gestor->id);
+
+    $rows = collect($this->actingAs($actor)->getJson('/api/admin/transport-schedules')->assertOk()->json('data'))->keyBy('id');
+    expect($rows)->toHaveCount(3)
+        ->and($rows[$schedule->id]['collection_route'])->toBe(['id' => $route->id, 'route_code' => $route->route_code])
+        ->and($rows[$loose->id]['collection_route'])->toBeNull()
+        ->and($rows[$grouped->id]['collection_route'])->toBeNull();
+
+    $outside = collect($this->actingAs($actor)->getJson('/api/admin/transport-schedules?in_collection_route=0')->assertOk()->json('data'))->pluck('id')->sort()->values()->all();
+    expect($outside)->toBe(collect([$loose->id, $grouped->id])->sort()->values()->all());
+
+    $inside = $this->actingAs($actor)->getJson('/api/admin/transport-schedules?in_collection_route=1')->assertOk()->json('data');
+    expect(collect($inside)->pluck('id')->all())->toBe([$schedule->id]);
+
+    $this->actingAs($actor)->getJson('/api/admin/transport-schedules?in_collection_route=x')->assertUnprocessable()->assertJsonValidationErrors('in_collection_route');
 });

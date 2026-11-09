@@ -35,7 +35,7 @@ class TransportScheduleWorkflowService
      * `confirm()`/`cancel()` -- evita duplicar la resolución del motor de
      * Workflow en el controller.
      */
-    public static function transition(TransportSchedule $schedule, User $actor, string $toCode): TransportSchedule
+    public static function transition(TransportSchedule $schedule, User $actor, string $toCode, bool $authorizeActor = true): TransportSchedule
     {
         $schedule->loadMissing('transportStatus');
         $fromCode = $schedule->transportStatus?->code;
@@ -44,7 +44,7 @@ class TransportScheduleWorkflowService
             return $schedule;
         }
 
-        $workflow = Workflow::resolveFor('SCHEDULING', $schedule->organization_id);
+        $workflow = self::resolveWorkflow($schedule->organization_id);
 
         $transition = $workflow?->currentVersion
             ?->transitions()
@@ -59,7 +59,12 @@ class TransportScheduleWorkflowService
             ]);
         }
 
-        self::assertActorAuthorizedForTransition($actor, $transition);
+        // Spec 012 (edge case "solicitud cancelada por el Generador"): un
+        // efecto automático de otra acción ya autorizada no exige el rol del
+        // workflow al actor (`$authorizeActor = false`).
+        if ($authorizeActor) {
+            self::assertActorAuthorizedForTransition($actor, $transition);
+        }
 
         $status = TransportStatus::query()->where('code', $toCode)->first();
 
@@ -71,14 +76,16 @@ class TransportScheduleWorkflowService
             $schedule->forceFill(['transport_status_id' => $status->id, 'updated_by' => $actor->id])->save();
 
             // Hallazgo Medio (revisión de seguridad Programación/Dispatch,
-            // 2026-07-19): apaga `transport_schedule_items.is_active` al
-            // llegar a un estado FINAL (CANC/FIN) -- libera el ítem para que
-            // pueda re-programarse (ya cubierto por
-            // `itemAlreadyScheduled()`) y mantiene el índice único parcial
-            // `transport_schedule_items_active_unique` en sincronía con esa
-            // misma regla de negocio, en vez de solo vivir en la capa de
-            // aplicación.
-            if ($status->is_final) {
+            // 2026-07-19): apaga `transport_schedule_items.is_active` para
+            // liberar el ítem y mantener el índice único parcial
+            // `transport_schedule_items_active_unique` en sincronía.
+            //
+            // Spec 012 (research R6, data-model.md): SOLO en `CANC`
+            // (cancelada, quitada de un recorrido Confirmado, No recogido). En
+            // `FIN` (Recogido) los ítems siguen activos: el residuo ya
+            // recogido no vuelve a pendientes. Ninguna pantalla vieja llega a
+            // `FIN`, así que no cambia comportamiento observable allí.
+            if ($toCode === 'CANC') {
                 $schedule->items()->update(['is_active' => false]);
             }
 
@@ -86,6 +93,24 @@ class TransportScheduleWorkflowService
 
             return $schedule->fresh();
         });
+    }
+
+    /**
+     * Spec 012: `TRANSPORT_ROUTE` (recorrido) comparte `entity_type =
+     * SCHEDULING`. Una personalización de la organización (clon, sin
+     * `workflow_entity_bindings`) se sigue respetando; el BASE se
+     * desambigua por la tabla `transport_schedules` (mismo mecanismo que
+     * `MANIFEST_LOAD`/`MANIFEST_UNLOAD`).
+     */
+    private static function resolveWorkflow(?int $organizationId): ?Workflow
+    {
+        $workflow = Workflow::resolveFor('SCHEDULING', $organizationId);
+
+        if ($workflow !== null && $workflow->tenant_organization_id !== null) {
+            return $workflow;
+        }
+
+        return Workflow::resolveFor('SCHEDULING', null, 'transport_schedules');
     }
 
     /**

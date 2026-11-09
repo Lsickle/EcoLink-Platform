@@ -19,6 +19,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import {
+  isUnloadRequestGeneratorView,
   ApiValidationError,
   createUnloadRequest,
   fetchBranches,
@@ -184,6 +185,11 @@ export function UnloadRequestForm({ unloadRequestId }: { unloadRequestId?: numbe
       .then(({ unload_request: detail }) => {
         if (cancelled) return
         setRequestNumber(detail.request_number)
+        // Spec 012 (D4): la vista del Generador incluido nunca es editable.
+        if (isUnloadRequestGeneratorView(detail)) {
+          setNotEditableStatus(detail.unload_request_status?.name ?? 'Solo lectura')
+          return
+        }
         if (detail.unload_request_status.code !== 'DRAFT') {
           setNotEditableStatus(detail.unload_request_status.name)
           return

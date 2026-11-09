@@ -10,6 +10,7 @@ import {
   type ReceptionScheduleRecipientSource,
   type ReceptionScheduleRecipientStatus,
 } from 'app/features/admin/api'
+import { ROUTE_GENERATORS_LABEL } from '../unloadRequestOrigin'
 
 const DAY_FORMATTER = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 const TIME_FORMATTER = new Intl.DateTimeFormat('es-CO', { hour: '2-digit', minute: '2-digit' })
@@ -79,6 +80,11 @@ export interface ReceptionScheduleSummaryProps {
   lastNotification: ReceptionScheduleNotification | null
   /** `false` mientras el contenedor no está visible (p. ej. un diálogo cerrado): no se pide el historial. */
   active?: boolean
+  /**
+   * Spec 012: UR agrupada de un recorrido. El presentador no envía un solo
+   * Generador (`generator_organization` NULL); se explica en vez de "—".
+   */
+  isRouteRequest?: boolean
 }
 
 /**
@@ -92,6 +98,7 @@ export function ReceptionScheduleSummary({
   isReceivingSide,
   lastNotification,
   active = true,
+  isRouteRequest,
 }: ReceptionScheduleSummaryProps) {
   const [history, setHistory] = useState<ReceptionScheduleNotification | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -117,12 +124,15 @@ export function ReceptionScheduleSummary({
   const latest = lastNotification ?? history
   const lastNotified = formatReceptionDateTime(schedule.last_notified_at)
   const desiredArrival = formatReceptionDateTime(schedule.unload_request?.estimated_arrival_at)
+  const fromRoute = isRouteRequest ?? schedule.unload_request?.transport_route_id != null
+  const generatorName =
+    schedule.unload_request?.generator_organization?.legal_name ?? (fromRoute ? ROUTE_GENERATORS_LABEL : '—')
 
   return (
     <div className="flex flex-col gap-3">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Generador</dt>
-        <dd>{schedule.unload_request?.generator_organization?.legal_name ?? '—'}</dd>
+        <dd>{generatorName}</dd>
 
         <dt className="text-muted-foreground">Estado</dt>
         <dd className="flex flex-wrap gap-1.5">
@@ -170,8 +180,11 @@ export function ReceptionScheduleSummary({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {latest.recipients.map((recipient) => (
-                  <TableRow key={`${recipient.source}-${recipient.email}`}>
+                {/* El correo llega enmascarado (inicial + dominio) y el destinatario no
+                    trae id: dos Generadores pueden coincidir en fuente y correo, así que
+                    la clave lleva el índice (la lista no se reordena). */}
+                {latest.recipients.map((recipient, index) => (
+                  <TableRow key={`${index}-${recipient.source}-${recipient.email}`}>
                     <TableCell>{recipient.email}</TableCell>
                     <TableCell>{SOURCE_LABELS[recipient.source] ?? recipient.source}</TableCell>
                     <TableCell className={recipient.status === 'FAILED' ? 'text-destructive' : undefined}>

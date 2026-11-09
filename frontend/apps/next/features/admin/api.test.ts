@@ -1299,3 +1299,108 @@ describe('admin api client', () => {
     })
   })
 })
+
+// Spec 012 (T069): cliente del planificador de recorridos. 409 -> ConflictError (FR-026).
+describe('collection routes api client (spec 012)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+    document.cookie = 'XSRF-TOKEN=test-token'
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+    document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 UTC'
+  })
+
+  function ok(body: unknown) {
+    fetchMock.mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(jsonResponse(body))
+  }
+
+  test('fetchCollectionRouteBoard pide el tablero del día', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ date: '2026-11-12', vehicles: [], pending_count: 0 })
+    await api.fetchCollectionRouteBoard({ date: '2026-11-12', organizationId: 7 })
+    expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost/api/admin/collection-routes/board?date=2026-11-12&organization_id=7')
+  })
+
+  test('fetchCollectionRoutePendingItems envía filtros de zona, búsqueda y página', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ data: [], meta: { current_page: 1, last_page: 1, total: 0 } })
+    await api.fetchCollectionRoutePendingItems({ municipalityId: 1, localityId: 11, search: 'SOL', page: 2, perPage: 25 })
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'http://localhost/api/admin/collection-routes/pending-items?municipality_id=1&locality_id=11&search=SOL&page=2&per_page=25'
+    )
+  })
+
+  test('fetchCollectionRoutes y fetchCollectionRoute', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ data: [], meta: { current_page: 1, last_page: 1, total: 0 } })
+    await api.fetchCollectionRoutes({ dateFrom: '2026-11-12', dateTo: '2026-11-12', status: 'CONF', vehicleId: 4 })
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'http://localhost/api/admin/collection-routes?date_from=2026-11-12&date_to=2026-11-12&status=CONF&vehicle_id=4'
+    )
+    ok({ collection_route: { id: 51 } })
+    await api.fetchCollectionRoute(51)
+    expect(fetchMock.mock.calls[3]![0]).toBe('http://localhost/api/admin/collection-routes/51')
+  })
+
+  test('createCollectionRoute y updateCollectionRoute mandan el cuerpo como JSON', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ collection_route: { id: 51 } })
+    await api.createCollectionRoute({ vehicle_id: 4, transport_personnel_id: 8, departure_at: '2026-11-12T12:00:00Z', stops: [] })
+    const [createUrl, createOptions] = fetchMock.mock.calls[1]!
+    expect(createUrl).toBe('http://localhost/api/admin/collection-routes')
+    expect(createOptions.method).toBe('POST')
+    expect(JSON.parse(createOptions.body)).toMatchObject({ vehicle_id: 4, stops: [] })
+
+    ok({ collection_route: { id: 51 }, notified_generators: [] })
+    await api.updateCollectionRoute(51, {
+      expected_version: 3,
+      vehicle_id: 4,
+      transport_personnel_id: 8,
+      departure_at: '2026-11-12T12:00:00Z',
+    })
+    const [updateUrl, updateOptions] = fetchMock.mock.calls[3]!
+    expect(updateUrl).toBe('http://localhost/api/admin/collection-routes/51')
+    expect(updateOptions.method).toBe('PUT')
+    expect(JSON.parse(updateOptions.body).expected_version).toBe(3)
+  })
+
+  test('acciones de ciclo de vida y ejecución llevan expected_version', async () => {
+    const api = await import('app/features/admin/api')
+    const cases: Array<[() => Promise<unknown>, string, Record<string, unknown>]> = [
+      [() => api.confirmCollectionRoute(51, { expectedVersion: 4 }), '/51/confirm', { expected_version: 4 }],
+      [() => api.cancelCollectionRoute(51, { expectedVersion: 4, reason: 'Vehículo varado.' }), '/51/cancel', { expected_version: 4, reason: 'Vehículo varado.' }],
+      [() => api.startCollectionRoute(51, { expectedVersion: 5 }), '/51/start', { expected_version: 5 }],
+      [
+        () => api.collectCollectionRouteStop(51, 901, { expectedVersion: 6, items: [{ transport_schedule_item_id: 7001, actual_quantity: 115 }] }),
+        '/51/stops/901/collect',
+        { expected_version: 6, items: [{ transport_schedule_item_id: 7001, actual_quantity: 115 }] },
+      ],
+      [() => api.notCollectedCollectionRouteStop(51, 901, { expectedVersion: 6, reason: 'No estaba.' }), '/51/stops/901/not-collected', { expected_version: 6, reason: 'No estaba.' }],
+      [() => api.unloadCollectionRouteStop(51, 905, { expectedVersion: 7 }), '/51/stops/905/unload', { expected_version: 7 }],
+      [() => api.finishCollectionRoute(51, { expectedVersion: 8 }), '/51/finish', { expected_version: 8 }],
+    ]
+
+    for (let index = 0; index < cases.length; index += 1) {
+      const [call, path, body] = cases[index]!
+      ok({ collection_route: { id: 51 } })
+      await call()
+      const [url, options] = fetchMock.mock.calls[index * 2 + 1]!
+      expect(url).toBe(`http://localhost/api/admin/collection-routes${path}`)
+      expect(options.method).toBe('POST')
+      expect(JSON.parse(options.body)).toEqual(body)
+    }
+  })
+
+  test('un 409 de versión se convierte en ConflictError (FR-026)', async () => {
+    const api = await import('app/features/admin/api')
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ message: 'El recorrido cambió.', collection_route: { id: 51, version: 4 } }, 409))
+    await expect(api.confirmCollectionRoute(51, { expectedVersion: 3 })).rejects.toBeInstanceOf(api.ConflictError)
+  })
+})

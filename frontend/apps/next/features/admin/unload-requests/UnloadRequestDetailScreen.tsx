@@ -19,6 +19,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
+  isUnloadRequestGeneratorView,
+  type AdminUnloadRequestGeneratorView,
   ApiValidationError,
   approveUnloadRequest,
   createManifestUnload,
@@ -34,6 +36,8 @@ import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { ContactSearchSelect } from '../ContactSearchSelect'
 import { ReceptionSchedulePanel } from './ReceptionSchedulePanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { UnloadRequestGeneratorDetail } from './UnloadRequestGeneratorDetail'
+import { isRouteUnloadRequest, itemsHaveOriginBranch, originBranchLabel } from './unloadRequestOrigin'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -57,6 +61,8 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   INTERMEDIARY_APPROVED: 'outline',
   APPROVED: 'default',
   REJECTED: 'destructive',
+  // Spec 012 (D5): la UR de una planta que sale del recorrido o de un recorrido cancelado.
+  CANCELLED: 'destructive',
 }
 
 // Mismo acento que el listado para "Pendiente del Gestor" (spec 009, FR-021).
@@ -97,7 +103,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('unload_requests.read')
 
-  const [detail, setDetail] = useState<AdminUnloadRequestDetail | null>(null)
+  const [detail, setDetail] = useState<AdminUnloadRequestDetail | AdminUnloadRequestGeneratorView | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -266,6 +272,12 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
     )
   }
 
+  // Spec 012 (D4, D9): el Generador incluido en una UR agrupada recibe su
+  // vista reducida; se pinta aparte y sin acciones.
+  if (isUnloadRequestGeneratorView(detail)) {
+    return <UnloadRequestGeneratorDetail detail={detail} />
+  }
+
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   const permissions = user?.permissions ?? []
   const isCarrierOwner = isPlatformStaff || (detail.carrier_organization_id !== null && detail.carrier_organization_id === user?.tenant_organization_id)
@@ -284,6 +296,10 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
     isPendingDecider && permissions.includes('unload_requests.decide') && DECIDABLE_STATUSES.includes(statusCode)
 
   const statusBadgeVariant = STATUS_BADGE_VARIANT[statusCode] || 'outline'
+  // Spec 012: UR agrupada de un recorrido -- la sede de origen va por línea.
+  const isRouteRequest = isRouteUnloadRequest(detail)
+  const showLineOrigin = isRouteRequest && itemsHaveOriginBranch(detail.items)
+  const itemColumns = showLineOrigin ? 4 : 3
   // Spec 010 (FR-002, decisión 10): lado que recibe = dueño de la sede
   // receptora, o personal de EcoLink. Todos los demás ven la cita en solo lectura.
   const isReceivingSide = isPlatformStaff || detail.receiving_branch.organization_id === user?.tenant_organization_id
@@ -427,7 +443,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
           <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
             <InfoField label="Destinatario">{detail.target_organization?.legal_name ?? '—'}</InfoField>
             <InfoField label="Sede Receptora">{detail.receiving_branch.name}</InfoField>
-            <InfoField label="Sede de Origen">{detail.origin_branch?.name ?? '—'}</InfoField>
+            <InfoField label="Sede de Origen">{originBranchLabel(detail)}</InfoField>
             <InfoField label="Modalidad">
               {detail.service_modality === 'SELF_TRANSPORT' ? 'Autotransporte' : 'Recolección'}
             </InfoField>
@@ -462,6 +478,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
               <TableHeader>
                 <TableRow>
                   <TableHead>Residuo</TableHead>
+                  {showLineOrigin && <TableHead>Sede de Origen</TableHead>}
                   <TableHead>Cantidad Solicitada</TableHead>
                   <TableHead>Empaque</TableHead>
                 </TableRow>
@@ -469,7 +486,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
               <TableBody>
                 {detail.items.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={3} className="text-center text-muted-foreground">
+                    <TableCell colSpan={itemColumns} className="text-center text-muted-foreground">
                       Sin ítems asociados.
                     </TableCell>
                   </TableRow>
@@ -480,6 +497,14 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
                       <div className="font-medium">{item.waste?.name ?? '—'}</div>
                       <div className="text-xs text-muted-foreground">{item.waste?.code ?? '—'}</div>
                     </TableCell>
+                    {showLineOrigin && (
+                      <TableCell>
+                        <div>{item.origin_branch?.name ?? '—'}</div>
+                        {item.generator_organization && (
+                          <div className="text-xs text-muted-foreground">{item.generator_organization.legal_name}</div>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell className="text-muted-foreground">
                       {item.requested_quantity} {item.unit_of_measure}
                     </TableCell>
@@ -499,6 +524,7 @@ export function UnloadRequestDetailScreen({ unloadRequestId }: { unloadRequestId
         isReceivingSide={isReceivingSide}
         canManage={canManageSchedule}
         desiredArrivalAt={detail.estimated_arrival_at}
+        isRouteRequest={isRouteRequest}
         onChanged={() => {
           reload()
         }}

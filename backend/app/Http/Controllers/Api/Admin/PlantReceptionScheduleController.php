@@ -39,7 +39,6 @@ class PlantReceptionScheduleController extends Controller
 
     private const SLOT_MAX_SECONDS = 24 * 60 * 60;
 
-
     /**
      * Calendario de una sede receptora (FR-006, FR-010). `receiving_branch_id`
      * es OBLIGATORIO: el calendario siempre se consulta desde UNA planta.
@@ -157,7 +156,8 @@ class PlantReceptionScheduleController extends Controller
                     ->where(fn ($query) => $query
                         ->where('u.carrier_organization_id', $tenantId)
                         ->orWhere('u.target_organization_id', $tenantId)
-                        ->orWhere('origin.organization_id', $tenantId)));
+                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en una UR de recorrido.
+                        ->orWhere(fn ($query) => $query->whereNull('u.transport_route_id')->where('origin.organization_id', $tenantId))));
             })
             ->select(['branches.id', 'branches.name', 'branches.organization_id', 'organizations.legal_name'])
             ->selectRaw('(branches.organization_id = ?) as own', [$tenantId])
@@ -347,7 +347,10 @@ class PlantReceptionScheduleController extends Controller
                         ->orWhere('target_organization_id', $tenantId)
                         // Spec 010 (decisión 16, T033f): el Generador dueño de la
                         // sede de origen (recolección), en solo lectura.
-                        ->orWhereHas('originBranch', fn (Builder $query) => $query->where('organization_id', $tenantId)))));
+                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en una UR de recorrido.
+                        ->orWhere(fn (Builder $query) => $query
+                            ->whereNull('transport_route_id')
+                            ->whereHas('originBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))))));
         });
     }
 

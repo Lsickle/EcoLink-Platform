@@ -117,4 +117,32 @@ describe('CreateVehicleForm', () => {
     expect(document.querySelector('label[for="brand"]')).not.toHaveAttribute('data-required')
     expect(document.querySelector('label[for="soatExpirationDate"]')).not.toHaveAttribute('data-required')
   })
+
+  // Spec 012 (FR-010): capacidad en m³ opcional, enviada como `max_volume_m3`.
+  test('envía la capacidad en m³ si se registra', async () => {
+    createVehicleMock.mockResolvedValueOnce({ vehicle: { id: 99 } })
+    render(<CreateVehicleForm />)
+    await screen.findByLabelText('Placa')
+
+    fireEvent.change(screen.getByLabelText('Placa'), { target: { value: 'abc123' } })
+    fireEvent.click(screen.getByRole('combobox', { name: /tipo de vehículo/i }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Camión' }))
+    fireEvent.change(screen.getByLabelText('Capacidad (m³)'), { target: { value: '10.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Vehículo' }))
+
+    await vi.waitFor(() => expect(createVehicleMock).toHaveBeenCalledWith(expect.objectContaining({ max_volume_m3: 10.5 })))
+  })
+
+  test('la capacidad en m³ debe ser mayor que cero', async () => {
+    render(<CreateVehicleForm />)
+    await screen.findByLabelText('Placa')
+    fireEvent.change(screen.getByLabelText('Placa'), { target: { value: 'abc123' } })
+    fireEvent.click(screen.getByRole('combobox', { name: /tipo de vehículo/i }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Camión' }))
+    fireEvent.change(screen.getByLabelText('Capacidad (m³)'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear Vehículo' }))
+
+    expect(await screen.findByText('La capacidad en m³ debe ser mayor a 0.')).toBeInTheDocument()
+    expect(createVehicleMock).not.toHaveBeenCalled()
+  })
 })

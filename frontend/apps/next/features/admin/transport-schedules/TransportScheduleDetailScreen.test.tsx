@@ -386,4 +386,30 @@ describe('TransportScheduleDetailScreen -- Generar Manifiesto de Cargue', () => 
       'La persona indicada no pertenece a la organización Generadora.'
     )
   })
+
+  // Spec 012 (FR-033, T053): una recolección de un recorrido se gestiona solo
+  // desde el planificador; las acciones viejas no se ofrecen.
+  test('una recolección de recorrido remite al planificador y oculta las acciones viejas', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['transport_schedules.read', 'transport_schedules.update', 'transport_schedules.cancel'],
+      tenant_organization_id: 1,
+    }
+    fetchTransportScheduleMock.mockResolvedValue({
+      transport_schedule: baseSchedule({
+        transport_status: { id: 2, code: 'BOR', name: 'Borrador', is_final: false },
+        collection_route: { id: 51, route_code: 'RUTA-31-AB12CD34' },
+        destination_branch: null,
+      }),
+    })
+    render(<TransportScheduleDetailScreen scheduleId={9} />)
+    await screen.findByText('PRG-1-ABCDEFGH')
+
+    expect(screen.queryByRole('button', { name: 'Enviar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Confirmar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancelar' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Esta recolección es parte de un recorrido: gestiónela desde el planificador/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'RUTA-31-AB12CD34' })).toHaveAttribute('href', '/admin/collection-routes/51')
+  })
 })

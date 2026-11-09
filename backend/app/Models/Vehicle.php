@@ -26,7 +26,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 #[Fillable([
     'organization_id', 'branch_id', 'code', 'plate_number', 'vin',
     'vehicle_type_id', 'brand', 'model', 'manufacturing_year',
-    'max_load_capacity', 'capacity_unit', 'supports_hazmat', 'has_gps',
+    'max_load_capacity', 'capacity_unit', 'max_volume_m3', 'supports_hazmat', 'has_gps',
     'operational_status', 'soat_expiration_date',
     'technical_inspection_expiration', 'is_active', 'created_by', 'updated_by',
 ])]
@@ -39,6 +39,7 @@ class Vehicle extends Model
     {
         return [
             'max_load_capacity' => 'decimal:2',
+            'max_volume_m3' => 'decimal:3',
             'supports_hazmat' => 'boolean',
             'has_gps' => 'boolean',
             'soat_expiration_date' => 'date',

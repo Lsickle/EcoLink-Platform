@@ -117,6 +117,20 @@ class UnloadRequestWorkflowSeeder extends Seeder
         $this->createTransition($version->id, 'INTERMEDIARY_APPROVED', 'APPROVED', roleId: $operaciones->id, extraRoleIds: $admin);
         $this->createTransition($version->id, 'INTERMEDIARY_APPROVED', 'REJECTED', roleId: $operaciones->id, extraRoleIds: $admin);
 
+        // Spec 012 (research R5/R17, decisión del usuario D5): el transportador
+        // que reprograma un recorrido devuelve a "Enviada" la solicitud que la
+        // planta ya aprobó (para que la revise y reagende) y cancela la de una
+        // planta que sale del recorrido o de un recorrido cancelado. El motor
+        // no mira `is_final`: basta sembrar la arista. Lado transportador:
+        // LOGÍSTICA y ADMINISTRADOR.
+        foreach (['APPROVED', 'INTERMEDIARY_APPROVED'] as $from) {
+            $this->createTransition($version->id, $from, 'SUBMITTED', roleId: $logistica->id, extraRoleIds: $admin);
+        }
+
+        foreach (['SUBMITTED', 'INTERMEDIARY_APPROVED', 'APPROVED'] as $from) {
+            $this->createTransition($version->id, $from, 'CANCELLED', roleId: $logistica->id, extraRoleIds: $admin);
+        }
+
         WorkflowEntityBinding::query()->updateOrCreate(
             ['entity_table' => 'unload_requests', 'status_column' => 'unload_request_status_id'],
             ['workflow_id' => $workflow->id, 'status_catalog_table' => 'unload_request_statuses'],

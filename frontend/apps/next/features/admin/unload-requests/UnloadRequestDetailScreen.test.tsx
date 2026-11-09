@@ -731,4 +731,169 @@ describe('UnloadRequestDetailScreen -- Generar Manifiesto de Descargue', () => {
       'Ya existe un manifiesto de descargue activo para esta solicitud.'
     )
   })
+
+  // Spec 012 (FR-018a, D4, D9, T087): el Generador incluido en una Solicitud
+  // de Descargue agrupada ve solo lo suyo (vista armada por el backend).
+  describe('vista del Generador incluido (spec 012)', () => {
+    function generatorView(overrides: Record<string, unknown> = {}) {
+      return {
+        id: 300,
+        request_number: 'SD-0300',
+        is_generator_view: true,
+        unload_request_status: { code: 'APPROVED', name: 'Aprobada' },
+        service_modality: 'COLLECTION',
+        estimated_arrival_at: '2026-11-12T15:30:00Z',
+        submitted_at: '2026-11-10T15:00:00Z',
+        carrier_organization: { id: 31, legal_name: 'Transportes Andinos' },
+        vehicle: { plate_number: 'TSX123', vehicle_type: { id: 2, name: 'Camión' } },
+        transport_personnel: { id: 8, person: { full_name: 'Luis Pérez', document_type: 'CC', document_number: '1' } },
+        assistant_personnel: null,
+        origin_branch: { id: 140, name: 'Sede Calle 80' },
+        origin_organization: { id: 77, legal_name: 'Clínica Norte' },
+        items: [{ id: 1, line_number: 1, waste: { id: 9, name: 'Biosanitarios', code: 'A4020' }, requested_quantity: 120, unit_of_measure: 'KG', packaging_type: null }],
+        active_reception_schedule: { status: 'SCHEDULED', scheduled_date: '2026-11-12', scheduled_start_at: '2026-11-12T15:00:00Z', scheduled_end_at: '2026-11-12T16:00:00Z' },
+        receiving_branch: { id: 55, name: 'Planta Mosquera', address: 'Km 3', organization: { id: 31, legal_name: 'Gestor Uno' } },
+        ...overrides,
+      }
+    }
+
+    test('flujo directo: sus residuos, su sede, la planta y la cita; sin acciones', async () => {
+      currentUser = { id: 9, is_platform_staff: false, permissions: ['unload_requests.read', 'unload_requests.decide', 'plant_reception_schedules.manage'], tenant_organization_id: 77 }
+      fetchUnloadRequestMock.mockResolvedValue({ unload_request: generatorView() })
+      render(<UnloadRequestDetailScreen unloadRequestId={300} />)
+
+      expect(await screen.findByText('SD-0300')).toBeInTheDocument()
+      expect(screen.getByText('Aprobada')).toBeInTheDocument()
+      expect(screen.getByText('Biosanitarios')).toBeInTheDocument()
+      expect(screen.getByText('Sede Calle 80')).toBeInTheDocument()
+      expect(screen.getByText('Planta Mosquera · Km 3')).toBeInTheDocument()
+      expect(screen.getByText('TSX123')).toBeInTheDocument()
+      expect(screen.getByText('Luis Pérez')).toBeInTheDocument()
+      expect(screen.getByText('12/11/2026, 10:00 – 11:00 (Programada)')).toBeInTheDocument()
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    test('cadena (D9): sin planta; solo fecha, horario y estado de la recepción', async () => {
+      currentUser = { id: 9, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 77 }
+      const view = generatorView()
+      delete (view as Record<string, unknown>).receiving_branch
+      fetchUnloadRequestMock.mockResolvedValue({ unload_request: view })
+      render(<UnloadRequestDetailScreen unloadRequestId={300} />)
+
+      await screen.findByText('SD-0300')
+      expect(screen.queryByText(/Planta Mosquera/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Sede Receptora')).not.toBeInTheDocument()
+      expect(screen.getByText('12/11/2026, 10:00 – 11:00 (Programada)')).toBeInTheDocument()
+    })
+
+    test('residuos en dos sedes: "Sus sedes" lista todas las sedes de origen distintas de sus líneas', async () => {
+      currentUser = { id: 9, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 77 }
+      fetchUnloadRequestMock.mockResolvedValue({
+        unload_request: generatorView({
+          items: [
+            { id: 1, line_number: 1, waste: { id: 9, name: 'Biosanitarios', code: 'A4020' }, requested_quantity: 120, unit_of_measure: 'KG', packaging_type: null, origin_branch: { id: 140, name: 'Sede Calle 80' } },
+            { id: 2, line_number: 2, waste: { id: 10, name: 'Cortopunzantes', code: 'A4020' }, requested_quantity: 10, unit_of_measure: 'KG', packaging_type: null, origin_branch: { id: 141, name: 'Sede Chapinero' } },
+            { id: 3, line_number: 3, waste: { id: 11, name: 'Fármacos', code: 'Y3' }, requested_quantity: 5, unit_of_measure: 'KG', packaging_type: null, origin_branch: { id: 140, name: 'Sede Calle 80' } },
+          ],
+        }),
+      })
+      render(<UnloadRequestDetailScreen unloadRequestId={300} />)
+
+      await screen.findByText('SD-0300')
+      expect(screen.getByText('Sus sedes')).toBeInTheDocument()
+      expect(screen.getByText('Sede Calle 80, Sede Chapinero')).toBeInTheDocument()
+    })
+
+    test('líneas sin sede propia: cae a la sede de la cabecera', async () => {
+      currentUser = { id: 9, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 77 }
+      fetchUnloadRequestMock.mockResolvedValue({ unload_request: generatorView() })
+      render(<UnloadRequestDetailScreen unloadRequestId={300} />)
+      await screen.findByText('SD-0300')
+      expect(screen.getByText('Su sede')).toBeInTheDocument()
+      expect(screen.getByText('Sede Calle 80')).toBeInTheDocument()
+    })
+
+    test('sin cita vigente lo dice', async () => {
+      currentUser = { id: 9, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 77 }
+      fetchUnloadRequestMock.mockResolvedValue({ unload_request: generatorView({ active_reception_schedule: null }) })
+      render(<UnloadRequestDetailScreen unloadRequestId={300} />)
+      expect(await screen.findByText('La planta aún no ha agendado la recepción.')).toBeInTheDocument()
+    })
+  })
+
+  // Spec 012: la UR agrupada de un recorrido no tiene `origin_branch_id` en la
+  // cabecera (cada línea trae su sede y su Generador).
+  describe('UR creada desde un recorrido (spec 012)', () => {
+    const routeFields = {
+      transport_route_id: 70,
+      transport_route: { id: 70, route_code: 'RUTA-31-AB12CD34', departure_at: '2026-11-12T12:00:00Z' },
+      transport_schedule_id: null,
+      transport_schedule: null,
+      origin_branch_id: null,
+      origin_branch: null,
+    }
+
+    test('Sede de Origen: "Varias sedes del recorrido" si las líneas no traen la sede', async () => {
+      fetchUnloadRequestMock.mockResolvedValue({ unload_request: baseUnloadRequest(routeFields) })
+      render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+      await screen.findByText('SOL-1-ABCDEFGH')
+
+      const field = screen.getByText('Sede de Origen').parentElement!
+      expect(within(field).getByText('Varias sedes del recorrido')).toBeInTheDocument()
+      expect(screen.queryByRole('columnheader', { name: 'Sede de Origen' })).not.toBeInTheDocument()
+    })
+
+    test('Sede de Origen: "Varias sedes (ver líneas)" y la sede en cada línea si el detalle la trae', async () => {
+      const item = baseUnloadRequest().items[0]!
+      fetchUnloadRequestMock.mockResolvedValue({
+        unload_request: baseUnloadRequest({
+          ...routeFields,
+          items: [
+            { ...item, origin_branch_id: 140, origin_branch: { id: 140, name: 'Sede Calle 80', organization_id: 77 } },
+            { ...item, id: 101, line_number: 2, origin_branch_id: 150, origin_branch: { id: 150, name: 'Sede Sur', organization_id: 80 } },
+          ],
+        }),
+      })
+      render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+      await screen.findByText('SOL-1-ABCDEFGH')
+
+      expect(within(screen.getByText('Sede de Origen', { selector: 'span' }).parentElement!).getByText('Varias sedes (ver líneas)')).toBeInTheDocument()
+      expect(screen.getByRole('columnheader', { name: 'Sede de Origen' })).toBeInTheDocument()
+      expect(screen.getByText('Sede Calle 80')).toBeInTheDocument()
+      expect(screen.getByText('Sede Sur')).toBeInTheDocument()
+    })
+
+    test('panel de la cita: Generador "Varios generadores del recorrido" y sin receiving_branch_id', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read', 'plant_reception_schedules.read'], tenant_organization_id: 1 }
+      const schedule = receptionSchedule({
+        status: 'SCHEDULED',
+        last_notified_at: '2026-07-21T10:00:00Z',
+        unload_request: { id: 12, request_number: 'SOL-1-ABCDEFGH', service_modality: 'COLLECTION', estimated_arrival_at: null, generator_organization: null },
+      })
+      delete (schedule as Record<string, unknown>).receiving_branch_id
+      fetchUnloadRequestMock.mockResolvedValue({
+        unload_request: baseUnloadRequest({
+          ...routeFields,
+          unload_request_status: { id: 3, code: 'APPROVED', name: 'Aprobada', is_final: false },
+          active_reception_schedule: schedule,
+        }),
+      })
+      render(<UnloadRequestDetailScreen unloadRequestId={12} />)
+      await screen.findByText('SOL-1-ABCDEFGH')
+
+      const panel = screen.getByTestId('reception-schedule-panel')
+      expect(within(panel).getByText('Varios generadores del recorrido')).toBeInTheDocument()
+      expect(within(panel).getByTestId('reception-slot')).not.toHaveTextContent('—')
+    })
+  })
+
+  test('el estado Cancelada se muestra con su etiqueta (spec 012, D5)', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], tenant_organization_id: 1 }
+    fetchUnloadRequestMock.mockResolvedValue({
+      unload_request: baseUnloadRequest({ unload_request_status: { id: 9, code: 'CANCELLED', name: 'Cancelada' } }),
+    })
+    render(<UnloadRequestDetailScreen unloadRequestId={1} />)
+    const badge = await screen.findByText('Cancelada')
+    expect(badge.closest('[data-slot="badge"]') ?? badge).toBeInTheDocument()
+  })
 })

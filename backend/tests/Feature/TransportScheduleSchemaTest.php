@@ -15,6 +15,7 @@ use App\Models\WasteServiceRequestItem;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 
 // Constraints/relaciones del esquema nuevo del Módulo Programación
 // Logística, Fase 2a (D-PRG-01 a D-PRG-14): transport_personnel,
@@ -186,11 +187,16 @@ test('transport_route_stops rechaza que la misma transport_schedule tenga 2 para
         ->toThrow(QueryException::class);
 });
 
-test('transport_route_stops rechaza 2 paradas con el mismo stop_sequence dentro de la misma ruta', function () {
+// Spec 012 (data-model.md, R9): el UNIQUE (ruta, orden) es ahora DIFERIBLE
+// (se verifica al confirmar la transacción) para renumerar paradas sin
+// colisiones intermedias. La regla se mantiene: al forzar la verificación,
+// dos paradas con el mismo orden siguen rechazándose.
+test('transport_route_stops rechaza 2 paradas con el mismo stop_sequence dentro de la misma ruta (verificación diferida)', function () {
     $route = TransportRoute::factory()->create();
     TransportRouteStop::factory()->create(['transport_route_id' => $route->id, 'stop_sequence' => 1]);
+    TransportRouteStop::factory()->create(['transport_route_id' => $route->id, 'stop_sequence' => 1]);
 
-    expect(fn () => TransportRouteStop::factory()->create(['transport_route_id' => $route->id, 'stop_sequence' => 1]))
+    expect(fn () => DB::statement('SET CONSTRAINTS transport_route_stops_route_sequence_unique IMMEDIATE'))
         ->toThrow(QueryException::class);
 });
 

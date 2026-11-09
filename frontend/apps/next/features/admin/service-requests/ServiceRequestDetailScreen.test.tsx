@@ -734,4 +734,87 @@ describe('ServiceRequestDetailScreen', () => {
     expect(within(row).getByText('Intermedia S.A.S.')).toBeInTheDocument()
     expect(within(row).queryByText('EcoGestor SAS')).not.toBeInTheDocument()
   })
+
+  // Spec 012 (FR-007, FR-018, D9): recolecciones del Generador y estado de programación.
+  describe('recolecciones (spec 012)', () => {
+    const APPROVED = { ...DRAFT_STATUS, id: 5, code: 'APPROVED', name: 'Aprobada', is_initial_status: false }
+    const collection = {
+      transport_schedule_id: 3301,
+      date: '2026-11-12',
+      pickup_window_start: '2026-11-12T13:00:00Z',
+      pickup_window_end: '2026-11-12T14:00:00Z',
+      status: 'CONFIRMED',
+      vehicle: { plate_number: 'TSX123' },
+      driver: { full_name: 'Luis Pérez' },
+      items: [{ waste_service_request_item_id: 40, scheduled_quantity: 850, actual_quantity: null }],
+      not_collected_reason: null,
+      reception: { status: 'SCHEDULED', date: '2026-11-12', start_at: '2026-11-12T15:00:00Z', end_at: '2026-11-12T16:00:00Z' },
+    }
+
+    test('flujo directo: fecha, franja, estado, placa, conductor, residuos, recepción y planta', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], tenant_organization_id: 1 }
+      fetchServiceRequestMock.mockResolvedValue({
+        service_request: baseServiceRequest({
+          service_status: APPROVED,
+          scheduling_status: 'PARTIAL',
+          collections: [{ ...collection, plant: { name: 'Planta Mosquera', address: 'Km 3 vía Mosquera' } }],
+        }),
+      })
+      render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+
+      const block = await screen.findByRole('region', { name: 'Recolecciones' })
+      expect(screen.getByText('Programada parcialmente')).toBeInTheDocument()
+      expect(within(block).getByText('12/11/2026')).toBeInTheDocument()
+      expect(within(block).getByText('08:00 – 09:00')).toBeInTheDocument()
+      expect(within(block).getByText('Confirmada')).toBeInTheDocument()
+      expect(within(block).getByText('TSX123')).toBeInTheDocument()
+      expect(within(block).getByText('Luis Pérez')).toBeInTheDocument()
+      expect(within(block).getByText(/Aceite Lubricante Usado · 850/)).toBeInTheDocument()
+      expect(within(block).getByText('Recepción en planta: 12/11/2026, 10:00 – 11:00 (Programada)')).toBeInTheDocument()
+      expect(within(block).getByText('Planta Mosquera · Km 3 vía Mosquera')).toBeInTheDocument()
+      // Sin códigos internos.
+      expect(within(block).queryByText('CONFIRMED')).not.toBeInTheDocument()
+    })
+
+    test('cadena (D9): sin planta; solo fecha, horario y estado de la recepción', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], tenant_organization_id: 1 }
+      fetchServiceRequestMock.mockResolvedValue({
+        service_request: baseServiceRequest({ service_status: APPROVED, scheduling_status: 'SCHEDULED', collections: [collection] }),
+      })
+      render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+
+      const block = await screen.findByRole('region', { name: 'Recolecciones' })
+      expect(screen.getByText('Programada')).toBeInTheDocument()
+      expect(within(block).getByText(/Recepción en planta: 12\/11\/2026/)).toBeInTheDocument()
+      expect(within(block).queryByText(/Planta/)).not.toBeInTheDocument()
+    })
+
+    test('No recogida muestra el motivo; sin recolecciones confirmadas muestra el aviso', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], tenant_organization_id: 1 }
+      fetchServiceRequestMock.mockResolvedValue({
+        service_request: baseServiceRequest({
+          service_status: APPROVED,
+          collections: [{ ...collection, status: 'NOT_COLLECTED', reception: null, not_collected_reason: 'El Generador no estaba.' }],
+        }),
+      })
+      const { unmount } = render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+      const block = await screen.findByRole('region', { name: 'Recolecciones' })
+      expect(within(block).getByText('No recogida')).toBeInTheDocument()
+      expect(within(block).getByText('Motivo: El Generador no estaba.')).toBeInTheDocument()
+      unmount()
+
+      fetchServiceRequestMock.mockResolvedValue({ service_request: baseServiceRequest({ service_status: APPROVED, collections: [] }) })
+      render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+      expect(await screen.findByText('Todavía no hay recolecciones confirmadas para esta solicitud.')).toBeInTheDocument()
+    })
+
+    test('quien no es el Generador no ve el bloque', async () => {
+      currentUser = { id: 2, is_platform_staff: false, permissions: ['service_requests.read'], tenant_organization_id: 5 }
+      fetchServiceRequestMock.mockResolvedValue({ service_request: baseServiceRequest({ service_status: APPROVED, scheduling_status: 'UNSCHEDULED' }) })
+      render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+      await screen.findByText('SR-1-ABCDEFGH')
+      expect(screen.queryByRole('region', { name: 'Recolecciones' })).not.toBeInTheDocument()
+      expect(screen.getByText('Sin programar')).toBeInTheDocument()
+    })
+  })
 })

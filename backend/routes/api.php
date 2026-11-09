@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\Admin\BranchTypeController;
 use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BusinessRoleController;
 use App\Http\Controllers\Api\Admin\CancellationReasonController;
+use App\Http\Controllers\Api\Admin\CollectionRouteController;
 use App\Http\Controllers\Api\Admin\ContactController;
 use App\Http\Controllers\Api\Admin\CountryController;
 use App\Http\Controllers\Api\Admin\DepartmentController;
@@ -583,6 +584,27 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('transport-schedules/{schedule}/confirm', [TransportScheduleController::class, 'confirm'])->name('transport-schedules.confirm');
         Route::post('transport-schedules/{schedule}/cancel', [TransportScheduleController::class, 'cancel'])->name('transport-schedules.cancel');
         Route::post('transport-schedules/{schedule}/route', [TransportScheduleController::class, 'assignToRoute'])->name('transport-schedules.assign-route');
+
+        // Spec 012 -- Planificador de recorridos de recolección (contracts/api.md).
+        // `board` y `pending-items` ANTES de `{route}` para que no se resuelvan
+        // como un id. `{stop}` va con scopeBindings: debe ser parada de `{route}`.
+        Route::get('collection-routes/board', [CollectionRouteController::class, 'board'])->name('collection-routes.board');
+        Route::get('collection-routes/pending-items', [CollectionRouteController::class, 'pendingItems'])->name('collection-routes.pending-items');
+        Route::get('collection-routes/unload-branches', [CollectionRouteController::class, 'unloadBranches'])->name('collection-routes.unload-branches');
+        Route::get('collection-routes/resources', [CollectionRouteController::class, 'resources'])->name('collection-routes.resources');
+        Route::get('collection-routes', [CollectionRouteController::class, 'index'])->name('collection-routes.index');
+        Route::post('collection-routes', [CollectionRouteController::class, 'store'])->name('collection-routes.store');
+        Route::get('collection-routes/{route}', [CollectionRouteController::class, 'show'])->name('collection-routes.show');
+        Route::put('collection-routes/{route}', [CollectionRouteController::class, 'update'])->name('collection-routes.update');
+        Route::post('collection-routes/{route}/confirm', [CollectionRouteController::class, 'confirm'])->name('collection-routes.confirm');
+        Route::post('collection-routes/{route}/cancel', [CollectionRouteController::class, 'cancel'])->name('collection-routes.cancel');
+        Route::post('collection-routes/{route}/start', [CollectionRouteController::class, 'start'])->name('collection-routes.start');
+        Route::post('collection-routes/{route}/finish', [CollectionRouteController::class, 'finish'])->name('collection-routes.finish');
+        Route::scopeBindings()->group(function () {
+            Route::post('collection-routes/{route}/stops/{stop}/collect', [CollectionRouteController::class, 'collect'])->name('collection-routes.stops.collect');
+            Route::post('collection-routes/{route}/stops/{stop}/not-collected', [CollectionRouteController::class, 'notCollected'])->name('collection-routes.stops.not-collected');
+            Route::post('collection-routes/{route}/stops/{stop}/unload', [CollectionRouteController::class, 'unload'])->name('collection-routes.stops.unload');
+        });
 
         // "Modalidad 3" (revisión especialista-seguridad, Fase 4) --
         // `gestor_carrier_authorizations`: un Gestor autoriza explícitamente

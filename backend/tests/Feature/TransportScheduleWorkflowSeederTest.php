@@ -52,10 +52,12 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
         ->and(WorkflowTransition::query()->count())->toBe($transitionsBefore);
 });
 
-test('siembra exactamente 9 transiciones (3 del grafo principal + 2 placeholder de ejecución + 4 de cancelación)', function () {
+// Spec 012 (research R1/R6): +2 aristas del recorrido de recolección
+// (BOR->CONF al confirmarlo, EJEC->CANC al marcar No recogido).
+test('siembra exactamente 11 transiciones (3 del grafo principal + 2 de ejecución + 4 de cancelación + 2 del recorrido, spec 012)', function () {
     $version = Workflow::query()->where('code', 'TRANSPORT_SCHEDULE')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(9);
+    expect($version->transitions()->count())->toBe(11);
 });
 
 dataset('transiciones del grafo principal autorizadas para LOGÍSTICA', [
@@ -100,13 +102,34 @@ test('CANC es alcanzable desde cada estado no-operativo, autorizado para LOGÍST
 
     $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', 'CANC')->firstOrFail();
 
-    expect($transition->roles->first()->role_id)->toBe($logistica->id);
+    expect($transition->roles->pluck('role_id'))->toContain($logistica->id);
 })->with('estados no-operativos desde los que se puede cancelar');
 
-test('EJEC y FIN no tienen transición de cancelación (fuera de alcance de CU-028)', function () {
+// Spec 012 (decisión del usuario: programan "Logística o Administrador",
+// FR-013): las aristas que usa el planificador de recorridos quedan para
+// AMBOS roles -- confirmar (BOR->CONF), quitar recolección y cancelar
+// (BOR->CANC, CONF->CANC), En ruta (CONF->EJEC), Recogido (EJEC->FIN) y
+// No recogido (EJEC->CANC).
+dataset('aristas del planificador de recorridos (spec 012)', [
+    ['BOR', 'CONF'], ['CONF', 'EJEC'], ['EJEC', 'FIN'], ['EJEC', 'CANC'], ['BOR', 'CANC'], ['CONF', 'CANC'],
+]);
+
+test('las aristas del planificador quedan autorizadas para LOGÍSTICA y ADMINISTRADOR (spec 012, FR-013)', function (string $from, string $to) {
+    $roleIds = Role::query()->whereIn('code', ['LOGÍSTICA', 'ADMINISTRADOR'])->pluck('id')->sort()->values()->all();
     $version = Workflow::query()->where('code', 'TRANSPORT_SCHEDULE')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->where('from_status_code', 'EJEC')->where('to_status_code', 'CANC')->exists())->toBeFalse()
+    $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', $to)->firstOrFail();
+
+    expect($transition->roles->pluck('role_id')->sort()->values()->all())->toBe($roleIds);
+})->with('aristas del planificador de recorridos (spec 012)');
+
+// Spec 012 (R6): EJEC->CANC existe desde esta spec, SOLO para el "No
+// recogido" del recorrido (lo usa `CollectionRouteExecution`); las pantallas
+// viejas no llegan a EJEC. FIN sigue sin cancelación.
+test('FIN no tiene transición de cancelación; EJEC->CANC existe solo para No recogido (spec 012 R6)', function () {
+    $version = Workflow::query()->where('code', 'TRANSPORT_SCHEDULE')->firstOrFail()->currentVersion;
+
+    expect($version->transitions()->where('from_status_code', 'EJEC')->where('to_status_code', 'CANC')->exists())->toBeTrue()
         ->and($version->transitions()->where('from_status_code', 'FIN')->where('to_status_code', 'CANC')->exists())->toBeFalse();
 });
 

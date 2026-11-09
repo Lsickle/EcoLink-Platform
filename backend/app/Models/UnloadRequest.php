@@ -222,7 +222,20 @@ class UnloadRequest extends Model
         }
 
         $receivingOrganizationId = $this->receivingOrganizationId();
-        $generatorOrganizationId = $this->generatorOrganizationId();
+        // Revisión de seguridad 2026-11-09 (ALTO 1, D9/D10): en una UR de
+        // recorrido el Generador NUNCA entra por la sede de origen de la
+        // cabecera (vista completa, con la planta): solo por sus líneas
+        // activas, con `UnloadRequestGeneratorView`.
+        $generatorOrganizationId = $this->transport_route_id === null ? $this->generatorOrganizationId() : null;
+
+        // Spec 012 (D4, research R16): en una UR agrupada de un recorrido,
+        // cada Generador con alguna línea activa suya la ve (filtrada a lo
+        // suyo por `UnloadRequestGeneratorView`). Generaliza la decisión 16 de
+        // la spec 010: en las UR viejas no cambia nada.
+        if ($actor->tenant_organization_id !== null && $this->transport_route_id !== null
+            && in_array($actor->tenant_organization_id, $this->includedGeneratorOrganizationIds(), true)) {
+            return true;
+        }
 
         // Spec 009 (R14): también el destinatario escogido. T044d (F): guard
         // contra NULL === NULL en las comparaciones.
@@ -235,6 +248,93 @@ class UnloadRequest extends Model
             || ($receivingOrganizationId !== null && $receivingOrganizationId === $actor->tenant_organization_id)
             || ($generatorOrganizationId !== null && $generatorOrganizationId === $actor->tenant_organization_id)
         );
+    }
+
+    /** Spec 012 (R5): la Solicitud de Descargue la creó un recorrido (una por planta). */
+    public function transportRoute(): BelongsTo
+    {
+        return $this->belongsTo(TransportRoute::class);
+    }
+
+    /** @var list<int>|null */
+    private ?array $includedGeneratorsCache = null;
+
+    /**
+     * Spec 012 (D4, research R16): los Generadores con alguna línea ACTIVA en
+     * la solicitud (`unload_request_items.generator_organization_id`,
+     * denormalizado e inmutable al crear la línea).
+     *
+     * @return list<int>
+     */
+    public function includedGeneratorOrganizationIds(): array
+    {
+        return $this->includedGeneratorsCache ??= UnloadRequestItem::query()
+            ->where('unload_request_id', $this->id)
+            ->where('is_active', true)
+            ->whereNotNull('generator_organization_id')
+            ->distinct()
+            ->pluck('generator_organization_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Revisión de seguridad 2026-11-09 (ALTO 1): TODOS los Generadores que
+     * tuvieron alguna línea en la UR, incluidas las inactivas y las borradas.
+     * Solo para avisar (el correo de cita cancelada); el acceso sigue siendo
+     * por líneas activas (`includedGeneratorOrganizationIds()`, R16).
+     *
+     * @return list<int>
+     */
+    public function allGeneratorOrganizationIds(): array
+    {
+        return UnloadRequestItem::withTrashed()
+            ->where('unload_request_id', $this->id)
+            ->whereNotNull('generator_organization_id')
+            ->distinct()
+            ->pluck('generator_organization_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Spec 012 (D4, research R16): la organización del actor si mira la UR
+     * agrupada SOLO como Generador incluido (no transportador, receptora,
+     * destinatario ni personal de EcoLink). Esa vista va con
+     * `UnloadRequestGeneratorView`, armada desde cero. NULL en las UR viejas:
+     * se comportan como hoy (spec 010, decisión 16).
+     */
+    public function generatorViewerOrganizationId(User $actor): ?int
+    {
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($actor->isPlatformStaff() || $tenantId === null || $this->transport_route_id === null) {
+            return null;
+        }
+
+        if (in_array($tenantId, array_filter([$this->carrier_organization_id, $this->receivingOrganizationId(), $this->target_organization_id]), true)) {
+            return null;
+        }
+
+        return in_array($tenantId, $this->includedGeneratorOrganizationIds(), true) ? $tenantId : null;
+    }
+
+    /**
+     * Spec 012 (D9, D10, FR-018a): a este Generador no se le revela la planta
+     * salvo que TODAS sus líneas (incluidas las inactivas y borradas) salgan
+     * de solicitudes del flujo DIRECTO. Falla cerrado (revisión de seguridad
+     * 2026-11-09, BAJO 6): `flow_type` NULL, una relación faltante o ninguna
+     * línea suya cuentan como "no directo", igual que `effectiveFlowType()`.
+     */
+    public function isChainForGenerator(int $generatorOrganizationId): bool
+    {
+        $lines = UnloadRequestItem::withTrashed()
+            ->where('unload_request_id', $this->id)
+            ->where('generator_organization_id', $generatorOrganizationId);
+
+        return ! (clone $lines)->exists() || $lines->notFromDirectFlow()->exists();
     }
 
     /**

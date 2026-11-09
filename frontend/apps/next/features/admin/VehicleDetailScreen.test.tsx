@@ -151,4 +151,32 @@ describe('VehicleDetailScreen', () => {
     expect(document.querySelector('label[for="brand"]')).not.toHaveAttribute('data-required')
     expect(document.querySelector('label[for="soatExpirationDate"]')).not.toHaveAttribute('data-required')
   })
+
+  // Spec 012 (FR-010): capacidad en m³ en el formulario y en el detalle.
+  test('muestra y guarda la capacidad en m³', async () => {
+    fetchVehicleMock.mockResolvedValue({ vehicle: vehicleDetail({ max_volume_m3: '10.000' }) })
+    updateVehicleMock.mockResolvedValueOnce({ vehicle: vehicleDetail({ max_volume_m3: '12.000' }) })
+    render(<VehicleDetailScreen vehicleId={10} />)
+    await screen.findByText('ABC123')
+
+    expect(screen.getByText(/Capacidad en volumen: 10 m³\./)).toBeInTheDocument()
+    const field = screen.getByLabelText('Capacidad (m³)')
+    expect(field).toHaveValue(10)
+    fireEvent.change(field, { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+    await screen.findByText('Cambios guardados.')
+    expect(updateVehicleMock).toHaveBeenCalledWith(10, expect.objectContaining({ max_volume_m3: 12 }))
+  })
+
+  test('vaciar la capacidad en m³ la borra (null)', async () => {
+    fetchVehicleMock.mockResolvedValue({ vehicle: vehicleDetail({ max_volume_m3: '10.000' }) })
+    updateVehicleMock.mockResolvedValueOnce({ vehicle: vehicleDetail({ max_volume_m3: null }) })
+    render(<VehicleDetailScreen vehicleId={10} />)
+    await screen.findByText('ABC123')
+    fireEvent.change(screen.getByLabelText('Capacidad (m³)'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    await screen.findByText('Cambios guardados.')
+    expect(updateVehicleMock).toHaveBeenCalledWith(10, expect.objectContaining({ max_volume_m3: null }))
+  })
 })

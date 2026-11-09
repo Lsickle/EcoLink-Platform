@@ -97,9 +97,29 @@ class TransportScheduleWorkflowSeeder extends Seeder
         $this->createTransition($version->id, 'CONF', 'EJEC', roleId: $administrador->id);
         $this->createTransition($version->id, 'EJEC', 'FIN', roleId: $administrador->id);
 
+        // Spec 012 (research R1/R6): el recorrido de recolección mueve sus
+        // recolecciones -- BOR->CONF directo al confirmar el recorrido,
+        // CONF->EJEC al ponerlo En ruta, EJEC->FIN al marcar Recogido y
+        // EJEC->CANC al marcar No recogido (libera los residuos). Lo hacen
+        // Administrador y Logística (FR-013, ejecución web FR-027/FR-028).
+        foreach ([['BOR', 'CONF'], ['CONF', 'EJEC'], ['EJEC', 'FIN'], ['EJEC', 'CANC']] as [$from, $to]) {
+            $this->createTransition($version->id, $from, $to, roleId: $logistica->id);
+            $this->createTransition($version->id, $from, $to, roleId: $administrador->id);
+        }
+
         // Cancelación (CU-028) -- desde cualquier estado no-operativo.
         foreach (self::NON_OPERATIONAL_STATUSES as $fromStatus) {
             $this->createTransition($version->id, $fromStatus, 'CANC', roleId: $logistica->id);
+        }
+
+        // Spec 012 (decisión del usuario: programan "Logística o
+        // Administrador", FR-013): BOR->CANC y CONF->CANC son también las
+        // aristas del planificador al cancelar un recorrido o quitarle una
+        // recolección; sin ADMINISTRADOR, el Administrador recibía 403 al
+        // cancelar un recorrido Confirmado. PEND/PROG->CANC (solo pantallas
+        // viejas) se dejan como estaban.
+        foreach (['BOR', 'CONF'] as $fromStatus) {
+            $this->createTransition($version->id, $fromStatus, 'CANC', roleId: $administrador->id);
         }
 
         WorkflowEntityBinding::query()->updateOrCreate(

@@ -1,0 +1,364 @@
+// ---- Planificador de recorridos (/api/admin/collection-routes, spec 012) ---
+// Tipos tomados del backend REAL (`CollectionRouteController`,
+// `CollectionRouteResource`, `CollectionRouteReadOnlyView`), no solo del
+// contrato. Un recorrido es una `transport_routes` con `route_kind = TRIP`
+// (research R1); cada recolección sigue siendo una `transport_schedule`.
+
+export type CollectionRouteStatusCode = 'BOR' | 'CONF' | 'EJEC' | 'FIN' | 'CANC'
+
+export type CollectionRouteStatus = { code: CollectionRouteStatusCode; name: string }
+
+export type CollectionRouteFlowType = 'DIRECT' | 'CHAIN' | 'DELEGATED'
+
+export type CollectionRouteWarningCode =
+  | 'CAPACITY_EXCEEDED_KG'
+  | 'CAPACITY_EXCEEDED_M3'
+  | 'MISSING_WEIGHT'
+  | 'MISSING_VOLUME'
+  | 'RESOURCE_OVERLAP'
+  | 'PLANT_NOT_TREATMENT_BRANCH'
+
+export type CollectionRouteWarning = {
+  code: CollectionRouteWarningCode | string
+  message: string
+  stop_id?: number | null
+  /** Posición 0-based de la parada en `stops` (el backend lo está agregando). */
+  stop_index?: number | null
+  field?: string
+  other_route_id?: number
+}
+
+export type CollectionRouteLoad = { kg: number; m3: number; missing_weight: boolean; missing_volume: boolean }
+
+// Bloque del tablero y fila del listado (`CollectionRouteController::summary()`).
+export type CollectionRouteSummary = {
+  id: number
+  route_code: string
+  status: CollectionRouteStatus | null
+  departure_at: string | null
+  planned_end_at: string | null
+  pickup_count: number
+  unload_count: number
+  total_km: number | null
+  km_is_partial: boolean
+  max_load_kg: number | null
+  max_load_m3: number | null
+  has_missing_weight: boolean
+  has_missing_volume: boolean
+  is_exclusive: boolean
+  version: number
+}
+
+export type CollectionRouteBoardVehicle = {
+  id: number
+  plate_number: string
+  vehicle_type: { id: number; name: string } | null
+  operational_status: string
+  is_active: boolean
+  is_assignable: boolean
+  capacity_kg: number | null
+  capacity_m3: number | null
+  routes: CollectionRouteSummary[]
+}
+
+export type CollectionRouteBoard = {
+  date: string
+  vehicles: CollectionRouteBoardVehicle[]
+  pending_count: number
+}
+
+export type CollectionRoutePendingItem = {
+  id: number
+  waste: { id: number; name: string; code: string | null } | null
+  estimated_quantity: number
+  measurement_unit: { code: string } | null
+  estimated_weight_kg: number | null
+  estimated_volume_m3: number | null
+}
+
+export type CollectionRoutePendingRequest = {
+  id: number
+  request_code: string
+  flow_type: CollectionRouteFlowType | null
+  is_exclusive_service: boolean
+  requested_collection_date: string | null
+  scheduling_status: 'UNSCHEDULED' | 'PARTIAL' | 'SCHEDULED' | null
+  generator: { id: number; legal_name: string } | null
+  branch: {
+    id: number
+    name: string
+    address: string | null
+    municipality: { id: number; name: string } | null
+    locality: { id: number; name: string } | null
+  } | null
+  gestor_organization_id: number | null
+  items: CollectionRoutePendingItem[]
+}
+
+// Paginación propia de este controlador: `{ data, meta }` (no el
+// `Paginated<T>` plano de Laravel que usan los demás listados).
+export type CollectionRoutePage<T> = {
+  data: T[]
+  meta: { current_page: number; last_page: number; total: number }
+}
+
+// Opciones de los filtros geográficos de `pending-items` (hallazgo de
+// navegador 2026-11-09: LOGÍSTICA no tiene `geography.read`). Calculadas sobre
+// TODAS las pendientes, sin paginar ni aplicar filtros (contracts/api.md).
+export type CollectionRoutePendingFacets = {
+  departments: Array<{ id: number; name: string }>
+  municipalities: Array<{ id: number; name: string; department_id: number | null }>
+  localities: Array<{ id: number; name: string; municipality_id: number | null }>
+}
+
+export type CollectionRoutePendingPage = CollectionRoutePage<CollectionRoutePendingRequest> & {
+  facets?: CollectionRoutePendingFacets
+}
+
+// GET /collection-routes/resources (spec 012, hallazgo 2026-11-09: LOGÍSTICA
+// no tiene `branches.read`). Mismos criterios que valida `CollectionRouteEditor`.
+export type CollectionRouteResourceVehicle = {
+  id: number
+  plate_number: string
+  vehicle_type: { id: number; name: string } | null
+  operational_status: string
+  max_load_capacity: string | number | null
+  capacity_unit: string | null
+  max_volume_m3: string | number | null
+  capacity_kg: number | null
+  capacity_m3: number | null
+  branch_id: number | null
+  /** `false` si está fuera de servicio: se lista "no disponible" y el guardado lo rechaza. */
+  is_assignable: boolean
+}
+
+export type CollectionRouteResourcePersonnel = {
+  id: number
+  person: { id: number; full_name: string | null } | null
+}
+
+export type CollectionRouteResources = {
+  vehicles: CollectionRouteResourceVehicle[]
+  /** El modelo no distingue conductor de auxiliar: hoy las dos listas son el mismo conjunto. */
+  drivers: CollectionRouteResourcePersonnel[]
+  assistants: CollectionRouteResourcePersonnel[]
+  start_branches: Array<{ id: number; name: string; address: string | null; organization_id: number }>
+}
+
+export type CollectionRoutePersonnel = {
+  id: number
+  person: { full_name: string | null; document_type: string | null; document_number: string | null } | null
+}
+
+export type CollectionRouteStopItem = {
+  id: number
+  waste_service_request_item_id: number
+  waste: { id: number; name: string; code: string | null } | null
+  scheduled_quantity: number | null
+  container_quantity: number | null
+  measurement_unit: { code: string } | null
+  estimated_weight_kg: number | null
+  estimated_volume_m3: number | null
+  actual_quantity: number | null
+  actual_weight_kg: number | null
+  actual_volume_m3: number | null
+}
+
+type CollectionRouteStopBase = {
+  id: number
+  stop_sequence: number
+  execution_status: string | null
+  leg_km: number | null
+  cumulative_km: number | null
+  load_after: CollectionRouteLoad | null
+  executed_at: string | null
+}
+
+export type CollectionRoutePickupStop = CollectionRouteStopBase & {
+  stop_type: 'PICKUP'
+  transport_schedule_id: number | null
+  schedule_number: string | null
+  service_request: {
+    id: number
+    request_code: string
+    flow_type: CollectionRouteFlowType | null
+    is_exclusive_service: boolean
+  } | null
+  generator: { id: number; legal_name: string } | null
+  branch: { id: number; name: string; address: string | null; locality: { id: number; name: string } | null } | null
+  pickup_window_start: string | null
+  pickup_window_end: string | null
+  unload_stop_id: number | null
+  items: CollectionRouteStopItem[]
+  missing_weight: boolean
+  missing_volume: boolean
+  not_collected_reason: string | null
+}
+
+export type CollectionRouteUnloadStop = CollectionRouteStopBase & {
+  stop_type: 'UNLOAD'
+  unload_branch: { id: number; name: string; organization_id: number } | null
+  planned_arrival_at: string | null
+  unload_request: { id: number; request_number: string; status: { code: string; name: string } | null } | null
+}
+
+export type CollectionRouteStop = CollectionRoutePickupStop | CollectionRouteUnloadStop
+
+// Vista COMPLETA (`CollectionRouteResource::present()`), solo para la
+// organización que programa y el personal de EcoLink.
+export type CollectionRouteDetail = {
+  id: number
+  // Spec 012: organización que programa el recorrido. Solo viaja para el
+  // personal de EcoLink (la necesita para `GET …/unload-branches`).
+  organization_id?: number
+  route_code: string
+  version: number
+  read_only: false
+  status: CollectionRouteStatus | null
+  route_date: string | null
+  departure_at: string | null
+  planned_end_at: string | null
+  vehicle: {
+    id: number
+    plate_number: string
+    capacity_kg: number | null
+    capacity_m3: number | null
+    is_assignable: boolean
+  } | null
+  driver: CollectionRoutePersonnel | null
+  assistant: CollectionRoutePersonnel | null
+  start_branch: { id: number; name: string } | null
+  observations: string | null
+  return_leg_km: number | null
+  total_km: number | null
+  km_is_partial: boolean
+  pickup_count: number
+  unload_count: number
+  max_load_kg: number | null
+  max_load_m3: number | null
+  has_missing_weight: boolean
+  has_missing_volume: boolean
+  is_exclusive: boolean
+  cancellation_reason: string | null
+  confirmed_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  cancelled_at: string | null
+  stops: CollectionRouteStop[]
+  warnings: CollectionRouteWarning[]
+}
+
+// Vista del Gestor de la cadena (`CollectionRouteReadOnlyView`, FR-016):
+// sin versión, km, carga, advertencias, conteos ni base.
+export type CollectionRouteReadOnlyPickupStop = {
+  stop_sequence: number
+  stop_type: 'PICKUP'
+  execution_status: string | null
+  service_request: { id: number; request_code: string }
+  branch: { id: number; name: string; address: string | null } | null
+  pickup_window_start: string | null
+  pickup_window_end: string | null
+  items: Array<{
+    waste: { name: string; code: string | null } | null
+    scheduled_quantity: number | null
+    measurement_unit: { code: string } | null
+    actual_quantity: number | null
+  }>
+}
+
+export type CollectionRouteReadOnlyUnloadStop = {
+  stop_sequence: number
+  stop_type: 'UNLOAD'
+  execution_status: string | null
+  unload_branch: { id: number; name: string; address: string | null }
+  planned_arrival_at: string | null
+  unload_request: { id: number; request_number: string } | null
+}
+
+export type CollectionRouteReadOnlyStop = CollectionRouteReadOnlyPickupStop | CollectionRouteReadOnlyUnloadStop
+
+export type CollectionRouteReadOnly = {
+  id: number
+  route_code: string
+  read_only: true
+  status: CollectionRouteStatus | null
+  route_date: string | null
+  departure_at: string | null
+  vehicle: { id: number; plate_number: string; vehicle_type_id: number | null } | null
+  driver: CollectionRoutePersonnel | null
+  assistant: CollectionRoutePersonnel | null
+  stops: CollectionRouteReadOnlyStop[]
+}
+
+export type CollectionRouteAny = CollectionRouteDetail | CollectionRouteReadOnly
+
+// Fila de `GET /collection-routes`: la propia (resumen) o la del Gestor de
+// la cadena (vista de solo lectura).
+export type CollectionRouteListRow =
+  | (CollectionRouteSummary & {
+      vehicle: { id: number; plate_number: string } | null
+      route_date: string | null
+      read_only: false
+    })
+  | CollectionRouteReadOnly
+
+export type CollectionRoutePickupStopPayload = {
+  stop_type: 'PICKUP'
+  transport_schedule_id?: number | null
+  service_request_id: number
+  items: Array<{ waste_service_request_item_id: number; scheduled_quantity: number; container_quantity?: number | null }>
+  pickup_window_start?: string | null
+  pickup_window_end?: string | null
+  leg_km?: number | null
+}
+
+export type CollectionRouteUnloadStopPayload = {
+  stop_type: 'UNLOAD'
+  id?: number | null
+  unload_branch_id: number
+  planned_arrival_at?: string | null
+  leg_km?: number | null
+}
+
+export type CollectionRouteStopPayload = CollectionRoutePickupStopPayload | CollectionRouteUnloadStopPayload
+
+export type CollectionRoutePayload = {
+  organization_id?: number
+  vehicle_id: number
+  transport_personnel_id: number
+  assistant_personnel_id?: number | null
+  start_branch_id?: number | null
+  departure_at: string
+  planned_end_at?: string | null
+  return_leg_km?: number | null
+  observations?: string | null
+  stops?: CollectionRouteStopPayload[]
+}
+
+export type UpdateCollectionRoutePayload = CollectionRoutePayload & { expected_version: number }
+
+export type CollectionRouteUpdateResult = {
+  collection_route: CollectionRouteDetail
+  notified_generators: number[]
+  unload_requests_reset: Array<{ id: number; request_number: string }>
+  unload_requests_cancelled: Array<{ id: number; request_number: string }>
+}
+
+export type CollectionRouteConfirmResult = {
+  collection_route: CollectionRouteDetail
+  unload_requests: Array<{ id: number; request_number: string; receiving_branch_id: number }>
+  warnings: CollectionRouteWarning[]
+}
+
+// GET /collection-routes/unload-branches (spec 012, contracts/api.md): sedes
+// donde puede descargar el recorrido. Propias primero; en cadena también las
+// del Gestor de cada solicitud con vínculo activo. De la ajena solo id y
+// legal_name.
+export type CollectionRouteUnloadBranch = {
+  id: number
+  name: string
+  address: string | null
+  municipality: { id: number; name: string } | null
+  organization: { id: number; legal_name: string }
+  is_own: boolean
+}

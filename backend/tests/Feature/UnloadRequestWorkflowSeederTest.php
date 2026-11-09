@@ -58,10 +58,11 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
 
 // Spec 009 (R3): 3 transiciones nuevas para la aprobación en dos pasos
 // (Subgestor y luego Gestor), además de las 3 originales.
-test('siembra exactamente 6 transiciones (las 3 originales + las 3 de INTERMEDIARY_APPROVED, spec 009 R3)', function () {
+// Spec 012 (R5/R17, D5): +2 de vuelta a Enviada y +3 de cancelación.
+test('siembra exactamente 11 transiciones (3 originales + 3 de INTERMEDIARY_APPROVED, spec 009 R3, + 5 del recorrido, spec 012)', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(6);
+    expect($version->transitions()->count())->toBe(11);
 });
 
 // Reparto por lado (decisión del usuario, 2026-10-12): LOGÍSTICA = lado
@@ -124,11 +125,13 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO retira LOGÍSTIC
         ->and($sorted($roleIdsFor('SUBMITTED', 'REJECTED')))->toBe($sorted([$operaciones->id, $administrador->id]));
 });
 
-test('no existe transición DRAFT->APPROVED ni ninguna transición de retorno (grafo grueso, sin reapertura)', function () {
+// Spec 012 (D5, R17): desde APPROVED solo existen la vuelta a Enviada
+// (reprogramación del recorrido) y la cancelación; REJECTED sigue sin salida.
+test('no existe DRAFT->APPROVED; APPROVED solo sale a SUBMITTED o CANCELLED (spec 012 D5) y REJECTED no tiene salida', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
     expect($version->transitions()->where('from_status_code', 'DRAFT')->where('to_status_code', 'APPROVED')->exists())->toBeFalse()
-        ->and($version->transitions()->where('from_status_code', 'APPROVED')->exists())->toBeFalse()
+        ->and($version->transitions()->where('from_status_code', 'APPROVED')->pluck('to_status_code')->sort()->values()->all())->toBe(['CANCELLED', 'SUBMITTED'])
         ->and($version->transitions()->where('from_status_code', 'REJECTED')->exists())->toBeFalse();
 });
 
@@ -175,9 +178,10 @@ test('spec 009 R3: UnloadRequestStatusSeeder es idempotente y conserva los 4 est
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
 
-    expect(UnloadRequestStatus::query()->count())->toBe(5)
+    // Spec 012 (R5): + CANCELLED.
+    expect(UnloadRequestStatus::query()->count())->toBe(6)
         ->and(UnloadRequestStatus::query()->pluck('code')->sort()->values()->all())
-        ->toBe(['APPROVED', 'DRAFT', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
+        ->toBe(['APPROVED', 'CANCELLED', 'DRAFT', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
 });
 
 test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR', function () {
@@ -186,5 +190,6 @@ test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR',
     $this->seed(UnloadRequestWorkflowSeeder::class);
 
     expect(WorkflowTransitionRole::query()->count())->toBe($rolesBefore)
-        ->and($rolesBefore)->toBe(12);
+        // Spec 012: + 5 aristas con LOGÍSTICA y ADMINISTRADOR.
+        ->and($rolesBefore)->toBe(22);
 });

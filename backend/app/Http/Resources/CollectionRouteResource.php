@@ -1,0 +1,224 @@
+<?php
+
+namespace App\Http\Resources;
+
+use App\Models\Person;
+use App\Models\TransportPersonnel;
+use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
+use App\Models\TransportScheduleItem;
+use App\Services\CollectionRouteEditor;
+use App\Services\CollectionRouteLoadCalculator;
+use App\Services\LoadMeasurementService;
+
+/**
+ * Spec 012 (contracts/api.md "GET /collection-routes/{id}", T032): vista
+ * COMPLETA de un recorrido, solo para la organización que programa y el
+ * personal de EcoLink. El Gestor de la cadena usa
+ * {@see CollectionRouteReadOnlyView}, armada desde cero.
+ *
+ * Carga acotada en una sola pasada (sin N+1): paradas -> programación ->
+ * ítems -> residuo/unidad/evaluación.
+ */
+class CollectionRouteResource
+{
+    /** Columnas de persona de la spec 009 (decisión 15, Ley 1581). */
+    public const PERSON_COLUMNS = 'id,full_name,document_type,document_number';
+
+    public const RELATIONS = [
+        'transportStatus:id,code,name',
+        'vehicle',
+        'driver:id,person_id',
+        'driver.person:'.self::PERSON_COLUMNS,
+        'assistant:id,person_id',
+        'assistant.person:'.self::PERSON_COLUMNS,
+        'startBranch:id,name',
+    ];
+
+    public const STOP_RELATIONS = [
+        'transportSchedule:id,schedule_number,waste_service_request_id,source_branch_id,pickup_window_start,pickup_window_end,transport_status_id',
+        'transportSchedule.transportStatus:id,code',
+        'transportSchedule.wasteServiceRequest:id,request_code,flow_type,is_exclusive_service,organization_id,counterparty_organization_id,gestor_organization_id',
+        'transportSchedule.wasteServiceRequest.organization:id,legal_name',
+        'transportSchedule.sourceBranch:id,name,address,locality_id,municipality_id',
+        'transportSchedule.sourceBranch.locality:id,name',
+        'transportSchedule.items.waste:id,name,code',
+        'transportSchedule.items.measurementUnit:id,code',
+        'transportSchedule.items.wasteServiceRequestItem:id,waste_treatment_approval_id',
+        'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval:id,branch_treatment_id',
+        'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval.branchTreatment:id,branch_id',
+        'unloadBranch:id,name,organization_id',
+        'unloadRequest:id,request_number,unload_request_status_id',
+        'unloadRequest.unloadRequestStatus:id,code,name',
+    ];
+
+    /**
+     * `$withOrganization`: el `organization_id` de quien programa, solo para
+     * el personal de EcoLink (lo necesita para pedir `unload-branches`). La
+     * vista de solo lectura del Gestor de la cadena no pasa por aquí.
+     *
+     * @return array<string, mixed>
+     */
+    public static function present(TransportRoute $route, bool $withOrganization = false): array
+    {
+        $route->loadMissing(self::RELATIONS);
+        $stops = $route->stops()->with(self::STOP_RELATIONS)->get();
+
+        $capacityKg = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle);
+        $capacityM3 = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle);
+        $totals = CollectionRouteLoadCalculator::calculate($route, $stops, $capacityKg, $capacityM3);
+
+        $presented = [
+            'id' => $route->id,
+            'route_code' => $route->route_code,
+            'version' => $route->version,
+            'read_only' => false,
+            'status' => $route->transportStatus === null ? null : ['code' => $route->transportStatus->code, 'name' => $route->transportStatus->name],
+            'route_date' => $route->route_date?->toDateString(),
+            'departure_at' => $route->departure_at?->toJSON(),
+            'planned_end_at' => $route->planned_end_at?->toJSON(),
+            'vehicle' => $route->vehicle === null ? null : [
+                'id' => $route->vehicle->id,
+                'plate_number' => $route->vehicle->plate_number,
+                'capacity_kg' => $capacityKg,
+                'capacity_m3' => $capacityM3,
+                'is_assignable' => CollectionRouteEditor::vehicleProblem($route->vehicle) === null,
+            ],
+            'driver' => self::personnel($route->driver),
+            'assistant' => self::personnel($route->assistant),
+            'start_branch' => $route->startBranch === null ? null : ['id' => $route->startBranch->id, 'name' => $route->startBranch->name],
+            'observations' => $route->observations,
+            'return_leg_km' => self::number($route->return_leg_km),
+            'total_km' => $totals['total_km'],
+            'km_is_partial' => $totals['km_is_partial'],
+            'pickup_count' => $stops->where('stop_type', TransportRouteStop::TYPE_PICKUP)->count(),
+            'unload_count' => $stops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->count(),
+            'max_load_kg' => $totals['max_kg'],
+            'max_load_m3' => $totals['max_m3'],
+            'has_missing_weight' => $totals['has_missing_weight'],
+            'has_missing_volume' => $totals['has_missing_volume'],
+            'is_exclusive' => self::isExclusive($stops),
+            'cancellation_reason' => $route->cancellation_reason,
+            'confirmed_at' => $route->confirmed_at?->toJSON(),
+            'started_at' => $route->started_at?->toJSON(),
+            'finished_at' => $route->finished_at?->toJSON(),
+            'cancelled_at' => $route->cancelled_at?->toJSON(),
+            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null))->values()->all(),
+            'warnings' => CollectionRouteEditor::warnings($route, $stops, $totals),
+        ];
+
+        return $withOrganization ? ['organization_id' => (int) $route->organization_id, ...$presented] : $presented;
+    }
+
+    /** US7: el recorrido lleva una solicitud con servicio exclusivo. */
+    public static function isExclusive(iterable $stops): bool
+    {
+        foreach ($stops as $stop) {
+            if ($stop->isPickup() && $stop->transportSchedule?->wasteServiceRequest?->is_exclusive_service) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $computed
+     * @return array<string, mixed>
+     */
+    private static function stop(TransportRouteStop $stop, ?array $computed): array
+    {
+        $base = [
+            'id' => $stop->id,
+            'stop_sequence' => $stop->stop_sequence,
+            'stop_type' => $stop->stop_type,
+            'execution_status' => $stop->execution_status,
+            'leg_km' => self::number($stop->leg_km),
+            'cumulative_km' => $computed['cumulative_km'] ?? null,
+            'load_after' => $computed['load_after'] ?? null,
+            'executed_at' => $stop->executed_at?->toJSON(),
+        ];
+
+        if (! $stop->isPickup()) {
+            return [
+                ...$base,
+                'unload_branch' => $stop->unloadBranch === null ? null : ['id' => $stop->unloadBranch->id, 'name' => $stop->unloadBranch->name, 'organization_id' => $stop->unloadBranch->organization_id],
+                'planned_arrival_at' => $stop->planned_arrival_at?->toJSON(),
+                'unload_request' => $stop->unloadRequest === null ? null : [
+                    'id' => $stop->unloadRequest->id,
+                    'request_number' => $stop->unloadRequest->request_number,
+                    'status' => $stop->unloadRequest->unloadRequestStatus?->only(['code', 'name']),
+                ],
+            ];
+        }
+
+        $schedule = $stop->transportSchedule;
+        $serviceRequest = $schedule?->wasteServiceRequest;
+        $branch = $schedule?->sourceBranch;
+
+        return [
+            ...$base,
+            'transport_schedule_id' => $schedule?->id,
+            'schedule_number' => $schedule?->schedule_number,
+            'service_request' => $serviceRequest === null ? null : [
+                'id' => $serviceRequest->id,
+                'request_code' => $serviceRequest->request_code,
+                'flow_type' => $serviceRequest->effectiveFlowType(),
+                'is_exclusive_service' => (bool) $serviceRequest->is_exclusive_service,
+            ],
+            'generator' => $serviceRequest?->organization === null ? null : ['id' => $serviceRequest->organization->id, 'legal_name' => $serviceRequest->organization->legal_name],
+            'branch' => $branch === null ? null : [
+                'id' => $branch->id,
+                'name' => $branch->name,
+                'address' => $branch->address,
+                'locality' => $branch->locality === null ? null : ['id' => $branch->locality->id, 'name' => $branch->locality->name],
+            ],
+            'pickup_window_start' => $schedule?->pickup_window_start?->toJSON(),
+            'pickup_window_end' => $schedule?->pickup_window_end?->toJSON(),
+            'unload_stop_id' => $stop->unload_stop_id,
+            'items' => ($schedule?->items ?? collect())->map(fn (TransportScheduleItem $item) => [
+                'id' => $item->id,
+                'waste_service_request_item_id' => $item->waste_service_request_item_id,
+                'waste' => $item->waste === null ? null : ['id' => $item->waste->id, 'name' => $item->waste->name, 'code' => $item->waste->code],
+                'scheduled_quantity' => self::number($item->scheduled_quantity),
+                'container_quantity' => $item->container_quantity,
+                'measurement_unit' => $item->measurementUnit === null ? null : ['code' => $item->measurementUnit->code],
+                'estimated_weight_kg' => self::number($item->estimated_weight_kg),
+                'estimated_volume_m3' => self::number($item->estimated_volume_m3),
+                'actual_quantity' => self::number($item->actual_quantity),
+                'actual_weight_kg' => self::number($item->actual_weight_kg),
+                'actual_volume_m3' => self::number($item->actual_volume_m3),
+            ])->values()->all(),
+            'missing_weight' => $computed['stop_missing_weight'] ?? false,
+            'missing_volume' => $computed['stop_missing_volume'] ?? false,
+            'not_collected_reason' => $stop->not_collected_reason,
+        ];
+    }
+
+    /**
+     * @return array{id: int, person: array{full_name: string|null, document_type: string|null, document_number: string|null}|null}|null
+     */
+    public static function personnel(?TransportPersonnel $personnel): ?array
+    {
+        if ($personnel === null) {
+            return null;
+        }
+
+        /** @var Person|null $person */
+        $person = $personnel->person;
+
+        return [
+            'id' => $personnel->id,
+            'person' => $person === null ? null : [
+                'full_name' => $person->full_name,
+                'document_type' => $person->document_type,
+                'document_number' => $person->document_number,
+            ],
+        ];
+    }
+
+    public static function number(mixed $value): ?float
+    {
+        return $value === null ? null : (float) $value;
+    }
+}

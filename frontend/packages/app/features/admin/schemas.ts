@@ -361,6 +361,8 @@ export const createVehicleSchema = z.object({
     .max(9999, 'Ingresa un año de 4 dígitos.')
     .optional(),
   maxLoadCapacity: z.number().min(0.01, 'La capacidad debe ser mayor a 0.').optional(),
+  // Spec 012 (FR-010): `min:0.001` en el backend.
+  maxVolumeM3: z.number().min(0.001, 'La capacidad en m³ debe ser mayor a 0.').optional(),
   capacityUnit: z.string().trim().min(1, 'Ingresa una unidad.'),
   supportsHazmat: z.boolean(),
   hasGps: z.boolean(),

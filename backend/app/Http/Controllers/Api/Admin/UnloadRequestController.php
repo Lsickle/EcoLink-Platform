@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\AssertsTransportPersonnelIsAssignable;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\UnloadRequestGeneratorView;
 use App\Models\Branch;
 use App\Models\Organization;
 use App\Models\PlantReceptionSchedule;
@@ -108,10 +109,27 @@ class UnloadRequestController extends Controller
                                 ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
                                 // Spec 010 (decisión 16, T033f): el Generador dueño
                                 // de la sede de origen (recolección), en solo lectura.
-                                ->orWhereHas('originBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))));
+                                // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en
+                                // una UR de recorrido (ahí va por sus líneas).
+                                ->orWhere(fn ($query) => $query
+                                    ->whereNull('transport_route_id')
+                                    ->whereHas('originBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id)))
+                                // Spec 012 (D4, R16): cada Generador con una línea
+                                // activa suya en una UR agrupada de un recorrido.
+                                ->orWhere(fn ($query) => $query
+                                    ->whereNotNull('transport_route_id')
+                                    ->whereHas('items', fn ($query) => $query
+                                        ->where('is_active', true)
+                                        ->where('generator_organization_id', $actor->tenant_organization_id)))));
                 });
             })
-            ->when($receivingBranchId, fn ($query) => $query->where('receiving_branch_id', $receivingBranchId))
+            // Revisión de seguridad 2026-11-09 (BAJO 5, D9): para el Generador
+            // que mira una UR de recorrido que no es del flujo directo el
+            // filtro se ignora; si no, serviría para adivinar la planta.
+            ->when($receivingBranchId, fn ($query) => $query->where(fn ($query) => $query
+                ->where('receiving_branch_id', $receivingBranchId)
+                ->when(! $actor->isPlatformStaff() && $actor->tenant_organization_id !== null, fn ($query) => $query
+                    ->orWhere(fn ($query) => self::scopeMaskedGeneratorView($query, (int) $actor->tenant_organization_id)))))
             ->when($search, fn ($query) => $query->where('request_number', 'ILIKE', "%{$search}%"))
             ->when($statusCode, function ($query) use ($statusCode) {
                 $query->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', $statusCode));
@@ -171,12 +189,44 @@ class UnloadRequestController extends Controller
             $unloadRequests->getCollection()->each->makeHidden(UnloadRequest::HIDDEN_FROM_TENANTS);
         }
 
+        // Spec 012 (D4, R16): el Generador incluido en una UR agrupada recibe
+        // su vista propia, armada desde cero (solo sus líneas y su sede).
+        $unloadRequests->setCollection($unloadRequests->getCollection()->map(function (UnloadRequest $unloadRequest) use ($actor) {
+            $generatorId = $unloadRequest->generatorViewerOrganizationId($actor);
+
+            return $generatorId === null ? $unloadRequest : UnloadRequestGeneratorView::present($unloadRequest, $generatorId);
+        }));
+
         return response()->json($unloadRequests);
+    }
+
+    /**
+     * Revisión de seguridad 2026-11-09 (BAJO 5, D9): UR de recorrido que el
+     * tenant ve SOLO como Generador incluido (no transportador, destinatario
+     * ni receptora) y con alguna línea suya que no es del flujo directo -- el
+     * mismo criterio de `generatorViewerOrganizationId()` +
+     * `isChainForGenerator()`.
+     */
+    private static function scopeMaskedGeneratorView(Builder $query, int $tenantId): void
+    {
+        $query->whereNotNull('transport_route_id')
+            ->where(fn (Builder $query) => $query->whereNull('carrier_organization_id')->orWhere('carrier_organization_id', '!=', $tenantId))
+            ->where(fn (Builder $query) => $query->whereNull('target_organization_id')->orWhere('target_organization_id', '!=', $tenantId))
+            ->whereDoesntHave('receivingBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))
+            ->where(fn (Builder $query) => $query
+                ->whereHas('items', fn (Builder $query) => $query->withTrashed()->where('generator_organization_id', $tenantId)->notFromDirectFlow())
+                ->orWhereDoesntHave('items', fn (Builder $query) => $query->withTrashed()->where('generator_organization_id', $tenantId)));
     }
 
     public function show(Request $request, UnloadRequest $unloadRequest)
     {
         abort_unless((new UnloadRequestPolicy)->view($request->user(), $unloadRequest), 403, 'No tiene acceso a esta solicitud de descargue.');
+
+        // Spec 012 (D4, D9, R16): el Generador incluido en una UR agrupada
+        // solo ve lo suyo (presenter propio, nunca la respuesta completa).
+        if (($generatorId = $unloadRequest->generatorViewerOrganizationId($request->user())) !== null) {
+            return response()->json(['unload_request' => UnloadRequestGeneratorView::present($unloadRequest, $generatorId)]);
+        }
 
         $unloadRequest->load([
             'unloadRequestStatus',
@@ -197,11 +247,25 @@ class UnloadRequestController extends Controller
             'assistantPersonnel:'.self::PERSONNEL_COLUMNS,
             'assistantPersonnel.person:'.self::PERSON_COLUMNS,
             'items.waste:id,name,code',
+            // Spec 012 (D4): sede y Generador de cada línea. Aquí solo llegan
+            // el transportador, la receptora, el destinatario y EcoLink: el
+            // Generador incluido salió arriba con `UnloadRequestGeneratorView`.
+            'items.originBranch:id,name',
+            'items.generatorOrganization:id,legal_name',
             // Spec 009 (contracts/api.md; T044e: sin el usuario del primer paso).
             'targetOrganization:id,legal_name',
         ]);
 
         $unloadRequest->append('pending_decider_organization_id');
+
+        // Spec 012 (contracts/api.md): de qué recorrido sale, solo para el
+        // transportador, la receptora y EcoLink.
+        $tenantId = $request->user()->tenant_organization_id;
+        $route = $unloadRequest->transport_route_id === null ? null : $unloadRequest->transportRoute()->first(['id', 'route_code', 'departure_at']);
+        $unloadRequest->setAttribute('transport_route', $route !== null && ($request->user()->isPlatformStaff()
+            || in_array($tenantId, array_filter([$unloadRequest->carrier_organization_id, $unloadRequest->receivingOrganizationId()]), true))
+            ? ['id' => $route->id, 'route_code' => $route->route_code, 'departure_at' => $route->departure_at?->toJSON()]
+            : null);
 
         // Spec 010 (R7, FR-003): la cita vigente va con el presentador común
         // -- sin ids de usuario ni campos del flujo bilateral para los tenants

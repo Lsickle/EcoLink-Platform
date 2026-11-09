@@ -47,6 +47,7 @@ import {
   ShieldAlertIcon,
   ShieldCheckIcon,
   TruckIcon,
+  RouteIcon,
   UploadCloudIcon,
   UserCheckIcon,
   UserRoundIcon,
@@ -262,6 +263,14 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         title: "Programación de Recolección",
         url: "/admin/transport-schedules",
         icon: <TruckIcon />,
+        permission: "transport_schedules.read",
+      },
+      // Spec 012 (FR-034): planificador de recorridos de recolección, para
+      // Administrador y Logística de la organización que programa.
+      {
+        title: "Planificador de recorridos",
+        url: "/admin/collection-routes",
+        icon: <RouteIcon />,
         permission: "transport_schedules.read",
       },
       // "Dispatch board" (CU-059).

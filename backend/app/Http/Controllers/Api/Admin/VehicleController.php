@@ -321,6 +321,8 @@ class VehicleController extends Controller
             // RN-VEH-008: capacidad de carga > 0 si se registra.
             'max_load_capacity' => ['sometimes', 'nullable', 'numeric', 'min:0.01'],
             'capacity_unit' => ['sometimes', 'string', 'max:20'],
+            // Spec 012 (FR-010): capacidad en m3, opcional.
+            'max_volume_m3' => ['sometimes', 'nullable', 'numeric', 'min:0.001'],
             'supports_hazmat' => ['sometimes', 'boolean'],
             'has_gps' => ['sometimes', 'boolean'],
             'soat_expiration_date' => ['sometimes', 'nullable', 'date'],

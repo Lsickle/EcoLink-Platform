@@ -1,0 +1,339 @@
+<?php
+
+namespace Tests\Support;
+
+use App\Models\Branch;
+use App\Models\BranchTreatment;
+use App\Models\BusinessRole;
+use App\Models\GeneratorGestorRelationship;
+use App\Models\GeneratorSubgestorRelationship;
+use App\Models\MeasurementUnit;
+use App\Models\Organization;
+use App\Models\OrganizationBusinessRole;
+use App\Models\ServiceItemStatus;
+use App\Models\ServiceStatus;
+use App\Models\SubgestorGestorRelationship;
+use App\Models\TransportPersonnel;
+use App\Models\TransportRoute;
+use App\Models\User;
+use App\Models\Vehicle;
+use App\Models\Waste;
+use App\Models\WasteServiceRequest;
+use App\Models\WasteServiceRequestItem;
+use App\Models\WasteTreatmentApproval;
+use Database\Seeders\BusinessRoleSeeder;
+use Database\Seeders\CancellationReasonSeeder;
+use Database\Seeders\CarteraStatusSeeder;
+use Database\Seeders\MeasurementUnitSeeder;
+use Database\Seeders\OrganizationStatusSeeder;
+use Database\Seeders\PermissionSeeder;
+use Database\Seeders\PlatformOrganizationSeeder;
+use Database\Seeders\RespelStatusSeeder;
+use Database\Seeders\RolePermissionSeeder;
+use Database\Seeders\RoleSeeder;
+use Database\Seeders\ServiceItemStatusSeeder;
+use Database\Seeders\ServiceRequestWorkflowSeeder;
+use Database\Seeders\ServiceStatusSeeder;
+use Database\Seeders\TransportRouteWorkflowSeeder;
+use Database\Seeders\TransportScheduleWorkflowSeeder;
+use Database\Seeders\TransportStatusSeeder;
+use Database\Seeders\UnloadRequestStatusSeeder;
+use Database\Seeders\UnloadRequestWorkflowSeeder;
+use Illuminate\Foundation\Testing\TestCase;
+
+/**
+ * Spec 012 (quickstart "Preparación", T003): escenario compartido de los
+ * tests del planificador de recorridos.
+ *
+ *   - Gestor G con dos plantas (P1, P2) y una base; vehículos de 1000 kg /
+ *     10 m3 (`vehicle`), sin m3 (`vehicleWithoutM3`) y fuera de servicio
+ *     (`vehicleOutOfService`); conductor, otro conductor y auxiliar.
+ *   - Subgestor S en cadena con G, con planta propia, base, vehículo y
+ *     personal propios.
+ *   - Generadores A y B (directo con G) y C (cadena y delegada vía S).
+ *   - Solicitudes APROBADAS con su `flow_type`: `requestA`, `requestB`
+ *     (directas), `requestC` (cadena), `requestCDelegated` (delegada).
+ *   - La evaluación de cada residuo es del tratamiento del Gestor en P1
+ *     (`plant1Treatment`): en la cadena solo P1 es planta del Gestor
+ *     admisible (MEDIO 3).
+ *   - Usuarios LOGÍSTICA de G (`gestorUser`) y de S (`subgestorUser`), y
+ *     ADMINISTRADOR de cada Generador.
+ */
+final class CollectionRouteScenario
+{
+    public Organization $gestor;
+
+    public Organization $subgestor;
+
+    public Organization $generatorA;
+
+    public Organization $generatorB;
+
+    public Organization $generatorC;
+
+    public Branch $plant1;
+
+    public Branch $plant2;
+
+    public Branch $base;
+
+    public Branch $subgestorPlant;
+
+    public Branch $subgestorBase;
+
+    public Branch $branchA;
+
+    public Branch $branchB;
+
+    public Branch $branchC;
+
+    /** Tratamiento del Gestor en P1: la evaluación de todos los residuos apunta ahí (MEDIO 3). */
+    public BranchTreatment $plant1Treatment;
+
+    public Vehicle $vehicle;
+
+    public Vehicle $vehicleWithoutM3;
+
+    public Vehicle $vehicleOutOfService;
+
+    public Vehicle $subgestorVehicle;
+
+    public TransportPersonnel $driver;
+
+    public TransportPersonnel $otherDriver;
+
+    public TransportPersonnel $assistant;
+
+    public TransportPersonnel $subgestorDriver;
+
+    public WasteServiceRequest $requestA;
+
+    public WasteServiceRequest $requestB;
+
+    public WasteServiceRequest $requestC;
+
+    public WasteServiceRequest $requestCDelegated;
+
+    public User $gestorUser;
+
+    public User $subgestorUser;
+
+    public User $generatorAUser;
+
+    public User $generatorBUser;
+
+    public User $generatorCUser;
+
+    /** @var array<string, int> */
+    public array $units = [];
+
+    public static function seedCatalogs(TestCase $test): void
+    {
+        foreach ([
+            OrganizationStatusSeeder::class, PlatformOrganizationSeeder::class, RoleSeeder::class,
+            PermissionSeeder::class, RolePermissionSeeder::class, BusinessRoleSeeder::class,
+            RespelStatusSeeder::class, ServiceStatusSeeder::class, ServiceItemStatusSeeder::class,
+            CancellationReasonSeeder::class, CarteraStatusSeeder::class, ServiceRequestWorkflowSeeder::class,
+            MeasurementUnitSeeder::class, TransportStatusSeeder::class, TransportScheduleWorkflowSeeder::class,
+            TransportRouteWorkflowSeeder::class, UnloadRequestStatusSeeder::class, UnloadRequestWorkflowSeeder::class,
+        ] as $seeder) {
+            $test->seed($seeder);
+        }
+    }
+
+    public static function make(TestCase $test): self
+    {
+        self::seedCatalogs($test);
+
+        $scenario = new self;
+        $scenario->units = MeasurementUnit::query()->pluck('id', 'code')->all();
+
+        $scenario->gestor = self::organization('GESTOR');
+        $scenario->subgestor = self::organization('SUBGESTOR');
+        $scenario->generatorA = self::organization('GENERATOR');
+        $scenario->generatorB = self::organization('GENERATOR');
+        $scenario->generatorC = self::organization('GENERATOR');
+
+        $scenario->plant1 = Branch::factory()->create(['organization_id' => $scenario->gestor->id, 'name' => 'Planta Mosquera']);
+        $scenario->plant2 = Branch::factory()->create(['organization_id' => $scenario->gestor->id, 'name' => 'Planta Funza']);
+        $scenario->base = Branch::factory()->create(['organization_id' => $scenario->gestor->id, 'name' => 'Base Fontibón']);
+        $scenario->subgestorPlant = Branch::factory()->create(['organization_id' => $scenario->subgestor->id, 'name' => 'Acopio Subgestor']);
+        $scenario->subgestorBase = Branch::factory()->create(['organization_id' => $scenario->subgestor->id, 'name' => 'Base Subgestor']);
+        $scenario->branchA = Branch::factory()->create(['organization_id' => $scenario->generatorA->id, 'name' => 'Sede A']);
+        $scenario->branchB = Branch::factory()->create(['organization_id' => $scenario->generatorB->id, 'name' => 'Sede B']);
+        $scenario->branchC = Branch::factory()->create(['organization_id' => $scenario->generatorC->id, 'name' => 'Sede C']);
+        $scenario->plant1Treatment = BranchTreatment::factory()->create(['organization_id' => $scenario->gestor->id, 'branch_id' => $scenario->plant1->id]);
+
+        $scenario->vehicle = Vehicle::factory()->create([
+            'organization_id' => $scenario->gestor->id, 'branch_id' => $scenario->base->id,
+            'max_load_capacity' => 1000, 'capacity_unit' => 'KG', 'max_volume_m3' => 10,
+        ]);
+        $scenario->vehicleWithoutM3 = Vehicle::factory()->create([
+            'organization_id' => $scenario->gestor->id, 'max_load_capacity' => 0, 'capacity_unit' => 'KG', 'max_volume_m3' => null,
+        ]);
+        $scenario->vehicleOutOfService = Vehicle::factory()->create([
+            'organization_id' => $scenario->gestor->id, 'operational_status' => 'OUT_OF_SERVICE',
+        ]);
+        $scenario->subgestorVehicle = Vehicle::factory()->create([
+            'organization_id' => $scenario->subgestor->id, 'branch_id' => $scenario->subgestorBase->id,
+            'max_load_capacity' => 2, 'capacity_unit' => 'TON', 'max_volume_m3' => 8,
+        ]);
+
+        $scenario->driver = TransportPersonnel::factory()->create(['organization_id' => $scenario->gestor->id]);
+        $scenario->otherDriver = TransportPersonnel::factory()->create(['organization_id' => $scenario->gestor->id]);
+        $scenario->assistant = TransportPersonnel::factory()->create(['organization_id' => $scenario->gestor->id]);
+        $scenario->subgestorDriver = TransportPersonnel::factory()->create(['organization_id' => $scenario->subgestor->id]);
+
+        GeneratorGestorRelationship::query()->create(['generator_organization_id' => $scenario->generatorA->id, 'gestor_organization_id' => $scenario->gestor->id]);
+        GeneratorGestorRelationship::query()->create(['generator_organization_id' => $scenario->generatorB->id, 'gestor_organization_id' => $scenario->gestor->id]);
+        GeneratorSubgestorRelationship::query()->create(['generator_organization_id' => $scenario->generatorC->id, 'subgestor_organization_id' => $scenario->subgestor->id]);
+        SubgestorGestorRelationship::factory()->create(['subgestor_organization_id' => $scenario->subgestor->id, 'gestor_organization_id' => $scenario->gestor->id]);
+
+        $scenario->requestA = $scenario->approvedRequest($scenario->generatorA, $scenario->branchA, 'DIRECT', [['KG', 120]]);
+        $scenario->requestB = $scenario->approvedRequest($scenario->generatorB, $scenario->branchB, 'DIRECT', [['KG', 300], ['M3', 2]]);
+        $scenario->requestC = $scenario->approvedRequest($scenario->generatorC, $scenario->branchC, 'CHAIN', [['TON', 0.5]]);
+        $scenario->requestCDelegated = $scenario->approvedRequest($scenario->generatorC, $scenario->branchC, 'DELEGATED', [['LT', 400]]);
+
+        $scenario->gestorUser = actorWithSeededRoles(['LOGÍSTICA'], $scenario->gestor->id);
+        $scenario->subgestorUser = actorWithSeededRoles(['LOGÍSTICA'], $scenario->subgestor->id);
+        $scenario->generatorAUser = actorWithSeededRoles(['ADMINISTRADOR'], $scenario->generatorA->id);
+        $scenario->generatorBUser = actorWithSeededRoles(['ADMINISTRADOR'], $scenario->generatorB->id);
+        $scenario->generatorCUser = actorWithSeededRoles(['ADMINISTRADOR'], $scenario->generatorC->id);
+
+        return $scenario;
+    }
+
+    public static function organization(string $businessRoleCode): Organization
+    {
+        $organization = Organization::factory()->create();
+
+        OrganizationBusinessRole::query()->create([
+            'organization_id' => $organization->id,
+            'business_role_id' => BusinessRole::query()->where('code', $businessRoleCode)->firstOrFail()->id,
+            'assigned_at' => now(),
+            'is_active' => true,
+        ]);
+
+        return $organization->fresh();
+    }
+
+    /**
+     * Solicitud APROBADA (spec 011) con ítems ACEPTADOS evaluados por el
+     * Gestor; en la cadena reenviados por el Subgestor y en la delegada
+     * registrados por él a nombre del Gestor.
+     *
+     * @param  list<array{0: string, 1: float}>  $items  [unidad, cantidad]
+     */
+    public function approvedRequest(Organization $generator, Branch $branch, string $flowType, array $items, bool $exclusive = false): WasteServiceRequest
+    {
+        $isDirect = $flowType === WasteServiceRequest::FLOW_DIRECT;
+        $counterparty = $isDirect ? $this->gestor : $this->subgestor;
+
+        $serviceRequest = WasteServiceRequest::factory()->create([
+            'organization_id' => $generator->id,
+            'tenant_organization_id' => $generator->id,
+            'branch_id' => $branch->id,
+            'counterparty_organization_id' => $counterparty->id,
+            'gestor_organization_id' => $this->gestor->id,
+            'is_exclusive_service' => $exclusive,
+            'requested_collection_date' => now()->addDay()->toDateString(),
+        ]);
+        $serviceRequest->forceFill([
+            'service_status_id' => ServiceStatus::query()->whereNull('organization_id')->where('code', 'APPROVED')->value('id'),
+            'flow_type' => $flowType,
+            'intermediary_decided_at' => $flowType === WasteServiceRequest::FLOW_CHAIN ? now() : null,
+            'decided_at' => now(),
+        ])->save();
+
+        foreach ($items as $index => [$unit, $quantity]) {
+            $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_APPROVED]);
+            $approval = WasteTreatmentApproval::factory()->viable()->create([
+                'organization_id' => $this->gestor->id,
+                'waste_id' => $waste->id,
+                'branch_treatment_id' => $this->plant1Treatment->id,
+                'forwarded_by_organization_id' => $flowType === WasteServiceRequest::FLOW_CHAIN ? $this->subgestor->id : null,
+                'delegated_by_organization_id' => $flowType === WasteServiceRequest::FLOW_DELEGATED ? $this->subgestor->id : null,
+            ]);
+
+            // Spec 008 (R3): una solicitud de cadena APROBADA ya tiene también
+            // la técnica del Subgestor aprobada (evaluación técnicamente completa).
+            if ($flowType === WasteServiceRequest::FLOW_CHAIN) {
+                $approval->forceFill(['intermediary_technical_status' => 'APPROVED'])->save();
+            }
+
+            WasteServiceRequestItem::factory()->create([
+                'service_request_id' => $serviceRequest->id,
+                'item_sequence' => $index + 1,
+                'waste_id' => $waste->id,
+                'waste_treatment_approval_id' => $approval->id,
+                'estimated_quantity' => $quantity,
+                'measurement_unit_id' => $this->units[$unit],
+                'item_status_id' => ServiceItemStatus::query()->where('code', 'ACCEPTED')->value('id'),
+            ]);
+        }
+
+        return $serviceRequest->fresh();
+    }
+
+    /** Payload de una recolección con TODOS los residuos de la solicitud. */
+    public function pickupPayload(WasteServiceRequest $serviceRequest, array $overrides = []): array
+    {
+        return array_replace([
+            'stop_type' => 'PICKUP',
+            'service_request_id' => $serviceRequest->id,
+            'items' => $serviceRequest->items()->orderBy('item_sequence')->get()->map(fn (WasteServiceRequestItem $item) => [
+                'waste_service_request_item_id' => $item->id,
+                'scheduled_quantity' => (float) $item->estimated_quantity,
+            ])->all(),
+        ], $overrides);
+    }
+
+    public function unloadPayload(Branch $plant, array $overrides = []): array
+    {
+        return array_replace(['stop_type' => 'UNLOAD', 'unload_branch_id' => $plant->id], $overrides);
+    }
+
+    /** Cabecera de un recorrido del Gestor. */
+    public function routePayload(array $stops = [], array $overrides = []): array
+    {
+        return array_replace([
+            'vehicle_id' => $this->vehicle->id,
+            'transport_personnel_id' => $this->driver->id,
+            'assistant_personnel_id' => $this->assistant->id,
+            'start_branch_id' => $this->base->id,
+            'departure_at' => now()->addDay()->setTime(12, 0)->toIso8601ZuluString(),
+            'stops' => $stops,
+        ], $overrides);
+    }
+
+    /** Cabecera de un recorrido del Subgestor (cadena/delegada). */
+    public function subgestorRoutePayload(array $stops = [], array $overrides = []): array
+    {
+        return array_replace([
+            'vehicle_id' => $this->subgestorVehicle->id,
+            'transport_personnel_id' => $this->subgestorDriver->id,
+            'start_branch_id' => $this->subgestorBase->id,
+            'departure_at' => now()->addDay()->setTime(12, 0)->toIso8601ZuluString(),
+            'stops' => $stops,
+        ], $overrides);
+    }
+
+    /** Crea el recorrido por API y devuelve el modelo. */
+    public function createRoute(TestCase $test, User $actor, array $payload): TransportRoute
+    {
+        $id = $test->actingAs($actor)->postJson('/api/admin/collection-routes', $payload)
+            ->assertCreated()
+            ->json('collection_route.id');
+
+        return TransportRoute::query()->findOrFail($id);
+    }
+
+    /** Confirma el recorrido por API. */
+    public function confirmRoute(TestCase $test, User $actor, TransportRoute $route): TransportRoute
+    {
+        $test->actingAs($actor)->postJson("/api/admin/collection-routes/{$route->id}/confirm", ['expected_version' => $route->fresh()->version])
+            ->assertOk();
+
+        return $route->fresh();
+    }
+}

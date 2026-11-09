@@ -1,0 +1,332 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
+use App\Models\TransportScheduleItem;
+use App\Models\UnloadRequest;
+use App\Models\User;
+use App\Notifications\CollectionScheduleNotification;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Spec 012 (US6, FR-027 a FR-030, research R6, T064): ejecución desde la web
+ * mientras no exista la app móvil. La hace Logística o Administrador en
+ * nombre del conductor (sin firma, spec 013).
+ *
+ *   Confirmado --start--> En ruta: recolecciones a EJEC;
+ *   recolección: Recogido (cantidad real, programación FIN; los residuos
+ *     siguen consumidos) o No recogido (motivo, programación CANC: los
+ *     residuos vuelven a pendientes y se avisa al Generador);
+ *   descargue: Descargado cuando sus recolecciones están resueltas (la UR
+ *     de la planta toma lo real) o SKIPPED si nada se recogió para ella;
+ *   --finish--> Finalizado: todas las paradas resueltas; ya no se edita.
+ *
+ * Cada acción: transacción, `lockForUpdate()` y `expected_version` (409).
+ */
+class CollectionRouteExecution
+{
+    private const UNAUTHORIZED_MESSAGE = 'Su organización ya no está autorizada para atender esta solicitud (por ejemplo, se revocó la autorización del Gestor como transportador).';
+
+    public static function start(TransportRoute $route, int $expectedVersion, User $actor): TransportRoute
+    {
+        return DB::transaction(function () use ($route, $expectedVersion, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            self::assertStatus($locked, 'CONF', 'Solo se puede poner En ruta un recorrido Confirmado.');
+
+            // /code-review 2026-11-09 (rendimiento): las paradas se cargan una
+            // sola vez, con su programación, estado y solicitud.
+            $stops = CollectionRouteLifecycle::orderedStops($locked);
+            self::assertHasActiveCollections($stops);
+            $errors = [
+                ...(new CollectionRouteLifecycle)->resourceErrors($locked),
+                ...self::authorizationErrors($locked, $stops),
+                ...self::missingUnloadErrors($stops),
+            ];
+
+            if ($errors !== []) {
+                throw ValidationException::withMessages($errors);
+            }
+
+            foreach ($stops->where('stop_type', TransportRouteStop::TYPE_PICKUP) as $stop) {
+                if ($stop->transportSchedule?->transportStatus?->code === 'CONF') {
+                    TransportScheduleWorkflowService::transition($stop->transportSchedule, $actor, 'EJEC');
+                }
+            }
+
+            TransportRouteWorkflowService::transition($locked, $actor, 'EJEC', [
+                'started_at' => now(), 'started_by' => $actor->id, 'version' => $locked->version + 1,
+            ]);
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * @param  list<array{transport_schedule_item_id: int, actual_quantity: float|int|string}>  $items
+     */
+    public static function collect(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, array $items, User $actor): TransportRoute
+    {
+        return DB::transaction(function () use ($route, $stop, $expectedVersion, $items, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_PICKUP);
+            self::assertStillAuthorized($locked, $stop);
+            $schedule = $stop->transportSchedule;
+
+            $scheduleItems = $schedule->items()->where('is_active', true)->with('measurementUnit:id,code')->get()->keyBy('id');
+            $given = collect($items)->keyBy(fn (array $item) => (int) $item['transport_schedule_item_id']);
+
+            if ($given->keys()->sort()->values()->all() !== $scheduleItems->keys()->sort()->values()->all()) {
+                throw ValidationException::withMessages([
+                    'items' => ['Indique la cantidad real de TODOS los residuos de esta recolección (y solo de ellos).'],
+                ]);
+            }
+
+            foreach ($scheduleItems as $id => $scheduleItem) {
+                /** @var TransportScheduleItem $scheduleItem */
+                $actual = (float) $given->get($id)['actual_quantity'];
+                $load = LoadMeasurementService::actual(
+                    $scheduleItem->measurementUnit?->code,
+                    $actual,
+                    (float) $scheduleItem->scheduled_quantity,
+                    $scheduleItem->estimated_weight_kg === null ? null : (float) $scheduleItem->estimated_weight_kg,
+                    $scheduleItem->estimated_volume_m3 === null ? null : (float) $scheduleItem->estimated_volume_m3,
+                );
+
+                $scheduleItem->forceFill([
+                    'actual_quantity' => $actual,
+                    'actual_weight_kg' => $load['kg'],
+                    'actual_volume_m3' => $load['m3'],
+                ])->save();
+            }
+
+            TransportScheduleWorkflowService::transition($schedule, $actor, 'FIN');
+            self::markStop($stop, TransportRouteStop::STATUS_COLLECTED, $actor);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
+
+            return $locked->fresh();
+        });
+    }
+
+    public static function notCollected(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, string $reason, User $actor): TransportRoute
+    {
+        [$updated, $schedule] = DB::transaction(function () use ($route, $stop, $expectedVersion, $reason, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_PICKUP);
+            // Revisión de seguridad 2026-11-09, segunda pasada (BAJO 6): "No
+            // recogido" no exige la autorización vigente; si no, con la
+            // Modalidad 3 revocada el recorrido quedaría En ruta para siempre.
+            // Iniciar y "Recogido" siguen bloqueados.
+            $schedule = $stop->transportSchedule;
+
+            // R6: CANC apaga los ítems -> libera el índice y los residuos vuelven a pendientes.
+            TransportScheduleWorkflowService::transition($schedule, $actor, 'CANC');
+            UnloadRequestAutomationService::deactivateLinesForSchedule($schedule);
+            self::markStop($stop, TransportRouteStop::STATUS_NOT_COLLECTED, $actor, ['not_collected_reason' => $reason]);
+            self::skipUnloadWithoutCollections($stop, $actor);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
+
+            return [$locked->fresh(), $schedule];
+        });
+
+        CollectionRouteLifecycle::notifyGenerator($schedule->fresh(), CollectionScheduleNotification::EVENT_NOT_COLLECTED, ['reason' => $reason]);
+
+        return $updated;
+    }
+
+    public static function unload(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, User $actor): TransportRoute
+    {
+        return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_UNLOAD);
+
+            $unresolved = TransportRouteStop::query()
+                ->where('unload_stop_id', $stop->id)
+                ->orderBy('stop_sequence')
+                ->get()
+                ->reject(fn (TransportRouteStop $pickup) => $pickup->isResolved());
+
+            if ($unresolved->isNotEmpty()) {
+                throw ValidationException::withMessages([
+                    'stops' => ['Faltan por resolver las recolecciones de las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').' antes de marcar este descargue.'],
+                ]);
+            }
+
+            UnloadRequestAutomationService::applyActualsForUnload($stop);
+            self::markStop($stop, TransportRouteStop::STATUS_UNLOADED, $actor);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
+
+            return $locked->fresh();
+        });
+    }
+
+    public static function finish(TransportRoute $route, int $expectedVersion, User $actor): TransportRoute
+    {
+        return DB::transaction(function () use ($route, $expectedVersion, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            self::assertStatus($locked, 'EJEC', 'Solo se puede finalizar un recorrido En ruta.');
+
+            $unresolved = TransportRouteStop::query()
+                ->where('transport_route_id', $locked->id)
+                ->orderBy('stop_sequence')
+                ->get()
+                ->reject(fn (TransportRouteStop $stop) => $stop->isResolved());
+
+            if ($unresolved->isNotEmpty()) {
+                throw ValidationException::withMessages([
+                    'stops' => ['Faltan por resolver las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').'.'],
+                ]);
+            }
+
+            TransportRouteWorkflowService::transition($locked, $actor, 'FIN', [
+                'finished_at' => now(), 'finished_by' => $actor->id, 'version' => $locked->version + 1,
+            ]);
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Revisión de seguridad 2026-11-09 (BAJO 4): la organización que programa
+     * sigue autorizada para cada solicitud -- en la Modalidad 3, su
+     * `GestorCarrierAuthorization` sigue vigente (`SchedulingAuthorization`).
+     * Solo la autorización: el resto de `serviceRequestProblem()` (vínculos,
+     * cartera) se revalida al confirmar, no en plena ruta.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     * @return array<string, list<string>>
+     */
+    private static function authorizationErrors(TransportRoute $route, Collection $stops): array
+    {
+        $errors = [];
+
+        foreach ($stops->values() as $index => $stop) {
+            if ($stop->isPickup() && ! self::organizationStillSchedules($route, $stop)) {
+                $errors["stops.{$index}.service_request_id"] = [self::UNAUTHORIZED_MESSAGE];
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * FR-027 (spec 012, hallazgo 2026-11-09): sin al menos una recolección
+     * activa (programación no cancelada) no sale En ruta -- p. ej. el
+     * Generador canceló la única que tenía. El recorrido sigue Confirmado
+     * (no se cancela solo); Logística ya recibió el aviso de la cancelación.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     */
+    private static function assertHasActiveCollections(Collection $stops): void
+    {
+        $hasActive = $stops->contains(fn (TransportRouteStop $stop) => $stop->isPickup()
+            && $stop->transportSchedule !== null
+            && $stop->transportSchedule->transportStatus?->code !== 'CANC');
+
+        if (! $hasActive) {
+            throw ValidationException::withMessages([
+                'stops' => ['El recorrido no tiene recolecciones. Agregue una o cancele el recorrido.'],
+            ]);
+        }
+    }
+
+    /**
+     * FR-020/FR-027 (/code-review 2026-11-09, ALTO 1): cada recolección
+     * tiene que llevar un descargue asignado para salir En ruta.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     * @return array<string, list<string>>
+     */
+    private static function missingUnloadErrors(Collection $stops): array
+    {
+        $errors = [];
+
+        foreach ($stops->values() as $index => $stop) {
+            if ($stop->isPickup() && $stop->unload_stop_id === null) {
+                $errors["stops.{$index}.unload_stop_id"] = ['Esta recolección no tiene un descargue posterior en una planta que le corresponda.'];
+            }
+        }
+
+        return $errors;
+    }
+
+    private static function assertStillAuthorized(TransportRoute $route, TransportRouteStop $stop): void
+    {
+        if (! self::organizationStillSchedules($route, $stop)) {
+            throw ValidationException::withMessages(['stop' => [self::UNAUTHORIZED_MESSAGE]]);
+        }
+    }
+
+    private static function organizationStillSchedules(TransportRoute $route, TransportRouteStop $stop): bool
+    {
+        $schedule = $stop->transportSchedule;
+        $serviceRequest = $schedule === null ? null : ($schedule->relationLoaded('wasteServiceRequest') ? $schedule->wasteServiceRequest : $schedule->wasteServiceRequest()->first());
+
+        return $serviceRequest !== null && SchedulingAuthorization::canSchedule($serviceRequest, (int) $route->organization_id);
+    }
+
+    private static function assertStatus(TransportRoute $route, string $code, string $message): void
+    {
+        if ($route->statusCode() !== $code) {
+            throw ValidationException::withMessages(['status' => [$message]]);
+        }
+    }
+
+    /** La parada es de ESTE recorrido, del tipo esperado y está pendiente; el recorrido está En ruta. */
+    private static function pendingStop(TransportRoute $route, TransportRouteStop $stop, string $type): TransportRouteStop
+    {
+        self::assertStatus($route, 'EJEC', 'El recorrido debe estar En ruta para marcar sus paradas.');
+
+        $locked = TransportRouteStop::query()->whereKey($stop->id)->where('transport_route_id', $route->id)->lockForUpdate()->first();
+
+        abort_if($locked === null, 404);
+
+        if ($locked->stop_type !== $type || $locked->execution_status !== TransportRouteStop::STATUS_PENDING) {
+            throw ValidationException::withMessages([
+                'stop' => [$type === TransportRouteStop::TYPE_PICKUP ? 'Esta parada no es una recolección pendiente.' : 'Esta parada no es un descargue pendiente.'],
+            ]);
+        }
+
+        return $locked->load('transportSchedule');
+    }
+
+    private static function markStop(TransportRouteStop $stop, string $status, User $actor, array $extra = []): void
+    {
+        $stop->forceFill([...$extra, 'execution_status' => $status, 'executed_at' => now(), 'executed_by' => $actor->id])->save();
+    }
+
+    /**
+     * R6: si al descargue asignado ya no le llega nada recogido o por
+     * recoger, queda SKIPPED; si su UR se queda sin líneas activas, se cancela.
+     */
+    public static function skipUnloadWithoutCollections(TransportRouteStop $pickup, User $actor, bool $authorizeActor = true): void
+    {
+        $unloadStop = $pickup->unload_stop_id === null ? null : TransportRouteStop::query()->find($pickup->unload_stop_id);
+
+        if ($unloadStop === null || $unloadStop->execution_status !== TransportRouteStop::STATUS_PENDING) {
+            return;
+        }
+
+        $stillComing = TransportRouteStop::query()
+            ->where('unload_stop_id', $unloadStop->id)
+            ->whereIn('execution_status', [TransportRouteStop::STATUS_PENDING, TransportRouteStop::STATUS_COLLECTED])
+            ->exists();
+
+        if ($stillComing) {
+            return;
+        }
+
+        self::markStop($unloadStop, TransportRouteStop::STATUS_SKIPPED, $actor);
+
+        $unloadRequest = $unloadStop->unload_request_id === null ? null : UnloadRequest::query()->with('unloadRequestStatus')->find($unloadStop->unload_request_id);
+
+        if ($unloadRequest !== null && $unloadRequest->is_active
+            && $unloadRequest->unloadRequestStatus?->code !== 'REJECTED'
+            && ! $unloadRequest->items()->where('is_active', true)->exists()) {
+            UnloadRequestAutomationService::cancelUnloadRequest($unloadRequest, $actor, 'No se recogió nada para esta planta.', $authorizeActor);
+        }
+    }
+}

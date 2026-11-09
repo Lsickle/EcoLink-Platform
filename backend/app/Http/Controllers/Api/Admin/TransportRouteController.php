@@ -43,7 +43,10 @@ class TransportRouteController extends Controller
         $organizationId = $request->input('organization_id');
         $search = $request->input('search');
 
+        // Spec 012 (research R1, FR-033): el Tablero de Despacho solo ve las
+        // agrupaciones (`GROUP`); los recorridos del planificador (`TRIP`) no.
         $routes = TransportRoute::query()
+            ->groups()
             ->when(! $actor->isPlatformStaff(), fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
             ->when($actor->isPlatformStaff() && $organizationId, fn ($query) => $query->where('organization_id', $organizationId))
             ->when($search, function ($query) use ($search) {
@@ -64,6 +67,8 @@ class TransportRouteController extends Controller
     public function show(Request $request, TransportRoute $route)
     {
         abort_unless((new TransportRoutePolicy)->view($request->user(), $route), 403, 'No tiene acceso a esta ruta de transporte.');
+        // Spec 012: un recorrido del planificador se consulta en /collection-routes.
+        abort_if($route->isTrip(), 404);
 
         $route->load([
             'organization:id,legal_name',

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\TransportRouteFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -13,6 +14,13 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 // Módulo Programación Logística (CU-059/CU-060): ver docblock de la
 // migración create_transport_routes_table para el detalle completo.
+//
+// Spec 012 (research R1): `route_kind = TRIP` es un recorrido de recolección
+// del planificador (vehículo, conductor, base, estado, versión); `GROUP` es
+// la agrupación del Tablero de Despacho, sin cambios. Las columnas del
+// recorrido (estado, recursos, totales, versión, auditoría) NO van en
+// $fillable: las fija `CollectionRouteEditor`/`CollectionRouteLifecycle`
+// con forceFill(), nunca por asignación masiva de un input.
 #[Fillable([
     'organization_id', 'route_code', 'name', 'route_date', 'observations',
     'is_active', 'metadata', 'created_by', 'updated_by',
@@ -22,12 +30,32 @@ class TransportRoute extends Model
     /** @use HasFactory<TransportRouteFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    public const KIND_GROUP = 'GROUP';
+
+    public const KIND_TRIP = 'TRIP';
+
     protected function casts(): array
     {
         return [
             'route_date' => 'date',
             'is_active' => 'boolean',
             'metadata' => 'array',
+            'departure_at' => 'datetime',
+            'planned_end_at' => 'datetime',
+            'return_leg_km' => 'decimal:2',
+            'total_km' => 'decimal:2',
+            'km_is_partial' => 'boolean',
+            'pickup_count' => 'integer',
+            'unload_count' => 'integer',
+            'planned_max_load_kg' => 'decimal:3',
+            'planned_max_load_m3' => 'decimal:3',
+            'has_missing_weight' => 'boolean',
+            'has_missing_volume' => 'boolean',
+            'version' => 'integer',
+            'confirmed_at' => 'datetime',
+            'started_at' => 'datetime',
+            'finished_at' => 'datetime',
+            'cancelled_at' => 'datetime',
         ];
     }
 
@@ -38,7 +66,40 @@ class TransportRoute extends Model
 
     public function stops(): HasMany
     {
-        return $this->hasMany(TransportRouteStop::class);
+        return $this->hasMany(TransportRouteStop::class)->orderBy('stop_sequence');
+    }
+
+    public function transportStatus(): BelongsTo
+    {
+        return $this->belongsTo(TransportStatus::class);
+    }
+
+    public function vehicle(): BelongsTo
+    {
+        return $this->belongsTo(Vehicle::class);
+    }
+
+    /** Conductor (D-PRG-03). */
+    public function driver(): BelongsTo
+    {
+        return $this->belongsTo(TransportPersonnel::class, 'transport_personnel_id');
+    }
+
+    public function assistant(): BelongsTo
+    {
+        return $this->belongsTo(TransportPersonnel::class, 'assistant_personnel_id');
+    }
+
+    /** Punto de partida (FR-002). */
+    public function startBranch(): BelongsTo
+    {
+        return $this->belongsTo(Branch::class, 'start_branch_id');
+    }
+
+    /** Spec 012 (R5): una Solicitud de Descargue por planta visitada. */
+    public function unloadRequests(): HasMany
+    {
+        return $this->hasMany(UnloadRequest::class);
     }
 
     public function createdBy(): BelongsTo
@@ -49,6 +110,28 @@ class TransportRoute extends Model
     public function updatedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    public function scopeTrips(Builder $query): Builder
+    {
+        return $query->where('route_kind', self::KIND_TRIP);
+    }
+
+    public function scopeGroups(Builder $query): Builder
+    {
+        return $query->where('route_kind', self::KIND_GROUP);
+    }
+
+    public function isTrip(): bool
+    {
+        return $this->route_kind === self::KIND_TRIP;
+    }
+
+    public function statusCode(): ?string
+    {
+        $this->loadMissing('transportStatus');
+
+        return $this->transportStatus?->code;
     }
 
     /**

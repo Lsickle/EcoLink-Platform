@@ -59,6 +59,12 @@ export function PendingRequestsPanel({ requests, panelRef }: PendingRequestsPane
                 <GripVertical className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <p className="text-sm font-medium">{request.request_code}</p>
+                  {/* Spec 012 (FR-007): parte de sus residuos ya está programada. */}
+                  {request.scheduling_status === 'PARTIAL' && (
+                    <Badge variant="outline" className="w-fit">
+                      Programada parcialmente
+                    </Badge>
+                  )}
                   <p className="truncate text-xs text-muted-foreground">{request.organization?.legal_name ?? '—'}</p>
                   <p className="truncate text-xs text-muted-foreground">{request.branch?.name ?? '—'}</p>
                   <p className="text-xs text-primary">

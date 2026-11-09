@@ -54,4 +54,14 @@ describe('sidebar-nav', () => {
   test('"Carga Masiva de Generadores" exige rol Gestor o Subgestor (FR-008)', () => {
     expect(byUrl('/admin/generators/bulk-import')?.businessRoles).toEqual(['GESTOR', 'SUBGESTOR'])
   })
+
+  // Spec 012, FR-034: el planificador va en Logística para Administrador y
+  // Logística (ambos tienen `transport_schedules.read`).
+  test('"Planificador de recorridos" está en Logística con transport_schedules.read', () => {
+    const logistics = sidebarModuleGroups.find((group) => group.code === 'LOGISTICA')
+    expect(logistics?.items.find((item) => item.url === '/admin/collection-routes')).toMatchObject({
+      title: 'Planificador de recorridos',
+      permission: 'transport_schedules.read',
+    })
+  })
 })

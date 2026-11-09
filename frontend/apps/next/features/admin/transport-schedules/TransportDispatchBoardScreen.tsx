@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -84,6 +85,10 @@ export function TransportDispatchBoardScreen() {
 
   const [routes, setRoutes] = useState<AdminTransportRoute[]>([])
   const [unassignedSchedules, setUnassignedSchedules] = useState<AdminTransportSchedule[]>([])
+  // Spec 012: recolecciones que ya pertenecen a un recorrido del
+  // planificador (`collection_route`). No se ofrecen para "Asignar" (el
+  // backend responde 422); se listan aparte con enlace al recorrido.
+  const [inCollectionRouteSchedules, setInCollectionRouteSchedules] = useState<AdminTransportSchedule[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -100,6 +105,7 @@ export function TransportDispatchBoardScreen() {
     if (effectiveOrganizationId == null && isPlatformStaff) {
       setRoutes([])
       setUnassignedSchedules([])
+      setInCollectionRouteSchedules([])
       return Promise.resolve()
     }
     return Promise.all([
@@ -115,13 +121,13 @@ export function TransportDispatchBoardScreen() {
         }
       }
 
-      setRoutes(activeRoutes)
-      setUnassignedSchedules(
-        schedulesResult.data.filter(
-          (schedule) =>
-            !assignedScheduleIds.has(schedule.id) && !EXCLUDED_STATUS_CODES.has(schedule.transport_status?.code ?? '')
-        )
+      const pending = schedulesResult.data.filter(
+        (schedule) =>
+          !assignedScheduleIds.has(schedule.id) && !EXCLUDED_STATUS_CODES.has(schedule.transport_status?.code ?? '')
       )
+      setRoutes(activeRoutes)
+      setUnassignedSchedules(pending.filter((schedule) => !schedule.collection_route))
+      setInCollectionRouteSchedules(pending.filter((schedule) => Boolean(schedule.collection_route)))
       setLoadError(null)
     })
   }
@@ -346,6 +352,49 @@ export function TransportDispatchBoardScreen() {
               </div>
             </CardContent>
           </Card>
+
+          {inCollectionRouteSchedules.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Programaciones en Recorridos del Planificador</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="overflow-hidden rounded-xl ring-1 ring-foreground/10">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Número</TableHead>
+                        <TableHead>Vehículo</TableHead>
+                        <TableHead>Estado</TableHead>
+                        <TableHead className="text-right">Recorrido</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {inCollectionRouteSchedules.map((schedule) => (
+                        <TableRow key={schedule.id}>
+                          <TableCell className="font-medium">{schedule.schedule_number}</TableCell>
+                          <TableCell className="text-muted-foreground">{schedule.vehicle?.plate_number ?? '—'}</TableCell>
+                          <TableCell>
+                            <Badge variant={STATUS_BADGE_VARIANT[schedule.transport_status?.code ?? ''] ?? 'outline'}>
+                              {schedule.transport_status?.name ?? '—'}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Link
+                              href={`/admin/collection-routes/${schedule.collection_route!.id}`}
+                              className="text-primary underline-offset-4 hover:underline"
+                            >
+                              En recorrido {schedule.collection_route!.route_code}
+                            </Link>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           <Card>
             <CardHeader>

@@ -79,6 +79,145 @@ class WasteServiceRequest extends Model
         ];
     }
 
+    /** Spec 012 (FR-014, research R2): tipos de flujo, fijados al enviar. */
+    public const FLOW_DIRECT = 'DIRECT';
+
+    public const FLOW_CHAIN = 'CHAIN';
+
+    public const FLOW_DELEGATED = 'DELEGATED';
+
+    /**
+     * Spec 012 (FR-014, research R2): el flujo con la regla de la spec 011,
+     * calculado en el momento. Lo usa `submit()` para FIJARLO; después se
+     * lee de `flow_type` (no cambia aunque cambie una evaluación).
+     *   - sin destinatario o destinatario = Gestor: directo;
+     *   - todos los residuos evaluados por delegación del destinatario: delegada;
+     *   - si no: cadena.
+     */
+    public function computeFlowType(): string
+    {
+        if ($this->counterparty_organization_id === null
+            || $this->gestor_organization_id === null
+            || $this->counterparty_organization_id === $this->gestor_organization_id) {
+            return self::FLOW_DIRECT;
+        }
+
+        return $this->isFullyDelegatedToCounterparty() ? self::FLOW_DELEGATED : self::FLOW_CHAIN;
+    }
+
+    /** Spec 012: el flujo fijado al enviar o, en filas sin él (factories, Borrador), el calculado. */
+    public function effectiveFlowType(): string
+    {
+        return $this->flow_type ?? $this->computeFlowType();
+    }
+
+    /**
+     * Spec 012 (FR-013, research R2): la organización a la que le toca
+     * programar la solicitud.
+     *   - directo: el Gestor;
+     *   - cadena y delegada: el Subgestor destinatario;
+     *   - filas viejas sin destinatario: el Gestor de la evaluación de sus
+     *     ítems si es uno solo (si hay varios, NULL: rige la titularidad por
+     *     ítem, ver `SchedulingAuthorization`).
+     */
+    public function schedulingOrganizationId(): ?int
+    {
+        if ($this->counterparty_organization_id === null) {
+            return $this->legacyEvaluatorOrganizationId();
+        }
+
+        return $this->effectiveFlowType() === self::FLOW_DIRECT
+            ? ($this->gestor_organization_id ?? $this->counterparty_organization_id)
+            : $this->counterparty_organization_id;
+    }
+
+    /**
+     * Spec 012 (FR-008, FR-013, research R2/R9): versión en consulta de
+     * {@see self::schedulingOrganizationId()} para el listado de pendientes,
+     * sobre columnas indexadas. Incluye la "Modalidad 3" (D3): el
+     * transportador autorizado POR la organización a la que le toca.
+     *
+     * En el flujo directo destinatario = Gestor, así que en las filas con
+     * destinatario la organización que programa es siempre
+     * `counterparty_organization_id`.
+     */
+    public function scopeSchedulableBy(Builder $query, int $organizationId): Builder
+    {
+        $authorizingOrganizations = GestorCarrierAuthorization::query()
+            ->where('carrier_organization_id', $organizationId)
+            ->where('is_active', true)
+            ->select('gestor_organization_id');
+
+        return $query->where(function (Builder $query) use ($organizationId, $authorizingOrganizations) {
+            $query->where(fn (Builder $query) => $query
+                ->whereNotNull('counterparty_organization_id')
+                ->where(fn (Builder $query) => $query
+                    ->where('counterparty_organization_id', $organizationId)
+                    ->orWhereIn('counterparty_organization_id', $authorizingOrganizations)))
+                ->orWhere(fn (Builder $query) => $query
+                    ->whereNull('counterparty_organization_id')
+                    ->whereHas('items.wasteTreatmentApproval', fn ($query) => $query->where(fn ($query) => $query
+                        ->where('organization_id', $organizationId)
+                        ->orWhereIn('organization_id', clone $authorizingOrganizations))));
+        });
+    }
+
+    public const SCHEDULING_UNSCHEDULED = 'UNSCHEDULED';
+
+    public const SCHEDULING_PARTIAL = 'PARTIAL';
+
+    public const SCHEDULING_SCHEDULED = 'SCHEDULED';
+
+    /**
+     * Spec 012 (FR-007, data-model.md): conteos para el estado de
+     * programación, en la misma consulta (subconsultas sobre el índice
+     * parcial de `transport_schedule_items`).
+     */
+    public function scopeWithSchedulingCounts(Builder $query): Builder
+    {
+        return $query->withCount([
+            'items as accepted_items_count' => fn (Builder $query) => $query->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED')),
+            'items as unscheduled_items_count' => fn (Builder $query) => $query
+                ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+                ->whereDoesntHave('activeTransportScheduleItem'),
+        ]);
+    }
+
+    /**
+     * Spec 012 (FR-007): sobre los ítems ACEPTADOS, ninguno programado ->
+     * `UNSCHEDULED`; algunos -> `PARTIAL`; todos -> `SCHEDULED`. NULL si la
+     * solicitud no está Aprobada. Usa los conteos de
+     * {@see self::scopeWithSchedulingCounts()} si vienen precalculados.
+     */
+    public function schedulingStatus(): ?string
+    {
+        $this->loadMissing('serviceStatus');
+
+        if ($this->serviceStatus?->code !== 'APPROVED') {
+            return null;
+        }
+
+        [$accepted, $unscheduled] = $this->schedulingCounts();
+
+        return match (true) {
+            $unscheduled === 0 && $accepted > 0 => self::SCHEDULING_SCHEDULED,
+            $unscheduled < $accepted => self::SCHEDULING_PARTIAL,
+            default => self::SCHEDULING_UNSCHEDULED,
+        };
+    }
+
+    /** @return array{0: int, 1: int} [aceptados, aceptados sin programar] */
+    public function schedulingCounts(): array
+    {
+        if (array_key_exists('unscheduled_items_count', $this->attributes) && array_key_exists('accepted_items_count', $this->attributes)) {
+            return [(int) $this->attributes['accepted_items_count'], (int) $this->attributes['unscheduled_items_count']];
+        }
+
+        $accepted = $this->items()->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'));
+
+        return [(clone $accepted)->count(), $accepted->whereDoesntHave('activeTransportScheduleItem')->count()];
+    }
+
     /** Spec 011 (FR-008): usuario del Subgestor que aprobó el primer paso. */
     public function intermediaryDecidedByUser(): BelongsTo
     {

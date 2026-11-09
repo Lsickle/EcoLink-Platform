@@ -20,6 +20,8 @@ use Throwable;
  */
 #[Fillable([
     'notification_id', 'email', 'user_id', 'source', 'status', 'sent_at', 'failed_at', 'error',
+    // Spec 012 (R16): Generador para el que se armó el correo (UR agrupada).
+    'recipient_organization_id',
 ])]
 class PlantReceptionScheduleNotificationRecipient extends Model
 {

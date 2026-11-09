@@ -67,6 +67,8 @@ export interface ReceptionSchedulePanelProps {
   desiredArrivalAt: string | null
   /** Recarga el detalle tras un cambio o un 409. */
   onChanged: () => void
+  /** Spec 012: UR agrupada de un recorrido (varios Generadores, sin uno en la cita). */
+  isRouteRequest?: boolean
 }
 
 /**
@@ -89,6 +91,7 @@ export function ReceptionSchedulePanel({
   canManage,
   desiredArrivalAt,
   onChanged,
+  isRouteRequest = false,
 }: ReceptionSchedulePanelProps) {
   const [isEditing, setIsEditing] = useState(false)
   const [startLocal, setStartLocal] = useState('')
@@ -286,6 +289,7 @@ export function ReceptionSchedulePanel({
         schedule={visibleSchedule}
         isReceivingSide={isReceivingSide}
         lastNotification={lastNotification}
+        isRouteRequest={isRouteRequest}
       />
       {canManage && isEditing && form}
       {canManage && !isEditing && (

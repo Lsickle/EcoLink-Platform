@@ -26,7 +26,7 @@ class PlantReceptionSchedulePresenter
 {
     /** Relaciones que necesita `present()`. */
     public const RELATIONS = [
-        'unloadRequest:id,request_number,service_modality,estimated_arrival_at,origin_branch_id,carrier_organization_id,receiving_branch_id,target_organization_id',
+        'unloadRequest:id,request_number,service_modality,estimated_arrival_at,origin_branch_id,carrier_organization_id,receiving_branch_id,target_organization_id,transport_route_id',
         'unloadRequest.originBranch:id,organization_id',
         'unloadRequest.originBranch.organization:id,legal_name',
         'unloadRequest.carrierOrganization:id,legal_name',
@@ -40,8 +40,11 @@ class PlantReceptionSchedulePresenter
         $schedule->loadMissing(self::RELATIONS);
 
         $unloadRequest = $schedule->unloadRequest;
-        $generator = $unloadRequest?->originBranch?->organization
-            ?? ($unloadRequest?->service_modality === UnloadRequest::MODALITY_SELF_TRANSPORT ? $unloadRequest->carrierOrganization : null);
+        $isRouteRequest = $unloadRequest?->transport_route_id !== null;
+        $generator = $isRouteRequest
+            ? self::routeGenerator($unloadRequest, $actor)
+            : ($unloadRequest?->originBranch?->organization
+                ?? ($unloadRequest?->service_modality === UnloadRequest::MODALITY_SELF_TRANSPORT ? $unloadRequest->carrierOrganization : null));
 
         $presented = [
             'id' => $schedule->id,
@@ -64,11 +67,21 @@ class PlantReceptionSchedulePresenter
                 'request_number' => $unloadRequest->request_number,
                 'service_modality' => $unloadRequest->service_modality,
                 'estimated_arrival_at' => $unloadRequest->estimated_arrival_at?->toJSON(),
+                // Spec 012: la web muestra "Varios generadores del recorrido".
+                'is_route_request' => $isRouteRequest,
                 'generator_organization' => $generator instanceof Organization
                     ? ['id' => $generator->id, 'legal_name' => $generator->legal_name]
                     : null,
             ],
         ];
+
+        // Revisión de seguridad 2026-11-09 (BAJO 5, D9/D10): el Generador de
+        // una UR de recorrido que no es del flujo directo no recibe la planta.
+        $generatorViewerId = $unloadRequest?->generatorViewerOrganizationId($actor);
+
+        if ($generatorViewerId !== null && $unloadRequest->isChainForGenerator($generatorViewerId)) {
+            unset($presented['receiving_branch_id']);
+        }
 
         if ($actor->isPlatformStaff()) {
             $presented += [
@@ -80,6 +93,28 @@ class PlantReceptionSchedulePresenter
         }
 
         return $presented;
+    }
+
+    /**
+     * Revisión de seguridad 2026-11-09, segunda pasada (MEDIO 1, D4/D9): en
+     * una UR de recorrido el Generador NUNCA sale de la sede de origen de la
+     * cabecera (en las UR viejas traía la del primer Generador). Solo la
+     * planta receptora y EcoLink lo reciben, desde las líneas, y solo si hay
+     * uno; con varios, NULL. Nadie más (transportador, destinatario,
+     * Generadores incluidos).
+     */
+    private static function routeGenerator(UnloadRequest $unloadRequest, User $actor): ?Organization
+    {
+        $isPlant = $actor->tenant_organization_id !== null
+            && $unloadRequest->receivingOrganizationId() === $actor->tenant_organization_id;
+
+        if (! $actor->isPlatformStaff() && ! $isPlant) {
+            return null;
+        }
+
+        $generatorIds = $unloadRequest->includedGeneratorOrganizationIds() ?: $unloadRequest->allGeneratorOrganizationIds();
+
+        return count($generatorIds) === 1 ? Organization::query()->find($generatorIds[0], ['id', 'legal_name']) : null;
     }
 
     /**

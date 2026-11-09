@@ -166,6 +166,8 @@ class DatabaseSeeder extends Seeder
         // catálogo + workflow, sin controller/policies (próxima tarea).
         $this->call(TransportStatusSeeder::class);
         $this->call(TransportScheduleWorkflowSeeder::class);
+        // Spec 012 (FR-019): workflow del recorrido de recolección.
+        $this->call(TransportRouteWorkflowSeeder::class);
 
         // Vista "Programación por Localidad" (mapa de Bogotá): datos demo de
         // `transport_schedules` repartidos en 6 localidades (Chapinero + 5

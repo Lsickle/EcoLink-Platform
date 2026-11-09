@@ -47,4 +47,10 @@ describe('PendingRequestsPanel', () => {
     expect(screen.getByText('Bodega Central')).toBeInTheDocument()
     expect(screen.getByText('Planta Norte')).toBeInTheDocument()
   })
+
+  // Spec 012 (FR-007): la solicitud con residuos en un recorrido se marca.
+  test('marca la solicitud programada parcialmente', () => {
+    render(<PendingRequestsPanel requests={[request({ id: 1, scheduling_status: 'PARTIAL' } as Partial<AdminServiceRequest>)]} />)
+    expect(screen.getByText('Programada parcialmente')).toBeInTheDocument()
+  })
 })

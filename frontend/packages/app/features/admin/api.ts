@@ -1,5 +1,19 @@
 import { apiFetch, apiUrl } from '../../lib/api-client'
 import type {
+  CollectionRouteAny,
+  CollectionRouteBoard,
+  CollectionRouteConfirmResult,
+  CollectionRouteDetail,
+  CollectionRouteListRow,
+  CollectionRoutePage,
+  CollectionRoutePayload,
+  CollectionRoutePendingPage,
+  CollectionRouteResources,
+  CollectionRouteUnloadBranch,
+  CollectionRouteUpdateResult,
+  UpdateCollectionRoutePayload,
+} from './collectionRouteTypes'
+import type {
   AdminBranch,
   AdminBranchDetail,
   AdminBranchTreatment,
@@ -79,6 +93,7 @@ import type {
   AdminUnCodeDetail,
   AdminUnloadRequest,
   AdminUnloadRequestDetail,
+  AdminUnloadRequestGeneratorView,
   AdminUnloadRequestStatus,
   AdminServiceRequest,
   AdminServiceRequestDetail,
@@ -2882,6 +2897,12 @@ export async function fetchServiceRequests(
     search?: string
     organizationId?: number | string
     status?: string
+    /**
+     * Spec 012 (hallazgo 2026-11-09): solo las que el actor puede programar
+     * (`schedulableBy()`). Con él, para EcoLink `organizationId` es la
+     * organización que programa (sin ella, lista vacía).
+     */
+    schedulable?: boolean
   } = {}
 ): Promise<Paginated<AdminServiceRequest>> {
   const query = buildQuery({
@@ -2890,6 +2911,7 @@ export async function fetchServiceRequests(
     search: params.search,
     organization_id: params.organizationId,
     status: params.status,
+    schedulable: params.schedulable ? 1 : undefined,
   })
   return apiFetch(`/api/admin/service-requests${query}`)
 }
@@ -3045,6 +3067,9 @@ export async function fetchTransportSchedules(
     status?: string
     date?: string
     localityId?: number | string
+    // Spec 012: `true` = solo las que están en un recorrido del planificador,
+    // `false` = solo las que no.
+    inCollectionRoute?: boolean
   } = {}
 ): Promise<Paginated<AdminTransportSchedule>> {
   const query = buildQuery({
@@ -3055,6 +3080,7 @@ export async function fetchTransportSchedules(
     status: params.status,
     date: params.date,
     locality_id: params.localityId,
+    in_collection_route: params.inCollectionRoute === undefined ? undefined : params.inCollectionRoute ? 1 : 0,
   })
   return apiFetch(`/api/admin/transport-schedules${query}`)
 }
@@ -3141,6 +3167,180 @@ export async function assignTransportScheduleToRoute(
   payload: AssignTransportScheduleToRoutePayload
 ): Promise<{ route_stop: { id: number; stop_sequence: number; transport_route: { id: number; route_code: string } } }> {
   return apiFetch(`/api/admin/transport-schedules/${id}/route`, { method: 'POST', body: JSON.stringify(payload) })
+}
+
+// ---- Planificador de recorridos (/api/admin/collection-routes, spec 012) ---
+// Tipos en `collectionRouteTypes.ts`, tomados del backend real
+// (`CollectionRouteController`). Toda escritura lleva `expected_version`; si
+// otra persona guardó antes, el backend responde 409 -> `ConflictError`
+// (FR-026, research R8) y el caller avisa que debe recargar.
+
+// GET /collection-routes/board (US2). `organizationId` solo para el personal
+// de EcoLink (el backend lo exige a staff y lo prohíbe a un tenant).
+export async function fetchCollectionRouteBoard(params: {
+  date: string
+  organizationId?: number | string
+}): Promise<CollectionRouteBoard> {
+  return apiFetch(
+    `/api/admin/collection-routes/board${buildQuery({ date: params.date, organization_id: params.organizationId })}`
+  )
+}
+
+// GET /collection-routes/pending-items (FR-008, FR-009): `per_page` <= 50.
+export async function fetchCollectionRoutePendingItems(
+  params: {
+    departmentId?: number | string
+    municipalityId?: number | string
+    localityId?: number | string
+    search?: string
+    page?: number
+    perPage?: number
+    organizationId?: number | string
+  } = {}
+): Promise<CollectionRoutePendingPage> {
+  return apiFetch(
+    `/api/admin/collection-routes/pending-items${buildQuery({
+      department_id: params.departmentId,
+      municipality_id: params.municipalityId,
+      locality_id: params.localityId,
+      search: params.search || undefined,
+      page: params.page,
+      per_page: params.perPage,
+      organization_id: params.organizationId,
+    })}`
+  )
+}
+
+// GET /collection-routes/resources (spec 012, hallazgo 2026-11-09):
+// vehículos, conductores, auxiliares y sedes de partida de la organización
+// que programa, en una sola llamada (LOGÍSTICA no tiene `branches.read`).
+// `organizationId` solo para el personal de EcoLink (obligatorio para él,
+// prohibido al tenant -> 422).
+export async function fetchCollectionRouteResources(
+  params: { organizationId?: number | string } = {}
+): Promise<{ data: CollectionRouteResources }> {
+  return apiFetch(`/api/admin/collection-routes/resources${buildQuery({ organization_id: params.organizationId })}`)
+}
+
+// GET /collection-routes/unload-branches (spec 012): sedes de descargue
+// válidas para las recolecciones del editor (mismo criterio que el 422
+// `stops.N.unload_branch_id`). Sin ids: solo las propias. `organizationId`
+// solo para el personal de EcoLink (obligatorio para él, prohibido al tenant).
+export async function fetchCollectionRouteUnloadBranches(params: {
+  serviceRequestIds: number[]
+  organizationId?: number | string
+}): Promise<{ data: CollectionRouteUnloadBranch[] }> {
+  const query = new URLSearchParams()
+  for (const id of params.serviceRequestIds) query.append('service_request_ids[]', String(id))
+  if (params.organizationId !== undefined) query.set('organization_id', String(params.organizationId))
+  const qs = query.toString()
+  return apiFetch(`/api/admin/collection-routes/unload-branches${qs ? `?${qs}` : ''}`)
+}
+
+// GET /collection-routes: propios (resumen) y, para el Gestor de la cadena,
+// los del Subgestor con `read_only: true` (FR-016).
+export async function fetchCollectionRoutes(
+  params: {
+    dateFrom?: string
+    dateTo?: string
+    status?: string
+    vehicleId?: number | string
+    organizationId?: number | string
+    page?: number
+    perPage?: number
+  } = {}
+): Promise<CollectionRoutePage<CollectionRouteListRow>> {
+  return apiFetch(
+    `/api/admin/collection-routes${buildQuery({
+      date_from: params.dateFrom,
+      date_to: params.dateTo,
+      status: params.status,
+      vehicle_id: params.vehicleId,
+      organization_id: params.organizationId,
+      page: params.page,
+      per_page: params.perPage,
+    })}`
+  )
+}
+
+export async function fetchCollectionRoute(id: number | string): Promise<{ collection_route: CollectionRouteAny }> {
+  return apiFetch(`/api/admin/collection-routes/${id}`)
+}
+
+export async function createCollectionRoute(
+  payload: CollectionRoutePayload
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return apiFetch('/api/admin/collection-routes', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+// PUT: reemplaza cabecera y paradas en orden (editar Borrador, reprogramar
+// Confirmado, FR-023/FR-025).
+export async function updateCollectionRoute(
+  id: number | string,
+  payload: UpdateCollectionRoutePayload
+): Promise<CollectionRouteUpdateResult> {
+  return apiFetch(`/api/admin/collection-routes/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+}
+
+function postRouteAction<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  return apiFetch(`/api/admin/collection-routes/${path}`, { method: 'POST', body: JSON.stringify(body) })
+}
+
+export async function confirmCollectionRoute(
+  id: number | string,
+  params: { expectedVersion: number }
+): Promise<CollectionRouteConfirmResult> {
+  return postRouteAction(`${id}/confirm`, { expected_version: params.expectedVersion })
+}
+
+// FR-024: motivo obligatorio (3-2000).
+export async function cancelCollectionRoute(
+  id: number | string,
+  params: { expectedVersion: number; reason: string }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/cancel`, { expected_version: params.expectedVersion, reason: params.reason })
+}
+
+export async function startCollectionRoute(
+  id: number | string,
+  params: { expectedVersion: number }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/start`, { expected_version: params.expectedVersion })
+}
+
+// FR-028: todos los ítems de la recolección con su cantidad real (>= 0).
+export async function collectCollectionRouteStop(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number; items: Array<{ transport_schedule_item_id: number; actual_quantity: number }> }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/stops/${stopId}/collect`, { expected_version: params.expectedVersion, items: params.items })
+}
+
+export async function notCollectedCollectionRouteStop(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number; reason: string }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/stops/${stopId}/not-collected`, {
+    expected_version: params.expectedVersion,
+    reason: params.reason,
+  })
+}
+
+export async function unloadCollectionRouteStop(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/stops/${stopId}/unload`, { expected_version: params.expectedVersion })
+}
+
+export async function finishCollectionRoute(
+  id: number | string,
+  params: { expectedVersion: number }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/finish`, { expected_version: params.expectedVersion })
 }
 
 // ---- Conductores (/api/admin/transport-personnel) --------------------------
@@ -3365,7 +3565,11 @@ export async function fetchUnloadRequests(
   return apiFetch(`/api/admin/unload-requests${query}`)
 }
 
-export async function fetchUnloadRequest(id: number | string): Promise<{ unload_request: AdminUnloadRequestDetail }> {
+// Spec 012 (D4): al Generador incluido en una UR agrupada le llega su vista
+// reducida (`is_generator_view: true`); distinguir con `isUnloadRequestGeneratorView()`.
+export async function fetchUnloadRequest(
+  id: number | string
+): Promise<{ unload_request: AdminUnloadRequestDetail | AdminUnloadRequestGeneratorView }> {
   return apiFetch(`/api/admin/unload-requests/${id}`)
 }
 
@@ -3897,3 +4101,10 @@ export async function importWastesBulk(
 }
 
 export type * from './types'
+
+export function isUnloadRequestGeneratorView(
+  detail: AdminUnloadRequestDetail | AdminUnloadRequestGeneratorView
+): detail is AdminUnloadRequestGeneratorView {
+  return 'is_generator_view' in detail && detail.is_generator_view === true
+}
+export type * from './collectionRouteTypes'

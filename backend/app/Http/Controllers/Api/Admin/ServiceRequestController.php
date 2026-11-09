@@ -4,26 +4,33 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\GeneratorCollectionsView;
 use App\Models\Branch;
 use App\Models\CancellationReason;
 use App\Models\Organization;
 use App\Models\ServiceItemStatus;
 use App\Models\ServiceStatus;
+use App\Models\TransportScheduleItem;
 use App\Models\User;
 use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
+use App\Notifications\CollectionRemovedByGeneratorNotification;
 use App\Notifications\ServiceRequestSubmittedNotification;
 use App\Policies\ServiceRequestPolicy;
+use App\Services\CollectionRouteLifecycle;
 use App\Services\CommercialCounterpartyService;
 use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
 use App\Services\ServiceRequestDecisionService;
 use App\Services\TreatmentApprovalPresenter;
 use App\Services\WasteEligibilityService;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -49,8 +56,8 @@ use Illuminate\Validation\ValidationException;
  */
 class ServiceRequestController extends Controller
 {
+    use DetectsConcurrencyErrors;
     use LogsSecurityEvents;
-
 
     /**
      * Un Generador ve SUS solicitudes (`organization_id` propio); el
@@ -72,8 +79,20 @@ class ServiceRequestController extends Controller
         $search = $request->input('search');
         $statusCode = $request->input('status');
 
+        // Spec 012 (hallazgo de navegador 2026-11-09): `schedulable=1` deja solo
+        // las que el actor puede programar (`schedulableBy()`, versión en
+        // consulta de `SchedulingAuthorization`). Lo usa el Calendario viejo
+        // para no ofrecer al Gestor una solicitud de cadena (la programa el
+        // Subgestor). Para EcoLink, `organization_id` es entonces la
+        // organización que programa, no el Generador.
+        $schedulableOnly = $request->boolean('schedulable');
+        $schedulerId = $actor->isPlatformStaff()
+            ? ($organizationId ? (int) $organizationId : null)
+            : $actor->tenant_organization_id;
+
         $serviceRequests = WasteServiceRequest::query()
-            ->when($actor->isPlatformStaff(), fn ($query) => $query->when($organizationId, fn ($query) => $query->where('organization_id', $organizationId)))
+            ->when($actor->isPlatformStaff() && ! $schedulableOnly, fn ($query) => $query->when($organizationId, fn ($query) => $query->where('organization_id', $organizationId)))
+            ->when($schedulableOnly, fn ($query) => $schedulerId === null ? $query->whereRaw('1 = 0') : $query->schedulableBy($schedulerId))
             // Spec 011 (research R3, FR-011/FR-012): el destinatario la ve desde
             // que se envía (no los Borradores); el Gestor de la cadena, solo
             // desde que el Subgestor aprobó el primer paso. El join contra los
@@ -81,6 +100,8 @@ class ServiceRequestController extends Controller
             ->visibleTo($actor)
             // T035 (hallazgo 5): el paso de cada fila sin consultas por fila.
             ->withDecisionAggregates()
+            // Spec 012 (FR-007): estado de programación sin consultas por fila.
+            ->withSchedulingCounts()
             ->when($search, fn ($query) => $query->where('request_code', 'ILIKE', "%{$search}%"))
             ->when($statusCode, function ($query) use ($statusCode, $actor) {
                 $hasStatus = fn (string $code) => fn ($query) => $query->whereHas('serviceStatus', fn ($query) => $query->where('code', $code));
@@ -123,7 +144,7 @@ class ServiceRequestController extends Controller
         // ANTES de la máscara de la spec 006 (que reescribe el Gestor).
         $serviceRequests->getCollection()->transform(function (WasteServiceRequest $serviceRequest) use ($actor) {
             $decision = $this->decisionFields($serviceRequest);
-            $serviceRequest->makeHidden(WasteServiceRequest::DECISION_AGGREGATE_COLUMNS);
+            $serviceRequest->makeHidden([...WasteServiceRequest::DECISION_AGGREGATE_COLUMNS, 'accepted_items_count']);
 
             if (! $this->isGeneratorView($serviceRequest, $actor)) {
                 return [...$serviceRequest->toArray(), ...$decision];
@@ -163,10 +184,16 @@ class ServiceRequestController extends Controller
      */
     private function decisionFields(WasteServiceRequest $serviceRequest): array
     {
+        [, $unscheduled] = $serviceRequest->serviceStatus?->code === 'APPROVED' ? $serviceRequest->schedulingCounts() : [0, null];
+
         return [
             'pending_decider_organization_id' => $serviceRequest->pendingDeciderOrganizationId(),
             'requires_intermediary_approval' => $serviceRequest->requiresIntermediaryApproval(),
             'rejected_step' => $serviceRequest->rejected_step,
+            // Spec 012 (FR-007, contracts/api.md): estado de programación,
+            // solo en una solicitud Aprobada.
+            'scheduling_status' => $serviceRequest->schedulingStatus(),
+            'unscheduled_items_count' => $unscheduled,
         ];
     }
 
@@ -190,6 +217,10 @@ class ServiceRequestController extends Controller
      */
     private function generatorChainView(array $payload, WasteServiceRequest $serviceRequest, bool $isChain): array
     {
+        // Spec 012 (contracts/api.md, FR-018): el tipo de flujo no se le
+        // muestra al Generador dueño (máscara de la spec 011), en ningún flujo.
+        unset($payload['flow_type']);
+
         if (! $isChain) {
             return $payload;
         }
@@ -294,6 +325,11 @@ class ServiceRequestController extends Controller
         // Spec 011: antes de la máscara de la spec 006, que reescribe el Gestor.
         $decision = $this->decisionFields($serviceRequest);
 
+        // Spec 012 (FR-018, D9): las recolecciones, solo para el Generador
+        // dueño, calculadas ANTES de la máscara (que reescribe el Gestor y
+        // cambiaría el flujo calculado de las filas sin `flow_type`).
+        $collections = $this->isGeneratorView($serviceRequest, $actor) ? GeneratorCollectionsView::present($serviceRequest) : null;
+
         // Destinatario de la cabecera (2026-08-18): la contraparte comercial y
         // el Gestor detrás ven el detalle COMPLETO. Con un solo destinatario ya
         // no hay ítems de competidores que ocultar dentro de una solicitud --
@@ -323,8 +359,20 @@ class ServiceRequestController extends Controller
 
         $payload = [...$serviceRequest->toArray(), ...$decision];
 
+        // Spec 012 (FR-007, FR-033): por ítem, si ya está programado (recorrido
+        // o pantalla vieja), para no ofrecerlo de nuevo.
+        $scheduledItemIds = TransportScheduleItem::query()
+            ->whereIn('waste_service_request_item_id', $serviceRequest->items->pluck('id'))
+            ->where('is_active', true)
+            ->pluck('waste_service_request_item_id')
+            ->flip();
+        $payload['items'] = collect($payload['items'] ?? [])
+            ->map(fn (array $item) => [...$item, 'is_scheduled' => $scheduledItemIds->has($item['id'])])
+            ->all();
+
         if ($this->isGeneratorView($serviceRequest, $actor)) {
             $payload = $this->generatorChainView($payload, $serviceRequest, $decision['requires_intermediary_approval']);
+            $payload['collections'] = $collections;
         }
 
         if ($actor->isPlatformStaff() || $serviceRequest->isAccessibleBy($actor) || $isDestination) {
@@ -762,6 +810,10 @@ class ServiceRequestController extends Controller
             ServiceRequestApprovalService::transitionHeader($locked, $actor, 'SUBMITTED');
             ServiceRequestApprovalService::transitionHeader($locked->fresh(), $actor, 'UNDER_REVIEW');
 
+            // Spec 012 (FR-014, research R2): el flujo queda fijado al enviar y
+            // decide quién programa; no cambia aunque luego cambie una evaluación.
+            $locked->forceFill(['flow_type' => $locked->computeFlowType()])->save();
+
             return $locked->fresh();
         });
 
@@ -848,6 +900,8 @@ class ServiceRequestController extends Controller
                 'decided_by' => null,
                 'decided_at' => null,
                 'rejection_reason' => null,
+                // Spec 012 (FR-014): el siguiente envío vuelve a fijar el flujo.
+                'flow_type' => null,
                 'updated_by' => $actor->id,
             ])->save();
 
@@ -886,7 +940,43 @@ class ServiceRequestController extends Controller
 
         // T033 (hallazgo 4): transición y datos de la cancelación sobre la fila
         // bloqueada; si otra petición ya la dejó en un estado final, 422.
-        DB::transaction(function () use ($serviceRequest, $actor, $reason, $data) {
+        // Revisión de seguridad 2026-11-09, segunda pasada (BAJO 2): un
+        // deadlock o un fallo de serialización contra un recorrido es 409,
+        // igual que en `CollectionRouteController`: la transacción ya se
+        // revirtió y basta con reintentar.
+        try {
+            $notices = $this->cancelInTransaction($serviceRequest, $actor, $reason, $data);
+        } catch (QueryException|DeadlockException $exception) {
+            // `DeadlockException` ya es, por definición, un error de concurrencia
+            // (Laravel la lanza en transacciones anidadas, con código 0).
+            if (! $exception instanceof DeadlockException && ! $this->causedByConcurrencyError($exception)) {
+                throw $exception;
+            }
+
+            return response()->json(['message' => 'Otra operación modificó la solicitud o sus recorridos al mismo tiempo. Recárguela e intente de nuevo.'], 409);
+        }
+
+        // Spec 012 (R13): aviso a Logística de quien programa, después del commit.
+        foreach ($notices as $notice) {
+            OrganizationNotifier::notify($notice['organization_id'], 'transport_schedules.update', new CollectionRemovedByGeneratorNotification($notice['details']));
+        }
+
+        $this->logSecurityEvent(
+            $request, 'SERVICE_REQUEST_CANCELLED', 'SUCCESS',
+            "Solicitud de servicio '{$serviceRequest->request_code}' cancelada: {$reason->name}.", $actor,
+            ['service_request_id' => $serviceRequest->id, 'organization_id' => $serviceRequest->organization_id],
+        );
+
+        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return list<array{organization_id: int, details: array<string, mixed>}>
+     */
+    private function cancelInTransaction(WasteServiceRequest $serviceRequest, User $actor, CancellationReason $reason, array $data): array
+    {
+        return DB::transaction(function () use ($serviceRequest, $actor, $reason, $data) {
             $locked = $this->lockForWrite($serviceRequest);
 
             if ($locked->serviceStatus?->is_terminal_status) {
@@ -904,15 +994,11 @@ class ServiceRequestController extends Controller
                 'cancelled_at' => now(),
                 'updated_by' => $actor->id,
             ])->save();
+
+            // Spec 012 (edge case, T055): si ya estaba en recorridos, sus
+            // recolecciones se quitan (o se cancelan si van En ruta).
+            return CollectionRouteLifecycle::removeCancelledServiceRequest($locked, $actor);
         });
-
-        $this->logSecurityEvent(
-            $request, 'SERVICE_REQUEST_CANCELLED', 'SUCCESS',
-            "Solicitud de servicio '{$serviceRequest->request_code}' cancelada: {$reason->name}.", $actor,
-            ['service_request_id' => $serviceRequest->id, 'organization_id' => $serviceRequest->organization_id],
-        );
-
-        return response()->json(['service_request' => $this->presentDetail($serviceRequest->fresh(), $actor)]);
     }
 
     /**

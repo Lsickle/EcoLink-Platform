@@ -3,12 +3,15 @@
 namespace App\Services;
 
 use App\Models\ManifestLoad;
+use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestItem;
 use App\Models\UnloadRequestStatus;
 use App\Models\User;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -112,7 +115,10 @@ class UnloadRequestAutomationService
                     'origin_branch_id' => $transportSchedule->source_branch_id,
                     'vehicle_id' => $transportSchedule->vehicle_id,
                     'transport_personnel_id' => $transportSchedule->transport_personnel_id,
-                    'estimated_arrival_at' => $transportSchedule->planned_arrival_at,
+                    // Spec 012 (T027): `planned_arrival_at` no existe en
+                    // `transport_schedules` (quedaba siempre NULL); la ETA
+                    // es el fin de la franja o, sin ella, la hora programada.
+                    'estimated_arrival_at' => $transportSchedule->pickup_window_end ?? $transportSchedule->scheduled_pickup_at,
                     'priority' => $transportSchedule->priority,
                     'is_active' => true,
                 ]);
@@ -163,6 +169,328 @@ class UnloadRequestAutomationService
 
             return $existing;
         }
+    }
+
+    /**
+     * Spec 012 (FR-022, FR-023, SC-006, research R5/R16/R17, D4/D5, T048): las
+     * Solicitudes de Descargue de un recorrido, UNA POR PLANTA visitada, con
+     * una línea por residuo programado que baja allí.
+     *
+     *   - planta nueva -> UR `SUBMITTED` (la planta la agenda en su Calendario
+     *     de Recepciones, spec 010);
+     *   - planta que sigue y cambió lo que lleva (líneas, cantidades, ETA,
+     *     vehículo, conductor o auxiliar) -> se actualiza; si ya estaba
+     *     `INTERMEDIARY_APPROVED`/`APPROVED`, vuelve a `SUBMITTED` (D5) y su
+     *     cita se anula; si sigue `SUBMITTED`, solo se actualiza;
+     *   - planta que sale (o sin nada que bajar) -> `CANCELLED` y su cita
+     *     se anula;
+     *   - una UR `REJECTED` no se toca (fuera de la decisión D5).
+     *
+     * Cada línea guarda `transport_schedule_item_id`, `origin_branch_id` y
+     * `generator_organization_id` (inmutables): deciden qué ve cada Generador.
+     * Corre dentro de la transacción del llamador; los correos de las citas
+     * anuladas salen después del commit.
+     *
+     * @return array{created: list<UnloadRequest>, reset: list<UnloadRequest>, cancelled: list<UnloadRequest>}
+     */
+    public static function syncForRoute(TransportRoute $route, User $actor, bool $authorizeActor = true): array
+    {
+        $result = ['created' => [], 'reset' => [], 'cancelled' => []];
+        $route->refresh();
+
+        $stops = TransportRouteStop::query()
+            ->where('transport_route_id', $route->id)
+            ->orderBy('stop_sequence')
+            ->with(['transportSchedule.transportStatus', 'transportSchedule.sourceBranch:id,organization_id', 'transportSchedule.items.measurementUnit:id,code', 'transportSchedule.wasteServiceRequest.serviceStatus'])
+            ->get();
+
+        $unloadStops = $stops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->keyBy('id');
+        $plants = [];
+
+        foreach ($stops as $stop) {
+            if (! $stop->isPickup() || $stop->unload_stop_id === null
+                || in_array($stop->execution_status, [TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_CANCELLED], true)
+                || $stop->transportSchedule?->transportStatus?->code === 'CANC'
+                // Revisión de seguridad 2026-11-09 (MEDIO 2): se revalida sobre
+                // la solicitud ya bloqueada por el llamador; una que el
+                // Generador canceló a la vez no baja a la planta. Segunda
+                // pasada (BAJO 4): solo salen las Canceladas y Rechazadas (y
+                // sin estado, falla cerrado); Programada o En ejecución siguen.
+                || in_array($stop->transportSchedule?->wasteServiceRequest?->serviceStatus?->code, [null, 'CANCELLED', 'REJECTED'], true)) {
+                continue;
+            }
+
+            $branchId = (int) $unloadStops->get($stop->unload_stop_id)?->unload_branch_id;
+            $plants[$branchId][] = $stop;
+        }
+
+        $existing = UnloadRequest::query()
+            ->where('transport_route_id', $route->id)
+            ->where('is_active', true)
+            ->with(['unloadRequestStatus', 'items'])
+            ->get()
+            ->keyBy('receiving_branch_id');
+
+        foreach ($plants as $branchId => $pickups) {
+            $plantUnloadStops = $unloadStops->where('unload_branch_id', $branchId);
+            $desired = self::desiredForPlant($route, $branchId, $pickups, $plantUnloadStops->first());
+            $unloadRequest = $existing->get($branchId);
+
+            if ($unloadRequest === null) {
+                $unloadRequest = self::createForPlant($route, $desired, $actor);
+                $result['created'][] = $unloadRequest;
+            } elseif ($unloadRequest->unloadRequestStatus?->code !== 'REJECTED' && self::signature($unloadRequest) !== self::desiredSignature($desired)) {
+                if (in_array($unloadRequest->unloadRequestStatus?->code, ['APPROVED', 'INTERMEDIARY_APPROVED'], true)) {
+                    // D5 (R17): la planta vuelve a revisar y reagendar.
+                    $unloadRequest = UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'SUBMITTED', attributes: [
+                        'decided_by' => null, 'decided_at' => null,
+                        'intermediary_decided_by' => null, 'intermediary_decided_at' => null,
+                        'rejection_reason' => null,
+                    ], authorizeActor: $authorizeActor);
+                    PlantReceptionScheduleService::voidForUnloadRequestReset($unloadRequest, $actor, 'El transportador reprogramó el recorrido; la planta volverá a agendar la recepción.');
+                    $result['reset'][] = $unloadRequest;
+                }
+
+                self::applyDesired($unloadRequest, $desired, $actor);
+            }
+
+            TransportRouteStop::query()->whereIn('id', $plantUnloadStops->keys())->update(['unload_request_id' => $unloadRequest->id]);
+        }
+
+        foreach ($existing as $branchId => $unloadRequest) {
+            if (! isset($plants[$branchId]) && $unloadRequest->unloadRequestStatus?->code !== 'REJECTED') {
+                $result['cancelled'][] = self::cancelUnloadRequest($unloadRequest, $actor, 'La planta salió del recorrido de recolección.', $authorizeActor);
+            }
+        }
+
+        return $result;
+    }
+
+    /** FR-024 (D5): recorrido cancelado -> sus Solicitudes de Descargue activas se cancelan, con sus citas. */
+    public static function cancelForRoute(TransportRoute $route, User $actor, string $reason): void
+    {
+        UnloadRequest::query()
+            ->where('transport_route_id', $route->id)
+            ->where('is_active', true)
+            ->with('unloadRequestStatus')
+            ->get()
+            ->reject(fn (UnloadRequest $unloadRequest) => $unloadRequest->unloadRequestStatus?->code === 'REJECTED')
+            ->each(fn (UnloadRequest $unloadRequest) => self::cancelUnloadRequest($unloadRequest, $actor, $reason));
+    }
+
+    /**
+     * FR-029 (R5): al marcar Descargado, la UR de esa planta toma las
+     * cantidades reales de lo recogido (para el manifiesto de descargue); las
+     * líneas de recolecciones No recogidas o canceladas se desactivan.
+     */
+    public static function applyActualsForUnload(TransportRouteStop $unloadStop): void
+    {
+        if ($unloadStop->unload_request_id === null) {
+            return;
+        }
+
+        $pickups = TransportRouteStop::query()
+            ->where('unload_stop_id', $unloadStop->id)
+            ->with('transportSchedule.items')
+            ->get();
+
+        // /code-review 2026-11-09 (rendimiento): las líneas de la UR en una
+        // sola consulta, por `transport_schedule_item_id`.
+        $lines = UnloadRequestItem::query()
+            ->where('unload_request_id', $unloadStop->unload_request_id)
+            ->whereIn('transport_schedule_item_id', $pickups->flatMap(fn (TransportRouteStop $pickup) => $pickup->transportSchedule?->items->pluck('id') ?? [])->all())
+            ->get()
+            ->keyBy('transport_schedule_item_id');
+
+        foreach ($pickups as $pickup) {
+            foreach ($pickup->transportSchedule?->items ?? [] as $scheduleItem) {
+                $line = $lines->get($scheduleItem->id);
+
+                if ($line === null) {
+                    continue;
+                }
+
+                if ($pickup->execution_status === TransportRouteStop::STATUS_COLLECTED) {
+                    $line->forceFill(['requested_quantity' => $scheduleItem->actual_quantity ?? $scheduleItem->scheduled_quantity])->save();
+                } else {
+                    $line->forceFill(['is_active' => false])->save();
+                }
+            }
+        }
+    }
+
+    /** Spec 012 (US6): una recolección No recogida ya no baja: sus líneas se desactivan. */
+    public static function deactivateLinesForSchedule(TransportSchedule $schedule): void
+    {
+        UnloadRequestItem::query()
+            ->whereIn('transport_schedule_item_id', $schedule->items()->withTrashed()->pluck('id'))
+            ->update(['is_active' => false]);
+    }
+
+    public static function cancelUnloadRequest(UnloadRequest $unloadRequest, User $actor, string $reason, bool $authorizeActor = true): UnloadRequest
+    {
+        $cancelled = UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'CANCELLED', attributes: ['is_active' => false], authorizeActor: $authorizeActor);
+        PlantReceptionScheduleService::voidForUnloadRequestReset($cancelled, $actor, $reason);
+
+        return $cancelled;
+    }
+
+    /**
+     * @param  list<TransportRouteStop>  $pickups
+     * @return array{header: array<string, mixed>, lines: list<array<string, mixed>>}
+     */
+    private static function desiredForPlant(TransportRoute $route, int $branchId, array $pickups, ?TransportRouteStop $firstUnload): array
+    {
+        $lines = [];
+
+        foreach ($pickups as $pickup) {
+            $schedule = $pickup->transportSchedule;
+
+            foreach ($schedule->items->where('is_active', true) as $scheduleItem) {
+                $lines[] = [
+                    'transport_schedule_item_id' => $scheduleItem->id,
+                    'waste_id' => $scheduleItem->waste_id,
+                    'requested_quantity' => (float) ($scheduleItem->actual_quantity ?? $scheduleItem->scheduled_quantity),
+                    'unit_of_measure' => $scheduleItem->measurementUnit?->code ?? 'KG',
+                    'packaging_type' => $scheduleItem->packaging_type,
+                    'origin_branch_id' => $schedule->source_branch_id,
+                    'generator_organization_id' => $schedule->sourceBranch?->organization_id,
+                ];
+            }
+        }
+
+        return [
+            'header' => [
+                'receiving_branch_id' => $branchId,
+                // Revisión de seguridad 2026-11-09 (ALTO 1, D9/D10): la sede de
+                // origen va SOLO en las líneas. En la cabecera daría al
+                // Generador el camino viejo (spec 010, decisión 16) a la vista
+                // completa, con la planta, cuando sus líneas quedan inactivas.
+                'origin_branch_id' => null,
+                'vehicle_id' => $route->vehicle_id,
+                'transport_personnel_id' => $route->transport_personnel_id,
+                'assistant_personnel_id' => $route->assistant_personnel_id,
+                // R5 + hallazgo de navegador 2026-11-09: sin llegada estimada
+                // al descargue, el fin estimado del recorrido (la llegada es
+                // anterior) y, si tampoco hay, la salida (siempre presente y
+                // del mismo día). Así la UR nunca queda sin fecha.
+                'estimated_arrival_at' => $firstUnload?->planned_arrival_at ?? $route->planned_end_at ?? $route->departure_at,
+            ],
+            'lines' => $lines,
+        ];
+    }
+
+    private static function createForPlant(TransportRoute $route, array $desired, User $actor): UnloadRequest
+    {
+        $unloadRequest = new UnloadRequest;
+        $unloadRequest->fill([
+            ...$desired['header'],
+            'request_number' => self::generateRequestNumber($route->organization_id),
+            'priority' => 'NORMAL',
+            'is_active' => true,
+        ]);
+        $unloadRequest->forceFill([
+            'tenant_organization_id' => $route->organization_id,
+            'carrier_organization_id' => $route->organization_id,
+            'transport_route_id' => $route->id,
+            'transport_schedule_id' => null,
+            'service_modality' => UnloadRequest::MODALITY_COLLECTION,
+            'unload_request_status_id' => self::submittedStatusId(),
+            'submitted_at' => now(),
+            'created_by' => $actor->id,
+            'updated_by' => $actor->id,
+        ])->save();
+
+        self::syncLines($unloadRequest, $desired['lines'], $actor);
+
+        return $unloadRequest->fresh();
+    }
+
+    private static function applyDesired(UnloadRequest $unloadRequest, array $desired, User $actor): void
+    {
+        $unloadRequest->fill(collect($desired['header'])->except('receiving_branch_id')->all());
+        $unloadRequest->forceFill(['updated_by' => $actor->id])->save();
+
+        self::syncLines($unloadRequest, $desired['lines'], $actor);
+    }
+
+    /**
+     * Las líneas se ligan por `transport_schedule_item_id`; `origin_branch_id`
+     * y `generator_organization_id` solo se fijan al crearlas.
+     *
+     * @param  list<array<string, mixed>>  $lines
+     */
+    private static function syncLines(UnloadRequest $unloadRequest, array $lines, User $actor): void
+    {
+        $current = $unloadRequest->items()->where('is_active', true)->get()->keyBy('transport_schedule_item_id');
+        $wanted = collect($lines)->keyBy('transport_schedule_item_id');
+
+        foreach ($current as $scheduleItemId => $line) {
+            if (! $wanted->has($scheduleItemId)) {
+                $line->forceFill(['is_active' => false, 'updated_by' => $actor->id])->save();
+                $line->delete();
+            }
+        }
+
+        $lineNumber = 0;
+
+        foreach ($wanted as $scheduleItemId => $line) {
+            $lineNumber++;
+            $item = $current->get($scheduleItemId) ?? new UnloadRequestItem;
+
+            if (! $item->exists) {
+                $item->forceFill([
+                    'tenant_organization_id' => $unloadRequest->tenant_organization_id,
+                    'unload_request_id' => $unloadRequest->id,
+                    'transport_schedule_item_id' => $scheduleItemId,
+                    'origin_branch_id' => $line['origin_branch_id'],
+                    'generator_organization_id' => $line['generator_organization_id'],
+                    'waste_id' => $line['waste_id'],
+                    'is_active' => true,
+                    'created_by' => $actor->id,
+                ]);
+            }
+
+            $item->forceFill([
+                'requested_quantity' => $line['requested_quantity'],
+                'unit_of_measure' => $line['unit_of_measure'],
+                'packaging_type' => $line['packaging_type'],
+                'line_number' => $lineNumber,
+                'updated_by' => $actor->id,
+            ])->save();
+        }
+    }
+
+    /** Lo que la planta revisa de la UR: si cambia, se actualiza (y vuelve a Enviada si ya la había aprobado, D5). */
+    private static function signature(UnloadRequest $unloadRequest): string
+    {
+        $lines = $unloadRequest->items()->where('is_active', true)->get()
+            ->map(fn (UnloadRequestItem $line) => [(int) $line->transport_schedule_item_id, round((float) $line->requested_quantity, 3)])
+            ->sortBy(fn (array $line) => $line[0])->values()->all();
+
+        return json_encode([
+            $unloadRequest->vehicle_id, $unloadRequest->transport_personnel_id, $unloadRequest->assistant_personnel_id,
+            $unloadRequest->estimated_arrival_at?->toIso8601ZuluString(), $lines,
+        ]);
+    }
+
+    private static function desiredSignature(array $desired): string
+    {
+        $header = $desired['header'];
+        $lines = collect($desired['lines'])
+            ->map(fn (array $line) => [(int) $line['transport_schedule_item_id'], round((float) $line['requested_quantity'], 3)])
+            ->sortBy(fn (array $line) => $line[0])->values()->all();
+
+        return json_encode([
+            $header['vehicle_id'], $header['transport_personnel_id'], $header['assistant_personnel_id'],
+            $header['estimated_arrival_at'] === null ? null : Carbon::parse($header['estimated_arrival_at'])->toIso8601ZuluString(), $lines,
+        ]);
+    }
+
+    private static function submittedStatusId(): int
+    {
+        return UnloadRequestStatus::query()->where('code', 'SUBMITTED')->value('id')
+            ?? throw new \LogicException("Catálogo unload_request_statuses sin el valor 'SUBMITTED' sembrado.");
     }
 
     private static function findExistingForSchedule(int $transportScheduleId): ?UnloadRequest

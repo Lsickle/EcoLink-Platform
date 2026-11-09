@@ -1,0 +1,148 @@
+'use client'
+
+import { useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  collectCollectionRouteStop,
+  notCollectedCollectionRouteStop,
+  type CollectionRouteDetail,
+} from 'app/features/admin/api'
+import { splitRouteErrors } from './routeErrors'
+import type { EditorPickupStop } from './useCollectionRouteEditor'
+
+export const TEXTAREA_CLASS =
+  'min-h-24 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50'
+
+export const REASON_MIN = 3
+export const REASON_MAX = 2000
+
+export interface StopExecutionDialogProps {
+  mode: 'collect' | 'not_collected'
+  routeId: number
+  version: number
+  stop: EditorPickupStop
+  onClose: () => void
+  onDone: (route: CollectionRouteDetail) => void
+  /** 409: el padre muestra el aviso de recarga. */
+  onConflict?: () => void
+}
+
+/**
+ * Spec 012 (US6, FR-028): marcar una recolección Recogido, con la cantidad
+ * real de cada residuo (propuesta: la programada), o No recogido con motivo
+ * obligatorio (sus residuos vuelven a pendientes y se avisa al Generador).
+ */
+export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onDone, onConflict }: StopExecutionDialogProps) {
+  const [quantities, setQuantities] = useState<Record<number, string>>(() =>
+    Object.fromEntries(stop.items.map((item) => [item.transport_schedule_item_id ?? 0, String(item.actual_quantity ?? item.scheduled_quantity)]))
+  )
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [isSaving, setIsSaving] = useState(false)
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    setError(null)
+
+    if (mode === 'not_collected' && reason.trim().length < REASON_MIN) {
+      setError('Indique el motivo (mínimo 3 caracteres).')
+      return
+    }
+
+    const items = stop.items.map((item) => ({
+      transport_schedule_item_id: item.transport_schedule_item_id ?? 0,
+      actual_quantity: Number(quantities[item.transport_schedule_item_id ?? 0]),
+    }))
+    if (mode === 'collect' && items.some((item) => !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0 || quantities[item.transport_schedule_item_id] === '')) {
+      setError('Indique una cantidad igual o mayor que cero para cada residuo.')
+      return
+    }
+
+    setIsSaving(true)
+    try {
+      const result =
+        mode === 'collect'
+          ? await collectCollectionRouteStop(routeId, stop.stop_id ?? 0, { expectedVersion: version, items })
+          : await notCollectedCollectionRouteStop(routeId, stop.stop_id ?? 0, { expectedVersion: version, reason: reason.trim() })
+      onDone(result.collection_route)
+    } catch (caught) {
+      const errors = splitRouteErrors(caught)
+      if (errors.general.some((message) => message.startsWith('Otra persona'))) onConflict?.()
+      setError([...errors.general, ...Object.values(errors.fields), ...Object.values(errors.stops).flat()].join(' '))
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const title = mode === 'collect' ? 'Marcar recogido' : 'Marcar no recogido'
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            {stop.service_request.request_code}
+            {stop.generator ? ` · ${stop.generator.legal_name}` : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-3">
+          {mode === 'collect' ? (
+            stop.items.map((item) => {
+              const id = item.transport_schedule_item_id ?? 0
+              const unit = item.measurement_unit?.code ?? ''
+              const name = item.waste?.name ?? 'Residuo'
+              return (
+                <div key={id} className="flex flex-col gap-1.5">
+                  <Label htmlFor={`actual-${id}`} required>
+                    {`Cantidad real de ${name} (${unit})`}
+                  </Label>
+                  <Input
+                    id={`actual-${id}`}
+                    type="number"
+                    min={0}
+                    step="any"
+                    aria-required="true"
+                    value={quantities[id] ?? ''}
+                    onChange={(event) => setQuantities((current) => ({ ...current, [id]: event.target.value }))}
+                  />
+                </div>
+              )
+            })
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="notCollectedReason" required>
+                Motivo
+              </Label>
+              <textarea
+                id="notCollectedReason"
+                aria-required="true"
+                maxLength={REASON_MAX}
+                className={TEXTAREA_CLASS}
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">Los residuos vuelven a pendientes y se avisa al Generador.</p>
+            </div>
+          )}
+          {error && (
+            <p className="text-sm text-destructive" role="alert">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
+              Volver
+            </Button>
+            <Button type="submit" variant={mode === 'collect' ? 'default' : 'destructive'} disabled={isSaving}>
+              {isSaving ? 'Guardando…' : title}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

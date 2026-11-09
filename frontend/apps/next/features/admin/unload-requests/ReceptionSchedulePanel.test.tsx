@@ -329,6 +329,27 @@ describe('ReceptionSchedulePanel (spec 010, T029)', () => {
       expect(fetchReceptionScheduleNotificationsMock).toHaveBeenCalledWith(77)
     })
 
+    test('dos destinatarios con el mismo correo enmascarado y fuente se listan sin clave repetida', async () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      fetchReceptionScheduleNotificationsMock.mockResolvedValue({
+        notifications: [
+          {
+            ...notification,
+            recipients: [
+              { email: 'a***@gmail.com', source: 'CREATOR', status: 'SENT' },
+              { email: 'a***@gmail.com', source: 'CREATOR', status: 'SENT' },
+            ],
+          },
+        ],
+      })
+      renderPanel({ schedule: schedule({ status: 'SCHEDULED' }) })
+
+      expect(await screen.findAllByText('a***@gmail.com')).toHaveLength(2)
+      const duplicateKey = consoleError.mock.calls.some((call) => call.some((arg) => String(arg).includes('same key')))
+      consoleError.mockRestore()
+      expect(duplicateKey).toBe(false)
+    })
+
     // Límite de frecuencia (revisión de seguridad): se muestra, no se reintenta.
     test('notificar con 429 muestra el mensaje del límite y no recarga', async () => {
       notifyReceptionScheduleMock.mockRejectedValue(new RateLimitError(30))

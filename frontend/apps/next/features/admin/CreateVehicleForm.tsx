@@ -23,7 +23,7 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
   return <h3 className="text-sm font-semibold text-foreground">{children}</h3>
 }
 
-type FieldErrors = Partial<Record<'plateNumber' | 'vehicleTypeId' | 'manufacturingYear' | 'maxLoadCapacity' | 'capacityUnit', string>>
+type FieldErrors = Partial<Record<'plateNumber' | 'vehicleTypeId' | 'manufacturingYear' | 'maxLoadCapacity' | 'maxVolumeM3' | 'capacityUnit', string>>
 
 // Formulario de creación (POST /api/admin/vehicles) -- CU-051.1/.3, mismo
 // mecanismo EXACTO que CreateBranchForm.tsx. El selector de Organización
@@ -57,6 +57,7 @@ export function CreateVehicleForm() {
   const [manufacturingYear, setManufacturingYear] = useState('')
   const [maxLoadCapacity, setMaxLoadCapacity] = useState('')
   const [capacityUnit, setCapacityUnit] = useState('KG')
+  const [maxVolumeM3, setMaxVolumeM3] = useState('')
   const [supportsHazmat, setSupportsHazmat] = useState(false)
   const [hasGps, setHasGps] = useState(false)
 
@@ -100,6 +101,7 @@ export function CreateVehicleForm() {
       model,
       manufacturingYear: manufacturingYear ? Number(manufacturingYear) : undefined,
       maxLoadCapacity: maxLoadCapacity ? Number(maxLoadCapacity) : undefined,
+      maxVolumeM3: maxVolumeM3 ? Number(maxVolumeM3) : undefined,
       capacityUnit,
       supportsHazmat,
       hasGps,
@@ -136,6 +138,7 @@ export function CreateVehicleForm() {
         manufacturing_year: parsed.data.manufacturingYear,
         max_load_capacity: parsed.data.maxLoadCapacity,
         capacity_unit: parsed.data.capacityUnit,
+        max_volume_m3: parsed.data.maxVolumeM3,
         supports_hazmat: parsed.data.supportsHazmat,
         has_gps: parsed.data.hasGps,
         soat_expiration_date: parsed.data.soatExpirationDate || undefined,
@@ -298,6 +301,23 @@ export function CreateVehicleForm() {
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="capacityUnit" required>Unidad</Label>
                 <Input id="capacityUnit" aria-required="true" value={capacityUnit} onChange={(event) => setCapacityUnit(event.target.value)} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="maxVolumeM3">Capacidad (m³)</Label>
+                <Input
+                  id="maxVolumeM3"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={maxVolumeM3}
+                  onChange={(event) => setMaxVolumeM3(event.target.value)}
+                  aria-invalid={Boolean(fieldErrors.maxVolumeM3)}
+                />
+                {fieldErrors.maxVolumeM3 && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {fieldErrors.maxVolumeM3}
+                  </p>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-4">

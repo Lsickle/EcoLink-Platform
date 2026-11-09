@@ -105,6 +105,14 @@ describe('useTransportScheduleCalendarState', () => {
     expect(result.current.isDialogOpen).toBe(false)
   })
 
+  // Spec 012 (contracts/api.md, hallazgo 2026-11-09): solo las solicitudes que
+  // el actor puede programar; el Gestor no ve como disponible una de cadena.
+  test('pide solo las solicitudes programables (schedulable=1)', async () => {
+    renderState()
+    await waitFor(() => expect(fetchServiceRequestsMock).toHaveBeenCalled())
+    expect(fetchServiceRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ schedulable: true }))
+  })
+
   test('beginDrop opens the dialog and resolves the eligible items for that request', async () => {
     const { result } = renderState()
     await waitFor(() => expect(result.current.pendingRequests).toHaveLength(2))
@@ -253,5 +261,30 @@ describe('useTransportScheduleCalendarState', () => {
     expect(result.current.pendingDrop).toBeNull()
     expect(result.current.pendingRequests).toHaveLength(2)
     expect(result.current.scheduledEvents).toHaveLength(0)
+  })
+
+  // Spec 012 (FR-033): lo ya programado (en un recorrido o aquí) no se ofrece.
+  test('omite solicitudes ya programadas por completo y los residuos con is_scheduled', async () => {
+    fetchServiceRequestsMock.mockResolvedValue({
+      ...emptyPage,
+      data: [pendingRequest, { ...secondPendingRequest, scheduling_status: 'SCHEDULED' }],
+    })
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: {
+        id: pendingRequest.id,
+        branch: { id: 3, name: 'Bodega Central' },
+        items: [eligibleItem, { ...eligibleItem, id: 41, waste_name_snapshot: 'En recorrido', is_scheduled: true }],
+      },
+    })
+    const { result } = renderState()
+
+    await waitFor(() => expect(result.current.pendingRequests).toHaveLength(1))
+    expect(result.current.pendingRequests[0]!.id).toBe(1)
+
+    act(() => {
+      result.current.beginDrop(1, '2026-09-30T10:00:00-05:00', false)
+    })
+    await waitFor(() => expect(result.current.pendingDrop?.isLoadingItems).toBe(false))
+    expect(result.current.pendingDrop?.eligibleItems.map((item) => item.id)).toEqual([40])
   })
 })

@@ -2,13 +2,13 @@
 
 namespace App\Services;
 
-use Closure;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestStatus;
 use App\Models\User;
 use App\Models\Workflow;
 use App\Models\WorkflowLog;
 use App\Models\WorkflowTransition;
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -48,6 +48,7 @@ class UnloadRequestWorkflowService
         string $toCode,
         ?Closure $whileLocked = null,
         array $attributes = [],
+        bool $authorizeActor = true,
     ): UnloadRequest {
         $unloadRequest->loadMissing('unloadRequestStatus');
         $fromCode = $unloadRequest->unloadRequestStatus?->code;
@@ -71,7 +72,11 @@ class UnloadRequestWorkflowService
             ]);
         }
 
-        self::assertActorAuthorizedForTransition($actor, $transition);
+        // Spec 012: efecto automático de otra acción ya autorizada (p. ej. la
+        // cancelación de la Solicitud de Cargue por el Generador).
+        if ($authorizeActor) {
+            self::assertActorAuthorizedForTransition($actor, $transition);
+        }
 
         $statusId = self::resolveStatusId($toCode);
 

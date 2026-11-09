@@ -29,6 +29,7 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { ServiceRequestCollectionsBlock, SCHEDULING_STATUS_LABEL } from './ServiceRequestCollectionsBlock'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -410,6 +411,12 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                 <Badge variant={statusBadgeVariant}>{detail.service_status?.name ?? '—'}</Badge>
                 {/* Spec 011 (FR-030) */}
                 {detail.is_exclusive_service && <Badge variant="secondary">Servicio exclusivo</Badge>}
+                {/* Spec 012 (FR-007): estado de programación, solo en una solicitud Aprobada. */}
+                {detail.scheduling_status && (
+                  <Badge variant={detail.scheduling_status === 'PARTIAL' ? 'outline' : 'secondary'}>
+                    {SCHEDULING_STATUS_LABEL[detail.scheduling_status]}
+                  </Badge>
+                )}
               </div>
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Solicitud de Cargue</p>
               <p className="text-sm text-muted-foreground">
@@ -564,6 +571,16 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           )}
         </CardContent>
       </Card>
+
+      {/* Spec 012 (FR-018, D9): solo llega para el Generador dueño. */}
+      {isGeneratorView && detail.collections && (
+        <ServiceRequestCollectionsBlock
+          collections={detail.collections}
+          wasteNames={Object.fromEntries(
+            detail.items.filter(isFullServiceRequestItem).map((item) => [item.id, item.waste_name_snapshot ?? 'Residuo'])
+          )}
+        />
+      )}
 
       <Card>
         <CardContent className="flex flex-col gap-4">
