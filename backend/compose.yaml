@@ -26,7 +26,10 @@ services:
             - redis
     laravel.queue:
         image: 'sail-8.4/app'
-        command: php artisan queue:work --tries=3 --backoff=3
+        # Spec 012b (research R4, B1 2026-11-10): `geo-routing` (km) antes que
+        # `geo-geocode` (lotes y sugerencias de ubicación) y `default` (correos).
+        # Replicar en el despliegue.
+        command: php artisan queue:work --queue=geo-routing,geo-geocode,default --tries=3 --backoff=3
         restart: unless-stopped
         environment:
             WWWUSER: '${WWWUSER}'

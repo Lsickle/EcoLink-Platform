@@ -1,4 +1,12 @@
 // ---- Planificador de recorridos (/api/admin/collection-routes, spec 012) ---
+import type {
+  CollectionRouteCapabilities,
+  CollectionRouteMissingLocation,
+  GeoLocation,
+  KmCalculation,
+  KmSource,
+} from './geoTypes'
+
 // Tipos tomados del backend REAL (`CollectionRouteController`,
 // `CollectionRouteResource`, `CollectionRouteReadOnlyView`), no solo del
 // contrato. Un recorrido es una `transport_routes` con `route_kind = TRIP`
@@ -17,6 +25,7 @@ export type CollectionRouteWarningCode =
   | 'MISSING_VOLUME'
   | 'RESOURCE_OVERLAP'
   | 'PLANT_NOT_TREATMENT_BRANCH'
+  | 'BRANCH_LOCATION_CHANGED'
 
 export type CollectionRouteWarning = {
   code: CollectionRouteWarningCode | string
@@ -26,6 +35,8 @@ export type CollectionRouteWarning = {
   stop_index?: number | null
   field?: string
   other_route_id?: number
+  /** `BRANCH_LOCATION_CHANGED` (spec 012b, M3): cuándo se recalcularon los km. */
+  at?: string
 }
 
 export type CollectionRouteLoad = { kg: number; m3: number; missing_weight: boolean; missing_volume: boolean }
@@ -90,6 +101,10 @@ export type CollectionRoutePendingRequest = {
     address: string | null
     municipality: { id: number; name: string } | null
     locality: { id: number; name: string } | null
+    // Spec 012b (US5, P6): ubicación estándar y, si está por confirmar, el
+    // punto sugerido (se dibuja como tal, FR-003).
+    location?: GeoLocation
+    suggested?: { latitude: number; longitude: number }
   } | null
   gestor_organization_id: number | null
   items: CollectionRoutePendingItem[]
@@ -169,6 +184,11 @@ type CollectionRouteStopBase = {
   stop_sequence: number
   execution_status: string | null
   leg_km: number | null
+  // Spec 012b (US2, R5): origen, duración y geometría (polyline5) del tramo
+  // que LLEGA a esta parada. `null` = sin km / por recalcular.
+  leg_km_source?: KmSource | null
+  leg_duration_seconds?: number | null
+  leg_geometry?: string | null
   cumulative_km: number | null
   load_after: CollectionRouteLoad | null
   executed_at: string | null
@@ -185,7 +205,13 @@ export type CollectionRoutePickupStop = CollectionRouteStopBase & {
     is_exclusive_service: boolean
   } | null
   generator: { id: number; legal_name: string } | null
-  branch: { id: number; name: string; address: string | null; locality: { id: number; name: string } | null } | null
+  branch: {
+    id: number
+    name: string
+    address: string | null
+    locality: { id: number; name: string } | null
+    location?: GeoLocation
+  } | null
   pickup_window_start: string | null
   pickup_window_end: string | null
   unload_stop_id: number | null
@@ -197,7 +223,7 @@ export type CollectionRoutePickupStop = CollectionRouteStopBase & {
 
 export type CollectionRouteUnloadStop = CollectionRouteStopBase & {
   stop_type: 'UNLOAD'
-  unload_branch: { id: number; name: string; organization_id: number } | null
+  unload_branch: { id: number; name: string; organization_id: number; location?: GeoLocation } | null
   planned_arrival_at: string | null
   unload_request: { id: number; request_number: string; status: { code: string; name: string } | null } | null
 }
@@ -227,9 +253,24 @@ export type CollectionRouteDetail = {
   } | null
   driver: CollectionRoutePersonnel | null
   assistant: CollectionRoutePersonnel | null
-  start_branch: { id: number; name: string } | null
+  start_branch: { id: number; name: string; location?: GeoLocation } | null
   observations: string | null
   return_leg_km: number | null
+  // Spec 012b (US2, US3, contracts): regreso, cálculo de km, capacidades y
+  // sedes por confirmar. Opcionales: el backend de la 012 no los mandaba.
+  return_leg_km_source?: KmSource | null
+  return_leg_duration_seconds?: number | null
+  return_leg_geometry?: string | null
+  total_duration_seconds?: number | null
+  km_calculation?: KmCalculation
+  capabilities?: CollectionRouteCapabilities
+  missing_locations?: CollectionRouteMissingLocation[]
+  /**
+   * Spec 012b, M3 (revisión de seguridad 2026-11-10): última vez que OTRA
+   * organización confirmó la ubicación de una sede del recorrido y se
+   * recalcularon sus km. Con valor, `warnings[]` trae `BRANCH_LOCATION_CHANGED`.
+   */
+  branch_location_changed_at?: string | null
   total_km: number | null
   km_is_partial: boolean
   pickup_count: number
@@ -255,7 +296,8 @@ export type CollectionRouteReadOnlyPickupStop = {
   stop_type: 'PICKUP'
   execution_status: string | null
   service_request: { id: number; request_code: string }
-  branch: { id: number; name: string; address: string | null } | null
+  // Spec 012b (FR-014, R7): solo sus sedes, lat/lng solo confirmadas.
+  branch: { id: number; name: string; address: string | null; location?: GeoLocation } | null
   pickup_window_start: string | null
   pickup_window_end: string | null
   items: Array<{
@@ -270,7 +312,7 @@ export type CollectionRouteReadOnlyUnloadStop = {
   stop_sequence: number
   stop_type: 'UNLOAD'
   execution_status: string | null
-  unload_branch: { id: number; name: string; address: string | null }
+  unload_branch: { id: number; name: string; address: string | null; location?: GeoLocation }
   planned_arrival_at: string | null
   unload_request: { id: number; request_number: string } | null
 }
@@ -310,6 +352,7 @@ export type CollectionRoutePickupStopPayload = {
   pickup_window_start?: string | null
   pickup_window_end?: string | null
   leg_km?: number | null
+  leg_km_source?: KmSource | null
 }
 
 export type CollectionRouteUnloadStopPayload = {
@@ -318,6 +361,7 @@ export type CollectionRouteUnloadStopPayload = {
   unload_branch_id: number
   planned_arrival_at?: string | null
   leg_km?: number | null
+  leg_km_source?: KmSource | null
 }
 
 export type CollectionRouteStopPayload = CollectionRoutePickupStopPayload | CollectionRouteUnloadStopPayload
@@ -331,6 +375,7 @@ export type CollectionRoutePayload = {
   departure_at: string
   planned_end_at?: string | null
   return_leg_km?: number | null
+  return_leg_km_source?: KmSource | null
   observations?: string | null
   stops?: CollectionRouteStopPayload[]
 }

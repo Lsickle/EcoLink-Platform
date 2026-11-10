@@ -1,7 +1,13 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import type { CollectionRouteReadOnly } from 'app/features/admin/api'
+import { geoMapState, lastGeoMapProps, resetGeoMapMock } from '../../../test/mocks/GeoMapMock'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
+
+vi.mock('@/features/admin/maps/GeoMap', async () => {
+  const { GeoMapMock } = await import('../../../test/mocks/GeoMapMock')
+  return { GeoMap: GeoMapMock }
+})
 
 const route: CollectionRouteReadOnly = {
   id: 70,
@@ -59,5 +65,44 @@ describe('CollectionRouteReadOnlyView (US4, FR-016)', () => {
     expect(screen.queryByRole('meter')).not.toBeInTheDocument()
     expect(screen.queryByText(/km/)).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+})
+
+// Spec 012b (FR-014, FR-024, R7, T086): el mapa del Gestor de la cadena
+// muestra SOLO lo que recibe: marcadores sueltos 1..n, sin línea ni base.
+describe('CollectionRouteReadOnlyView: mapa (spec 012b)', () => {
+  beforeEach(() => resetGeoMapMock())
+
+  const withLocations: CollectionRouteReadOnly = {
+    ...route,
+    stops: [
+      { ...(route.stops[0] as Extract<CollectionRouteReadOnly['stops'][number], { stop_type: 'PICKUP' }>), branch: { id: 140, name: 'Sede Calle 80', address: 'Cra 80', location: { status: 'CONFIRMED', latitude: 4.6915, longitude: -74.0819 } } },
+      { ...(route.stops[1] as Extract<CollectionRouteReadOnly['stops'][number], { stop_type: 'UNLOAD' }>), unload_branch: { id: 55, name: 'Planta Mosquera', address: 'Km 3', location: { status: 'CONFIRMED', latitude: 4.7083, longitude: -74.2303 } } },
+    ],
+  }
+
+  test('marcadores numerados como la lista renumerada, sin línea ni base', () => {
+    render(<CollectionRouteReadOnlyView route={withLocations} />)
+    const props = lastGeoMapProps('Mapa de sus paradas')
+    expect(props.markers?.map((marker) => [marker.label, marker.kind])).toEqual([
+      ['1', 'PICKUP'],
+      ['2', 'UNLOAD'],
+    ])
+    expect(props.lines ?? []).toEqual([])
+    expect(props.markers?.some((marker) => marker.kind === 'BASE')).toBe(false)
+  })
+
+  test('una sede sin ubicación confirmada no se dibuja', () => {
+    const partial: CollectionRouteReadOnly = {
+      ...withLocations,
+      stops: [withLocations.stops[0]!, { ...(withLocations.stops[1] as Extract<CollectionRouteReadOnly['stops'][number], { stop_type: 'UNLOAD' }>), unload_branch: { id: 55, name: 'Planta Mosquera', address: 'Km 3', location: { status: 'PENDING', latitude: null, longitude: null } } }],
+    }
+    render(<CollectionRouteReadOnlyView route={partial} />)
+    expect(lastGeoMapProps().markers).toHaveLength(1)
+  })
+
+  test('sin coordenadas no hay mapa', () => {
+    render(<CollectionRouteReadOnlyView route={route} />)
+    expect(geoMapState.props).toHaveLength(0)
   })
 })

@@ -231,7 +231,7 @@ import type {
 
 export { apiUrl } from '../../lib/api-client'
 
-export { ApiValidationError, ConflictError, RateLimitError } from '../../lib/api-client'
+export { ApiValidationError, ConflictError, GeoServiceError, RateLimitError } from '../../lib/api-client'
 
 function buildQuery(params: Record<string, number | string | undefined>): string {
   const query = new URLSearchParams()
@@ -1702,7 +1702,7 @@ export async function createBranch(payload: CreateBranchPayload): Promise<{ bran
 export async function updateBranch(
   id: number | string,
   payload: UpdateBranchPayload
-): Promise<{ branch: AdminBranch }> {
+): Promise<{ branch: AdminBranch; location_reset?: boolean }> {
   return apiFetch(`/api/admin/branches/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
 }
 
@@ -3196,19 +3196,22 @@ export async function fetchCollectionRoutePendingItems(
     page?: number
     perPage?: number
     organizationId?: number | string
+    // Spec 012b (US5): detalle de lo seleccionado en el mapa (<= 200).
+    serviceRequestIds?: number[]
   } = {}
 ): Promise<CollectionRoutePendingPage> {
-  return apiFetch(
-    `/api/admin/collection-routes/pending-items${buildQuery({
-      department_id: params.departmentId,
-      municipality_id: params.municipalityId,
-      locality_id: params.localityId,
-      search: params.search || undefined,
-      page: params.page,
-      per_page: params.perPage,
-      organization_id: params.organizationId,
-    })}`
-  )
+  const base = buildQuery({
+    department_id: params.departmentId,
+    municipality_id: params.municipalityId,
+    locality_id: params.localityId,
+    search: params.search || undefined,
+    page: params.page,
+    per_page: params.perPage,
+    organization_id: params.organizationId,
+  })
+  const ids = (params.serviceRequestIds ?? []).map((id) => `service_request_ids[]=${encodeURIComponent(String(id))}`).join('&')
+  const qs = ids === '' ? base : base === '' ? `?${ids}` : `${base}&${ids}`
+  return apiFetch(`/api/admin/collection-routes/pending-items${qs}`)
 }
 
 // GET /collection-routes/resources (spec 012, hallazgo 2026-11-09):
@@ -4108,3 +4111,7 @@ export function isUnloadRequestGeneratorView(
   return 'is_generator_view' in detail && detail.is_generator_view === true
 }
 export type * from './collectionRouteTypes'
+
+// Spec 012b: ubicación de sedes, km, "Sugerir orden", pendientes en el mapa y lote.
+export type * from './geoTypes'
+export * from './geoApi'

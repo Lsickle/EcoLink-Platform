@@ -9,7 +9,10 @@ use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteLoadCalculator;
+use App\Services\Geo\Contracts\RoutingService;
+use App\Services\Geo\GeoCapabilities;
 use App\Services\LoadMeasurementService;
+use App\Services\RouteKmService;
 
 /**
  * Spec 012 (contracts/api.md "GET /collection-routes/{id}", T032): vista
@@ -25,6 +28,13 @@ class CollectionRouteResource
     /** Columnas de persona de la spec 009 (decisión 15, Ley 1581). */
     public const PERSON_COLUMNS = 'id,full_name,document_type,document_number';
 
+    /**
+     * Spec 012b (R7): columnas de ubicación de las sedes que esta vista ya
+     * muestra (base, recolecciones, plantas). Solo para armar `location`
+     * (lat/lng solo CONFIRMED) y `missing_locations`; nunca `suggested_*`.
+     */
+    public const BRANCH_LOCATION_COLUMNS = 'organization_id,location_status,latitude,longitude,location_confirmed_by_organization_id';
+
     public const RELATIONS = [
         'transportStatus:id,code,name',
         'vehicle',
@@ -32,7 +42,7 @@ class CollectionRouteResource
         'driver.person:'.self::PERSON_COLUMNS,
         'assistant:id,person_id',
         'assistant.person:'.self::PERSON_COLUMNS,
-        'startBranch:id,name',
+        'startBranch:id,name,'.self::BRANCH_LOCATION_COLUMNS,
     ];
 
     public const STOP_RELATIONS = [
@@ -40,14 +50,14 @@ class CollectionRouteResource
         'transportSchedule.transportStatus:id,code',
         'transportSchedule.wasteServiceRequest:id,request_code,flow_type,is_exclusive_service,organization_id,counterparty_organization_id,gestor_organization_id',
         'transportSchedule.wasteServiceRequest.organization:id,legal_name',
-        'transportSchedule.sourceBranch:id,name,address,locality_id,municipality_id',
+        'transportSchedule.sourceBranch:id,name,address,locality_id,municipality_id,'.self::BRANCH_LOCATION_COLUMNS,
         'transportSchedule.sourceBranch.locality:id,name',
         'transportSchedule.items.waste:id,name,code',
         'transportSchedule.items.measurementUnit:id,code',
         'transportSchedule.items.wasteServiceRequestItem:id,waste_treatment_approval_id',
         'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval:id,branch_treatment_id',
         'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval.branchTreatment:id,branch_id',
-        'unloadBranch:id,name,organization_id',
+        'unloadBranch:id,name,'.self::BRANCH_LOCATION_COLUMNS,
         'unloadRequest:id,request_number,unload_request_status_id',
         'unloadRequest.unloadRequestStatus:id,code,name',
     ];
@@ -66,7 +76,13 @@ class CollectionRouteResource
 
         $capacityKg = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle);
         $capacityM3 = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle);
-        $totals = CollectionRouteLoadCalculator::calculate($route, $stops, $capacityKg, $capacityM3);
+        $totals = CollectionRouteLoadCalculator::calculate($route, $stops, $capacityKg, $capacityM3, $route->startBranch?->hasConfirmedLocation() ?? false);
+
+        // Spec 012b (US2, US3, contracts): tramos, estado del cálculo, sedes
+        // por confirmar y capacidades, sin consultas por parada.
+        $km = app(RouteKmService::class);
+        $plan = $km->plan($route, $route->startBranch, $stops);
+        $capabilities = app(GeoCapabilities::class)->forRequest();
 
         $presented = [
             'id' => $route->id,
@@ -86,11 +102,19 @@ class CollectionRouteResource
             ],
             'driver' => self::personnel($route->driver),
             'assistant' => self::personnel($route->assistant),
-            'start_branch' => $route->startBranch === null ? null : ['id' => $route->startBranch->id, 'name' => $route->startBranch->name],
+            'start_branch' => $route->startBranch === null ? null : ['id' => $route->startBranch->id, 'name' => $route->startBranch->name, 'location' => $route->startBranch->locationPayload()],
             'observations' => $route->observations,
             'return_leg_km' => self::number($route->return_leg_km),
+            'return_leg_km_source' => $route->return_leg_km_source,
+            'return_leg_duration_seconds' => $route->return_leg_duration_seconds,
+            'return_leg_geometry' => $route->return_leg_geometry,
             'total_km' => $totals['total_km'],
             'km_is_partial' => $totals['km_is_partial'],
+            'total_duration_seconds' => $route->total_duration_seconds,
+            'km_calculation' => self::kmCalculation($route),
+            'branch_location_changed_at' => $route->branch_location_changed_at?->toJSON(),
+            'capabilities' => self::capabilities($route, $stops, $capabilities),
+            'missing_locations' => $km->missingLocations($plan, request()->user()),
             'pickup_count' => $stops->where('stop_type', TransportRouteStop::TYPE_PICKUP)->count(),
             'unload_count' => $stops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->count(),
             'max_load_kg' => $totals['max_kg'],
@@ -104,10 +128,80 @@ class CollectionRouteResource
             'finished_at' => $route->finished_at?->toJSON(),
             'cancelled_at' => $route->cancelled_at?->toJSON(),
             'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null))->values()->all(),
-            'warnings' => CollectionRouteEditor::warnings($route, $stops, $totals),
+            'warnings' => [...CollectionRouteEditor::warnings($route, $stops, $totals), ...self::locationChangedWarnings($route)],
         ];
 
         return $withOrganization ? ['organization_id' => (int) $route->organization_id, ...$presented] : $presented;
+    }
+
+    /**
+     * Spec 012b, M3 (revisión de seguridad 2026-11-10): otra organización
+     * cambió la ubicación de una sede del recorrido y sus km se recalcularon.
+     *
+     * @return list<array{code: string, at: string, message: string}>
+     */
+    private static function locationChangedWarnings(TransportRoute $route): array
+    {
+        if ($route->branch_location_changed_at === null) {
+            return [];
+        }
+
+        return [[
+            'code' => 'BRANCH_LOCATION_CHANGED',
+            'at' => $route->branch_location_changed_at->toJSON(),
+            'message' => 'La ubicación de una sede cambió; km recalculados ('.$route->branch_location_changed_at->timezone(config('app.timezone'))->format('d/m/Y H:i').').',
+        ]];
+    }
+
+    /**
+     * Spec 012b (contracts `km_calculation`): estado del cálculo y la
+     * atribución del proveedor (FR-023), que entrega el backend.
+     *
+     * @return array{status: string, requested_at: string|null, finished_at: string|null, message: string|null, attribution: string}
+     */
+    public static function kmCalculation(TransportRoute $route): array
+    {
+        return [
+            'status' => $route->km_calc_status ?? TransportRoute::KM_IDLE,
+            'requested_at' => $route->km_calc_requested_at?->toJSON(),
+            'finished_at' => $route->km_calc_finished_at?->toJSON(),
+            'message' => $route->km_calc_message,
+            'attribution' => app(RoutingService::class)->attribution(),
+        ];
+    }
+
+    /**
+     * Spec 012b (R10, contracts `capabilities`): `suggest_order` es false
+     * fuera de BOR/CONF, con servicio exclusivo (US4-6) o sin optimizador.
+     *
+     * Hallazgo web 2026-11-10: `routing_reason` dice por qué no hay km.
+     *   - `NOT_CONFIGURED` / `QUOTA_EXCEEDED` del servicio (`routing: false`);
+     *   - si el servicio está disponible ahora pero la última corrida del job
+     *     de ESTE recorrido terminó `UNAVAILABLE` o `QUOTA_EXCEEDED` (caída o
+     *     tope diario de la organización), ese estado (`routing: true`: se
+     *     puede reintentar "Calcular km").
+     *
+     * @param  array{routing: bool, routing_reason: string|null, optimization: bool, optimization_reason: string|null}  $capabilities
+     * @return array{routing: bool, routing_reason: string|null, optimization: bool, suggest_order: bool, suggest_order_reason: string|null}
+     */
+    private static function capabilities(TransportRoute $route, iterable $stops, array $capabilities): array
+    {
+        $reason = match (true) {
+            ! in_array($route->transportStatus?->code, ['BOR', 'CONF'], true) => 'STATUS',
+            self::isExclusive($stops) => 'EXCLUSIVE_SERVICE',
+            default => $capabilities['optimization_reason'],
+        };
+
+        $routingReason = $capabilities['routing_reason']
+            ?? (in_array($route->km_calc_status, [TransportRoute::KM_UNAVAILABLE, TransportRoute::KM_QUOTA_EXCEEDED], true) ? $route->km_calc_status : null);
+
+        return [
+            'routing' => $capabilities['routing'],
+            'routing_reason' => $routingReason,
+            'optimization' => $capabilities['optimization'],
+            'suggest_order' => $reason === null,
+            'suggest_order_reason' => $reason,
+        ];
     }
 
     /** US7: el recorrido lleva una solicitud con servicio exclusivo. */
@@ -134,6 +228,9 @@ class CollectionRouteResource
             'stop_type' => $stop->stop_type,
             'execution_status' => $stop->execution_status,
             'leg_km' => self::number($stop->leg_km),
+            'leg_km_source' => $stop->leg_km_source,
+            'leg_duration_seconds' => $stop->leg_duration_seconds,
+            'leg_geometry' => $stop->leg_geometry,
             'cumulative_km' => $computed['cumulative_km'] ?? null,
             'load_after' => $computed['load_after'] ?? null,
             'executed_at' => $stop->executed_at?->toJSON(),
@@ -142,7 +239,7 @@ class CollectionRouteResource
         if (! $stop->isPickup()) {
             return [
                 ...$base,
-                'unload_branch' => $stop->unloadBranch === null ? null : ['id' => $stop->unloadBranch->id, 'name' => $stop->unloadBranch->name, 'organization_id' => $stop->unloadBranch->organization_id],
+                'unload_branch' => $stop->unloadBranch === null ? null : ['id' => $stop->unloadBranch->id, 'name' => $stop->unloadBranch->name, 'organization_id' => $stop->unloadBranch->organization_id, 'location' => $stop->unloadBranch->locationPayload()],
                 'planned_arrival_at' => $stop->planned_arrival_at?->toJSON(),
                 'unload_request' => $stop->unloadRequest === null ? null : [
                     'id' => $stop->unloadRequest->id,
@@ -172,6 +269,7 @@ class CollectionRouteResource
                 'name' => $branch->name,
                 'address' => $branch->address,
                 'locality' => $branch->locality === null ? null : ['id' => $branch->locality->id, 'name' => $branch->locality->name],
+                'location' => $branch->locationPayload(),
             ],
             'pickup_window_start' => $schedule?->pickup_window_start?->toJSON(),
             'pickup_window_end' => $schedule?->pickup_window_end?->toJSON(),

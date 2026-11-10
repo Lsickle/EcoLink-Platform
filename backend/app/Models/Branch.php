@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasUuid;
+use App\Services\Geo\Data\GeoPoint;
 use Database\Factories\BranchFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -29,6 +30,12 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 // `is_primary` NO está en el Fillable a propósito: solo lo escribe
 // `BranchPrimaryService`, que mantiene la regla de una principal por
 // organización.
+//
+// Spec 012b (FR-001 a FR-006, research R6.1): las columnas de ubicación
+// (`latitude`, `longitude`, `location_*`, `suggested_*`) tampoco van en el
+// Fillable, mismo criterio: solo las escribe `BranchGeolocationService`
+// (sugerir, confirmar, volver a por confirmar) con `forceFill()` sobre una
+// lista blanca. Así `PUT /branches/{id}` nunca las acepta (FR-006).
 #[Fillable([
     'organization_id', 'branch_type_id', 'code', 'name', 'status',
     'country_id', 'department_id', 'municipality_id', 'locality_id',
@@ -42,6 +49,49 @@ class Branch extends Model
     /** @use HasFactory<BranchFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    /** Spec 012b (data-model "Estados de la ubicación"). */
+    public const LOCATION_NONE = 'NONE';
+
+    public const LOCATION_PENDING = 'PENDING';
+
+    public const LOCATION_CONFIRMED = 'CONFIRMED';
+
+    public const SOURCE_SUGGESTED = 'SUGGESTED';
+
+    public const SOURCE_MANUAL = 'MANUAL';
+
+    public const SUGGESTION_FOUND = 'FOUND';
+
+    public const SUGGESTION_NOT_FOUND = 'NOT_FOUND';
+
+    public const SUGGESTION_FAILED = 'FAILED';
+
+    /**
+     * Spec 012b (FR-024, D9/D10, research R7): las coordenadas NUNCA salen por
+     * la serialización genérica (`toArray()`), que usan vistas de otras
+     * organizaciones (p. ej. la planta enmascarada del Generador). Cada
+     * presenter que puede mostrarlas agrega `location` explícitamente.
+     *
+     * @var list<string>
+     */
+    protected $hidden = [
+        'latitude', 'longitude', 'location_status', 'location_source', 'location_confirmed_by',
+        'location_confirmed_by_organization_id', 'location_confirmed_at', 'suggested_latitude',
+        'suggested_longitude', 'location_suggested_at', 'location_suggestion_status',
+        'location_suggestion_provider', 'location_suggestion_precision', 'location_version',
+    ];
+
+    /**
+     * Spec 012b (FR-004, B2): firma de los campos que forman la consulta al
+     * buscador (dirección, municipio, departamento). Su cambio devuelve la
+     * sede a "por confirmar"; la localidad no entra en la consulta, así que
+     * cambiarla sola no la invalida (revisión 2026-11-10).
+     */
+    public function addressSignature(): string
+    {
+        return sha1(json_encode([trim((string) $this->address), $this->municipality_id, $this->department_id]));
+    }
+
     protected function casts(): array
     {
         return [
@@ -51,7 +101,68 @@ class Branch extends Model
             'operational_capacity_kg' => 'decimal:2',
             'operational_capacity_liters' => 'decimal:2',
             'operational_capacity_m3' => 'decimal:2',
+            'latitude' => 'float',
+            'longitude' => 'float',
+            'suggested_latitude' => 'float',
+            'suggested_longitude' => 'float',
+            'location_confirmed_at' => 'datetime',
+            'location_suggested_at' => 'datetime',
+            'location_version' => 'integer',
         ];
+    }
+
+    /** Spec 012b (FR-003): solo una coordenada confirmada cuenta para km y optimización. */
+    public function hasConfirmedLocation(): bool
+    {
+        return $this->location_status === self::LOCATION_CONFIRMED && $this->latitude !== null && $this->longitude !== null;
+    }
+
+    /** Spec 012b (FR-003, P1): el punto confirmado, o null (una `PENDING` con punto anterior NO cuenta). */
+    public function confirmedPoint(): ?GeoPoint
+    {
+        return $this->hasConfirmedLocation() ? new GeoPoint((float) $this->latitude, (float) $this->longitude) : null;
+    }
+
+    /** Spec 012b (FR-006): la confirmó la organización dueña (prevalece). */
+    public function isLocationConfirmedByOwner(): bool
+    {
+        return $this->location_status === self::LOCATION_CONFIRMED
+            && $this->location_confirmed_by_organization_id !== null
+            && (int) $this->location_confirmed_by_organization_id === (int) $this->organization_id;
+    }
+
+    /**
+     * Objeto `location` estándar de la API (contracts/api.md): lat/lng solo
+     * con `CONFIRMED`; nunca `suggested_*` ni datos de confirmación.
+     *
+     * @return array{status: string, latitude: float|null, longitude: float|null}
+     */
+    public function locationPayload(): array
+    {
+        $confirmed = $this->hasConfirmedLocation();
+
+        return [
+            'status' => $this->location_status ?? self::LOCATION_NONE,
+            'latitude' => $confirmed ? (float) $this->latitude : null,
+            'longitude' => $confirmed ? (float) $this->longitude : null,
+        ];
+    }
+
+    /** Spec 012b (US6): Solicitudes de Cargue de la sede (conteo en "Sedes por confirmar"). */
+    public function serviceRequests(): HasMany
+    {
+        return $this->hasMany(WasteServiceRequest::class);
+    }
+
+    /** Spec 012b (FR-001): quién confirmó la ubicación. */
+    public function locationConfirmedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'location_confirmed_by');
+    }
+
+    public function locationConfirmedByOrganization(): BelongsTo
+    {
+        return $this->belongsTo(Organization::class, 'location_confirmed_by_organization_id');
     }
 
     public function organization(): BelongsTo

@@ -3,12 +3,26 @@
 namespace App\Providers;
 
 use App\Models\User;
+use App\Services\Geo\CachedGeocoder;
+use App\Services\Geo\Contracts\Geocoder;
+use App\Services\Geo\Contracts\RouteOptimizer;
+use App\Services\Geo\Contracts\RoutingService;
+use App\Services\Geo\FakeGeocoder;
+use App\Services\Geo\FakeRouteOptimizer;
+use App\Services\Geo\FakeRoutingService;
+use App\Services\Geo\GeoDailyQuota;
+use App\Services\Geo\NominatimGeocoder;
+use App\Services\Geo\NullRouteOptimizer;
+use App\Services\Geo\NullRoutingService;
+use App\Services\Geo\OpenRouteServiceOptimizer;
+use App\Services\Geo\OpenRouteServiceRouting;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -17,7 +31,42 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->registerGeoProviders();
+    }
+
+    /**
+     * Spec 012b (research R1.1, R10, FR-020, SC-007): el proveedor de cada
+     * servicio externo se elige por configuración (`config/services.php`).
+     * Los fakes son singletons para que los tests los configuren; los
+     * contratos se resuelven en cada uso (`bind`), así un cambio de
+     * configuración surte efecto. Sin `ORS_API_KEY`, `ors` resuelve Null
+     * ("no disponible"). Un proveedor desconocido falla con un mensaje claro.
+     */
+    private function registerGeoProviders(): void
+    {
+        $this->app->singleton(FakeGeocoder::class);
+        $this->app->singleton(FakeRoutingService::class);
+        $this->app->singleton(FakeRouteOptimizer::class);
+
+        $this->app->bind(Geocoder::class, fn ($app) => new CachedGeocoder(match ($provider = config('services.geo.geocoder')) {
+            'nominatim' => $app->make(NominatimGeocoder::class),
+            'fake' => $app->make(FakeGeocoder::class),
+            default => throw new InvalidArgumentException("GEOCODER_PROVIDER desconocido: '{$provider}'. Valores admitidos: nominatim, fake."),
+        }));
+
+        $hasOrsKey = fn () => trim((string) config('services.ors.api_key')) !== '';
+
+        $this->app->bind(RoutingService::class, fn ($app) => match ($provider = config('services.geo.routing')) {
+            'ors' => $hasOrsKey() ? $app->make(OpenRouteServiceRouting::class) : new NullRoutingService,
+            'fake' => $app->make(FakeRoutingService::class),
+            default => throw new InvalidArgumentException("ROUTING_PROVIDER desconocido: '{$provider}'. Valores admitidos: ors, fake."),
+        });
+
+        $this->app->bind(RouteOptimizer::class, fn ($app) => match ($provider = config('services.geo.optimizer')) {
+            'ors' => $hasOrsKey() ? $app->make(OpenRouteServiceOptimizer::class) : new NullRouteOptimizer,
+            'fake' => $app->make(FakeRouteOptimizer::class),
+            default => throw new InvalidArgumentException("ROUTE_OPTIMIZER_PROVIDER desconocido: '{$provider}'. Valores admitidos: ors, fake."),
+        });
     }
 
     /**
@@ -254,5 +303,32 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('waste-bulk-import-template', function (Request $request) {
             return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
         });
+
+        // Spec 012b (contracts "Nuevos rate limiters"): protegen el endpoint
+        // por usuario, aparte del throttle global de Nominatim (R3) y de la
+        // cuota del proveedor (503). 429 de Laravel.
+        // M2 (revisión de seguridad 2026-11-10): además, un tope DIARIO por
+        // organización (`GeoDailyQuota`, 503 "intente mañana", FR-022).
+        RateLimiter::for('geocoding-suggest', fn (Request $request) => [
+            Limit::perMinute(10)->by('geo-suggest:'.($request->user()?->id ?? $request->ip())),
+            // B1: por minuto y por organización (todos sus usuarios).
+            Limit::perMinute((int) config('services.geo.geocoding_per_minute_per_org', 30))
+                ->by('geo-suggest-org:'.($request->user()?->tenant_organization_id ?? 'user:'.($request->user()?->id ?? $request->ip()))),
+            GeoDailyQuota::limit(GeoDailyQuota::GEOCODING, $request),
+        ]);
+        // Revisión 2026-11-10: `GET branches/{id}/location` puede geocodificar
+        // el centro del municipio; mismo tope por organización que el buscador.
+        RateLimiter::for('branch-location-show', fn (Request $request) => Limit::perMinute((int) config('services.geo.geocoding_per_minute_per_org', 30))
+            ->by('geo-location-show-org:'.($request->user()?->tenant_organization_id ?? 'user:'.($request->user()?->id ?? $request->ip()))));
+        // Revisión 2026-11-10: en `route-optimization` y `route-km` solo queda
+        // el tope por minuto. El cupo DIARIO lo cobra el controlador después
+        // de validar disponibilidad y elegibilidad (`GeoDailyQuota::consumeForRequest`),
+        // así un 422 o un 503 (sin clave, breaker abierto) no lo gasta.
+        RateLimiter::for('route-optimization', fn (Request $request) => Limit::perMinute(6)->by('route-opt:'.($request->user()?->id ?? $request->ip())));
+        RateLimiter::for('route-km', fn (Request $request) => Limit::perMinute(12)->by('route-km:'.($request->user()?->id ?? $request->ip())));
+        // M3 (revisión de seguridad 2026-11-10): confirmar una ubicación
+        // recalcula km de recorridos (también de otras organizaciones).
+        RateLimiter::for('branch-location-confirm', fn (Request $request) => Limit::perMinute((int) config('services.geo.confirm_per_minute', 20))
+            ->by('geo-confirm:'.($request->user()?->id ?? $request->ip())));
     }
 }

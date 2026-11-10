@@ -54,6 +54,7 @@ import {
   type BranchSection,
 } from './BranchFormSections'
 import { BranchLocationsPanel } from './BranchLocationsPanel'
+import { BranchGeolocationPanel } from './branch-geolocation/BranchGeolocationPanel'
 import { BranchWastesPanel } from './BranchWastesPanel'
 import { OrganizationContactsPanel } from './OrganizationContactsPanel'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -154,9 +155,12 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   const [isTogglingActive, setIsTogglingActive] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
 
-  const [activeTab, setActiveTab] = useState<'usuarios' | 'contactos' | 'muelles' | 'tratamientos' | 'residuos' | 'auditoria'>(
-    'usuarios'
-  )
+  const [activeTab, setActiveTab] = useState<
+    'usuarios' | 'contactos' | 'ubicacion' | 'muelles' | 'tratamientos' | 'residuos' | 'auditoria'
+  >('usuarios')
+  // Spec 012b (FR-004, US1-4): al cambiar la dirección el backend devuelve la
+  // ubicación a "Por confirmar"; se remonta el panel para recargarla.
+  const [geolocationKey, setGeolocationKey] = useState(0)
 
   // Tratamientos de ESTA sede (2026-08-18). Antes solo existía el listado
   // global del sidebar: para registrar un tratamiento había que salir de la
@@ -381,7 +385,7 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
 
     setIsSaving(true)
     try {
-      const { branch: updated } = await updateBranch(branch.id, {
+      const { branch: updated, location_reset: locationReset } = await updateBranch(branch.id, {
         branch_type_id: branchTypeId,
         code: additional.code || undefined,
         name,
@@ -430,7 +434,12 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
       )
       // Inactivar la principal la pasa a otra sede (backend): se refleja aquí.
       setIsPrimaryField(updated.is_primary)
-      setSaveMessage('Cambios guardados.')
+      if (locationReset) {
+        setGeolocationKey((value) => value + 1)
+        setSaveMessage('Cambios guardados. La dirección cambió: la ubicación de la sede vuelve a "Por confirmar".')
+      } else {
+        setSaveMessage('Cambios guardados.')
+      }
     } catch (error) {
       setSaveError(errorMessage(error, 'name'))
     } finally {
@@ -663,6 +672,8 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                 <TabsList>
                   <TabsTrigger value="usuarios">Usuarios</TabsTrigger>
                   <TabsTrigger value="contactos">Contactos</TabsTrigger>
+                  {/* Spec 012b (US1): coordenada de la sede. No confundir con Muelles. */}
+                  <TabsTrigger value="ubicacion">Ubicación en el mapa</TabsTrigger>
                   {canManageBranchLocations && <TabsTrigger value="muelles">Muelles</TabsTrigger>}
                   {canReadBranchTreatments && <TabsTrigger value="tratamientos">Tratamientos</TabsTrigger>}
                   {/* Spec 005: residuos de la organización con su estado en esta sede. */}
@@ -723,6 +734,10 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                     lockedBranchId={branch.id}
                     onChanged={loadContacts}
                   />
+                </TabsContent>
+
+                <TabsContent value="ubicacion" className="pt-4">
+                  {activeTab === 'ubicacion' && <BranchGeolocationPanel key={geolocationKey} branchId={branch.id} />}
                 </TabsContent>
 
                 {canManageBranchLocations && (

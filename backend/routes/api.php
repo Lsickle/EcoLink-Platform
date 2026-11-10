@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\Api\Admin\BranchController;
+use App\Http\Controllers\Api\Admin\BranchGeolocationBatchController;
+use App\Http\Controllers\Api\Admin\BranchGeolocationController;
 use App\Http\Controllers\Api\Admin\BranchLocationController;
 use App\Http\Controllers\Api\Admin\BranchTreatmentController;
 use App\Http\Controllers\Api\Admin\BranchTypeController;
@@ -16,6 +18,7 @@ use App\Http\Controllers\Api\Admin\GenerationFrequencyController;
 use App\Http\Controllers\Api\Admin\GeneratorBulkImportController;
 use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
+use App\Http\Controllers\Api\Admin\GeocodingController;
 use App\Http\Controllers\Api\Admin\GestorCarrierAuthorizationController;
 use App\Http\Controllers\Api\Admin\HazardCharacteristicController;
 use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
@@ -328,6 +331,19 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // CRUD de Sedes (Branches) vs. Figma -- acceso DUAL (platform staff
         // gestiona todas, un admin de tenant solo las de su organización,
         // ver BranchPolicy/Branch::isAccessibleBy()).
+        // Spec 012b (contracts "Ubicación de sedes"): rutas fijas ANTES de
+        // `branches/{branch}`. Solo escriben la ubicación (FR-006 opción B);
+        // no confundir con Muelles (`branch-locations`).
+        Route::get('branches/location-review', [BranchGeolocationController::class, 'review'])->name('branches.location-review');
+        Route::post('branches/location-suggestions/batches', [BranchGeolocationBatchController::class, 'store'])->name('branches.location-batches.store');
+        Route::get('branches/location-suggestions/batches/active', [BranchGeolocationBatchController::class, 'active'])->name('branches.location-batches.active');
+        Route::get('branches/location-suggestions/batches/{batch}', [BranchGeolocationBatchController::class, 'show'])->name('branches.location-batches.show');
+        Route::post('branches/location-suggestions/batches/{batch}/cancel', [BranchGeolocationBatchController::class, 'cancel'])->name('branches.location-batches.cancel');
+        Route::get('branches/{branch}/location', [BranchGeolocationController::class, 'show'])->middleware('throttle:branch-location-show')->name('branches.location.show');
+        Route::post('branches/{branch}/location/suggest', [BranchGeolocationController::class, 'suggest'])->middleware('throttle:geocoding-suggest')->name('branches.location.suggest');
+        Route::post('branches/{branch}/location/confirm', [BranchGeolocationController::class, 'confirm'])->middleware('throttle:branch-location-confirm')->name('branches.location.confirm');
+        Route::post('geocoding/search', [GeocodingController::class, 'search'])->middleware('throttle:geocoding-suggest')->name('geocoding.search');
+
         Route::get('branches', [BranchController::class, 'index'])->name('branches.index');
         Route::post('branches', [BranchController::class, 'store'])->name('branches.store');
         Route::get('branches/{branch}', [BranchController::class, 'show'])->name('branches.show');
@@ -592,6 +608,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('collection-routes/pending-items', [CollectionRouteController::class, 'pendingItems'])->name('collection-routes.pending-items');
         Route::get('collection-routes/unload-branches', [CollectionRouteController::class, 'unloadBranches'])->name('collection-routes.unload-branches');
         Route::get('collection-routes/resources', [CollectionRouteController::class, 'resources'])->name('collection-routes.resources');
+        // Spec 012b (US5): puntos de pendientes, ANTES de `{route}`.
+        Route::get('collection-routes/pending-items/map', [CollectionRouteController::class, 'pendingItemsMap'])->name('collection-routes.pending-items.map');
         Route::get('collection-routes', [CollectionRouteController::class, 'index'])->name('collection-routes.index');
         Route::post('collection-routes', [CollectionRouteController::class, 'store'])->name('collection-routes.store');
         Route::get('collection-routes/{route}', [CollectionRouteController::class, 'show'])->name('collection-routes.show');
@@ -600,6 +618,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('collection-routes/{route}/cancel', [CollectionRouteController::class, 'cancel'])->name('collection-routes.cancel');
         Route::post('collection-routes/{route}/start', [CollectionRouteController::class, 'start'])->name('collection-routes.start');
         Route::post('collection-routes/{route}/finish', [CollectionRouteController::class, 'finish'])->name('collection-routes.finish');
+        // Spec 012b (US2, US4): km reales y "Sugerir orden".
+        Route::get('collection-routes/{route}/km', [CollectionRouteController::class, 'kmStatus'])->name('collection-routes.km.show');
+        Route::post('collection-routes/{route}/km', [CollectionRouteController::class, 'calculateKm'])->middleware('throttle:route-km')->name('collection-routes.km.calculate');
+        Route::post('collection-routes/{route}/suggest-order', [CollectionRouteController::class, 'suggestOrder'])->middleware('throttle:route-optimization')->name('collection-routes.suggest-order');
         Route::scopeBindings()->group(function () {
             Route::post('collection-routes/{route}/stops/{stop}/collect', [CollectionRouteController::class, 'collect'])->name('collection-routes.stops.collect');
             Route::post('collection-routes/{route}/stops/{stop}/not-collected', [CollectionRouteController::class, 'notCollected'])->name('collection-routes.stops.not-collected');

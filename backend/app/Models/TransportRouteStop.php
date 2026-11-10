@@ -27,6 +27,11 @@ class TransportRouteStop extends Model
 
     public const TYPE_UNLOAD = 'UNLOAD';
 
+    /** Spec 012b (FR-010): origen del km del tramo que llega a la parada. */
+    public const KM_CALCULATED = 'CALCULATED';
+
+    public const KM_MANUAL = 'MANUAL';
+
     public const STATUS_PENDING = 'PENDING';
 
     public const STATUS_COLLECTED = 'COLLECTED';
@@ -49,6 +54,8 @@ class TransportRouteStop extends Model
             'planned_arrival_at' => 'datetime',
             'leg_km' => 'decimal:2',
             'executed_at' => 'datetime',
+            'leg_duration_seconds' => 'integer',
+            'leg_calculated_at' => 'datetime',
         ];
     }
 

@@ -49,7 +49,20 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   }
 })
 
-const useRequireAuthMock = vi.fn((_permission?: string) => ({ user: { id: 1 }, isLoading: false, isAuthorized: true }))
+// Spec 012b (T058): el panel de ubicación se prueba aparte; aquí solo su montaje.
+const geolocationPanelMock = vi.fn()
+vi.mock('./branch-geolocation/BranchGeolocationPanel', () => ({
+  BranchGeolocationPanel: (props: { branchId: number }) => {
+    geolocationPanelMock(props)
+    return <div data-testid="branch-geolocation-panel">Panel de ubicación de la sede {props.branchId}</div>
+  },
+}))
+
+const useRequireAuthMock = vi.fn<(permission?: string) => { user: { id: number }; isLoading: boolean; isAuthorized: boolean }>(() => ({
+  user: { id: 1 },
+  isLoading: false,
+  isAuthorized: true,
+}))
 
 vi.mock('app/provider/auth', () => ({
   useRequireAuth: (permission?: string) => useRequireAuthMock(permission),
@@ -733,5 +746,28 @@ describe('BranchDetailScreen', () => {
       expect(screen.queryByRole('button', { name: /^Excluir / })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /^Incluir / })).not.toBeInTheDocument()
     })
+  })
+
+  // Spec 012b (US1, FR-004, T058): pestaña "Ubicación" con el panel; al
+  // cambiar la dirección la ubicación vuelve a "Por confirmar".
+  test('pestaña "Ubicación en el mapa" monta el panel de la sede', async () => {
+    render(<BranchDetailScreen branchId={10} />)
+    await screen.findByText('Planta Norte')
+    fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: 'Ubicación en el mapa' }))
+    expect(await screen.findByTestId('branch-geolocation-panel')).toBeInTheDocument()
+    expect(geolocationPanelMock).toHaveBeenLastCalledWith(expect.objectContaining({ branchId: 10 }))
+  })
+
+  test('tras editar la dirección avisa que la ubicación queda "Por confirmar" y recarga el panel', async () => {
+    updateBranchMock.mockResolvedValueOnce({ branch: branchDetail({ address: 'Calle 99 # 1-1' }), location_reset: true })
+    render(<BranchDetailScreen branchId={10} />)
+    await screen.findByText('Planta Norte')
+    fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: 'Ubicación en el mapa' }))
+    await screen.findByTestId('branch-geolocation-panel')
+    const mountsBefore = geolocationPanelMock.mock.calls.length
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    expect(await screen.findByText(/la ubicación de la sede vuelve a "Por confirmar"/)).toBeInTheDocument()
+    await waitFor(() => expect(geolocationPanelMock.mock.calls.length).toBeGreaterThan(mountsBefore))
   })
 })

@@ -4,8 +4,12 @@ import { useCallback, useMemo, useState } from 'react'
 import type {
   CollectionRouteDetail,
   CollectionRouteFlowType,
+  CollectionRouteKmStatus,
   CollectionRoutePendingRequest,
   CollectionRouteStopPayload,
+  GeoLocation,
+  KmSource,
+  SuggestOrderProposal,
 } from 'app/features/admin/api'
 
 /**
@@ -36,7 +40,28 @@ export type EditorItem = {
   actual_volume_m3: number | null
 }
 
-export type EditorPickupStop = {
+/**
+ * Spec 012b (US2, US3, R5): tramo que LLEGA a la parada. `leg_from_key` es la
+ * parada anterior (o 'START') cuando se cargó del servidor: si el orden local
+ * cambia, la geometría guardada ya no corresponde (el mapa la pinta punteada
+ * y el backend recalcula al guardar).
+ */
+type EditorLegFields = {
+  leg_km_source?: KmSource | null
+  leg_duration_seconds?: number | null
+  leg_geometry?: string | null
+  leg_from_key?: string | null
+  /**
+   * Spec 012b (R4): el usuario cambió el km de este tramo (escrito o
+   * "Recalcular") y no lo ha guardado; el polling no lo pisa, sea cual sea el
+   * `source` del servidor. Se limpia al recargar desde el detalle (`reset`).
+   */
+  leg_km_dirty?: boolean
+  /** Spec 012b (FR-018): quedó al final, fuera de la propuesta de "Sugerir orden". */
+  proposal_excluded?: boolean
+}
+
+export type EditorPickupStop = EditorLegFields & {
   key: string
   stop_type: 'PICKUP'
   stop_id: number | null
@@ -45,7 +70,13 @@ export type EditorPickupStop = {
   // Solo se conoce al agregar desde pendientes (cadena); el detalle no lo trae.
   gestor_organization_id: number | null
   generator: { id: number; legal_name: string } | null
-  branch: { id: number; name: string; address?: string | null; locality?: { id: number; name: string } | null } | null
+  branch: {
+    id: number
+    name: string
+    address?: string | null
+    locality?: { id: number; name: string } | null
+    location?: GeoLocation
+  } | null
   pickup_window_start: string | null
   pickup_window_end: string | null
   leg_km: number | null
@@ -54,11 +85,11 @@ export type EditorPickupStop = {
   items: EditorItem[]
 }
 
-export type EditorUnloadStop = {
+export type EditorUnloadStop = EditorLegFields & {
   key: string
   stop_type: 'UNLOAD'
   stop_id: number | null
-  unload_branch: { id: number; name: string; organization_id: number | null } | null
+  unload_branch: { id: number; name: string; organization_id: number | null; location?: GeoLocation } | null
   planned_arrival_at: string | null
   leg_km: number | null
   execution_status: string | null
@@ -159,7 +190,13 @@ export function addPickupsFromPending(
         gestor_organization_id: request.gestor_organization_id,
         generator: request.generator,
         branch: request.branch
-          ? { id: request.branch.id, name: request.branch.name, address: request.branch.address, locality: request.branch.locality }
+          ? {
+              id: request.branch.id,
+              name: request.branch.name,
+              address: request.branch.address,
+              locality: request.branch.locality,
+              location: request.branch.location,
+            }
           : null,
         pickup_window_start: null,
         pickup_window_end: null,
@@ -275,13 +312,18 @@ export function computeLoads(
   return result
 }
 
-/** FR-032 / research R12: acumulado por parada, total y si es parcial. */
+/**
+ * FR-032 / research R12: acumulado por parada, total y si es parcial.
+ * Spec 012b (FR-011): con la base confirmada (`returnLegRequired`), el
+ * regreso vacío también vuelve el total parcial.
+ */
 export function computeKm(
   stops: EditorStop[],
-  returnLegKm: number | null
+  returnLegKm: number | null,
+  options: { returnLegRequired?: boolean } = {}
 ): { cumulative: Record<string, number | null>; total: number | null; isPartial: boolean } {
   let sum = 0
-  let isPartial = stops.length === 0
+  let isPartial = stops.length === 0 || (Boolean(options.returnLegRequired) && returnLegKm === null)
   const cumulative: Record<string, number | null> = {}
   for (const stop of stops) {
     if (stop.leg_km === null) {
@@ -297,22 +339,33 @@ export function computeKm(
   return { cumulative, total: hasAnyKm ? Math.round(sum * 100) / 100 : null, isPartial }
 }
 
+function stopKey(stop: CollectionRouteDetail['stops'][number]): string {
+  return stop.stop_type === 'UNLOAD' ? `unload-${stop.id}` : `pickup-${stop.transport_schedule_id ?? stop.id}`
+}
+
 export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
-  return detail.stops.map((stop): EditorStop => {
+  return detail.stops.map((stop, index): EditorStop => {
+    const leg = {
+      leg_km_source: stop.leg_km_source ?? null,
+      leg_duration_seconds: stop.leg_duration_seconds ?? null,
+      leg_geometry: stop.leg_geometry ?? null,
+      leg_from_key: index === 0 ? 'START' : stopKey(detail.stops[index - 1]!),
+    }
     if (stop.stop_type === 'UNLOAD') {
       return {
-        key: `unload-${stop.id}`,
+        key: stopKey(stop),
         stop_type: 'UNLOAD',
         stop_id: stop.id,
         unload_branch: stop.unload_branch,
         planned_arrival_at: stop.planned_arrival_at,
         leg_km: stop.leg_km,
+        ...leg,
         execution_status: stop.execution_status,
         unload_request: stop.unload_request,
       }
     }
     return {
-      key: `pickup-${stop.transport_schedule_id ?? stop.id}`,
+      key: stopKey(stop),
       stop_type: 'PICKUP',
       stop_id: stop.id,
       transport_schedule_id: stop.transport_schedule_id,
@@ -323,6 +376,7 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
       pickup_window_start: stop.pickup_window_start,
       pickup_window_end: stop.pickup_window_end,
       leg_km: stop.leg_km,
+      ...leg,
       execution_status: stop.execution_status,
       not_collected_reason: stop.not_collected_reason,
       items: stop.items.map((item) => ({
@@ -342,9 +396,133 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
   })
 }
 
+/** Spec 012b (FR-010): escribir un km lo vuelve MANUAL. */
+export function setLegKm(stops: EditorStop[], key: string, km: number | null): EditorStop[] {
+  return stops.map((stop) => (stop.key === key ? ({ ...stop, leg_km: km, leg_km_source: 'MANUAL', leg_km_dirty: true } as EditorStop) : stop))
+}
+
+/** Spec 012b (FR-010, R5): "Recalcular este tramo" (se recalcula al guardar). */
+export function recalculateLeg(stops: EditorStop[], key: string): EditorStop[] {
+  return stops.map((stop) =>
+    stop.key === key ? ({ ...stop, leg_km: null, leg_km_source: 'CALCULATED', leg_geometry: null, leg_duration_seconds: null, leg_km_dirty: true } as EditorStop) : stop
+  )
+}
+
+/** Parada anterior en el orden ACTUAL ('START' para la primera). */
+export function previousKey(stops: EditorStop[], index: number): string {
+  return index === 0 ? 'START' : stops[index - 1]!.key
+}
+
+/** El tramo guardado sigue correspondiendo al orden actual (geometría válida). */
+export function legMatchesOrder(stops: EditorStop[], index: number): boolean {
+  const stop = stops[index]
+  return Boolean(stop?.leg_from_key) && stop!.leg_from_key === previousKey(stops, index)
+}
+
+export type KmMergeStatus = 'applied' | 'version_mismatch' | 'order_changed'
+
+/**
+ * Spec 012b (research R4, T075): aplica los tramos del polling
+ * (`GET /collection-routes/{id}/km`) SOLO si la versión coincide y el orden
+ * local es el guardado. Un tramo con cambios sin guardar (`leg_km_dirty`) no
+ * se pisa nunca, aunque el servidor también lo traiga MANUAL.
+ */
+export function mergeKm(stops: EditorStop[], km: CollectionRouteKmStatus, version: number): { stops: EditorStop[]; status: KmMergeStatus } {
+  if (km.version !== version) return { stops, status: 'version_mismatch' }
+  const localOrder = stops.map((stop) => stop.stop_id)
+  const serverOrder = km.legs.map((leg) => leg.stop_id)
+  if (localOrder.length !== serverOrder.length || localOrder.some((id, index) => id === null || id !== serverOrder[index])) {
+    return { stops, status: 'order_changed' }
+  }
+  const byStop = new Map(km.legs.map((leg) => [leg.stop_id, leg]))
+  return {
+    status: 'applied',
+    stops: stops.map((stop) => {
+      const leg = stop.stop_id === null ? undefined : byStop.get(stop.stop_id)
+      if (!leg || stop.leg_km_dirty) return stop
+      if (stop.leg_km_source === 'MANUAL' && leg.source !== 'MANUAL') return stop
+      return {
+        ...stop,
+        leg_km: leg.km,
+        leg_km_source: leg.source,
+        leg_duration_seconds: leg.duration_seconds,
+        leg_geometry: leg.geometry,
+      } as EditorStop
+    }),
+  }
+}
+
+export type PlantRef = { id: number; name: string; organization_id: number | null }
+
+/**
+ * Spec 012b (US4, FR-017, P2, P4, T097): aplica la propuesta de "Sugerir
+ * orden" al estado local. Reordena con `proposal.stops` (formato del `PUT`),
+ * conservando residuos, franjas y km MANUAL; los demás tramos pasan a
+ * CALCULATED (se recalculan al guardar). Crea los descargues nuevos (P4),
+ * quita los que la propuesta junta y deja las excluidas al final, marcadas.
+ */
+export function applyProposal(
+  stops: EditorStop[],
+  proposal: SuggestOrderProposal,
+  plantLookup: (unloadBranchId: number) => PlantRef | null = () => null
+): EditorStop[] {
+  const used = new Set<string>()
+  const pickups = stops.filter((stop): stop is EditorPickupStop => stop.stop_type === 'PICKUP')
+  const unloads = stops.filter((stop): stop is EditorUnloadStop => stop.stop_type === 'UNLOAD')
+
+  const plantFor = (id: number): EditorUnloadStop['unload_branch'] =>
+    unloads.find((stop) => stop.unload_branch?.id === id)?.unload_branch ?? plantLookup(id) ?? { id, name: `Planta ${id}`, organization_id: null }
+
+  const recalculated = <T extends EditorStop>(stop: T, excluded: boolean): T =>
+    stop.leg_km_source === 'MANUAL'
+      ? { ...stop, proposal_excluded: excluded }
+      : { ...stop, leg_km: null, leg_km_source: 'CALCULATED', leg_geometry: null, leg_duration_seconds: null, leg_km_dirty: true, proposal_excluded: excluded }
+
+  const next: EditorStop[] = []
+  for (const entry of proposal.stops) {
+    const excluded = Boolean(entry.excluded)
+    if (entry.stop_type === 'PICKUP') {
+      const local = pickups.find(
+        (stop) =>
+          !used.has(stop.key) &&
+          ((entry.transport_schedule_id !== null && stop.transport_schedule_id === entry.transport_schedule_id) ||
+            (entry.stop_id !== null && stop.stop_id === entry.stop_id))
+      )
+      if (!local) continue
+      used.add(local.key)
+      next.push(recalculated(local, excluded))
+      continue
+    }
+    const local = entry.id === null ? undefined : unloads.find((stop) => !used.has(stop.key) && stop.stop_id === entry.id)
+    if (local) {
+      used.add(local.key)
+      next.push(recalculated(local, excluded))
+      continue
+    }
+    next.push({
+      key: newKey('unload'),
+      stop_type: 'UNLOAD',
+      stop_id: null,
+      unload_branch: plantFor(entry.unload_branch_id),
+      planned_arrival_at: null,
+      leg_km: null,
+      leg_km_source: 'CALCULATED',
+      execution_status: null,
+      unload_request: null,
+      proposal_excluded: excluded,
+    })
+  }
+
+  // Recolecciones que la propuesta no trae (no debería pasar): al final, igual.
+  for (const stop of pickups) if (!used.has(stop.key)) next.push(stop)
+  return next
+}
+
 /** El orden del arreglo ES el orden (el servidor asigna `stop_sequence`). */
 export function toStopPayloads(stops: EditorStop[]): CollectionRouteStopPayload[] {
   return stops.map((stop): CollectionRouteStopPayload => {
+    // Spec 012b (contracts PUT): MANUAL guarda `leg_km`; CALCULATED lo ignora.
+    const source = stop.leg_km_source ? { leg_km_source: stop.leg_km_source } : {}
     if (stop.stop_type === 'UNLOAD') {
       return {
         stop_type: 'UNLOAD',
@@ -352,6 +530,7 @@ export function toStopPayloads(stops: EditorStop[]): CollectionRouteStopPayload[
         unload_branch_id: stop.unload_branch?.id ?? 0,
         planned_arrival_at: stop.planned_arrival_at,
         leg_km: stop.leg_km,
+        ...source,
       }
     }
     return {
@@ -366,6 +545,7 @@ export function toStopPayloads(stops: EditorStop[]): CollectionRouteStopPayload[
       pickup_window_start: stop.pickup_window_start,
       pickup_window_end: stop.pickup_window_end,
       leg_km: stop.leg_km,
+      ...source,
     }
   })
 }
@@ -375,11 +555,14 @@ export function useCollectionRouteEditor({
   organizationId,
   capacity,
   returnLegKm = null,
+  returnLegRequired = false,
 }: {
   stops: EditorStop[]
   organizationId: number | null
   capacity: Capacity
   returnLegKm?: number | null
+  /** Spec 012b (FR-011): la base tiene ubicación confirmada. */
+  returnLegRequired?: boolean
 }) {
   const [stops, setStops] = useState<EditorStop[]>(initialStops)
   const [isDirty, setIsDirty] = useState(false)
@@ -399,7 +582,17 @@ export function useCollectionRouteEditor({
 
   const loads = useMemo(() => computeLoads(stops, organizationId, capacity), [stops, organizationId, capacity])
   const assignment = useMemo(() => assignUnloads(stops, organizationId), [stops, organizationId])
-  const km = useMemo(() => computeKm(stops, returnLegKm), [stops, returnLegKm])
+  const km = useMemo(() => computeKm(stops, returnLegKm, { returnLegRequired }), [stops, returnLegKm, returnLegRequired])
+
+  // Polling de km: actualiza los tramos sin marcar cambios sin guardar.
+  const applyKm = useCallback(
+    (status: CollectionRouteKmStatus, version: number): KmMergeStatus => {
+      const result = mergeKm(stops, status, version)
+      if (result.status === 'applied') setStops(result.stops)
+      return result.status
+    },
+    [stops]
+  )
 
   return {
     stops,
@@ -417,6 +610,11 @@ export function useCollectionRouteEditor({
       change((current) => addUnloadStop(current, branch)),
     updateStop: (key: string, patch: Partial<EditorPickupStop> | Partial<EditorUnloadStop>) =>
       change((current) => current.map((stop) => (stop.key === key ? ({ ...stop, ...patch } as EditorStop) : stop))),
+    setLegKm: (key: string, value: number | null) => change((current) => setLegKm(current, key, value)),
+    recalculateLeg: (key: string) => change((current) => recalculateLeg(current, key)),
+    applyKm,
+    applyProposal: (proposal: SuggestOrderProposal, plantLookup?: (id: number) => PlantRef | null) =>
+      change((current) => applyProposal(current, proposal, plantLookup)),
   }
 }
 

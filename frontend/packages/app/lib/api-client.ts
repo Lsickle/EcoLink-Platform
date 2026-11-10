@@ -24,7 +24,11 @@ export function apiUrl(path: string): string {
 export class ApiValidationError extends Error {
   constructor(
     message: string,
-    public readonly errors: Record<string, string[]>
+    public readonly errors: Record<string, string[]>,
+    // Spec 012b: cuerpo completo del 422 (p. ej. `location.warnings` de la
+    // ubicación de la sede o `code` de "Sugerir orden"). Opcional para no
+    // tocar a quien ya construye el error con dos argumentos.
+    public readonly body: Record<string, unknown> | null = null
   ) {
     super(message)
     this.name = 'ApiValidationError'
@@ -39,9 +43,33 @@ export class ApiValidationError extends Error {
 // cita de recepción, spec 009). Extiende `Error` para que los `catch` que ya
 // hacen `instanceof Error` sigan mostrando el mensaje del servidor.
 export class ConflictError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    // Spec 012b: cuerpo completo del 409 (`code: LOCATION_CONFIRMED_BY_OWNER`,
+    // `location_version`, el lote activo en `data`...).
+    public readonly body: Record<string, unknown> | null = null
+  ) {
     super(message)
     this.name = 'ConflictError'
+  }
+
+  get code(): string | null {
+    return typeof this.body?.code === 'string' ? this.body.code : null
+  }
+}
+
+// Spec 012b (contracts "Servicio externo no disponible", research R8): 503
+// con `code` (`GEOCODER_*`, `ROUTING_*`) y `retry_after`. Distinto del 429 de
+// Laravel (`RateLimitError`, demasiados intentos del usuario). Extiende
+// `Error` con el mensaje del servidor para los `catch` genéricos.
+export class GeoServiceError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly retryAfterSeconds: number | null
+  ) {
+    super(message)
+    this.name = 'GeoServiceError'
   }
 }
 
@@ -111,11 +139,18 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const body = await response.json().catch(() => null)
 
   if (response.status === 422 && body?.errors) {
-    throw new ApiValidationError(body.message ?? 'Error de validación.', body.errors)
+    throw new ApiValidationError(body.message ?? 'Error de validación.', body.errors, body)
   }
 
   if (response.status === 409) {
-    throw new ConflictError(body?.message ?? 'El recurso cambió mientras tanto. Recarga e inténtalo de nuevo.')
+    throw new ConflictError(body?.message ?? 'El recurso cambió mientras tanto. Recarga e inténtalo de nuevo.', body ?? null)
+  }
+
+  if (response.status === 503 && typeof body?.code === 'string') {
+    const retryAfterHeader = response.headers.get('Retry-After')
+    const fromHeader = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : NaN
+    const retryAfter = typeof body.retry_after === 'number' ? body.retry_after : Number.isFinite(fromHeader) ? fromHeader : null
+    throw new GeoServiceError(body.message ?? 'El servicio externo no está disponible.', body.code, retryAfter)
   }
 
   if (response.status === 429) {

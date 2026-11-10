@@ -16,7 +16,10 @@ import {
   fetchLocalities,
   fetchMunicipalities,
   fetchOrganization,
+  locationWarningsOf,
   type AdminBranchType,
+  type GeoCoordinates,
+  type GeoLocationWarning,
   type AdminCountry,
   type AdminDepartment,
   type AdminLocality,
@@ -37,6 +40,7 @@ import {
   type BranchSection,
 } from './BranchFormSections'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
+import { NewBranchLocationPicker } from './branch-geolocation/NewBranchLocationPicker'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 type FieldErrors = Partial<
@@ -92,6 +96,11 @@ export function CreateBranchForm() {
     address: '',
   })
   const { countryId, departmentId, municipalityId, localityId } = location
+
+  // Spec 012b (US1, FR-002, FR-007): punto opcional en el mapa y las
+  // advertencias del 422 (`location.warnings`) para reenviar reconocidas.
+  const [point, setPoint] = useState<GeoCoordinates | null>(null)
+  const [locationWarnings, setLocationWarnings] = useState<GeoLocationWarning[]>([])
 
   // Información adicional
   const [additional, setAdditional] = useState<BranchAdditionalValues>({
@@ -199,7 +208,12 @@ export function CreateBranchForm() {
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
+    await submit(false)
+  }
+
+  async function submit(acknowledgeWarnings: boolean) {
     setFormError(null)
+    setLocationWarnings([])
 
     const parsed = createBranchSchema.safeParse({
       organizationId: isPlatformStaff ? (organizationId ?? undefined) : undefined,
@@ -275,10 +289,14 @@ export function CreateBranchForm() {
         operational_capacity_liters: parsed.data.operationalCapacityLiters,
         operational_capacity_m3: parsed.data.operationalCapacityM3,
         observations: parsed.data.observations || undefined,
+        ...(point ? { location: { latitude: point.latitude, longitude: point.longitude, acknowledge_warnings: acknowledgeWarnings } } : {}),
       })
       router.push(`/admin/branches/${created.id}`)
     } catch (error) {
-      if (error instanceof ApiValidationError) {
+      const warnings = locationWarningsOf(error)
+      if (warnings.length > 0) {
+        setLocationWarnings(warnings)
+      } else if (error instanceof ApiValidationError) {
         setFormError(error.firstError('code') ?? error.firstError('name') ?? error.message)
       } else {
         setFormError(error instanceof Error ? error.message : 'Error inesperado.')
@@ -380,6 +398,40 @@ export function CreateBranchForm() {
             municipalities={municipalities}
             localities={localities}
           />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Ubicación en el mapa</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <NewBranchLocationPicker
+            address={location.address}
+            municipalityId={municipalityId}
+            departmentId={departmentId}
+            value={point}
+            onChange={(next) => {
+              setPoint(next)
+              setLocationWarnings([])
+            }}
+            disabled={isSubmitting}
+          />
+          {locationWarnings.length > 0 && (
+            <div role="alert" className="flex flex-col gap-2 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+              <p className="font-medium">Revise el punto antes de crear la sede:</p>
+              <ul className="ml-4 list-disc">
+                {locationWarnings.map((warning) => (
+                  <li key={warning.code}>{warning.message}</li>
+                ))}
+              </ul>
+              <div>
+                <Button type="button" size="sm" disabled={isSubmitting} onClick={() => void submit(true)}>
+                  Crear con este punto de todos modos
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

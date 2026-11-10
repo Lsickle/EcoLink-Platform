@@ -1345,6 +1345,9 @@ export type AdminBranch = {
   organization?: { id: number; legal_name: string }
   municipality?: { id: number; name: string }
   branch_type?: AdminBranchType | null
+  // Spec 012b (contracts "GET /branches"): ubicación estándar, lat/lng solo
+  // confirmadas. Las columnas crudas no se serializan (Branch::$hidden).
+  location?: { status: 'NONE' | 'PENDING' | 'CONFIRMED'; latitude: number | null; longitude: number | null }
 }
 
 // GET /api/admin/branches/{id} -- ver BranchController::show(). A diferencia
@@ -1402,6 +1405,9 @@ export type CreateBranchPayload = {
   operational_capacity_m3?: number
   observations?: string
   is_active?: boolean
+  // Spec 012b (contracts "POST /branches"): si viene, la sede nace CONFIRMED
+  // con el creador; 422 `location.warnings` (FR-007) sin `acknowledge_warnings`.
+  location?: { latitude: number; longitude: number; acknowledge_warnings?: boolean }
 }
 
 // PUT /api/admin/branches/{id} -- mismos campos que `CreateBranchPayload`
@@ -1413,7 +1419,7 @@ export type CreateBranchPayload = {
 // (el backend responde 422 a un `false` sobre la principal).
 export type UpdateBranchPayload = Omit<
   CreateBranchPayload,
-  'organization_id' | 'country_id' | 'department_id' | 'municipality_id' | 'locality_id'
+  'organization_id' | 'location' | 'country_id' | 'department_id' | 'municipality_id' | 'locality_id'
 > & {
   country_id?: number | null
   department_id?: number | null

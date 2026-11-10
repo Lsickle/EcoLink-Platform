@@ -11,6 +11,7 @@ const fetchMunicipalitiesMock = vi.fn()
 const fetchLocalitiesMock = vi.fn()
 const searchOrganizationsMock = vi.fn()
 const fetchOrganizationMock = vi.fn()
+const searchGeocodingMock = vi.fn()
 const pushMock = vi.fn()
 let searchParams = new URLSearchParams()
 
@@ -26,7 +27,14 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchLocalities: (...args: unknown[]) => fetchLocalitiesMock(...args),
     searchOrganizations: (...args: unknown[]) => searchOrganizationsMock(...args),
     fetchOrganization: (...args: unknown[]) => fetchOrganizationMock(...args),
+    searchGeocoding: (...args: unknown[]) => searchGeocodingMock(...args),
   }
+})
+
+// Spec 012b (T058): el mapa se prueba por props y callbacks.
+vi.mock('@/features/admin/maps/GeoMap', async () => {
+  const { GeoMapMock } = await import('../../test/mocks/GeoMapMock')
+  return { GeoMap: GeoMapMock }
 })
 
 vi.mock('next/navigation', () => ({
@@ -107,7 +115,74 @@ describe('CreateBranchForm', () => {
     fetchLocalitiesMock.mockReset()
     searchOrganizationsMock.mockReset()
     fetchOrganizationMock.mockReset()
+    searchGeocodingMock.mockReset()
     pushMock.mockReset()
+  })
+
+  // Spec 012b (US1, FR-002, FR-007, T058): punto opcional al crear.
+  describe('ubicación en el mapa (spec 012b)', () => {
+    async function fillRequired() {
+      render(<CreateBranchForm />)
+      await screen.findByLabelText('Nombre')
+      await fillGeography()
+      fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Planta Norte' } })
+      fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 1 # 2-3' } })
+      fireEvent.click(screen.getByRole('combobox', { name: /tipo de sucursal/i }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Operativa' }))
+    }
+
+    test('sin ubicación la sede se crea igual y el POST no lleva location', async () => {
+      createBranchMock.mockResolvedValueOnce({ branch: { id: 99 } })
+      await fillRequired()
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
+      await vi.waitFor(() => expect(createBranchMock).toHaveBeenCalled())
+      expect(createBranchMock.mock.calls[0][0]).not.toHaveProperty('location')
+      expect(searchGeocodingMock).not.toHaveBeenCalled()
+    })
+
+    test('sugiere con searchGeocoding (solo con botón) y envía el punto elegido en location', async () => {
+      searchGeocodingMock.mockResolvedValueOnce({
+        data: {
+          candidates: [{ latitude: 4.3, longitude: -74.67, label: 'Calle 1, Agua de Dios' }],
+          municipality_center: { latitude: 4.37, longitude: -74.66 },
+          warnings: [],
+          attribution: 'Búsqueda: © colaboradores de OpenStreetMap (Nominatim)',
+        },
+      })
+      createBranchMock.mockResolvedValueOnce({ branch: { id: 99 } })
+      await fillRequired()
+      fireEvent.click(screen.getByRole('button', { name: 'Sugerir punto en el mapa' }))
+      await vi.waitFor(() => expect(searchGeocodingMock).toHaveBeenCalledWith({ address: 'Calle 1 # 2-3', municipalityId: 20, departmentId: 5 }))
+      await screen.findByText('Búsqueda: © colaboradores de OpenStreetMap (Nominatim)')
+      fireEvent.click(screen.getByRole('button', { name: 'simular arrastre' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
+      await vi.waitFor(() => expect(createBranchMock).toHaveBeenCalled())
+      expect(createBranchMock.mock.calls[0][0].location).toEqual({ latitude: 4.7, longitude: -74.1, acknowledge_warnings: false })
+    })
+
+    test('las advertencias del 422 se muestran y se reenvía con acknowledge_warnings', async () => {
+      const warning = { code: 'FAR_FROM_MUNICIPALITY', distance_km: 60, message: 'El punto está a 60 km de Agua de Dios.' }
+      createBranchMock
+        .mockRejectedValueOnce(
+          new ApiValidationError('Revise las advertencias de la ubicación antes de confirmarla.', { location: [warning.message] }, { location: { warnings: [warning] } })
+        )
+        .mockResolvedValueOnce({ branch: { id: 99 } })
+      await fillRequired()
+      fireEvent.click(screen.getByRole('button', { name: 'Marcar el punto a mano' }))
+      fireEvent.click(screen.getByRole('button', { name: 'simular clic en el mapa' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Crear Sucursal' }))
+      expect(await screen.findByText('El punto está a 60 km de Agua de Dios.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Crear con este punto de todos modos' }))
+      await vi.waitFor(() => expect(createBranchMock).toHaveBeenCalledTimes(2))
+      expect(createBranchMock.mock.calls[1][0].location).toEqual({ latitude: 4.65, longitude: -74.05, acknowledge_warnings: true })
+      await vi.waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/branches/99'))
+    })
+
+    test('sin dirección o municipio no se puede sugerir', async () => {
+      render(<CreateBranchForm />)
+      await screen.findByLabelText('Nombre')
+      expect(screen.getByRole('button', { name: 'Sugerir punto en el mapa' })).toBeDisabled()
+    })
   })
 
   test('hides the "Organización dueña" selector for a non-platform-staff actor', async () => {

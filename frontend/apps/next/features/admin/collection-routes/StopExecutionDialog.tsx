@@ -81,7 +81,8 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
+      {/* Hallazgo navegador 012b (A): con muchos residuos el cuerpo hace scroll y el pie queda visible. */}
+      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
@@ -89,7 +90,8 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
             {stop.generator ? ` · ${stop.generator.legal_name}` : ''}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-3">
+        <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col gap-3">
+          <div className="-mx-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4">
           {mode === 'collect' ? (
             stop.items.map((item) => {
               const id = item.transport_schedule_item_id ?? 0
@@ -133,7 +135,8 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
               {error}
             </p>
           )}
-          <DialogFooter>
+          </div>
+          <DialogFooter className="shrink-0">
             <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
               Volver
             </Button>

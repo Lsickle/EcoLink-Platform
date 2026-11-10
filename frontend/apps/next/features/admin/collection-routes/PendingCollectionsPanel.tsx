@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,6 +16,7 @@ import {
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { formatQuantity } from './collectionRouteFormat'
+import { PendingMapView } from './PendingMapView'
 
 const ALL = 'all'
 const PER_PAGE = 25
@@ -80,6 +82,8 @@ export function PendingCollectionsPanel({
     new Map()
   )
   const [targetRouteId, setTargetRouteId] = useState<string | null>(null)
+  // Spec 012b (US5): sub-vista lista o mapa; comparten filtros y cabecera.
+  const [view, setView] = useState<'list' | 'map'>('list')
 
   const excluded = useMemo(() => new Set(excludeItemIds), [excludeItemIds])
 
@@ -191,6 +195,14 @@ export function PendingCollectionsPanel({
             {total}
           </Badge>
         </CardTitle>
+        <div className="flex gap-1" role="group" aria-label="Vista de pendientes">
+          <Button size="sm" variant={view === 'list' ? 'default' : 'outline'} aria-pressed={view === 'list'} onClick={() => setView('list')}>
+            Lista
+          </Button>
+          <Button size="sm" variant={view === 'map' ? 'default' : 'outline'} aria-pressed={view === 'map'} onClick={() => setView('map')}>
+            Mapa
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="grid gap-2 sm:grid-cols-2">
@@ -279,6 +291,23 @@ export function PendingCollectionsPanel({
           </div>
         </div>
 
+        {view === 'map' ? (
+          <PendingMapView
+            departmentId={departmentId === ALL ? undefined : departmentId}
+            municipalityId={municipalityId === ALL ? undefined : municipalityId}
+            localityId={localityId === ALL ? undefined : localityId}
+            search={search}
+            organizationId={organizationId}
+            reloadKey={reloadKey}
+            excludeItemIds={excludeItemIds}
+            onAdd={onAdd}
+            onAddToNew={onAddToNew}
+            onAddToExisting={onAddToExisting}
+            existingRoutes={existingRoutes}
+            isBusy={isBusy}
+          />
+        ) : (
+        <>
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 p-2">
           <span className="text-sm" aria-live="polite">
             {hasSelection
@@ -369,6 +398,17 @@ export function PendingCollectionsPanel({
                         {request.is_exclusive_service && <Badge>Servicio exclusivo</Badge>}
                         {request.flow_type === 'CHAIN' && <Badge variant="secondary">Cadena</Badge>}
                         {request.flow_type === 'DELEGATED' && <Badge variant="secondary">Delegada</Badge>}
+                        {/* Spec 012b (US6, T116): la sede no cuenta para el mapa ni los km. */}
+                        {request.branch?.location && request.branch.location.status !== 'CONFIRMED' && (
+                          <>
+                            <Badge variant="outline" className="border-amber-500 text-amber-800 dark:text-amber-300">
+                              {request.branch.location.status === 'PENDING' ? 'Ubicación por confirmar' : 'Sin ubicación'}
+                            </Badge>
+                            <Link href="/admin/branches/location-review" className="text-xs text-blue-700 underline-offset-4 hover:underline dark:text-blue-400">
+                              Sedes por confirmar
+                            </Link>
+                          </>
+                        )}
                       </div>
                       <span className="text-sm">{request.generator?.legal_name ?? '—'}</span>
                       <span className="text-xs text-muted-foreground">
@@ -420,6 +460,8 @@ export function PendingCollectionsPanel({
             Siguiente
           </Button>
         </div>
+        </>
+        )}
       </CardContent>
     </Card>
   )

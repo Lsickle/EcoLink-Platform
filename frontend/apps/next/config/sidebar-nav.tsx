@@ -100,6 +100,14 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
       // Plan "CRUD de Sedes (Branches) + Contactos" -- acceso DUAL (platform
       // staff ve todas, un tenant admin solo las suyas).
       { title: "Sucursales", url: "/admin/branches", icon: <WarehouseIcon />, permission: "branches.read" },
+      // Spec 012b (US6-2): sedes sin ubicación confirmada, propias (ADMINISTRADOR,
+      // staff) y de clientes (LOGÍSTICA y quien programa). Cualquiera de los dos basta.
+      {
+        title: "Sedes por confirmar",
+        url: "/admin/branches/location-review",
+        icon: <MapPinnedIcon />,
+        permission: ["branches.read", "transport_schedules.update"],
+      },
       { title: "Contactos", url: "/admin/contacts", icon: <IdCardIcon />, permission: "contacts.read" },
       {
         title: "Áreas Organizacionales",

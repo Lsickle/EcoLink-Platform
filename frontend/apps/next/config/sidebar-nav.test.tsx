@@ -55,6 +55,16 @@ describe('sidebar-nav', () => {
     expect(byUrl('/admin/generators/bulk-import')?.businessRoles).toEqual(['GESTOR', 'SUBGESTOR'])
   })
 
+  // Spec 012b (US6, T115): "Sedes por confirmar" en Organización para
+  // ADMINISTRADOR (branches.read), LOGÍSTICA (transport_schedules.update) y staff.
+  test('"Sedes por confirmar" está en Organización con branches.read o transport_schedules.update', () => {
+    const organization = sidebarModuleGroups.find((group) => group.code === 'ORGANIZACION')
+    expect(organization?.items.find((item) => item.url === '/admin/branches/location-review')).toMatchObject({
+      title: 'Sedes por confirmar',
+      permission: ['branches.read', 'transport_schedules.update'],
+    })
+  })
+
   // Spec 012, FR-034: el planificador va en Logística para Administrador y
   // Logística (ambos tienen `transport_schedules.read`).
   test('"Planificador de recorridos" está en Logística con transport_schedules.read', () => {

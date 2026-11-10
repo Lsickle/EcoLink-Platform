@@ -19,6 +19,10 @@ use App\Models\WasteServiceRequest;
  *     descargues (sedes suyas), renumeradas 1..n;
  *   - sin versión, km, carga a bordo, advertencias, conteos, base ni nada de
  *     otras solicitudes: revelarían lo de otros.
+ *
+ * Spec 012b (FR-014, FR-024, research R7, T084): sus recolecciones y sus
+ * plantas suman `location` (lat/lng solo CONFIRMED). Nunca la base, la
+ * geometría de los tramos (pasa por sedes de otros Generadores) ni km.
  */
 class CollectionRouteReadOnlyView
 {
@@ -39,11 +43,11 @@ class CollectionRouteReadOnlyView
         $stops = $route->stops()->with([
             'transportSchedule:id,waste_service_request_id,source_branch_id,pickup_window_start,pickup_window_end',
             'transportSchedule.wasteServiceRequest:id,request_code,flow_type,gestor_organization_id',
-            'transportSchedule.sourceBranch:id,name,address',
+            'transportSchedule.sourceBranch:id,name,address,location_status,latitude,longitude',
             'transportSchedule.items:id,transport_schedule_id,waste_id,scheduled_quantity,measurement_unit_id,actual_quantity',
             'transportSchedule.items.waste:id,name,code',
             'transportSchedule.items.measurementUnit:id,code',
-            'unloadBranch:id,name,address,organization_id',
+            'unloadBranch:id,name,address,organization_id,location_status,latitude,longitude',
             'unloadRequest:id,request_number',
         ])->get();
 
@@ -89,7 +93,7 @@ class CollectionRouteReadOnlyView
                 'stop_sequence' => $sequence,
                 'stop_type' => $stop->stop_type,
                 'execution_status' => $stop->execution_status,
-                'unload_branch' => ['id' => $stop->unloadBranch->id, 'name' => $stop->unloadBranch->name, 'address' => $stop->unloadBranch->address],
+                'unload_branch' => ['id' => $stop->unloadBranch->id, 'name' => $stop->unloadBranch->name, 'address' => $stop->unloadBranch->address, 'location' => $stop->unloadBranch->locationPayload()],
                 'planned_arrival_at' => $stop->planned_arrival_at?->toJSON(),
                 'unload_request' => $stop->unloadRequest === null ? null : ['id' => $stop->unloadRequest->id, 'request_number' => $stop->unloadRequest->request_number],
             ];
@@ -102,7 +106,7 @@ class CollectionRouteReadOnlyView
             'stop_type' => $stop->stop_type,
             'execution_status' => $stop->execution_status,
             'service_request' => ['id' => $schedule->wasteServiceRequest->id, 'request_code' => $schedule->wasteServiceRequest->request_code],
-            'branch' => $schedule->sourceBranch === null ? null : ['id' => $schedule->sourceBranch->id, 'name' => $schedule->sourceBranch->name, 'address' => $schedule->sourceBranch->address],
+            'branch' => $schedule->sourceBranch === null ? null : ['id' => $schedule->sourceBranch->id, 'name' => $schedule->sourceBranch->name, 'address' => $schedule->sourceBranch->address, 'location' => $schedule->sourceBranch->locationPayload()],
             'pickup_window_start' => $schedule->pickup_window_start?->toJSON(),
             'pickup_window_end' => $schedule->pickup_window_end?->toJSON(),
             'items' => $schedule->items->map(fn (TransportScheduleItem $item) => [

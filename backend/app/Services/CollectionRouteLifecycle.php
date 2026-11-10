@@ -74,13 +74,25 @@ class CollectionRouteLifecycle
                 'confirmed_at' => now(),
                 'confirmed_by' => $actor->id,
                 'version' => $locked->version + 1,
+                // Decisión 2026-11-10: la dueña confirma = vio el aviso de ubicación.
+                ...(CollectionRouteEditor::isOwnerOrganization($locked, $actor) ? ['branch_location_changed_at' => null] : []),
             ]);
 
             foreach ($stops->where('stop_type', TransportRouteStop::TYPE_PICKUP) as $stop) {
                 TransportScheduleWorkflowService::transition($stop->transportSchedule, $actor, 'CONF');
             }
 
-            return [$locked, UnloadRequestAutomationService::syncForRoute($locked, $actor)];
+            $sync = UnloadRequestAutomationService::syncForRoute($locked, $actor);
+
+            // Spec 012b (FR-009, SC-004): al confirmar se piden los km después
+            // del commit; la confirmación nunca espera ni falla por el servicio.
+            $locked->refresh();
+            $km = app(RouteKmService::class);
+            $pendingLegs = $km->invalidate($locked);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: false);
+            $km->schedule($locked, $pendingLegs);
+
+            return [$locked, $sync];
         });
 
         foreach (self::pickupSchedules($confirmed) as $schedule) {

@@ -132,6 +132,19 @@ class WasteServiceRequest extends Model
     }
 
     /**
+     * Spec 012 (US2, FR-008): solicitudes con al menos un residuo ACCEPTED
+     * que todavía no está en una recolección activa. Es el criterio único
+     * de "por programar" (`pending-items` y, hallazgo D 2026-11-10 de 012b,
+     * `pending_requests_count` de la revisión de ubicaciones).
+     */
+    public function scopeWithUnscheduledItems(Builder $query): Builder
+    {
+        return $query->whereHas('items', fn ($query) => $query
+            ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+            ->whereDoesntHave('activeTransportScheduleItem'));
+    }
+
+    /**
      * Spec 012 (FR-008, FR-013, research R2/R9): versión en consulta de
      * {@see self::schedulingOrganizationId()} para el listado de pendientes,
      * sobre columnas indexadas. Incluye la "Modalidad 3" (D3): el

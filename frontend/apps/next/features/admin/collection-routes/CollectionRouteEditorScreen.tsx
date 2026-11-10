@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,10 +10,23 @@ import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { BranchGeolocationPanel } from '@/features/admin/branch-geolocation/BranchGeolocationPanel'
+import { GEO_MESSAGES, geoErrorMessage, unavailableReasonLabel } from '@/features/admin/maps/geoMessages'
 import {
+  calculateCollectionRouteKm,
   cancelCollectionRoute,
+  ConflictError,
   confirmCollectionRoute,
   fetchCollectionRoute,
+  fetchCollectionRouteKm,
+  GeoServiceError,
+  suggestCollectionRouteOrder,
+  suggestOrderRejectionOf,
+  type CollectionRouteKmStatus,
+  type CollectionRouteMissingLocation,
+  type KmCalculation,
+  type KmSource,
+  type SuggestOrderProposal,
   finishCollectionRoute,
   startCollectionRoute,
   unloadCollectionRouteStop,
@@ -28,9 +41,11 @@ import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
 import { CollectionRouteStopList } from './CollectionRouteStopList'
 import { PendingCollectionsPanel } from './PendingCollectionsPanel'
+import { RouteMapPanel } from './RouteMapPanel'
+import { SuggestOrderDialog } from './SuggestOrderDialog'
 import { NONE, RouteHeaderFields, useRouteResources, validateHeader, type RouteHeaderValues } from './RouteHeaderFields'
 import { REASON_MAX, REASON_MIN, StopExecutionDialog, TEXTAREA_CLASS } from './StopExecutionDialog'
-import { formatKm, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
+import { formatDateTime, formatKm, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
 import { CONFLICT_MESSAGE, splitRouteErrors, type RouteErrors } from './routeErrors'
 import {
   stopsFromDetail,
@@ -65,6 +80,69 @@ function plural(count: number, singular: string, pluralWord: string) {
 }
 
 type ExecutionTarget = { mode: 'collect' | 'not_collected'; stop: EditorPickupStop } | null
+
+// Spec 012b (research R4, T077): polling del cálculo de km cada 2 s hasta 30 s.
+export const KM_POLL_INTERVAL_MS = 2000
+export const KM_POLL_MAX_ATTEMPTS = 15
+
+const MISSING_ROLE_LABEL: Record<CollectionRouteMissingLocation['role'], string> = {
+  START: 'base',
+  PICKUP: 'recolección',
+  UNLOAD: 'planta',
+}
+
+/** Spec 012b (FR-022, R8): estado del cálculo de km en palabras. */
+function kmStatusMessage(calculation: KmCalculation | undefined): string | null {
+  if (!calculation) return null
+  const base = (() => {
+    switch (calculation.status) {
+      case 'PENDING':
+        return 'Calculando km…'
+      case 'UNAVAILABLE':
+        return 'El servicio de rutas no respondió; los km existentes no cambiaron. Puede escribirlos a mano o intentar "Calcular km" más tarde.'
+      case 'QUOTA_EXCEEDED':
+        return 'Se alcanzó el límite diario del servicio de rutas; los km existentes no cambiaron. Intente mañana o escriba los km a mano.'
+      case 'NOT_CONFIGURED':
+        return 'El cálculo de km no está disponible (servicio de rutas sin configurar). Puede escribir los km a mano.'
+      case 'PARTIAL':
+        return 'Algunos tramos no se calcularon: faltan ubicaciones confirmadas.'
+      default:
+        return null
+    }
+  })()
+  if (calculation.status === 'PENDING') return base
+  return [base, calculation.message].filter(Boolean).join(' ') || null
+}
+
+/**
+ * Hallazgo web 2026-11-10: con `routing: true`, `routing_reason` dice que la
+ * última corrida de ESTE recorrido no se completó; "Calcular km" se puede
+ * reintentar. Solo si el estado del cálculo no lo está diciendo ya.
+ */
+function routingRetryMessage(reason: string | null | undefined, kmStatus: string | null | undefined): string | null {
+  if (!reason || reason === kmStatus) return null
+  if (reason === 'UNAVAILABLE') return 'El último cálculo de km no se completó: el servicio de rutas no respondió. Puede reintentar "Calcular km".'
+  if (reason === 'QUOTA_EXCEEDED') return 'El último cálculo de km no se completó: se alcanzó el límite diario del servicio de rutas. Intente mañana.'
+  return null
+}
+
+/**
+ * Spec 012b, M3 (revisión de seguridad 2026-11-10): texto del aviso
+ * `BRANCH_LOCATION_CHANGED`, con la fecha en la zona del negocio.
+ */
+function warningMessage(warning: { code: string; message: string; at?: string }): string {
+  if (warning.code === 'BRANCH_LOCATION_CHANGED' && warning.at) {
+    return `La ubicación de una sede cambió y los km se recalcularon (${formatDateTime(warning.at)}).`
+  }
+  return warning.message
+}
+
+/** Motivo de "Sugerir orden" deshabilitado (capabilities.suggest_order_reason). */
+function suggestOrderReasonLabel(reason: string | null | undefined): string | null {
+  if (!reason || reason === 'STATUS') return null
+  if (reason === 'EXCLUSIVE_SERVICE') return 'No aplica: un servicio exclusivo tiene un orden fijo.'
+  return unavailableReasonLabel(reason)
+}
 
 /**
  * Spec 012 (US1, US3, US5, US6, US7, US8, D7, research R10): editor de un
@@ -123,6 +201,18 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [execution, setExecution] = useState<ExecutionTarget>(null)
 
+  // Spec 012b: origen del km de regreso, parada resaltada (mapa <-> lista),
+  // polling de km, sede a confirmar y propuesta de "Sugerir orden".
+  const [returnLegKmSource, setReturnLegKmSource] = useState<KmSource | null>(null)
+  const [selectedStopKey, setSelectedStopKey] = useState<string | null>(null)
+  const [kmPollRun, setKmPollRun] = useState(0)
+  const [kmPollTimedOut, setKmPollTimedOut] = useState(false)
+  const [kmNotice, setKmNotice] = useState<string | null>(null)
+  const [geolocationTarget, setGeolocationTarget] = useState<{ branchId: number; name: string } | null>(null)
+  const [proposal, setProposal] = useState<SuggestOrderProposal | null>(null)
+  const [suggestError, setSuggestError] = useState<string | null>(null)
+  const [isSuggesting, setIsSuggesting] = useState(false)
+
   const detail = route && !route.read_only ? route : null
   const statusCode = detail?.status?.code ?? null
   const editable = canUpdate && (statusCode === 'BOR' || statusCode === 'CONF')
@@ -147,8 +237,17 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     organizationId,
     capacity,
     returnLegKm: Number.isFinite(returnKm) ? returnKm : null,
+    // FR-011: con la base confirmada, el regreso cuenta para "parcial".
+    returnLegRequired: detail?.start_branch?.location?.status === 'CONFIRMED',
   })
   const { reset } = editor
+  const editorRef = useRef(editor)
+  editorRef.current = editor
+  const returnSourceRef = useRef(returnLegKmSource)
+  returnSourceRef.current = returnLegKmSource
+  // Spec 012b (R4): el km de regreso tiene cambios sin guardar (escrito o
+  // "Recalcular regreso"); el polling no lo pisa, sea cual sea su `source`.
+  const returnLegDirtyRef = useRef(false)
 
   const applyRoute = useCallback(
     (next: CollectionRouteAny) => {
@@ -156,9 +255,13 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       if (!next.read_only) {
         setHeader(headerFromDetail(next))
         setReturnLegKm(next.return_leg_km === null ? '' : String(next.return_leg_km))
+        setReturnLegKmSource(next.return_leg_km_source ?? null)
+        returnLegDirtyRef.current = false
         reset(stopsFromDetail(next))
         setIsHeaderDirty(false)
       }
+      setKmPollTimedOut(false)
+      setKmNotice(null)
       setHasConflict(false)
       setServerErrors(null)
       setClientErrors({})
@@ -182,6 +285,75 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   useEffect(() => {
     if (isAuthorized) void load()
   }, [isAuthorized, load])
+
+  // Spec 012b (US2, research R4): llegan los km del job. Solo se aplican si la
+  // versión y el orden local coinciden; no cuentan como cambio del usuario.
+  const applyKmStatus = useCallback((data: CollectionRouteKmStatus, version: number) => {
+    const status = editorRef.current.applyKm(data, version)
+    setRoute((current) => {
+      if (!current || current.read_only) return current
+      const calculation = { ...(current.km_calculation ?? { requested_at: null }), ...data.km_calculation }
+      if (status !== 'applied') return { ...current, km_calculation: calculation }
+      return {
+        ...current,
+        km_calculation: calculation,
+        total_km: data.total_km,
+        km_is_partial: data.km_is_partial,
+        total_duration_seconds: data.total_duration_seconds,
+        missing_locations: data.missing_locations,
+        return_leg_km: data.return_leg.km,
+        return_leg_km_source: data.return_leg.source,
+        return_leg_duration_seconds: data.return_leg.duration_seconds,
+        return_leg_geometry: data.return_leg.geometry,
+      }
+    })
+    if (status === 'version_mismatch') {
+      setKmNotice('El recorrido cambió; recargue para ver los km calculados.')
+      return
+    }
+    if (status === 'order_changed') {
+      setKmNotice('Los km se calcularon para el orden guardado; se recalcularán al guardar el orden nuevo.')
+      return
+    }
+    if (!returnLegDirtyRef.current && (returnSourceRef.current !== 'MANUAL' || data.return_leg.source === 'MANUAL')) {
+      setReturnLegKm(data.return_leg.km === null ? '' : String(data.return_leg.km))
+      setReturnLegKmSource(data.return_leg.source)
+    }
+  }, [])
+
+  const kmStatusCode = detail?.km_calculation?.status ?? null
+  const detailId = detail?.id ?? null
+  const detailVersion = detail?.version ?? null
+  useEffect(() => {
+    if (detailId === null || detailVersion === null || kmStatusCode !== 'PENDING') return
+    let cancelled = false
+    let attempts = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    setKmPollTimedOut(false)
+    const tick = async () => {
+      attempts += 1
+      try {
+        const { data } = await fetchCollectionRouteKm(detailId)
+        if (cancelled) return
+        if (data.km_calculation.status !== 'PENDING') {
+          applyKmStatus(data, detailVersion)
+          return
+        }
+      } catch {
+        if (cancelled) return
+      }
+      if (attempts >= KM_POLL_MAX_ATTEMPTS) {
+        setKmPollTimedOut(true)
+        return
+      }
+      timer = setTimeout(() => void tick(), KM_POLL_INTERVAL_MS)
+    }
+    timer = setTimeout(() => void tick(), KM_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [detailId, detailVersion, kmStatusCode, kmPollRun, applyKmStatus])
 
   const isDirty = editor.isDirty || isHeaderDirty
   const isExclusive = editor.stops.some((stop) => stop.stop_type === 'PICKUP' && stop.service_request.is_exclusive_service)
@@ -248,9 +420,73 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       departure_at: dateTimeLocalToIso(header.departureLocal) ?? header.departureLocal,
       planned_end_at: dateTimeLocalToIso(header.plannedEndLocal),
       return_leg_km: Number.isFinite(returnKm) ? returnKm : null,
+      ...(returnLegKmSource ? { return_leg_km_source: returnLegKmSource } : {}),
       observations: detail?.observations ?? null,
       stops: toStopPayloads(editor.stops),
     }
+  }
+
+  // Spec 012b (US2, FR-009): "Calcular km" sobre lo guardado.
+  async function calculateKm() {
+    if (!detail) return
+    setKmNotice(null)
+    setActionError(null)
+    setIsWorking(true)
+    try {
+      const result = await calculateCollectionRouteKm(detail.id, { expectedVersion: detail.version })
+      applyRoute(result.collection_route)
+    } catch (error) {
+      if (error instanceof ConflictError) setHasConflict(true)
+      else setKmNotice(geoErrorMessage(error))
+    } finally {
+      setIsWorking(false)
+    }
+  }
+
+  // Spec 012b (US4, FR-016 a FR-019): la propuesta no guarda nada.
+  async function suggestOrder() {
+    if (!detail) return
+    setSuggestError(null)
+    setIsSuggesting(true)
+    try {
+      const result = await suggestCollectionRouteOrder(detail.id, { expectedVersion: detail.version })
+      setProposal(result.proposal)
+    } catch (error) {
+      const rejection = suggestOrderRejectionOf(error)
+      if (rejection) setSuggestError(rejection.message)
+      else if (error instanceof ConflictError) setHasConflict(true)
+      else if (error instanceof GeoServiceError && error.code === 'ROUTING_UNAVAILABLE')
+        setSuggestError('El servicio de rutas no responde: no se pudo sugerir un orden. Puede seguir ordenando a mano.')
+      else setSuggestError(error instanceof GeoServiceError ? (GEO_MESSAGES[error.code] ?? error.message) : geoErrorMessage(error))
+    } finally {
+      setIsSuggesting(false)
+    }
+  }
+
+  function acceptProposal() {
+    if (!proposal) return
+    editor.applyProposal(proposal, (id) => {
+      const plant = plantOptions.find((option) => option.id === id)
+      return plant ? { id: plant.id, name: plant.name, organization_id: plant.organization_id } : null
+    })
+    setProposal(null)
+    setNotices(['Propuesta aplicada. Revise el orden y guarde los cambios.'])
+  }
+
+  function describeProposalStop(stopId: number | null | undefined, scheduleId?: number | null): string | null {
+    const stop = editor.stops.find(
+      (candidate) =>
+        (stopId !== null && stopId !== undefined && candidate.stop_id === stopId) ||
+        (candidate.stop_type === 'PICKUP' && scheduleId !== null && scheduleId !== undefined && candidate.transport_schedule_id === scheduleId)
+    )
+    if (!stop) return null
+    return stop.stop_type === 'PICKUP' ? stop.service_request.request_code : `Descargue en ${stop.unload_branch?.name ?? 'planta'}`
+  }
+
+  function plantNameOf(id: number): string | null {
+    const local = editor.stops.find((stop) => stop.stop_type === 'UNLOAD' && stop.unload_branch?.id === id)
+    if (local && local.stop_type === 'UNLOAD') return local.unload_branch?.name ?? null
+    return plantOptions.find((option) => option.id === id)?.name ?? null
   }
 
   function requestSave() {
@@ -386,6 +622,21 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
 
   const errors = { ...clientErrors, ...(serverErrors?.fields ?? {}) }
 
+  // Spec 012b: km, capacidades, sedes por confirmar y mapa.
+  const capabilities = current.capabilities
+  const routingAvailable = capabilities?.routing ?? false
+  // Hallazgo web 2026-11-10: el motivo lo da el backend (`routing_reason`), no se deduce.
+  const routingReason = capabilities?.routing_reason ?? null
+  const routingRetry = routingAvailable ? routingRetryMessage(routingReason, current.km_calculation?.status) : null
+  const kmPending = current.km_calculation?.status === 'PENDING'
+  const kmMessage = kmStatusMessage(current.km_calculation)
+  const canCalculateKm = canUpdate && (statusCode === 'BOR' || statusCode === 'CONF' || statusCode === 'EJEC')
+  const canSuggestOrder = canUpdate && (statusCode === 'BOR' || statusCode === 'CONF') && capabilities !== undefined
+  const suggestReason = isDirty ? 'Guarde los cambios para sugerir un orden.' : capabilities?.suggest_order ? null : suggestOrderReasonLabel(capabilities?.suggest_order_reason)
+  const missingLocations = current.missing_locations ?? []
+  const hasCalculatedLeg = editor.stops.some((stop) => stop.leg_km_source === 'CALCULATED') || returnLegKmSource === 'CALCULATED'
+  const savedLastKey = current.stops.length > 0 ? stopsFromDetail(current).at(-1)?.key ?? null : null
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -470,7 +721,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               return (
                 <li key={`${warning.code}-${index}`}>
                   {position !== null && <span className="font-medium">Parada {position}: </span>}
-                  {warning.message}
+                  {warningMessage(warning)}
                 </li>
               )
             })}
@@ -479,17 +730,105 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         </section>
       )}
 
+      {/* Spec 012b (US3, FR-012): mapa sincronizado con la lista. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Mapa del recorrido</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <RouteMapPanel
+            stops={editor.stops}
+            startBranch={current.start_branch}
+            returnLegGeometry={current.return_leg_geometry ?? null}
+            returnLegFromKey={savedLastKey}
+            selectedKey={selectedStopKey}
+            onSelect={setSelectedStopKey}
+          />
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2 text-base">
             Paradas
             <Badge variant="secondary">{editor.stops.length}</Badge>
           </CardTitle>
-          <span className="text-sm">
-            {editor.km.total === null ? 'Total: sin km' : `Total: ${formatKm(editor.km.total)}${editor.km.isPartial ? ' (parcial)' : ''}`}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">
+              {editor.km.total === null ? 'Total: sin km' : `Total: ${formatKm(editor.km.total)}${editor.km.isPartial ? ' (parcial)' : ''}`}
+            </span>
+            {canCalculateKm && (
+              <Button type="button" size="sm" variant="outline" disabled={!routingAvailable || isDirty || isWorking || kmPending} onClick={() => void calculateKm()}>
+                Calcular km
+              </Button>
+            )}
+            {canSuggestOrder && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isDirty || isWorking || isSuggesting || !capabilities?.suggest_order}
+                onClick={() => void suggestOrder()}
+              >
+                {isSuggesting ? 'Sugiriendo…' : 'Sugerir orden'}
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          {canCalculateKm && !routingAvailable && capabilities !== undefined && (
+            <p className="text-xs text-muted-foreground">
+              Calcular km: {unavailableReasonLabel(routingReason)}. Los km se pueden escribir a mano.
+            </p>
+          )}
+          {canCalculateKm && routingAvailable && isDirty && <p className="text-xs text-muted-foreground">Guarde los cambios para calcular km.</p>}
+          {canCalculateKm && routingRetry && <p className="text-xs text-muted-foreground">{routingRetry}</p>}
+          {canSuggestOrder && suggestReason && <p className="text-xs text-muted-foreground">{suggestReason}</p>}
+          {suggestError && (
+            <p role="alert" className="text-sm text-destructive">
+              {suggestError}
+            </p>
+          )}
+          {(kmMessage || kmNotice) && (
+            <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+              {kmMessage && <span>{kmMessage}</span>}
+              {kmNotice && <span>{kmNotice}</span>}
+              {kmPending && kmPollTimedOut && (
+                <>
+                  <span className="text-muted-foreground">El cálculo sigue en curso.</span>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setKmPollRun((value) => value + 1)}>
+                    Actualizar
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+          {missingLocations.length > 0 && (
+            <section aria-label="Sedes por confirmar" className="rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+              <p className="font-medium">Falta confirmar la ubicación (los tramos que las tocan quedan sin calcular):</p>
+              <ul className="mt-1 flex flex-col gap-1">
+                {missingLocations.map((missing) => (
+                  <li key={`${missing.role}-${missing.branch_id}-${missing.stop_id ?? 'base'}`} className="flex flex-wrap items-center gap-2">
+                    <span>
+                      Falta confirmar: {missing.name} ({MISSING_ROLE_LABEL[missing.role]})
+                    </span>
+                    {missing.can_confirm && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="link"
+                        className="h-auto p-0 text-blue-700 dark:text-blue-400"
+                        aria-label={`Confirmar ubicación de ${missing.name}`}
+                        onClick={() => setGeolocationTarget({ branchId: missing.branch_id, name: missing.name })}
+                      >
+                        Confirmar ubicación
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {isExclusive && (
             <p className="text-sm text-muted-foreground">
               Servicio exclusivo: una sola recolección seguida de su descargue, sin otras paradas.
@@ -518,6 +857,12 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             }}
             onRemove={editor.removeStop}
             onUpdate={editor.updateStop}
+            onLegKmChange={editor.setLegKm}
+            onRecalculateLeg={editor.recalculateLeg}
+            routingAvailable={routingAvailable}
+            kmPending={kmPending}
+            selectedKey={selectedStopKey}
+            onSelect={setSelectedStopKey}
             executing={executing}
             isBusy={isWorking}
             onCollect={(stop) => setExecution({ mode: 'collect', stop })}
@@ -542,10 +887,38 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
                 value={returnLegKm}
                 onChange={(event) => {
                   setReturnLegKm(event.target.value)
+                  setReturnLegKmSource('MANUAL')
+                  returnLegDirtyRef.current = true
                   setIsHeaderDirty(true)
                 }}
               />
             </div>
+            {(returnLegKmSource || (kmPending && returnLegKm === '')) && (
+              <span data-testid="return-leg-source" className="pb-2 text-xs text-muted-foreground">
+                {kmPending && returnLegKm === '' && returnLegKmSource !== 'MANUAL'
+                  ? 'calculando…'
+                  : returnLegKmSource === 'MANUAL'
+                    ? 'manual'
+                    : returnLegKm === ''
+                      ? 'se calcula al guardar'
+                      : 'calculado'}
+              </span>
+            )}
+            {editable && routingAvailable && returnLegKmSource === 'MANUAL' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setReturnLegKm('')
+                  setReturnLegKmSource('CALCULATED')
+                  returnLegDirtyRef.current = true
+                  setIsHeaderDirty(true)
+                }}
+              >
+                Recalcular regreso
+              </Button>
+            )}
 
             {editable && (
               <>
@@ -598,6 +971,10 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               </>
             )}
           </div>
+
+          {hasCalculatedLeg && current.km_calculation?.attribution && (
+            <p className="text-[11px] text-muted-foreground">{current.km_calculation.attribution}</p>
+          )}
 
           {editable && showPending && !isExclusive && (
             <PendingCollectionsPanel
@@ -738,6 +1115,35 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               Cancelar el recorrido
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <SuggestOrderDialog
+        open={proposal !== null}
+        proposal={proposal}
+        isConfirmed={statusCode === 'CONF'}
+        describeStop={describeProposalStop}
+        plantName={plantNameOf}
+        onAccept={acceptProposal}
+        onDiscard={() => setProposal(null)}
+      />
+
+      <Dialog open={geolocationTarget !== null} onOpenChange={(open) => !open && setGeolocationTarget(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Ubicación de {geolocationTarget?.name}</DialogTitle>
+            <DialogDescription>Confirme el punto de la sede. Al confirmarlo se recalculan los km de los recorridos que la usan.</DialogDescription>
+          </DialogHeader>
+          {geolocationTarget && (
+            <BranchGeolocationPanel
+              branchId={geolocationTarget.branchId}
+              onConfirmed={() => {
+                setGeolocationTarget(null)
+                if (isDirty) setKmNotice('Ubicación confirmada. Guarde los cambios o recargue para ver el mapa y los km actualizados.')
+                else void load()
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
 

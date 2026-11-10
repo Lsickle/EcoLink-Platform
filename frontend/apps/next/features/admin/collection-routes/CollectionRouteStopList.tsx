@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   DndContext,
   KeyboardSensor,
@@ -15,7 +15,7 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon, Trash2Icon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon, MapPinIcon, Trash2Icon } from 'lucide-react'
 import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,7 +24,8 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { LoadBar } from './LoadBar'
 import { executionStatusLabel, formatKm, formatQuantity } from './collectionRouteFormat'
-import type { Capacity, EditorPickupStop, EditorStop, EditorUnloadStop, StopLoad } from './useCollectionRouteEditor'
+import { stopLocation, stopPoint } from './stopGeo'
+import { legMatchesOrder, type Capacity, type EditorPickupStop, type EditorStop, type EditorUnloadStop, type StopLoad } from './useCollectionRouteEditor'
 
 // D7 / research R10: los textos de @dnd-kit vienen en inglés; se traducen.
 export const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -107,6 +108,17 @@ export interface CollectionRouteStopListProps {
   onNotCollected?: (stop: EditorPickupStop) => void
   onUnload?: (stop: EditorUnloadStop) => void
   isBusy?: boolean
+  /** Spec 012b (US2, FR-010): escribir un km (lo vuelve MANUAL). Sin esto, `onUpdate`. */
+  onLegKmChange?: (key: string, km: number | null) => void
+  /** Spec 012b: "Recalcular este tramo" (MANUAL -> CALCULATED). */
+  onRecalculateLeg?: (key: string) => void
+  /** Hay servicio de rutas (capabilities.routing). */
+  routingAvailable?: boolean
+  /** El cálculo de km está en curso (km_calculation.status = PENDING). */
+  kmPending?: boolean
+  /** Spec 012b (US3-3): parada resaltada, sincronizada con el mapa. */
+  selectedKey?: string | null
+  onSelect?: (key: string) => void
 }
 
 /**
@@ -179,12 +191,42 @@ function SortableStopRow({
   onNotCollected,
   onUnload,
   isBusy = false,
+  onLegKmChange,
+  onRecalculateLeg,
+  routingAvailable = false,
+  kmPending = false,
+  selectedKey = null,
+  onSelect,
 }: CollectionRouteStopListProps & { stop: EditorStop; index: number }) {
   const position = index + 1
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: stop.key,
     disabled: !editable,
   })
+  const rowRef = useRef<HTMLLIElement | null>(null)
+  const isSelected = selectedKey === stop.key
+  // US3-3: al seleccionar desde el mapa, la parada se trae a la vista.
+  useEffect(() => {
+    if (isSelected) rowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [isSelected])
+
+  // Spec 012b (FR-010, R5): origen del km del tramo que llega a esta parada.
+  const legSource = stop.leg_km_source ?? null
+  const legStale = legSource === 'CALCULATED' && stop.leg_km !== null && !legMatchesOrder(stops, index)
+  const legLabel =
+    kmPending && stop.leg_km === null && legSource !== 'MANUAL'
+      ? 'calculando…'
+      : legSource === 'CALCULATED'
+        ? stop.leg_km === null
+          ? 'se calcula al guardar'
+          : legStale
+            ? 'calculado · se recalcula al guardar'
+            : 'calculado'
+        : legSource === 'MANUAL'
+          ? 'manual'
+          : null
+  const location = stopLocation(stop)
+  const hasPoint = stopPoint(stop) !== null
   const [positionInput, setPositionInput] = useState(String(position))
   useEffect(() => setPositionInput(String(position)), [position])
 
@@ -205,13 +247,18 @@ function SortableStopRow({
 
   return (
     <li
-      ref={setNodeRef}
+      ref={(node) => {
+        setNodeRef(node)
+        rowRef.current = node
+      }}
       data-stop-key={stop.key}
+      aria-current={isSelected ? 'true' : undefined}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={cn(
         'flex flex-col gap-2 rounded-lg border bg-background p-3',
         stop.stop_type === 'UNLOAD' ? 'border-l-4 border-l-amber-500' : 'border-l-4 border-l-primary',
         errors.length > 0 ? 'border-destructive' : 'border-border',
+        isSelected && 'ring-2 ring-blue-600',
         isDragging && 'z-10 shadow-lg'
       )}
     >
@@ -279,6 +326,30 @@ function SortableStopRow({
             </Badge>
             {execution && <Badge variant="outline">{execution}</Badge>}
             {stop.stop_type === 'PICKUP' && stop.service_request.is_exclusive_service && <Badge>Servicio exclusivo</Badge>}
+            {stop.proposal_excluded && <Badge variant="outline">Fuera de la propuesta</Badge>}
+            {/* Spec 012b (US3-2, US6): la sede sin ubicación confirmada no está en el mapa ni en los km. */}
+            {location && location.status !== 'CONFIRMED' && (
+              <>
+                <Badge variant="outline" className="border-amber-500 text-amber-800 dark:text-amber-300">
+                  {location.status === 'PENDING' ? 'Ubicación por confirmar' : 'Sin ubicación'}
+                </Badge>
+                <Link href="/admin/branches/location-review" className="text-xs text-blue-700 underline-offset-4 hover:underline dark:text-blue-400">
+                  Sedes por confirmar
+                </Link>
+              </>
+            )}
+            {hasPoint && onSelect && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-xs text-blue-700 underline-offset-4 hover:underline dark:text-blue-400"
+                aria-label={`Ver en el mapa la parada ${position}`}
+                aria-pressed={isSelected}
+                onClick={() => onSelect(stop.key)}
+              >
+                <MapPinIcon className="size-3" aria-hidden="true" />
+                Ver en el mapa
+              </button>
+            )}
           </div>
           {stop.stop_type === 'PICKUP' ? (
             <>
@@ -403,9 +474,24 @@ function SortableStopRow({
             className="h-8 w-24"
             disabled={!editable}
             value={stop.leg_km ?? ''}
-            onChange={(event) => onUpdate(stop.key, { leg_km: parseKm(event.target.value) })}
+            onChange={(event) =>
+              onLegKmChange ? onLegKmChange(stop.key, parseKm(event.target.value)) : onUpdate(stop.key, { leg_km: parseKm(event.target.value) })
+            }
           />
         </div>
+        {legLabel && <span className="pb-1 text-xs text-muted-foreground">{legLabel}</span>}
+        {editable && routingAvailable && legSource === 'MANUAL' && onRecalculateLeg && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            aria-label={`Recalcular este tramo, parada ${position}`}
+            onClick={() => onRecalculateLeg(stop.key)}
+          >
+            Recalcular
+          </Button>
+        )}
         <span className="pb-1 text-xs text-muted-foreground">
           {cumulativeKm[stop.key] === null || cumulativeKm[stop.key] === undefined
             ? 'Acumulado: sin dato del tramo'

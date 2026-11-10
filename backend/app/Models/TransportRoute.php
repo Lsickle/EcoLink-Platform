@@ -34,6 +34,21 @@ class TransportRoute extends Model
 
     public const KIND_TRIP = 'TRIP';
 
+    /** Spec 012b (data-model "Estados del cálculo de km"). */
+    public const KM_IDLE = 'IDLE';
+
+    public const KM_PENDING = 'PENDING';
+
+    public const KM_DONE = 'DONE';
+
+    public const KM_PARTIAL = 'PARTIAL';
+
+    public const KM_UNAVAILABLE = 'UNAVAILABLE';
+
+    public const KM_QUOTA_EXCEEDED = 'QUOTA_EXCEEDED';
+
+    public const KM_NOT_CONFIGURED = 'NOT_CONFIGURED';
+
     protected function casts(): array
     {
         return [
@@ -56,6 +71,13 @@ class TransportRoute extends Model
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
             'cancelled_at' => 'datetime',
+            'return_leg_duration_seconds' => 'integer',
+            'return_leg_calculated_at' => 'datetime',
+            'total_duration_seconds' => 'integer',
+            'km_calc_version' => 'integer',
+            'km_calc_requested_at' => 'datetime',
+            'km_calc_finished_at' => 'datetime',
+            'branch_location_changed_at' => 'datetime',
         ];
     }
 

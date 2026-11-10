@@ -31,7 +31,7 @@ class CollectionRouteLoadCalculator
      *     total_km: float|null, km_is_partial: bool, warnings: list<array<string, mixed>>
      * }
      */
-    public static function calculate(TransportRoute $route, Collection $stops, ?float $capacityKg, ?float $capacityM3): array
+    public static function calculate(TransportRoute $route, Collection $stops, ?float $capacityKg, ?float $capacityM3, bool $baseHasLocation): array
     {
         /** @var array<string, array{kg: float, m3: float, missing_weight: bool, missing_volume: bool}> $buckets */
         $buckets = [];
@@ -133,9 +133,23 @@ class CollectionRouteLoadCalculator
             'has_missing_weight' => $anyMissingWeight,
             'has_missing_volume' => $anyMissingVolume,
             'total_km' => $hasAnyKm ? round($cumulativeKm, 2) : null,
-            'km_is_partial' => $kmIsPartial || $stops->isEmpty(),
+            'km_is_partial' => $kmIsPartial || $stops->isEmpty() || self::returnLegMissing($route->return_leg_km, $route->return_leg_km_source, $baseHasLocation),
             'warnings' => $warnings,
         ];
+    }
+
+    /**
+     * Spec 012b (FR-011, research R5, cambio visible (a)): el regreso sin km
+     * es un faltante si la base tiene ubicación confirmada; con la base sin
+     * ubicación sigue opcional, como en la 012.
+     *
+     * Revisión 2026-11-10: un regreso MANUAL vacío también es un faltante.
+     * Mismo criterio que `RouteKmService::finalStatus()`, así `km_is_partial`
+     * y `km_calc_status` dicen lo mismo.
+     */
+    public static function returnLegMissing(mixed $km, ?string $source, bool $baseHasLocation): bool
+    {
+        return $km === null && ($baseHasLocation || $source === TransportRouteStop::KM_MANUAL);
     }
 
     private static function number(float $value): string

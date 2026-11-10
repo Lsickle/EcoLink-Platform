@@ -224,7 +224,7 @@ final class CollectionRouteScenario
      *
      * @param  list<array{0: string, 1: float}>  $items  [unidad, cantidad]
      */
-    public function approvedRequest(Organization $generator, Branch $branch, string $flowType, array $items, bool $exclusive = false): WasteServiceRequest
+    public function approvedRequest(Organization $generator, Branch $branch, string $flowType, array $items, bool $exclusive = false, ?WasteTreatmentApproval $reuseApproval = null): WasteServiceRequest
     {
         $isDirect = $flowType === WasteServiceRequest::FLOW_DIRECT;
         $counterparty = $isDirect ? $this->gestor : $this->subgestor;
@@ -246,14 +246,16 @@ final class CollectionRouteScenario
         ])->save();
 
         foreach ($items as $index => [$unit, $quantity]) {
-            $waste = Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_APPROVED]);
-            $approval = WasteTreatmentApproval::factory()->viable()->create([
+            // Spec 012b: `$reuseApproval` reutiliza residuo y evaluación (recorridos
+            // de 50 paradas sin agotar los generadores únicos de las factories).
+            $approval = $reuseApproval ?? WasteTreatmentApproval::factory()->viable()->create([
                 'organization_id' => $this->gestor->id,
-                'waste_id' => $waste->id,
+                'waste_id' => Waste::factory()->create(['organization_id' => $generator->id, 'status' => Waste::STATUS_APPROVED])->id,
                 'branch_treatment_id' => $this->plant1Treatment->id,
                 'forwarded_by_organization_id' => $flowType === WasteServiceRequest::FLOW_CHAIN ? $this->subgestor->id : null,
                 'delegated_by_organization_id' => $flowType === WasteServiceRequest::FLOW_DELEGATED ? $this->subgestor->id : null,
             ]);
+            $waste = $approval->waste;
 
             // Spec 008 (R3): una solicitud de cadena APROBADA ya tiene también
             // la técnica del Subgestor aprobada (evaluación técnicamente completa).
@@ -273,6 +275,81 @@ final class CollectionRouteScenario
         }
 
         return $serviceRequest->fresh();
+    }
+
+    /**
+     * Spec 012b (T006): coordenadas reales (Bogotá, Mosquera, Funza, Chía)
+     * confirmadas por la organización dueña. Los defaults de la 012 (sin
+     * ubicación) no cambian: solo se aplica si el test lo pide.
+     */
+    public function withConfirmedLocations(): self
+    {
+        $points = [
+            'base' => [4.6782, -74.1469],           // Fontibón
+            'plant1' => [4.7059, -74.2302],         // Mosquera
+            'plant2' => [4.7164, -74.2110],         // Funza
+            'subgestorPlant' => [4.6200, -74.1300],
+            'subgestorBase' => [4.6500, -74.1000],
+            'branchA' => [4.7417, -74.0836],        // Suba
+            'branchB' => [4.7069, -74.1146],        // Engativá
+            'branchC' => [4.8617, -74.0322],        // Chía
+        ];
+
+        foreach ($points as $property => [$latitude, $longitude]) {
+            $this->confirmLocation($this->{$property}, $latitude, $longitude);
+        }
+
+        return $this;
+    }
+
+    /** Ubicación confirmada por la organización dueña de la sede. */
+    public function confirmLocation(Branch $branch, float $latitude, float $longitude, ?int $byOrganizationId = null): Branch
+    {
+        $branch->forceFill([
+            'latitude' => $latitude,
+            'longitude' => $longitude,
+            'location_status' => Branch::LOCATION_CONFIRMED,
+            'location_source' => Branch::SOURCE_MANUAL,
+            'location_confirmed_at' => now(),
+            'location_confirmed_by_organization_id' => $byOrganizationId ?? $branch->organization_id,
+            'location_version' => $branch->location_version + 1,
+        ])->save();
+
+        return $branch;
+    }
+
+    /** "Por confirmar", con su punto sugerido (y la anterior, si la tenía, como no vigente). */
+    public function withPendingLocation(Branch $branch, float $latitude = 4.7000, float $longitude = -74.1000): Branch
+    {
+        $branch->forceFill([
+            'location_status' => Branch::LOCATION_PENDING,
+            'suggested_latitude' => $latitude,
+            'suggested_longitude' => $longitude,
+            'location_suggested_at' => now(),
+            'location_suggestion_status' => Branch::SUGGESTION_FOUND,
+            'location_suggestion_provider' => 'fake',
+            'location_version' => $branch->location_version + 1,
+        ])->save();
+
+        return $branch;
+    }
+
+    /** Spec 012b: ADMINISTRADOR del personal de EcoLink. */
+    public function staffUser(): User
+    {
+        return actorWithSeededRoles(['ADMINISTRADOR'], Organization::query()->where('is_platform_tenant', true)->value('id'));
+    }
+
+    /** Sin ubicación. */
+    public function withoutLocation(Branch $branch): Branch
+    {
+        $branch->forceFill([
+            'latitude' => null, 'longitude' => null, 'location_status' => Branch::LOCATION_NONE,
+            'location_source' => null, 'location_confirmed_at' => null, 'location_confirmed_by' => null,
+            'location_confirmed_by_organization_id' => null, 'suggested_latitude' => null, 'suggested_longitude' => null,
+        ])->save();
+
+        return $branch;
     }
 
     /** Payload de una recolección con TODOS los residuos de la solicitud. */

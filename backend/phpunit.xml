@@ -31,5 +31,11 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <!-- Spec 012b (R1.1): ningún test sale a internet; adaptadores reales solo con Http::fake(). -->
+        <env name="GEOCODER_PROVIDER" value="fake" force="true"/>
+        <env name="ROUTING_PROVIDER" value="fake" force="true"/>
+        <env name="ROUTE_OPTIMIZER_PROVIDER" value="fake" force="true"/>
+        <env name="ORS_API_KEY" value="" force="true"/>
+        <env name="FAKE_ROUTING_MODE" value="" force="true"/>
     </php>
 </phpunit>

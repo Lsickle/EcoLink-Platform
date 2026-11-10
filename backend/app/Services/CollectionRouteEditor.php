@@ -92,7 +92,20 @@ class CollectionRouteEditor
 
                 $this->persistHeader($locked, $data, $vehicle, $actor);
                 $this->persistStops($locked, $resolvedStops, $actor);
+
+                // Decisión 2026-11-10: si la organización dueña vuelve a
+                // guardar el recorrido, ya vio el aviso BRANCH_LOCATION_CHANGED.
+                if ($route !== null && self::isOwnerOrganization($locked, $actor)) {
+                    $locked->forceFill(['branch_location_changed_at' => null]);
+                }
+
+                // Spec 012b (FR-008 a FR-010, R4): se vacían los tramos
+                // calculados cuya firma cambió y, después del commit, el job
+                // calcula lo pendiente. El guardado nunca llama al proveedor.
+                $km = app(RouteKmService::class);
+                $pendingLegs = $km->invalidate($locked);
                 $this->refreshTotals($locked, $actor, bumpVersion: $route !== null);
+                $km->schedule($locked, $pendingLegs);
 
                 // US5: en Confirmado, las Solicitudes de Descargue se actualizan
                 // en la MISMA transacción (CollectionRouteLifecycle::reschedule()).
@@ -171,6 +184,8 @@ class CollectionRouteEditor
             'departure_at' => ['required', 'date'],
             'planned_end_at' => ['sometimes', 'nullable', 'date', 'after:departure_at'],
             'return_leg_km' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100000'],
+            // Spec 012b (FR-010, contracts "PUT"): origen del km.
+            'return_leg_km_source' => ['sometimes', 'nullable', Rule::in([TransportRouteStop::KM_MANUAL, TransportRouteStop::KM_CALCULATED])],
             'observations' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'stops' => ['sometimes', 'array', 'max:'.self::MAX_STOPS],
             'stops.*.stop_type' => ['required', Rule::in([TransportRouteStop::TYPE_PICKUP, TransportRouteStop::TYPE_UNLOAD])],
@@ -186,6 +201,9 @@ class CollectionRouteEditor
             'stops.*.unload_branch_id' => ['required_if:stops.*.stop_type,UNLOAD', 'nullable', 'integer'],
             'stops.*.planned_arrival_at' => ['sometimes', 'nullable', 'date'],
             'stops.*.leg_km' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100000'],
+            // Detrás de `stops.*.stop_type`: una regla comodín que solo existe en
+            // algunas paradas, si va primero, reordena `validated()`.
+            'stops.*.leg_km_source' => ['sometimes', 'nullable', Rule::in([TransportRouteStop::KM_MANUAL, TransportRouteStop::KM_CALCULATED])],
         ], [
             'stops.max' => 'Un recorrido admite como máximo '.self::MAX_STOPS.' paradas.',
             'stops.*.items.required_if' => 'Cada recolección debe llevar al menos un residuo.',
@@ -634,9 +652,10 @@ class CollectionRouteEditor
             'departure_at' => Carbon::parse($data['departure_at'])->utc(),
             'planned_end_at' => isset($data['planned_end_at']) ? Carbon::parse($data['planned_end_at'])->utc() : null,
             'route_date' => self::bogotaDate($data['departure_at']),
-            'return_leg_km' => $data['return_leg_km'] ?? null,
             'observations' => array_key_exists('observations', $data) ? $data['observations'] : $route->observations,
             'updated_by' => $actor->id,
+            // Spec 012b (FR-010): MANUAL guarda lo enviado; CALCULATED lo ignora.
+            ...RouteKmService::legChanges($data, 'return_leg_km', 'return_leg_km_source', $route->return_leg_km, $route->return_leg_km_source, 'return_leg'),
         ])->save();
     }
 
@@ -680,8 +699,9 @@ class CollectionRouteEditor
                 'transport_route_id' => $route->id,
                 'stop_type' => $resolved['type'],
                 'stop_sequence' => $sequence,
-                'leg_km' => $data['leg_km'] ?? null,
                 'execution_status' => $stop->execution_status ?? TransportRouteStop::STATUS_PENDING,
+                // Spec 012b (FR-010, contracts "PUT"): origen del km del tramo.
+                ...RouteKmService::legChanges($data, 'leg_km', 'leg_km_source', $stop->exists ? $stop->leg_km : null, $stop->exists ? $stop->leg_km_source : null, 'leg'),
             ])->save();
 
             $persisted[] = ['stop' => $stop, 'schedule' => $schedule, 'service_request' => $resolved['service_request'] ?? null, 'data' => $data];
@@ -890,12 +910,26 @@ class CollectionRouteEditor
         }
     }
 
+    /** Decisión 2026-11-10: el actor pertenece a la organización dueña del recorrido. */
+    public static function isOwnerOrganization(TransportRoute $route, User $actor): bool
+    {
+        return $actor->tenant_organization_id !== null && (int) $actor->tenant_organization_id === (int) $route->organization_id;
+    }
+
     /**
      * R9: totales precalculados para el tablero (una consulta por día).
      */
-    public static function refreshTotals(TransportRoute $route, User $actor, bool $bumpVersion): void
+    public static function refreshTotals(TransportRoute $route, ?User $actor, bool $bumpVersion): void
     {
         $route->loadMissing('vehicle');
+
+        // Revisión 2026-11-10: la base sale de la relación (sin otra consulta
+        // si ya está cargada) y cuenta con `hasConfirmedLocation()`. Si el
+        // `start_branch_id` cambió desde que se cargó, se vuelve a leer.
+        if (! $route->relationLoaded('startBranch') || $route->startBranch?->id !== $route->start_branch_id) {
+            $route->load('startBranch');
+        }
+
         $stops = TransportRouteStop::query()
             ->where('transport_route_id', $route->id)
             ->orderBy('stop_sequence')
@@ -907,6 +941,7 @@ class CollectionRouteEditor
             $stops,
             $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle),
             $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle),
+            $route->startBranch?->hasConfirmedLocation() ?? false,
         );
 
         $route->forceFill([
@@ -918,9 +953,20 @@ class CollectionRouteEditor
             'has_missing_volume' => $totals['has_missing_volume'],
             'total_km' => $totals['total_km'],
             'km_is_partial' => $totals['km_is_partial'],
+            // Spec 012b: suma de las duraciones calculadas (informativa).
+            'total_duration_seconds' => self::totalDuration($route, $stops),
             'version' => $bumpVersion ? $route->version + 1 : $route->version,
-            'updated_by' => $actor->id,
+            // Spec 012b (R4): el job de km escribe sin actor y sin subir la versión.
+            'updated_by' => $actor?->id ?? $route->updated_by,
         ])->save();
+    }
+
+    /** Spec 012b: suma de `leg_duration_seconds` y del regreso; null si no hay ninguna. */
+    private static function totalDuration(TransportRoute $route, Collection $stops): ?int
+    {
+        $durations = $stops->pluck('leg_duration_seconds')->push($route->return_leg_duration_seconds)->filter(fn ($value) => $value !== null);
+
+        return $durations->isEmpty() ? null : (int) $durations->sum();
     }
 
     /**

@@ -1,4 +1,6 @@
 import Link from 'next/link'
+import { GeoMap } from '@/features/admin/maps/GeoMap'
+import type { GeoMapMarker } from '@/features/admin/maps/types'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { CollectionRouteReadOnly } from 'app/features/admin/api'
@@ -11,6 +13,29 @@ import {
   ROUTE_STATUS_BADGE,
   routeStatusLabel,
 } from './collectionRouteFormat'
+import { confirmedPoint } from './stopGeo'
+
+/**
+ * Spec 012b (FR-014, FR-024, R7, T086): solo las sedes que el backend manda
+ * (sus recolecciones y sus plantas, confirmadas), numeradas como la lista
+ * renumerada. SIN línea ni base: la línea pasaría por sedes de otros
+ * Generadores. No se reconstruye nada que no venga en la respuesta.
+ */
+function readOnlyMarkers(route: CollectionRouteReadOnly): GeoMapMarker[] {
+  return route.stops.flatMap((stop): GeoMapMarker[] => {
+    const point = confirmedPoint(stop.stop_type === 'PICKUP' ? stop.branch?.location : stop.unload_branch.location)
+    if (!point) return []
+    return [
+      {
+        id: `stop:${stop.stop_sequence}`,
+        kind: stop.stop_type === 'PICKUP' ? 'PICKUP' : 'UNLOAD',
+        label: String(stop.stop_sequence),
+        title: stop.stop_type === 'PICKUP' ? stop.service_request.request_code : stop.unload_branch.name,
+        ...point,
+      },
+    ]
+  })
+}
 
 /**
  * Spec 012 (US4, FR-016, SC-004): lo que ve el Gestor de una solicitud de
@@ -20,6 +45,7 @@ import {
  * aquí solo se pinta, sin ninguna acción.
  */
 export function CollectionRouteReadOnlyView({ route }: { route: CollectionRouteReadOnly }) {
+  const markers = readOnlyMarkers(route)
   return (
     <div className="flex flex-col gap-4">
       <Card>
@@ -57,6 +83,17 @@ export function CollectionRouteReadOnlyView({ route }: { route: CollectionRouteR
           </p>
         </CardContent>
       </Card>
+
+      {markers.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Mapa de sus paradas</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <GeoMap ariaLabel="Mapa de sus paradas" markers={markers} />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

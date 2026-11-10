@@ -89,6 +89,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
    - **`manifest_loads` (y `manifest_unloads`) sin campo de estado propio** (solo `is_active`/`deleted_at`), pese a que RN-111/RN-118 exigen estado operativo e historial. **Resuelto 2026-07-10 (D-MAN-01)**: el usuario eligió el catálogo del Workflow de Manifiestos (8 estados: Draft/Generated/PartiallySigned/Signed/InTransit/Received/Closed/Cancelled) sobre el Catálogo de Estados general (9 estados) que competía con él. Tabla `manifest_statuses` creada + columna `manifest_status_id` añadida a `manifest_loads`/`manifest_unloads` (punto 18/19 abajo); seed de los 8 valores aún pendiente de cargar.
    - **Nomenclatura FK inconsistente**: `manifest_load_items.approved_treatment_id` apunta a `approved_waste_treatments`, pero la tabla real es `waste_treatment_approvals`. **Corregido 2026-07-10** en el DDL (punto 18/19 abajo), junto con `persons`→`people` en `manifest_loads.generator_signer_person_id`/`driver_signer_person_id` y `manifest_unloads.receiver_person_id`/`driver_signer_person_id` (mismo tipo de desincronización DDL↔diccionario).
    - **Sin soporte de rutas/mapas** (CU-060, post-MVP): solo `branches.latitude/longitude`. No hay tablas de rutas, paradas/waypoints, tramos ni polilíneas; `transport_schedules` tiene `planned_distance_km`/`planned_duration_minutes` pero no secuencia de paradas. Depende de integración de mapas diferida.
+     - **SUPERADO**: la spec 012 creó recorridos y paradas (punto **22**) y la spec 012b agregó tramos calculados con geometría (polilínea en columnas) y la ubicación real de las sedes (punto **23**). `transport_schedules.planned_distance_km`/`planned_duration_minutes` siguen sin usarse en recorridos: el km de una recolección es el del tramo de su parada.
    - **Catálogo de zonas/rutas inexistente** (CU-059.3): los grupos por zona son constructo de sesión hasta confirmarse como `transport_schedules`.
    - **Horario operativo de sucursal**: `branches` no tiene campo de ventana horaria permitida (CU-059.5).
 
@@ -287,6 +288,22 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Cita de recepción** al volver la UR a SUBMITTED o cancelarse (R17): `DRAFT` se anula sin correo (`is_active = false`); `SCHEDULED` pasa a `CANCELLED` con correo de cancelación a cada Generador incluido. La planta crea una cita nueva después de reaprobar.
     - Sin cambios: `manifest_unloads`, `manifest_loads` (R5).
 
+23. **Spec 012b — Mapa de recorridos y ubicación de sedes** (2026-11-11, `specs/012b-mapa-recorridos/data-model.md`, research R1–R9). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_11_000001` a `000006`, todas aditivas. `branches`, `branch_location_batches` (nueva), `transport_route_stops` y `transport_routes` ya están actualizadas en sus bloques `CREATE TABLE`. Aquí lo que solo vive en prosa:
+    - **Estado de la ubicación de la sede** (`branches.location_status`, FR-001 a FR-006):
+      - `NONE` (sin ubicación) -> `PENDING` cuando el buscador da una sugerencia `FOUND` (individual o en lote); con `NOT_FOUND`/`FAILED` sigue en `NONE` y `location_suggestion_status` lo indica.
+      - `NONE | PENDING` -> `CONFIRMED` solo cuando una persona confirma un punto (`latitude`/`longitude` + `location_confirmed_*`). **Ningún camino automático confirma** (FR-005, SC-006): el buscador y el lote solo escriben `suggested_*` y `location_suggestion_*`.
+      - `CONFIRMED` -> `PENDING` al cambiar `address`/municipio/departamento/localidad (FR-004): `latitude`/`longitude` quedan como "ubicación anterior, no vigente" y se encola una sugerencia nueva.
+      - **Solo lo `CONFIRMED` cuenta para km** (FR-003): un tramo es calculable si sus dos extremos están `CONFIRMED` y su origen no es `MANUAL`. Las sedes que faltan se devuelven en `missing_locations[]` (no se guardan).
+      - **FR-006, opción B** (decisión del usuario 2026-11-09): confirma la organización dueña de la sede **o** la organización que programa el recorrido; quedan `location_confirmed_by` y `location_confirmed_by_organization_id`. **Si confirmó el dueño, prevalece**: con `CONFIRMED` y `location_confirmed_by_organization_id = organization_id`, la que programa recibe 409 `LOCATION_CONFIRMED_BY_OWNER` al confirmar o pedir sugerencia; el dueño siempre puede sobrescribir. La que programa nunca edita la dirección ni otros datos de la sede.
+      - `location_version` es la concurrencia propia de la ubicación (`expected_location_version`, 409); no se cruza con la edición general de la sede. Las columnas `location_*`/`suggested_*` no van en `$fillable` (solo las escriben `BranchLocationService` y `BranchController::update()`).
+      - `location_suggestion_precision` (migración 000006): `MUNICIPALITY` = solo el centro del municipio, sugerencia aproximada que la UI pide mover.
+    - **Origen del km** (`transport_route_stops.leg_km_source`, `transport_routes.return_leg_km_source`, FR-008/FR-010): `CALCULATED` (lo escribe el job con el proveedor de rutas; trae duración, geometría polyline5 y firma) | `MANUAL` (lo escribe el usuario; sin duración ni geometría) | NULL (sin km o cálculo pendiente). Un tramo `CALCULATED` cuya firma (`sha256(proveedor|perfil|origen|destino)`, coordenadas a 6 decimales) cambia se vacía y se recalcula; uno `MANUAL` se conserva aunque cambie la firma. Backfill: los km de la spec 012 quedaron `MANUAL`. `km_is_partial = true` si falta algún `leg_km` de ida, o `return_leg_km` con la base `CONFIRMED` (FR-011).
+    - **Estado del cálculo** (`transport_routes.km_calc_status`): `IDLE` -> `PENDING` (al guardar/confirmar/"Calcular km"; `km_calc_version = version`) -> `DONE` | `PARTIAL` | `UNAVAILABLE` | `QUOTA_EXCEEDED` | `NOT_CONFIGURED`. El job **no sube `version`** (R4) y descarta si `version <> km_calc_version`. No se despacha en `FIN`/`CANC`.
+    - **`transport_routes.branch_location_changed_at`** (migración 000005, M3 de la revisión de seguridad 2026-11-10): OTRA organización cambió la ubicación de una sede del recorrido y eso recalculó sus km sin subir la versión; el detalle lo muestra como aviso `BRANCH_LOCATION_CHANGED`.
+    - **Colas** (`backend/compose.yaml`, research R4, B1 2026-11-10): `queue:work --queue=geo-routing,geo-geocode,default`. `geo-routing` = km de recorridos (`CalculateRouteKmJob`), con prioridad; `geo-geocode` = sugerencias de ubicación individuales y por lote (`SuggestBranchLocationJob`, `SuggestBranchLocationsJob`), con el throttle global de 1 consulta/s de Nominatim. El `data-model.md` todavía dice una sola cola `geo`: manda el código.
+    - **Caché sin tablas** (store por defecto): claves `geo:nominatim:*` y `geo:ors:quota_exceeded`; ver `data-model.md`.
+    - Gaps que siguen: `municipalities` sin coordenadas; `addresses` (RN-BRA-022) sigue sin existir (D-P01).
+
 ## Convención de este documento
 
 - `PK` = llave primaria. `FK` = llave foránea (detallada en comentario debajo de cada tabla, con la regla ON DELETE/ON UPDATE cuando está definida).
@@ -296,7 +313,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -325,6 +342,33 @@ CREATE TABLE audit_logs (
   -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK person_id -> persons.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+
+-- branch_location_batches: Lote de sugerencias de ubicación de sedes (NUEVO spec 012b, FR-005, US6)
+-- Migración 2026_11_11_000002. NUNCA confirma: solo escribe branches.suggested_* / location_suggestion_* y NONE -> PENDING (SC-006).
+CREATE TABLE branch_location_batches (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  organization_id BIGINT NULL,                    -- alcance; NULL = todas las organizaciones (solo staff EcoLink)
+  status VARCHAR(30) NOT NULL DEFAULT 'QUEUED',   -- QUEUED | RUNNING | PAUSED_RATE_LIMITED | DONE | FAILED | CANCELLED
+  include_not_found BOOLEAN NOT NULL DEFAULT false, -- reintentar también las NOT_FOUND
+  total INTEGER NOT NULL DEFAULT 0,
+  processed INTEGER NOT NULL DEFAULT 0,
+  found INTEGER NOT NULL DEFAULT 0,
+  not_found INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  cache_hits INTEGER NOT NULL DEFAULT 0,
+  last_branch_id BIGINT NULL,                     -- cursor (orden por id); sin FK
+  message TEXT NULL,
+  requested_by BIGINT NULL,
+  started_at TIMESTAMPTZ NULL,
+  finished_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NULL,
+  updated_at TIMESTAMPTZ NULL
+);
+  -- CHECK branch_location_batches_status_check: status IN ('QUEUED','RUNNING','PAUSED_RATE_LIMITED','DONE','FAILED','CANCELLED')
+  -- UNIQUE INDEX branch_location_batches_active_unique ((COALESCE(organization_id, 0))) WHERE status IN ('QUEUED','RUNNING','PAUSED_RATE_LIMITED')  -- un lote activo por alcance (409)
+  -- FK organization_id -> organizations.id  ON DELETE CASCADE
+  -- FK requested_by -> users.id  ON DELETE SET NULL
 
 -- branch_locations: Ubicaciones internas operativas
 CREATE TABLE branch_locations (
@@ -430,6 +474,7 @@ CREATE TABLE branch_waste_exclusions (
   -- FK created_by -> users.id  ON DELETE SET NULL
 
 -- branches: Sedes operativas de organizaciones
+-- latitude/longitude y location_*/suggested_*: spec 012b (migraciones 2026_11_11_000001 y 000006); estados en el punto 23.
 CREATE TABLE branches (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -440,8 +485,8 @@ CREATE TABLE branches (
   branch_type VARCHAR(50) NOT NULL DEFAULT OPERATIVE,
   address VARCHAR(255) NULL,
   location_id BIGINT NULL,
-  latitude DECIMAL(10,7) NULL,
-  longitude DECIMAL(10,7) NULL,
+  latitude DECIMAL(10,7) NULL,              -- RN-BRA-022. Spec 012b: creada en 2026_11_11_000001 (antes solo estaba en la skill). Último punto confirmado; solo cuenta con location_status = CONFIRMED (FR-003)
+  longitude DECIMAL(10,7) NULL,             -- ídem
   phone VARCHAR(50) NULL,
   email VARCHAR(255) NULL,
   environmental_license VARCHAR(255) NULL,
@@ -453,10 +498,31 @@ CREATE TABLE branches (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ NULL,
   created_by BIGINT NULL,
-  updated_by BIGINT NULL
+  updated_by BIGINT NULL,
+  location_status VARCHAR(20) NOT NULL DEFAULT 'NONE', -- spec 012b: NONE | PENDING | CONFIRMED
+  location_source VARCHAR(20) NULL,         -- spec 012b: SUGGESTED (sugerencia tal cual) | MANUAL; NULL si nunca se confirmó
+  location_confirmed_by BIGINT NULL,        -- spec 012b (FR-001, FR-006)
+  location_confirmed_by_organization_id BIGINT NULL, -- spec 012b (FR-006 B): la dueña o la que programa; si es la dueña, prevalece
+  location_confirmed_at TIMESTAMPTZ NULL,
+  suggested_latitude DECIMAL(10,7) NULL,    -- spec 012b: última sugerencia del buscador (nunca confirma, SC-006)
+  suggested_longitude DECIMAL(10,7) NULL,
+  location_suggested_at TIMESTAMPTZ NULL,
+  location_suggestion_status VARCHAR(20) NULL, -- spec 012b: FOUND | NOT_FOUND | FAILED; NULL = nunca se pidió
+  location_suggestion_provider VARCHAR(30) NULL, -- spec 012b: nominatim, fake, ... (auditoría, SC-007)
+  location_version INTEGER NOT NULL DEFAULT 0, -- spec 012b: concurrencia propia de la ubicación (409)
+  location_suggestion_precision VARCHAR(20) NULL -- spec 012b (000006): ADDRESS | STREET | NEIGHBOURHOOD | MUNICIPALITY (aproximada); NULL = sin sugerencia
 );
+  -- CHECK branches_location_status_check: location_status IN ('NONE','PENDING','CONFIRMED')
+  -- CHECK branches_location_source_check: location_source IS NULL OR IN ('SUGGESTED','MANUAL')
+  -- CHECK branches_location_suggestion_status_check: location_suggestion_status IS NULL OR IN ('FOUND','NOT_FOUND','FAILED')
+  -- CHECK branches_location_confirmed_check: location_status <> 'CONFIRMED' OR (latitude, longitude, location_confirmed_at NOT NULL)
+  -- CHECK branches_location_range_check: latitude/suggested_latitude BETWEEN -90 AND 90, longitude/suggested_longitude BETWEEN -180 AND 180 (cuando no son NULL)
+  -- CHECK branches_location_suggestion_precision_check: location_suggestion_precision IS NULL OR IN ('ADDRESS','STREET','NEIGHBOURHOOD','MUNICIPALITY')
+  -- INDEX (organization_id, location_status)  -- spec 012b: sedes por confirmar
   -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
+  -- FK location_confirmed_by -> users.id  ON DELETE SET NULL  (spec 012b)
+  -- FK location_confirmed_by_organization_id -> organizations.id  ON DELETE SET NULL  (spec 012b)
   -- FK location_id -> locations.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK created_by -> users.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK updated_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
@@ -1542,7 +1608,7 @@ CREATE TABLE service_statuses (
   -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
 -- transport_route_stops: Paradas de una agrupación (GROUP) o de un recorrido (TRIP)
--- Migraciones 2026_07_20_000017 (base) y 2026_11_10_000002 (spec 012, R1/R6/R9/R12/R15).
+-- Migraciones 2026_07_20_000017 (base), 2026_11_10_000002 (spec 012, R1/R6/R9/R12/R15) y 2026_11_11_000003 (spec 012b, tramos).
 -- Filas anteriores a la spec 012: stop_type PICKUP, execution_status NULL.
 CREATE TABLE transport_route_stops (
   id BIGINT PK AUTOINCREMENT,
@@ -1563,8 +1629,16 @@ CREATE TABLE transport_route_stops (
   executed_at TIMESTAMPTZ NULL,                   -- spec 012: ejecución web en nombre del conductor
   executed_by BIGINT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  leg_km_source VARCHAR(20) NULL,                 -- spec 012b (FR-008/FR-010): CALCULATED | MANUAL; NULL = sin km o cálculo pendiente. Backfill: MANUAL donde leg_km no es NULL
+  leg_duration_seconds INTEGER NULL,              -- spec 012b: solo en CALCULATED
+  leg_geometry TEXT NULL,                         -- spec 012b: polyline precisión 5 (SC-007), solo en CALCULATED
+  leg_km_signature VARCHAR(64) NULL,              -- spec 012b (R4): sha256(proveedor|perfil|origen|destino); si cambia, el CALCULATED se vacía
+  leg_km_provider VARCHAR(30) NULL,               -- spec 012b: ors, fake, ...
+  leg_calculated_at TIMESTAMPTZ NULL
 );
+  -- CHECK transport_route_stops_leg_km_source_check: leg_km_source IS NULL OR IN ('CALCULATED','MANUAL')  -- spec 012b
+  -- CHECK transport_route_stops_leg_km_calculated_check: leg_km_source IS DISTINCT FROM 'CALCULATED' OR leg_km IS NOT NULL  -- spec 012b
   -- CONSTRAINT transport_route_stops_route_sequence_unique UNIQUE (transport_route_id, stop_sequence) DEFERRABLE INITIALLY DEFERRED  -- spec 012 (R9): renumerar en una transacción sin colisiones
   -- CHECK transport_route_stops_type_check: (stop_type = 'PICKUP' AND transport_schedule_id IS NOT NULL AND unload_branch_id IS NULL) OR (stop_type = 'UNLOAD' AND transport_schedule_id IS NULL AND unload_branch_id IS NOT NULL)
   -- CHECK transport_route_stops_execution_status_check: execution_status IS NULL OR IN ('PENDING','COLLECTED','NOT_COLLECTED','CANCELLED','UNLOADED','SKIPPED')
@@ -1577,7 +1651,7 @@ CREATE TABLE transport_route_stops (
   -- FK executed_by -> users.id  ON DELETE SET NULL
 
 -- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
--- Migraciones 2026_07_20_000016 (base) y 2026_11_10_000001 (spec 012, R1). Filas anteriores: GROUP.
+-- Migraciones 2026_07_20_000016 (base), 2026_11_10_000001 (spec 012, R1) y 2026_11_11_000004/000005 (spec 012b). Filas anteriores: GROUP.
 -- Workflow TRANSPORT_ROUTE (binding transport_status_id -> transport_statuses), solo para TRIP.
 CREATE TABLE transport_routes (
   id BIGINT PK AUTOINCREMENT,
@@ -1621,8 +1695,24 @@ CREATE TABLE transport_routes (
   finished_by BIGINT NULL,
   cancelled_at TIMESTAMPTZ NULL,
   cancelled_by BIGINT NULL,
-  cancellation_reason TEXT NULL                   -- spec 012 (FR-024): obligatorio al cancelar
+  cancellation_reason TEXT NULL,                  -- spec 012 (FR-024): obligatorio al cancelar
+  return_leg_km_source VARCHAR(20) NULL,          -- spec 012b: CALCULATED | MANUAL. Backfill: MANUAL donde return_leg_km no es NULL
+  return_leg_duration_seconds INTEGER NULL,       -- spec 012b
+  return_leg_geometry TEXT NULL,                  -- spec 012b: polyline5
+  return_leg_km_signature VARCHAR(64) NULL,       -- spec 012b
+  return_leg_km_provider VARCHAR(30) NULL,        -- spec 012b
+  return_leg_calculated_at TIMESTAMPTZ NULL,
+  total_duration_seconds INTEGER NULL,            -- spec 012b: suma de duraciones calculadas (informativo, sin tiempos de atención)
+  km_calc_status VARCHAR(20) NOT NULL DEFAULT 'IDLE', -- spec 012b: IDLE | PENDING | DONE | PARTIAL | UNAVAILABLE | QUOTA_EXCEEDED | NOT_CONFIGURED
+  km_calc_version INTEGER NULL,                   -- spec 012b (R4): version para la que se pidió; el job no sube version
+  km_calc_requested_at TIMESTAMPTZ NULL,
+  km_calc_finished_at TIMESTAMPTZ NULL,
+  km_calc_message TEXT NULL,
+  branch_location_changed_at TIMESTAMPTZ NULL     -- spec 012b (000005, M3 seguridad 2026-11-10): otra organización cambió la ubicación de una sede del recorrido -> aviso BRANCH_LOCATION_CHANGED
 );
+  -- CHECK transport_routes_return_leg_km_source_check: return_leg_km_source IS NULL OR IN ('CALCULATED','MANUAL')  -- spec 012b
+  -- CHECK transport_routes_return_leg_km_calculated_check: return_leg_km_source IS DISTINCT FROM 'CALCULATED' OR return_leg_km IS NOT NULL  -- spec 012b
+  -- CHECK transport_routes_km_calc_status_check: km_calc_status IN ('IDLE','PENDING','DONE','PARTIAL','UNAVAILABLE','QUOTA_EXCEEDED','NOT_CONFIGURED')  -- spec 012b
   -- CHECK transport_routes_route_kind_check: route_kind IN ('GROUP','TRIP')
   -- CHECK transport_routes_trip_required_check: route_kind <> 'TRIP' OR (transport_status_id, vehicle_id, transport_personnel_id, start_branch_id, departure_at NOT NULL)  -- D-PRG-03: vehículo y conductor nunca NULL, también en Borrador
   -- CHECK transport_routes_assistant_differs_check: assistant_personnel_id IS NULL OR assistant_personnel_id <> transport_personnel_id

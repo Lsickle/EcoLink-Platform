@@ -10,6 +10,7 @@ use App\Models\Branch;
 use App\Models\Department;
 use App\Models\Locality;
 use App\Models\Municipality;
+use App\Models\Organization;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
@@ -22,15 +23,28 @@ use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLifecycle;
 use App\Services\CollectionRouteVersionConflict;
+use App\Services\Geo\Contracts\RouteOptimizer;
+use App\Services\Geo\Contracts\RoutingService;
+use App\Services\Geo\Exceptions\GeoException;
+use App\Services\Geo\Exceptions\GeoNotConfigured;
+use App\Services\Geo\Exceptions\GeoQuotaExceeded;
+use App\Services\Geo\GeoCapabilities;
+use App\Services\Geo\GeoCircuitBreaker;
+use App\Services\Geo\GeoDailyQuota;
 use App\Services\LoadMeasurementService;
+use App\Services\RouteKmService;
+use App\Services\RouteOrderSuggester;
 use App\Services\SchedulingAuthorization;
+use App\Services\SuggestOrderRejected;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Spec 012 -- Planificador de recorridos de recolección (contracts/api.md,
@@ -238,6 +252,10 @@ class CollectionRouteController extends Controller
             'search' => ['sometimes', 'nullable', 'string', 'max:100'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
             'organization_id' => [$actor->isPlatformStaff() ? 'required' : 'prohibited', 'integer'],
+            // Spec 012b (US5): detalle de lo seleccionado en el mapa; los ids
+            // que no le toca programar a la organización se ignoran.
+            'service_request_ids' => ['sometimes', 'array', 'max:200'],
+            'service_request_ids.*' => ['integer'],
         ]);
 
         $organizationId = $actor->isPlatformStaff() ? (int) $filters['organization_id'] : $actor->tenant_organization_id;
@@ -247,19 +265,14 @@ class CollectionRouteController extends Controller
             ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
             ->whereDoesntHave('activeTransportScheduleItem');
 
-        $page = $this->pendingQuery($organizationId)
-            ->when($filters['department_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('department_id', $id)))
-            ->when($filters['municipality_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('municipality_id', $id)))
-            ->when($filters['locality_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('locality_id', $id)))
-            ->when($filters['search'] ?? null, fn (Builder $query, string $search) => $query->where(fn (Builder $query) => $query
-                ->where('request_code', 'ILIKE', '%'.addcslashes($search, '%_\\').'%')
-                ->orWhereHas('organization', fn ($query) => $query->where('legal_name', 'ILIKE', '%'.addcslashes($search, '%_\\').'%'))))
+        $page = $this->filteredPendingQuery($organizationId, $filters)
+            ->when(isset($filters['service_request_ids']), fn (Builder $query) => $query->whereIn('id', array_map('intval', $filters['service_request_ids'])))
             ->withSchedulingCounts()
             ->withCount('items')
             ->with([
                 'serviceStatus:id,code',
                 'organization:id,legal_name',
-                'branch:id,name,address,municipality_id,locality_id',
+                'branch:id,name,address,municipality_id,locality_id,location_status,latitude,longitude,suggested_latitude,suggested_longitude',
                 'branch.municipality:id,name',
                 'branch.locality:id,name',
                 'items' => $pendingItems,
@@ -287,6 +300,13 @@ class CollectionRouteController extends Controller
                     'address' => $serviceRequest->branch->address,
                     'municipality' => $serviceRequest->branch->municipality?->only(['id', 'name']),
                     'locality' => $serviceRequest->branch->locality?->only(['id', 'name']),
+                    // Spec 012b (US5, P6, contracts): `location` estándar y, si está
+                    // por confirmar, su punto sugerido (se dibuja como tal, FR-003).
+                    'location' => $serviceRequest->branch->locationPayload(),
+                    ...($serviceRequest->branch->location_status === Branch::LOCATION_PENDING && $serviceRequest->branch->suggested_latitude !== null ? ['suggested' => [
+                        'latitude' => (float) $serviceRequest->branch->suggested_latitude,
+                        'longitude' => (float) $serviceRequest->branch->suggested_longitude,
+                    ]] : []),
                 ],
                 // Para escoger planta en la cadena (edge case "Planta de descargue").
                 'gestor_organization_id' => $flowType === WasteServiceRequest::FLOW_CHAIN ? $serviceRequest->gestor_organization_id : null,
@@ -311,6 +331,125 @@ class CollectionRouteController extends Controller
             'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()],
             'facets' => $this->pendingFacets($organizationId),
         ]);
+    }
+
+    /**
+     * Spec 012b (US5, FR-013, FR-024, P6, contracts "GET /collection-routes/pending-items/map"):
+     * puntos livianos de TODAS las pendientes que le toca programar a la
+     * organización (mismos permisos y filtros que `pending-items`), sin
+     * paginar, hasta `pending_map_limit`. CONFIRMED y PENDING (punto
+     * sugerido) van en `points`; el resto en `without_location`. Número fijo
+     * de consultas.
+     */
+    public function pendingItemsMap(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->viewAny($actor), 403, 'No tiene permiso para consultar recorridos.');
+
+        $filters = $request->validate([
+            'department_id' => ['sometimes', 'nullable', 'integer'],
+            'municipality_id' => ['sometimes', 'nullable', 'integer'],
+            'locality_id' => ['sometimes', 'nullable', 'integer'],
+            'search' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'organization_id' => [$actor->isPlatformStaff() ? 'required' : 'prohibited', 'integer'],
+        ]);
+
+        $organizationId = $actor->isPlatformStaff() ? (int) $filters['organization_id'] : $actor->tenant_organization_id;
+        abort_if($organizationId === null, 403, 'No tiene una organización asignada.');
+
+        $limit = (int) config('services.geo.pending_map_limit', 1000);
+
+        $rows = $this->filteredPendingQuery($organizationId, $filters)
+            ->withCount(['items as unscheduled_items_count' => fn ($query) => $query
+                ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+                ->whereDoesntHave('activeTransportScheduleItem')])
+            ->with([
+                'organization:id,legal_name',
+                'branch:id,organization_id,name,location_status,latitude,longitude,suggested_latitude,suggested_longitude',
+            ])
+            ->orderBy('requested_collection_date')
+            ->orderBy('id')
+            ->limit($limit + 1)
+            ->get(['id', 'request_code', 'organization_id', 'branch_id', 'requested_collection_date', 'is_exclusive_service']);
+
+        $truncated = $rows->count() > $limit;
+        $rows = $rows->take($limit);
+
+        // can_confirm sin consultar por sede: estas sedes ya tienen una
+        // solicitud que la organización programa (FR-006 B), así que basta el
+        // permiso y que la dueña sea Generador.
+        $canUpdate = $actor->hasPermission('transport_schedules.update');
+        $generatorIds = Organization::query()
+            ->whereIn('id', $rows->pluck('branch.organization_id')->filter()->unique()->all())
+            ->withCapability('can_generate_waste')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $points = [];
+        $withoutLocation = [];
+
+        foreach ($rows as $serviceRequest) {
+            $branch = $serviceRequest->branch;
+
+            if ($branch === null) {
+                continue;
+            }
+
+            $confirmed = $branch->hasConfirmedLocation();
+            $suggested = $branch->location_status === Branch::LOCATION_PENDING && $branch->suggested_latitude !== null;
+
+            if ($confirmed || $suggested) {
+                $points[] = [
+                    'service_request_id' => $serviceRequest->id,
+                    'request_code' => $serviceRequest->request_code,
+                    'branch_id' => $branch->id,
+                    'branch_name' => $branch->name,
+                    'generator' => $serviceRequest->organization?->only(['id', 'legal_name']),
+                    'latitude' => (float) ($confirmed ? $branch->latitude : $branch->suggested_latitude),
+                    'longitude' => (float) ($confirmed ? $branch->longitude : $branch->suggested_longitude),
+                    'location_status' => $confirmed ? Branch::LOCATION_CONFIRMED : Branch::LOCATION_PENDING,
+                    'unscheduled_items_count' => (int) $serviceRequest->unscheduled_items_count,
+                    'requested_collection_date' => $serviceRequest->requested_collection_date?->toDateString(),
+                    'is_exclusive_service' => (bool) $serviceRequest->is_exclusive_service,
+                ];
+
+                continue;
+            }
+
+            $withoutLocation[] = [
+                'service_request_id' => $serviceRequest->id,
+                'request_code' => $serviceRequest->request_code,
+                'branch_id' => $branch->id,
+                'branch_name' => $branch->name,
+                'location_status' => $branch->location_status ?? Branch::LOCATION_NONE,
+                'can_confirm' => $canUpdate && (int) $branch->organization_id !== $organizationId && in_array((int) $branch->organization_id, $generatorIds, true),
+            ];
+        }
+
+        return response()->json(['data' => [
+            'points' => $points,
+            'without_location' => $withoutLocation,
+            'truncated' => $truncated,
+            'limit' => $limit,
+        ]]);
+    }
+
+    /**
+     * Pendientes de la organización con los filtros geográficos y de texto
+     * del panel (FR-009); lo comparten la lista y el mapa (US5-3).
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    private function filteredPendingQuery(int $organizationId, array $filters): Builder
+    {
+        return $this->pendingQuery($organizationId)
+            ->when($filters['department_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('department_id', $id)))
+            ->when($filters['municipality_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('municipality_id', $id)))
+            ->when($filters['locality_id'] ?? null, fn (Builder $query, $id) => $query->whereHas('branch', fn ($query) => $query->where('locality_id', $id)))
+            ->when($filters['search'] ?? null, fn (Builder $query, string $search) => $query->where(fn (Builder $query) => $query
+                ->where('request_code', 'ILIKE', '%'.addcslashes($search, '%_\\').'%')
+                ->orWhereHas('organization', fn ($query) => $query->where('legal_name', 'ILIKE', '%'.addcslashes($search, '%_\\').'%'))));
     }
 
     /**
@@ -500,6 +639,174 @@ class CollectionRouteController extends Controller
         });
     }
 
+    /**
+     * Spec 012b (US2, FR-009, FR-010, contracts "POST /collection-routes/{id}/km"):
+     * "Calcular km". Con `reset_manual_*` el usuario pide recalcular tramos
+     * MANUAL: es una edición y sube la versión; sin resets no. Sin clave o
+     * con el circuit breaker abierto, 503 enseguida y no se encola.
+     */
+    public function calculateKm(Request $request, TransportRoute $route): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer'],
+            'reset_manual_stop_ids' => ['sometimes', 'array', 'max:'.CollectionRouteEditor::MAX_STOPS],
+            'reset_manual_stop_ids.*' => ['integer'],
+            'reset_manual_return_leg' => ['sometimes', 'boolean'],
+        ]);
+
+        if (in_array($route->statusCode(), ['FIN', 'CANC'], true)) {
+            throw ValidationException::withMessages(['status' => ['Un recorrido finalizado o cancelado no recalcula km.']]);
+        }
+
+        $reason = app(GeoCapabilities::class)->routingReason();
+
+        if ($reason === GeoCapabilities::NOT_CONFIGURED) {
+            throw GeoNotConfigured::routing();
+        }
+
+        if ($reason === GeoCapabilities::QUOTA_EXCEEDED) {
+            $provider = app(RoutingService::class)->providerKey();
+
+            throw GeoQuotaExceeded::for(GeoException::SERVICE_ROUTING, GeoCircuitBreaker::retryAfter($provider, GeoCircuitBreaker::QUOTA));
+        }
+
+        return $this->withVersionConflict(function () use ($request, $route, $actor, $data) {
+            DB::transaction(function () use ($request, $route, $actor, $data) {
+                $locked = CollectionRouteEditor::lockAndCheckVersion($route, $data['expected_version']);
+                $resetIds = array_map('intval', $data['reset_manual_stop_ids'] ?? []);
+                $resets = 0;
+
+                if ($resetIds !== []) {
+                    $resets += TransportRouteStop::query()
+                        ->where('transport_route_id', $locked->id)
+                        ->whereIn('id', $resetIds)
+                        ->where('leg_km_source', TransportRouteStop::KM_MANUAL)
+                        ->update(['leg_km' => null, 'leg_km_source' => null, 'leg_duration_seconds' => null, 'leg_geometry' => null, 'leg_km_signature' => null, 'leg_km_provider' => null, 'leg_calculated_at' => null]);
+                }
+
+                if (($data['reset_manual_return_leg'] ?? false) && $locked->return_leg_km_source === TransportRouteStop::KM_MANUAL) {
+                    $locked->forceFill(['return_leg_km' => null, 'return_leg_km_source' => null])->save();
+                    $resets++;
+                }
+
+                $km = app(RouteKmService::class);
+                $pending = $km->invalidate($locked);
+
+                // M2 (revisión 2026-11-10): el cupo diario se cobra aquí, con
+                // el servicio disponible, el recorrido elegible, la versión
+                // vigente y algo que calcular; si se supera, 503 y se revierte.
+                if ($pending > 0) {
+                    GeoDailyQuota::consumeForRequest(GeoDailyQuota::KM, $request);
+                }
+
+                CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: $resets > 0);
+                $km->schedule($locked, $pending, force: true);
+            });
+
+            $fresh = $route->fresh();
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_KM_REQUESTED', 'SUCCESS', "Recorrido '{$fresh->route_code}': cálculo de km.", $actor, [
+                'transport_route_id' => $fresh->id, 'organization_id' => $fresh->organization_id,
+            ]);
+
+            return response()->json(
+                ['collection_route' => CollectionRouteResource::present($fresh, self::exposesOrganization())],
+                $fresh->km_calc_status === TransportRoute::KM_PENDING ? 202 : 200,
+            );
+        });
+    }
+
+    /**
+     * Spec 012b (US4, FR-016 a FR-019, contracts "POST /collection-routes/{id}/suggest-order"):
+     * propuesta de orden sobre el estado GUARDADO (409 si la versión no
+     * coincide). No guarda nada; aceptar es el `PUT` de la 012. Solo la
+     * organización que programa (`manage`), con el mismo filtro del editor.
+     */
+    public function suggestOrder(Request $request, TransportRoute $route): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer'],
+            'exclude_missing_locations' => ['sometimes', 'boolean'],
+        ]);
+
+        return $this->withVersionConflict(function () use ($request, $route, $actor, $data) {
+            try {
+                $proposal = app(RouteOrderSuggester::class)->suggest(
+                    $route,
+                    (int) $data['expected_version'],
+                    (bool) ($data['exclude_missing_locations'] ?? true),
+                    // M2 (revisión 2026-11-10): con la propuesta ya elegible
+                    // (sin 409/422), se verifica el optimizador y recién
+                    // entonces se cobra el cupo diario, antes de llamarlo.
+                    beforeOptimize: function () use ($request) {
+                        $reason = app(GeoCapabilities::class)->forRequest()['optimization_reason'];
+
+                        if ($reason === GeoCapabilities::NOT_CONFIGURED) {
+                            throw GeoNotConfigured::routing();
+                        }
+
+                        if ($reason === GeoCapabilities::QUOTA_EXCEEDED) {
+                            $provider = app(RouteOptimizer::class)->providerKey();
+
+                            throw GeoQuotaExceeded::for(GeoException::SERVICE_ROUTING, GeoCircuitBreaker::retryAfter($provider, GeoCircuitBreaker::QUOTA));
+                        }
+
+                        GeoDailyQuota::consumeForRequest(GeoDailyQuota::SUGGEST_ORDER, $request);
+                    },
+                );
+            } catch (SuggestOrderRejected $rejected) {
+                return response()->json($rejected->toResponseBody(), 422);
+            }
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ORDER_SUGGESTED', 'SUCCESS', "Recorrido '{$route->route_code}': orden sugerido.", $actor, [
+                'transport_route_id' => $route->id, 'organization_id' => $route->organization_id,
+            ]);
+
+            return response()->json(['proposal' => $proposal]);
+        });
+    }
+
+    /**
+     * Spec 012b (research R4, contracts "GET /collection-routes/{id}/km"):
+     * estado liviano para el polling del editor. Solo la vista completa: el
+     * Gestor de la cadena no ve km (403).
+     */
+    public function kmStatus(Request $request, TransportRoute $route): JsonResponse
+    {
+        abort_unless($this->policy->view($request->user(), $route), 403, 'No tiene acceso a los km de este recorrido.');
+
+        $km = app(RouteKmService::class);
+        $plan = $km->planFor($route);
+
+        return response()->json(['data' => [
+            'version' => $route->version,
+            'km_calculation' => collect(CollectionRouteResource::kmCalculation($route))->only(['status', 'finished_at', 'message'])->all(),
+            'total_km' => CollectionRouteResource::number($route->total_km),
+            'km_is_partial' => (bool) $route->km_is_partial,
+            'total_duration_seconds' => $route->total_duration_seconds,
+            'return_leg' => [
+                'km' => CollectionRouteResource::number($route->return_leg_km),
+                'source' => $route->return_leg_km_source,
+                'duration_seconds' => $route->return_leg_duration_seconds,
+                'geometry' => $route->return_leg_geometry,
+            ],
+            'legs' => collect($plan['points'])->pluck('stop')->filter()->map(fn (TransportRouteStop $stop) => [
+                'stop_id' => $stop->id,
+                'km' => CollectionRouteResource::number($stop->leg_km),
+                'source' => $stop->leg_km_source,
+                'duration_seconds' => $stop->leg_duration_seconds,
+                'geometry' => $stop->leg_geometry,
+            ])->values()->all(),
+            'missing_locations' => $km->missingLocations($plan, $request->user()),
+        ]]);
+    }
+
     /** US5 (FR-024). */
     public function cancel(Request $request, TransportRoute $route): JsonResponse
     {
@@ -621,9 +928,7 @@ class CollectionRouteController extends Controller
         return WasteServiceRequest::query()
             ->whereHas('serviceStatus', fn ($query) => $query->where('code', 'APPROVED'))
             ->schedulableBy($organizationId)
-            ->whereHas('items', fn ($query) => $query
-                ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
-                ->whereDoesntHave('activeTransportScheduleItem'));
+            ->withUnscheduledItems();
     }
 
     /**

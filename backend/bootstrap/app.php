@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\EnsureUserIsActive;
+use App\Services\Geo\Exceptions\GeoException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -40,4 +41,23 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*'),
         );
+
+        // Spec 012b (research R8, contracts "Convenciones"): un servicio
+        // externo caído, sin cuota o sin configurar es 503 con código; un
+        // punto sin vía es 422. Nunca datos crudos del proveedor ni la clave.
+        $exceptions->dontReport(GeoException::class);
+        $exceptions->render(function (GeoException $exception, Request $request) {
+            $retryAfter = $exception->retryAfter();
+            $body = ['message' => $exception->getMessage(), 'code' => $exception->apiCode()];
+
+            if ($exception->httpStatus() === 422) {
+                $body['errors'] = ['stops' => [$exception->getMessage()]];
+            }
+
+            if ($retryAfter !== null) {
+                $body['retry_after'] = $retryAfter;
+            }
+
+            return response()->json($body, $exception->httpStatus(), $retryAfter === null ? [] : ['Retry-After' => (string) $retryAfter]);
+        });
     })->create();

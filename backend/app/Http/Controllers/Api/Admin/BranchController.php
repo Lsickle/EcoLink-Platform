@@ -12,7 +12,9 @@ use App\Models\Organization;
 use App\Models\Person;
 use App\Models\SecurityLog;
 use App\Models\User;
+use App\Services\BranchGeolocationService;
 use App\Services\BranchPrimaryService;
+use App\Services\Geo\Data\GeoPoint;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -42,6 +44,9 @@ class BranchController extends Controller
         // Spec 005 (FR-010): exclusiones de residuos desde la pestaña
         // Residuos (BranchWasteController), con `metadata.branch_id`.
         'BRANCH_WASTE_EXCLUDED', 'BRANCH_WASTE_INCLUDED',
+        // Spec 012b (research R6.2): confirmación de la ubicación, también
+        // la de la organización que programa, visible para la dueña.
+        'BRANCH_LOCATION_CONFIRMED',
     ];
 
     /**
@@ -83,6 +88,9 @@ class BranchController extends Controller
             ->orderBy($sort, $direction)
             ->paginate($request->integer('per_page', 15));
 
+        // Spec 012b (contracts "GET /branches"): `location` estándar.
+        $branches->getCollection()->transform(fn (Branch $branch) => self::withLocation($branch));
+
         return response()->json([
             ...$branches->toArray(),
             'kpis' => $this->statusKpis($actor),
@@ -111,7 +119,19 @@ class BranchController extends Controller
         // `stripFieldsNotApplicableToOrganization()` y que la creación.
         $branch->organization->setAttribute('business_role_codes', $branch->organization->activeBusinessRoleCodes());
 
-        return response()->json(['branch' => $branch]);
+        return response()->json(['branch' => self::withLocation($branch)]);
+    }
+
+    /**
+     * Spec 012b (contracts): la sede serializada más el objeto `location`
+     * estándar (lat/lng solo confirmadas). Las columnas crudas de ubicación
+     * están ocultas en el modelo (`Branch::$hidden`).
+     *
+     * @return array<string, mixed>
+     */
+    private static function withLocation(Branch $branch): array
+    {
+        return [...$branch->toArray(), 'location' => $branch->locationPayload()];
     }
 
     public function store(Request $request)
@@ -132,12 +152,32 @@ class BranchController extends Controller
             $rules['organization_id'] = ['required', 'integer', 'exists:organizations,id'];
         }
 
+        // Spec 012b (contracts "POST /branches"): ubicación opcional. Si viene,
+        // la sede nace CONFIRMED con el creador, con las mismas advertencias
+        // de `confirm` (FR-007).
+        $rules['location'] = ['sometimes', 'nullable', 'array'];
+        $rules['location.latitude'] = ['required_with:location', 'numeric', 'between:-90,90'];
+        $rules['location.longitude'] = ['required_with:location', 'numeric', 'between:-180,180'];
+        $rules['location.acknowledge_warnings'] = ['sometimes', 'boolean'];
+
         $data = $request->validate($rules);
+        $location = $data['location'] ?? null;
+        unset($data['location']);
         $data['organization_id'] = $organizationId;
         $data = $this->stripFieldsNotApplicableToOrganization($data, $organizationId);
 
         $this->assertGeographyChainIsCoherent($data);
         $this->assertLocalityWhenRequired($data['municipality_id'], $data['locality_id'] ?? null);
+
+        $geolocation = app(BranchGeolocationService::class);
+
+        if ($location !== null) {
+            $geolocation->assertWarningsAcknowledged(
+                ['municipality_id' => $data['municipality_id'] ?? null],
+                new GeoPoint((float) $location['latitude'], (float) $location['longitude']),
+                (bool) ($location['acknowledge_warnings'] ?? false),
+            );
+        }
 
         // Una sede SIEMPRE nace activa (2026-08-14): el formulario dejó de
         // preguntar "Estado" y "Sucursal activa" al crear porque confundían,
@@ -165,13 +205,19 @@ class BranchController extends Controller
         // no elige `is_primary` al crear (ver `BranchPrimaryService`).
         BranchPrimaryService::assignIfMissing($branch);
 
+        if ($location !== null) {
+            $geolocation->confirmOnCreate($branch, $actor, (float) $location['latitude'], (float) $location['longitude']);
+        } else {
+            BranchGeolocationService::dispatchSuggestion($branch);
+        }
+
         $this->logSecurityEvent(
             $request, 'BRANCH_CREATED', 'SUCCESS',
             "Sucursal '{$branch->name}' creada.", $actor,
             ['branch_id' => $branch->id, 'organization_id' => $branch->organization_id],
         );
 
-        return response()->json(['branch' => $branch->fresh(['organization:id,legal_name', 'branchType'])], 201);
+        return response()->json(['branch' => self::withLocation($branch->fresh(['organization:id,legal_name', 'branchType']))], 201);
     }
 
     /**
@@ -268,10 +314,25 @@ class BranchController extends Controller
 
         // Una sola transacción: si `setPrimary()` rechaza (sede inactiva en el
         // mismo payload), tampoco se guarda el resto de la edición.
-        DB::transaction(function () use ($branch, $data, $actor, $wasActive, $wantsPrimary) {
+        $locationReset = false;
+        $wasConfirmed = $branch->location_status === Branch::LOCATION_CONFIRMED;
+
+        DB::transaction(function () use ($branch, $data, $actor, $wasActive, $wantsPrimary, &$locationReset) {
+            $signature = $branch->addressSignature();
             $branch->fill($data);
             $branch->updated_by = $actor->id;
+
+            // Spec 012b (FR-004, US1-4): cambió la dirección -> la ubicación
+            // vuelve a "por confirmar" y se pide una sugerencia nueva.
+            // Revisión 2026-11-10: se compara la firma de la consulta al
+            // buscador, no `isDirty()` de columnas; la localidad sola no cuenta.
+            $locationReset = $branch->addressSignature() !== $signature;
             $branch->save();
+
+            if ($locationReset) {
+                app(BranchGeolocationService::class)->resetForAddressChange($branch);
+                BranchGeolocationService::dispatchSuggestion($branch);
+            }
 
             if ($wasActive && ! $branch->is_active) {
                 BranchPrimaryService::reassignAfterDeactivation($branch);
@@ -284,13 +345,24 @@ class BranchController extends Controller
             }
         });
 
+        // Spec 012b (T072, revisión 2026-11-10): la sede dejó de estar
+        // CONFIRMED, así que los km CALCULATED de sus recorridos activos se
+        // invalidan igual que al confirmar (aviso BRANCH_LOCATION_CHANGED a
+        // las demás organizaciones). Lo cobra la organización del actor.
+        if ($locationReset && $wasConfirmed) {
+            app(BranchGeolocationService::class)->recalculateRoutesUsing($branch->fresh(), $actor);
+        }
+
         $this->logSecurityEvent(
             $request, 'BRANCH_UPDATED', 'SUCCESS',
             "Sucursal '{$branch->name}' modificada.", $actor,
             ['branch_id' => $branch->id, 'organization_id' => $branch->organization_id],
         );
 
-        return response()->json(['branch' => $branch->fresh(['organization:id,legal_name', 'branchType'])]);
+        return response()->json([
+            'branch' => self::withLocation($branch->fresh(['organization:id,legal_name', 'branchType'])),
+            'location_reset' => $locationReset,
+        ]);
     }
 
     /**
