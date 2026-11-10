@@ -3,6 +3,7 @@
 use App\Models\CarteraStatus;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\MeasurementUnit;
+use App\Models\Organization;
 use App\Models\OrganizationCarteraStatus;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\User;
@@ -10,6 +11,7 @@ use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Notifications\ServiceRequestDecidedNotification;
 use App\Notifications\ServiceRequestSubmittedNotification;
+use Illuminate\Support\Carbon;
 
 // Spec 011 (US3, US4, US6): condiciones de la Solicitud de Cargue -- cartera
 // contra el destinatario, revalidación al enviar y al decidir, conflicto por
@@ -154,7 +156,14 @@ test('spec 011 FR-017: submit reúne todos los errores en un solo 422 y el mensa
 });
 
 test('spec 011 FR-018: store y update rechazan cantidad 0 y fecha deseada pasada; hoy se acepta', function () {
+    // FR-016 (R5): "hoy" es el de la zona de la organización del Generador
+    // (`todayFor()`), no el de UTC. Reloj fijo a las 20:00 de Bogotá, cuando
+    // UTC ya va en el día siguiente: con fechas en UTC el test fallaba todas
+    // las noches de 19:00 a 24:00.
+    $this->travelTo(Carbon::parse('2026-11-09 20:00:00', 'America/Bogota'));
+
     $scenario = scrScenario();
+    $today = now($scenario['generator']->timezone ?: Organization::DEFAULT_TIMEZONE);
 
     $payload = scrStorePayload($scenario);
     $payload['items'][0]['estimated_quantity'] = 0;
@@ -163,13 +172,13 @@ test('spec 011 FR-018: store y update rechazan cantidad 0 y fecha deseada pasada
         ->assertUnprocessable()->assertJsonValidationErrors('items.0.estimated_quantity');
 
     $this->actingAs($scenario['creator'])
-        ->postJson('/api/admin/service-requests', scrStorePayload($scenario, ['requested_collection_date' => now()->subDay()->toDateString()]))
+        ->postJson('/api/admin/service-requests', scrStorePayload($scenario, ['requested_collection_date' => $today->copy()->subDay()->toDateString()]))
         ->assertUnprocessable()->assertJsonValidationErrors('requested_collection_date');
 
-    $serviceRequest = scrDraft($scenario, ['requested_collection_date' => now('America/Bogota')->toDateString()]);
+    $serviceRequest = scrDraft($scenario, ['requested_collection_date' => $today->toDateString()]);
 
     $this->actingAs($scenario['creator'])
-        ->putJson("/api/admin/service-requests/{$serviceRequest->id}", ['requested_collection_date' => now()->subDays(3)->toDateString()])
+        ->putJson("/api/admin/service-requests/{$serviceRequest->id}", ['requested_collection_date' => $today->copy()->subDays(3)->toDateString()])
         ->assertUnprocessable()->assertJsonValidationErrors('requested_collection_date');
 });
 

@@ -318,7 +318,7 @@ test('ADMINISTRADOR queda con todos los permisos de Usuarios, Roles, Permisos, A
  * mismo lote que resuelve el gap real de contrato señalado por el agente de
  * frontend -- ver docblock de `RolePermissionSeeder::LOGISTICA_PERMISSION_CODES`.
  */
-test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read + transport_personnel.read (solo lectura) + transport_schedules.*/transport_routes.*/manifest_loads.*/plant_reception_schedules.*/gestor_carrier_authorizations.* completos + unload_requests.read/create/update + manifest_unloads.read/sign', function () {
+test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read + transport_personnel.read + service_requests.read/branches.read/geography.read (solo lectura) + transport_schedules.*/transport_routes.*/manifest_loads.*/plant_reception_schedules.*/gestor_carrier_authorizations.* completos + unload_requests.read/create/update + manifest_unloads.read/sign', function () {
     $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
 
     $codes = $logistica->permissions()->pluck('code')->sort()->values()->all();
@@ -337,6 +337,9 @@ test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read 
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
         'gestor_carrier_authorizations.read', 'gestor_carrier_authorizations.create', 'gestor_carrier_authorizations.revoke',
         'manifest_unloads.read', 'manifest_unloads.sign',
+        // Calendario viejo de Programación Logística (decisión del usuario,
+        // 2026-11-09): solo lectura, ver LogisticaCalendarPermissionsTest.
+        'service_requests.read', 'branches.read', 'geography.read',
     ])->sort()->values()->all());
 });
 
@@ -383,7 +386,7 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     // Lo que LOGÍSTICA conserva sigue activo, y ADMINISTRADOR no pierde nada.
     expect($actor->hasPermission('unload_requests.create'))->toBeTrue()
         ->and($actor->hasPermission('manifest_unloads.sign'))->toBeTrue()
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(24);
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(27);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
 
@@ -392,8 +395,8 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(28)
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(24);
+    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(31)
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(27);
 });
 
 /**
@@ -492,7 +495,8 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
     expect(Permission::query()->count())->toBe(133)
         ->and(Role::query()->count())->toBe(4)
         ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(133)
-        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(24)
+        // 27 desde 2026-11-09: + `service_requests.read`/`branches.read`/`geography.read` (Calendario viejo).
+        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(27)
         // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`.
         ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(30)
         ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(8);

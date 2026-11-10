@@ -136,8 +136,9 @@ class RolePermissionSeeder extends Seeder
      * BILATERAL por diseño (el transportador propone/contrapropone la
      * franja, ver `PlantReceptionSchedulePolicy`), así que lo tienen ambos
      * roles. `branch_locations.*` NO se asigna a LOGÍSTICA -- mismo criterio
-     * que `branches.*` (gestión de sedes/muelles queda SOLO en
-     * ADMINISTRADOR).
+     * que `branches.*`: la GESTIÓN de sedes/muelles (crear/editar/activar/
+     * inactivar) queda SOLO en ADMINISTRADOR. Desde 2026-11-09 LOGÍSTICA sí
+     * tiene `branches.read` (ver el array), que solo consulta y no gestiona.
      *
      * `gestor_carrier_authorizations.*` (revisión especialista-seguridad,
      * "Modalidad 3"): acceso COMPLETO -- LOGÍSTICA ya gestiona toda la
@@ -172,6 +173,20 @@ class RolePermissionSeeder extends Seeder
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
         'gestor_carrier_authorizations.read', 'gestor_carrier_authorizations.create', 'gestor_carrier_authorizations.revoke',
         'manifest_unloads.read', 'manifest_unloads.sign',
+        // Calendario viejo de Programación Logística (decisión del usuario,
+        // 2026-11-09): para LOGÍSTICA salía vacío sin aviso porque el panel
+        // de pendientes (`/service-requests` y `/service-requests/{id}`), las
+        // sedes de destino (`/branches`) y las localidades del mapa
+        // "Programación por Localidad" (`/localities`) respondían 403. Solo
+        // LECTURA -- sin `.create`/`.update`/`.evaluate`: crear o decidir
+        // solicitudes y gestionar sedes no cambia de rol. Aislamiento:
+        // `service-requests` filtra con `visibleTo()`/`isVisibleTo()`,
+        // `branches` por la organización del actor (`organization_id` de la
+        // petición se ignora fuera de platform staff) y la geografía es un
+        // catálogo global sin datos de ninguna organización.
+        'service_requests.read',
+        'branches.read',
+        'geography.read',
     ];
 
     /**
