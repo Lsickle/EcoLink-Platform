@@ -45,7 +45,8 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: pdo_pgsql, pgsql, mbstring, intl, bcmath, redis
+          # gd: SignatureImageValidator y dompdf (spec 013).
+          extensions: pdo_pgsql, pgsql, mbstring, intl, bcmath, redis, gd
           coverage: none
 
       - name: Cache de Composer
@@ -55,13 +56,17 @@ jobs:
           key: composer-${{ hashFiles('backend/composer.lock') }}
           restore-keys: composer-
 
+      # `.env` antes de `composer install`: el `package:discover` del
+      # post-autoload arranca la app, y sin `.env` APP_ENV vale `production`,
+      # donde AppServiceProvider exige MANIFEST_DISK=s3 (spec 013) y aborta.
+      - name: Preparar entorno
+        run: cp .env.example .env
+
       - name: Instalar dependencias
         run: composer install --no-interaction --prefer-dist --no-progress
 
-      - name: Preparar entorno
-        run: |
-          cp .env.example .env
-          php artisan key:generate
+      - name: Generar APP_KEY
+        run: php artisan key:generate
 
       # Cada proceso paralelo borra ~90 tablas en una sola transaccion; con el
       # limite por defecto (64) Postgres responde "out of shared memory".

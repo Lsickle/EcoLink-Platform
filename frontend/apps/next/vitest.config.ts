@@ -1,6 +1,12 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
+// Los campos `datetime-local` usan la hora local del navegador (ver
+// packages/app/features/admin/dateTimeLocal.ts) y los tests esperan horas de
+// Bogotá, la zona del negocio. El runner de CI está en UTC: sin esto, "07:00"
+// se lee como "12:00". Se fija aquí para que los tests no dependan del equipo.
+process.env.TZ = 'America/Bogota'
+
 export default defineConfig({
   resolve: {
     tsconfigPaths: true,
