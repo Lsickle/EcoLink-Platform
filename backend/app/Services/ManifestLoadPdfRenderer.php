@@ -19,8 +19,14 @@ use Throwable;
  * manifiesto con dompdf endurecido (`config/dompdf.php`) y lo guarda una sola
  * vez en el disco `manifests`. Nunca se regenera.
  *
- * La plantilla (`resources/views/pdf/manifest-load.blade.php`, v1) recibe la
- * instantánea congelada, no datos vivos (FR-010). Las firmas entran como
+ * La plantilla (`resources/views/pdf/manifest-load.blade.php`) recibe la
+ * instantánea congelada, no datos vivos (FR-010).
+ *
+ * Plantilla v2 (2026-11-11): marca de agua en mosaico (`PdfWatermark`),
+ * "Página X de Y", fila de totales de Kg y m³, y el bloque de firmas sin
+ * partir entre páginas. El pie dice la versión con la que se dibujó el PDF
+ * (`ManifestLoad::TEMPLATE_VERSION`), que puede ser más nueva que la de la
+ * emisión guardada en la instantánea. Las firmas entran como
  * data-URI de PNG recodificados (`SignatureImageValidator`); cualquier otro
  * valor se rechaza antes de llegar a la plantilla.
  */
@@ -65,6 +71,8 @@ final class ManifestLoadPdfRenderer
             'collectedAt' => self::local($snapshot['collected_at'] ?? null, $timezone),
             'timezone' => $timezone,
             'logoPath' => 'file://'.resource_path('pdf/ecolink-360-logo.png'),
+            'templateVersion' => ManifestLoad::TEMPLATE_VERSION,
+            'totals' => self::totals($snapshot['lines'] ?? []),
         ])->render();
     }
 
@@ -77,9 +85,23 @@ final class ManifestLoadPdfRenderer
         Filesystem::ensureDirectoryExists(storage_path('fonts'));
         Filesystem::ensureDirectoryExists(storage_path('app/dompdf-tmp'));
 
-        return Pdf::loadHTML(self::renderHtml($snapshot, $signatures, $documentHash))
-            ->setPaper('letter')
-            ->output();
+        $pdf = Pdf::loadHTML(self::renderHtml($snapshot, $signatures, $documentHash))->setPaper('letter');
+        $pdf->render();
+
+        // v2: "Página X de Y". El total no existe en CSS para dompdf (counter(pages)
+        // sale en 0); page_text lo sustituye cuando ya están todas las páginas.
+        // Va a la derecha de la segunda línea del pie (márgenes del @page: 14 mm a
+        // los lados, 22 mm abajo; pie a 16 mm bajo el contenido, 12 mm de alto).
+        $dompdf = $pdf->getDomPDF();
+        $canvas = $dompdf->getCanvas();
+        $font = $dompdf->getFontMetrics()->getFont('DejaVu Sans');
+        $size = 7.5;
+        $millimetre = 72 / 25.4;
+        $widest = $dompdf->getFontMetrics()->getTextWidth('Página 999 de 999', $font, $size);
+        $footerTop = $canvas->get_height() - 22 * $millimetre + 16 * $millimetre - 12 * $millimetre;
+        $canvas->page_text($canvas->get_width() - 14 * $millimetre - $widest, $footerTop + 4 + $size * 1.15, 'Página {PAGE_NUM} de {PAGE_COUNT}', $font, $size, [0.29, 0.333, 0.388]);
+
+        return $pdf->output();
     }
 
     /**
@@ -181,6 +203,25 @@ final class ManifestLoadPdfRenderer
 
             throw $exception;
         }
+    }
+
+    /**
+     * Totales de Kg y m³ de las líneas, con aritmética decimal (bcmath) para
+     * no arrastrar errores de coma flotante. Null cuando ninguna línea trae el
+     * valor. Las cantidades en su unidad no se suman: mezclan KG, GAL, UND…
+     *
+     * @param  list<array<string, mixed>>  $lines
+     * @return array{count: int, weight_kg: string|null, volume_m3: string|null}
+     */
+    public static function totals(array $lines): array
+    {
+        $sum = function (string $key) use ($lines): ?string {
+            $values = array_filter(array_map(fn (array $line) => $line[$key] ?? null, $lines), fn ($value) => $value !== null && $value !== '');
+
+            return $values === [] ? null : array_reduce($values, fn (string $carry, $value) => bcadd($carry, (string) $value, 3), '0');
+        };
+
+        return ['count' => count($lines), 'weight_kg' => $sum('actual_weight_kg'), 'volume_m3' => $sum('actual_volume_m3')];
     }
 
     private static function local(mixed $value, string $timezone): string

@@ -34,4 +34,34 @@ final class PdfText
             @unlink($path);
         }
     }
+
+    /**
+     * Texto de cada página, en orden (índice 0 = página 1). Null si
+     * Ghostscript no está instalado.
+     *
+     * @return list<string>|null
+     */
+    public static function pages(string $pdfBytes): ?array
+    {
+        if (! self::available()) {
+            return null;
+        }
+
+        $path = tempnam(sys_get_temp_dir(), 'pdf-text-');
+        file_put_contents($path, $pdfBytes);
+
+        try {
+            $count = preg_match_all('#/Type\s*/Page\b#', $pdfBytes);
+            $pages = [];
+
+            for ($page = 1; $page <= $count; $page++) {
+                $result = Process::run(['gs', '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=txtwrite', "-dFirstPage={$page}", "-dLastPage={$page}", '-sOutputFile=-', $path]);
+                $pages[] = $result->successful() ? $result->output() : '';
+            }
+
+            return $pages;
+        } finally {
+            @unlink($path);
+        }
+    }
 }

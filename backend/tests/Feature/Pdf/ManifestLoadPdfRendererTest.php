@@ -154,16 +154,30 @@ test('R1.1: si falla la fila files, el archivo escrito se borra', function () {
     expect(Storage::disk('manifests')->allFiles())->toBe([]);
 });
 
-test('marca de agua: el logo de EcoLink va de fondo, fijo, centrado y casi transparente', function () {
+test('marca de agua: el logo de EcoLink en mosaico a 30° cubre cada página, de fondo', function () {
     $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
 
+    // Un solo bloque fijo (dompdf lo repite en cada página) con la imagen en mosaico.
     expect($html)->toContain('class="watermark"')
-        ->toContain('file://'.resource_path('pdf/ecolink-360-logo.png'));
+        ->toContain(\App\Services\PdfWatermark::dataUri())
+        ->toContain('top: -28mm')
+        ->toContain('left: -14mm')
+        ->and(substr_count($html, 'class="watermark"'))->toBe(1);
 
-    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
+    $lines = array_map(fn (int $n) => [
+        'line_number' => $n, 'waste' => ['name' => "Residuo {$n}", 'code' => "RES-{$n}"],
+        'classification' => ['stream' => 'Y8', 'hazard' => ['Inflamable']],
+        'quantity' => '10.000', 'unit' => 'KG', 'actual_weight_kg' => '10.000', 'actual_volume_m3' => null,
+    ], range(1, 30));
 
-    // La opacidad llega al PDF como un estado gráfico con alfa (/ca).
-    expect($bytes)->toMatch('#/ca 0\.0[6-8]#');
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(['lines' => $lines]), rendererSignatures(), str_repeat('a', 64));
+
+    // La imagen de la hoja completa (850×1100) quedó incrustada de verdad: si dompdf
+    // no la puede leer (p. ej. por el chroot) dibuja una X gris en su lugar.
+    // Varias páginas y el PDF sigue por debajo de 1 MB (la imagen se incrusta una sola vez).
+    expect($bytes)->toMatch('#/Width 850\b[^>]*/Height 1100\b|/Height 1100\b[^>]*/Width 850\b#s')
+        ->and(preg_match_all('#/Type\s*/Page\b#', $bytes))->toBeGreaterThan(1)
+        ->and(strlen($bytes))->toBeLessThan(1024 * 1024);
 });
 
 test('formato colombiano en Cantidad real, Kg y m³', function () {
@@ -184,3 +198,90 @@ test('rendimiento: el PDF usa solo DejaVu Sans (sin Mono), sin subsetting, y pes
     expect($bytes)->not->toContain('DejaVuSansMono')
         ->and(strlen($bytes))->toBeLessThan(1024 * 1024);
 });
+
+/** @return list<array<string, mixed>> */
+function rendererLines(int $count): array
+{
+    return array_map(fn (int $n) => [
+        'line_number' => $n, 'waste' => ['name' => "Residuo {$n}", 'code' => "RES-{$n}"],
+        'classification' => ['stream' => 'Y8', 'hazard' => ['Inflamable']],
+        'quantity' => '10.000', 'unit' => 'KG', 'actual_weight_kg' => '10.000', 'actual_volume_m3' => null,
+    ], range(1, $count));
+}
+
+test('plantilla v2 (2026-11-11): el pie dice la versión con la que se dibujó, no la de la emisión', function () {
+    expect(ManifestLoad::TEMPLATE_VERSION)->toBe('v2');
+
+    // Un manifiesto emitido con v1 y firmado después se dibuja con v2.
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['template_version' => 'v1']), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toContain('Plantilla v2')->not->toContain('Plantilla v1');
+});
+
+test('v2: el pie numera "Página X de Y"', function () {
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(['lines' => rendererLines(30)]), rendererSignatures(), str_repeat('a', 64));
+    $pages = PdfText::pages($bytes);
+
+    if ($pages === null) {
+        $this->markTestSkipped('Ghostscript no está disponible.');
+    }
+
+    $total = count($pages);
+    expect($total)->toBeGreaterThan(1);
+
+    foreach ($pages as $index => $text) {
+        expect($text)->toContain('Página '.($index + 1)." de {$total}");
+    }
+});
+
+test('v2: fila de totales de Kg y m³ al final de la tabla, en formato colombiano', function () {
+    $lines = [
+        ['line_number' => 1, 'waste' => ['name' => 'A', 'code' => null], 'classification' => ['stream' => null, 'hazard' => []],
+            'quantity' => '1200.125', 'unit' => 'KG', 'actual_weight_kg' => '1200.125', 'actual_volume_m3' => '0.250'],
+        ['line_number' => 2, 'waste' => ['name' => 'B', 'code' => null], 'classification' => ['stream' => null, 'hazard' => []],
+            'quantity' => '3', 'unit' => 'GAL', 'actual_weight_kg' => '24.500', 'actual_volume_m3' => null],
+        ['line_number' => 3, 'waste' => ['name' => 'C', 'code' => null], 'classification' => ['stream' => null, 'hazard' => []],
+            'quantity' => '0.1', 'unit' => 'KG', 'actual_weight_kg' => '0.100', 'actual_volume_m3' => '0.125'],
+    ];
+
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['lines' => $lines]), rendererSignatures(), str_repeat('a', 64));
+
+    // 1200,125 + 24,5 + 0,1 = 1224,725 kg; 0,25 + 0,125 = 0,375 m³ (sin errores de coma flotante).
+    expect($html)->toMatch('#<tr class="totals">.*Total \(3 residuos\).*1\.224,725.*0,375.*</tr>#s');
+});
+
+test('v2: sin ningún m³ el total de m³ es "—"', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['lines' => rendererLines(2)]), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toMatch('#<tr class="totals">.*Total \(2 residuos\).*>20<.*>—<.*</tr>#s');
+});
+
+test('v2: el bloque de firmas nunca queda partido entre dos páginas', function (int $lineCount) {
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(['lines' => rendererLines($lineCount)]), rendererSignatures(), str_repeat('a', 64));
+    $pages = PdfText::pages($bytes);
+
+    if ($pages === null) {
+        $this->markTestSkipped('Ghostscript no está disponible.');
+    }
+
+    $pageOf = function (string $needle) use ($pages): ?int {
+        foreach ($pages as $index => $text) {
+            if (str_contains($text, $needle)) {
+                return $index;
+            }
+        }
+
+        return null;
+    };
+
+    $heading = $pageOf('Encargado del Generador');
+    expect($heading)->not->toBeNull()
+        ->and($pageOf('Firmas'))->toBe($heading)
+        ->and($pageOf('Ana Ruiz'))->toBe($heading)
+        ->and($pageOf('Firmó: 12/11/2026 10:25'))->toBe($heading)
+        ->and($pageOf('identidad declarada'))->toBe($heading);
+})->with([
+    // Con la plantilla v1 estos casos dejaban "Firmas" solo al pie de una página.
+    'título huérfano en la página 1' => 10,
+    'título huérfano en la página 2' => 27,
+]);

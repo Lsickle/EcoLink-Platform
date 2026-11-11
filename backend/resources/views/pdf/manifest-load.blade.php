@@ -1,5 +1,7 @@
 {{--
-    Spec 013 -- plantilla v1 del manifiesto de cargue (FR-009, FR-010, research R1.4).
+    Spec 013 -- plantilla del manifiesto de cargue (FR-009, FR-010, research R1.4).
+    v2 (2026-11-11): marca de agua en mosaico, "Página X de Y", totales de Kg y m³
+    y bloque de firmas sin partir entre páginas.
     Propuesta estándar, ajustable cuando haya un formato oficial (decisión 7).
     Todo texto pasa por {{ }}. Las únicas salidas sin escapar son los data-URI
     de las firmas, que arma el servidor desde PNG recodificados con GD.
@@ -19,7 +21,6 @@
         header .title .name { font-size: 13pt; font-weight: bold; color: #15803d; }
         header .title .number { font-size: 11pt; font-weight: bold; }
         footer { position: fixed; bottom: -16mm; left: 0; right: 0; height: 12mm; border-top: 1px solid #9ca3af; font-size: 7.5pt; color: #4b5563; }
-        footer .page:after { content: counter(page); }
         h2 { font-size: 10pt; color: #15803d; margin: 10px 0 4px 0; border-bottom: 1px solid #d1d5db; }
         table { width: 100%; border-collapse: collapse; }
         table.data td { padding: 2px 4px; vertical-align: top; }
@@ -27,6 +28,9 @@
         table.lines th { background: #ecfdf5; text-align: left; padding: 3px; border: 1px solid #d1d5db; font-size: 8pt; }
         table.lines td { padding: 3px; border: 1px solid #d1d5db; }
         table.lines td.number { text-align: right; }
+        table.lines tr.totals td { font-weight: bold; background: #f3f4f6; border-top: 2px solid #9ca3af; }
+        /* v2: el título, las firmas y la nota van siempre juntos en una misma página. */
+        .signatures-block { page-break-inside: avoid; }
         table.signatures td { width: 50%; vertical-align: top; padding: 4px; border: 1px solid #d1d5db; }
         .signature-image { height: 22mm; }
         .signature-image img { max-height: 22mm; max-width: 80mm; }
@@ -34,13 +38,11 @@
         .remote { color: #92400e; font-weight: bold; }
         /* Sin DejaVu Sans Mono: cada familia extra suma ~1,5 s y ~300 KB al PDF. */
         .hash { font-size: 8pt; letter-spacing: 0.3pt; }
-        /* Cuarta ronda: marca de agua del logo, fija (en cada página), centrada y casi transparente. */
-        .watermark { position: fixed; top: 85mm; left: 0; right: 0; text-align: center; opacity: 0.07; z-index: -1; }
-        .watermark img { width: 150mm; }
     </style>
 </head>
 <body>
-<div class="watermark"><img src="{{ $logoPath }}" alt=""></div>
+{{-- Marca de agua: el logo en mosaico a 30° sobre toda la hoja (márgenes = los del @page). --}}
+@include('pdf.partials.watermark', ['marginTop' => '28mm', 'marginLeft' => '14mm'])
 <header>
     <img src="{{ $logoPath }}" alt="EcoLink 360">
     <div class="title">
@@ -51,7 +53,7 @@
 
 <footer>
     Huella del documento: <span class="hash">{{ $groupedHash }}</span><br>
-    Manifiesto {{ $snapshot['manifest_number'] ?? '' }} · Transportador {{ $snapshot['carrier']['legal_name'] ?? '' }} · Plantilla {{ $snapshot['template_version'] ?? '' }} · Página <span class="page"></span>
+    Manifiesto {{ $snapshot['manifest_number'] ?? '' }} · Transportador {{ $snapshot['carrier']['legal_name'] ?? '' }} · Plantilla {{ $templateVersion }}{{-- "Página X de Y" lo escribe ManifestLoadPdfRenderer::renderPdf() con page_text. --}}
 </footer>
 
 <main>
@@ -94,9 +96,15 @@
                     <td class="number">{{ \App\Services\ColombianNumber::format($line['actual_volume_m3'] ?? null) ?? '—' }}</td>
                 </tr>
             @endforeach
+            <tr class="totals">
+                <td colspan="6">Total ({{ $totals['count'] }} {{ $totals['count'] === 1 ? 'residuo' : 'residuos' }})</td>
+                <td class="number">{{ \App\Services\ColombianNumber::format($totals['weight_kg']) ?? '—' }}</td>
+                <td class="number">{{ \App\Services\ColombianNumber::format($totals['volume_m3']) ?? '—' }}</td>
+            </tr>
         </tbody>
     </table>
 
+    <div class="signatures-block">
     <h2>Firmas</h2>
     <table class="signatures">
         <tr>
@@ -116,6 +124,7 @@
     </table>
 
     <p class="muted">Huella del documento: <span class="hash">{{ $groupedHash }}</span>. Firma electrónica simple: trazo, identidad declarada, hora del servidor y huella del contenido.</p>
+    </div>
 </main>
 </body>
 </html>

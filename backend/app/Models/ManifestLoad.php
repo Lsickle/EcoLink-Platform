@@ -60,7 +60,7 @@ class ManifestLoad extends Model
     public const STATUS_VOIDED = 'VOIDED';
 
     /** Spec 013 (FR-010): versión de la plantilla del PDF. */
-    public const TEMPLATE_VERSION = 'v1';
+    public const TEMPLATE_VERSION = 'v2';
 
     /** Spec 013 (FR-021, R6): años de conservación desde la firma. */
     public const RETENTION_YEARS = 5;

@@ -36,7 +36,7 @@ test('FR-001: Recogido con 120 kg genera el manifiesto GENERATED con lo real, la
         ->and($manifest->carrier_organization_id)->toBe($this->m->s->gestor->id)
         ->and($manifest->vehicle_id)->toBe($this->m->s->vehicle->id)
         ->and($manifest->transport_personnel_id)->toBe($this->m->s->driver->id)
-        ->and($manifest->template_version)->toBe('v1')
+        ->and($manifest->template_version)->toBe('v2')
         ->and($manifest->content_snapshot['lines'][0]['quantity'])->toBe('120.000')
         ->and($manifest->content_hash)->toBe(ManifestLoadCanonical::contentHash($manifest->content_snapshot))
         ->and($manifest->version)->toBe(1);

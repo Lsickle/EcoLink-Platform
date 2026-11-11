@@ -186,7 +186,8 @@ final class ManifestLoadSignatureService
 
         $bytes = ManifestLoadPdfRenderer::renderPdf($manifest->content_snapshot, self::pdfSignatures($signatures), $documentHash);
         $pdf = ManifestLoadPdfRenderer::store($manifest, $bytes, [
-            'template_version' => $manifest->template_version ?? ManifestLoad::TEMPLATE_VERSION,
+            // Versión con la que se dibujó este PDF (puede ser más nueva que la de la emisión).
+            'template_version' => ManifestLoad::TEMPLATE_VERSION,
             'document_hash' => $documentHash,
             'content_hash' => $manifest->content_hash,
         ]);
