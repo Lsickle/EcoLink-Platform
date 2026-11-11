@@ -15,27 +15,35 @@ beforeEach(function () {
     $this->seed(ManifestStatusSeeder::class);
 });
 
-test('siembra exactamente 8 estados bajo la organización PLATAFORMA', function () {
+test('siembra exactamente 9 estados bajo la organización PLATAFORMA (spec 013, P2: + VOIDED)', function () {
     $platform = Organization::query()->where('tax_id', PlatformOrganizationSeeder::PLATFORM_TAX_ID)->firstOrFail();
 
     $statuses = ManifestStatus::query()->where('tenant_organization_id', $platform->id)->get();
 
-    expect($statuses)->toHaveCount(8)
+    expect($statuses)->toHaveCount(9)
         ->and($statuses->pluck('code')->sort()->values()->all())
-        ->toBe(['CANCELLED', 'CLOSED', 'DRAFT', 'GENERATED', 'IN_TRANSIT', 'PARTIALLY_SIGNED', 'RECEIVED', 'SIGNED']);
+        ->toBe(['CANCELLED', 'CLOSED', 'DRAFT', 'GENERATED', 'IN_TRANSIT', 'PARTIALLY_SIGNED', 'RECEIVED', 'SIGNED', 'VOIDED']);
 });
 
 test('DRAFT es el único estado inicial', function () {
     expect(ManifestStatus::query()->where('is_initial', true)->pluck('code')->all())->toBe(['DRAFT']);
 });
 
-test('CLOSED y CANCELLED son los únicos estados finales', function () {
+test('CLOSED, CANCELLED y VOIDED son los únicos estados finales (spec 013, P2)', function () {
     expect(ManifestStatus::query()->where('is_final', true)->pluck('code')->sort()->values()->all())
-        ->toBe(['CANCELLED', 'CLOSED']);
+        ->toBe(['CANCELLED', 'CLOSED', 'VOIDED']);
 });
 
 test('el seeder es idempotente (correr dos veces no duplica filas)', function () {
     $this->seed(ManifestStatusSeeder::class);
 
-    expect(ManifestStatus::query()->count())->toBe(8);
+    expect(ManifestStatus::query()->count())->toBe(9);
+});
+
+test('P2: VOIDED "Anulado" es final y va de noveno', function () {
+    $voided = ManifestStatus::query()->where('code', 'VOIDED')->sole();
+
+    expect($voided->name)->toBe('Anulado')
+        ->and($voided->sort_order)->toBe(9)
+        ->and($voided->is_final)->toBeTrue();
 });

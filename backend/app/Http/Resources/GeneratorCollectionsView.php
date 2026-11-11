@@ -2,13 +2,17 @@
 
 namespace App\Http\Resources;
 
+use App\Models\ManifestLoad;
 use App\Models\PlantReceptionSchedule;
 use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestItem;
+use App\Models\User;
 use App\Models\WasteServiceRequest;
+use App\Policies\ManifestLoadPolicy;
+use App\Services\ManifestLoadPresenter;
 
 /**
  * Spec 012 (FR-018, FR-018a, D9, research R3, T057): las recolecciones de una
@@ -32,7 +36,7 @@ class GeneratorCollectionsView
     /**
      * @return list<array<string, mixed>>
      */
-    public static function present(WasteServiceRequest $serviceRequest): array
+    public static function present(WasteServiceRequest $serviceRequest, ?User $actor = null): array
     {
         $isDirect = $serviceRequest->effectiveFlowType() === WasteServiceRequest::FLOW_DIRECT;
 
@@ -57,12 +61,16 @@ class GeneratorCollectionsView
                 'destinationBranch:id,name,address',
                 'routeStop:id,transport_route_id,transport_schedule_id,execution_status,not_collected_reason,unload_stop_id',
                 'routeStop.transportRoute:id,route_kind',
+                // Spec 013 (T063): el manifiesto vigente de cada recolección.
+                'activeManifestLoad' => fn ($query) => $query->with(['manifestStatus:id,code,name', 'generatorBranch:id,organization_id'])->withCount('signatures'),
                 'items' => fn ($query) => $query->withTrashed()->select(['id', 'transport_schedule_id', 'waste_service_request_item_id', 'scheduled_quantity', 'actual_quantity', 'is_active', 'deleted_at']),
             ])
             ->orderBy('scheduled_pickup_at')
             ->get();
 
-        return $schedules->map(function (TransportSchedule $schedule) use ($isDirect) {
+        $policy = new ManifestLoadPolicy;
+
+        return $schedules->map(function (TransportSchedule $schedule) use ($isDirect, $actor, $policy) {
             $stop = $schedule->routeStop?->transportRoute?->isTrip() ? $schedule->routeStop : null;
 
             $presented = [
@@ -82,6 +90,7 @@ class GeneratorCollectionsView
                     ])->values()->all(),
                 'not_collected_reason' => $stop?->execution_status === TransportRouteStop::STATUS_NOT_COLLECTED ? $stop->not_collected_reason : null,
                 'reception' => self::reception($schedule),
+                'manifest_load' => self::manifestLoad($schedule->activeManifestLoad, $actor, $policy),
             ];
 
             // D9: en la cadena (y la delegada) la planta no se revela.
@@ -94,6 +103,29 @@ class GeneratorCollectionsView
 
             return $presented;
         })->values()->all();
+    }
+
+    /**
+     * Spec 013 (T063, P9): `can_sign` = el Generador puede firmar ahora como
+     * encargado de forma remota. Sin datos de la planta.
+     *
+     * @return array{id: int, manifest_number: string, status: array<string, string>|null, pdf_available: bool, can_sign: bool}|null
+     */
+    private static function manifestLoad(?ManifestLoad $manifest, ?User $actor, ManifestLoadPolicy $policy): ?array
+    {
+        if ($manifest === null) {
+            return null;
+        }
+
+        $nextSigner = ManifestLoadPresenter::nextSigner($manifest->manifestStatus?->code, $manifest->signatures()->pluck('signer_role')->all());
+
+        return [
+            'id' => $manifest->id,
+            'manifest_number' => $manifest->manifest_number,
+            'status' => $manifest->manifestStatus?->only(['code', 'name']),
+            'pdf_available' => $manifest->pdf_file_id !== null,
+            'can_sign' => $actor !== null && $nextSigner !== null && $policy->recordSignature($actor, $manifest, $nextSigner),
+        ];
     }
 
     private static function status(TransportSchedule $schedule, ?TransportRouteStop $stop): string

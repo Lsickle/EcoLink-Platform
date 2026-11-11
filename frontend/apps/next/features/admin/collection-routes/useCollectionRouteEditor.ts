@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type {
   CollectionRouteDetail,
   CollectionRouteFlowType,
   CollectionRouteKmStatus,
   CollectionRoutePendingRequest,
+  CollectionRouteStopManifest,
   CollectionRouteStopPayload,
   GeoLocation,
   KmSource,
@@ -82,6 +83,10 @@ export type EditorPickupStop = EditorLegFields & {
   leg_km: number | null
   execution_status: string | null
   not_collected_reason: string | null
+  // Spec 013 (FR-001): manifiesto vigente de la recolección (solo del detalle).
+  manifest_load?: CollectionRouteStopManifest | null
+  // Quinta ronda: Recogida antes de la spec 013 y sin manifiesto vigente.
+  can_generate_manifest?: boolean
   items: EditorItem[]
 }
 
@@ -379,6 +384,8 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
       ...leg,
       execution_status: stop.execution_status,
       not_collected_reason: stop.not_collected_reason,
+      manifest_load: stop.manifest_load ?? null,
+      can_generate_manifest: stop.can_generate_manifest ?? false,
       items: stop.items.map((item) => ({
         transport_schedule_item_id: item.id,
         waste_service_request_item_id: item.waste_service_request_item_id,
@@ -585,14 +592,17 @@ export function useCollectionRouteEditor({
   const km = useMemo(() => computeKm(stops, returnLegKm, { returnLegRequired }), [stops, returnLegKm, returnLegRequired])
 
   // Polling de km: actualiza los tramos sin marcar cambios sin guardar.
-  const applyKm = useCallback(
-    (status: CollectionRouteKmStatus, version: number): KmMergeStatus => {
-      const result = mergeKm(stops, status, version)
-      if (result.status === 'applied') setStops(result.stops)
-      return result.status
-    },
-    [stops]
-  )
+  // Spec 013 (prueba en navegador): se fusiona sobre el estado más reciente,
+  // no sobre el `stops` del cierre. Si no, un km que llegaba justo después de
+  // una recarga (`reset`) reescribía las paradas viejas: la tarjeta seguía en
+  // "Generado" tras firmar el manifiesto.
+  const stopsRef = useRef(stops)
+  stopsRef.current = stops
+  const applyKm = useCallback((status: CollectionRouteKmStatus, version: number): KmMergeStatus => {
+    const result = mergeKm(stopsRef.current, status, version)
+    if (result.status === 'applied') setStops((current) => mergeKm(current, status, version).stops)
+    return result.status
+  }, [])
 
   return {
     stops,

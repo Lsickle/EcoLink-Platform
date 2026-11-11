@@ -1404,3 +1404,188 @@ describe('collection routes api client (spec 012)', () => {
     await expect(api.confirmCollectionRoute(51, { expectedVersion: 3 })).rejects.toBeInstanceOf(api.ConflictError)
   })
 })
+
+// Spec 013 (T066, contracts/api.md): manifiesto de cargue firmado en PDF.
+describe('manifest loads api client (spec 013)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+    document.cookie = 'XSRF-TOKEN=test-token'
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+    document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 UTC'
+  })
+
+  function ok(body: unknown, status = 200) {
+    fetchMock.mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(jsonResponse(body, status))
+  }
+
+  test('fetchManifestLoads manda estado, conservación y organización', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ data: [], current_page: 1, last_page: 1, total: 0, per_page: 15 })
+    await api.fetchManifestLoads({ page: 2, perPage: 15, search: 'MAN', status: 'VOIDED', retention: 'expired', organizationId: 31 })
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'http://localhost/api/admin/manifest-loads?page=2&per_page=15&search=MAN&organization_id=31&status=VOIDED&retention=expired'
+    )
+  })
+
+  test('fetchRetentionExpiredManifestLoads pide los vencidos con año y organización (FR-022)', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ data: [], current_page: 1, last_page: 1, total: 0, per_page: 15 })
+    await api.fetchRetentionExpiredManifestLoads({ organizationId: 31, year: 2031, page: 1, perPage: 15 })
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'http://localhost/api/admin/manifest-loads/retention-expired?organization_id=31&year=2031&page=1&per_page=15'
+    )
+  })
+
+  test('createManifestLoad ya no pide el firmante (FR-003)', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ manifest_load: { id: 55, manifest_number: 'MAN-2026-000001' } }, 201)
+    await api.createManifestLoad({ transport_schedule_id: 9 })
+    const [url, options] = fetchMock.mock.calls[1]!
+    expect(url).toBe('http://localhost/api/admin/manifest-loads')
+    expect(JSON.parse(options.body)).toEqual({ transport_schedule_id: 9 })
+  })
+
+  test('createManifestLoadSignature envía la firma a /signatures, sin capture_mode (P9)', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ manifest_load: { id: 77 } })
+    await api.createManifestLoadSignature(77, {
+      role: 'GENERATOR_REPRESENTATIVE',
+      expected_version: 1,
+      content_hash: 'a'.repeat(64),
+      person_id: 3301,
+      signature_png: 'data:image/png;base64,iVBOR',
+    })
+    const [url, options] = fetchMock.mock.calls[1]!
+    expect(url).toBe('http://localhost/api/admin/manifest-loads/77/signatures')
+    expect(options.method).toBe('POST')
+    const body = JSON.parse(options.body)
+    expect(body).toMatchObject({ role: 'GENERATOR_REPRESENTATIVE', expected_version: 1, person_id: 3301 })
+    expect(body).not.toHaveProperty('capture_mode')
+  })
+
+  test('signManifestLoad se retiró (el backend responde 410)', async () => {
+    const api = await import('app/features/admin/api')
+    expect((api as Record<string, unknown>).signManifestLoad).toBeUndefined()
+  })
+
+  test('un 409 de la firma es ConflictError con el manifiesto vigente', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ message: 'El manifiesto cambió.', manifest_load: { id: 77, version: 2 } }, 409)
+    const error = await api
+      .createManifestLoadSignature(77, { role: 'DRIVER', expected_version: 1, signature_png: 'data:image/png;base64,x' })
+      .catch((caught) => caught)
+    expect(error).toBeInstanceOf(api.ConflictError)
+    expect((error as InstanceType<typeof api.ConflictError>).body?.manifest_load).toEqual({ id: 77, version: 2 })
+  })
+
+  test('un 403 es ForbiddenError con el mensaje del servidor', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ message: 'No autorizado.' }, 403)
+    const error = await api
+      .createManifestLoadSignature(77, { role: 'DRIVER', expected_version: 1, signature_png: 'data:image/png;base64,x' })
+      .catch((caught) => caught)
+    expect(error).toBeInstanceOf(api.ForbiddenError)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('No autorizado.')
+  })
+
+  test('manifestLoadPdfUrl y downloadManifestLoadPdf descargan el PDF guardado (CU-034.12)', async () => {
+    const api = await import('app/features/admin/api')
+    expect(api.manifestLoadPdfUrl(77)).toBe('http://localhost/api/admin/manifest-loads/77/pdf')
+
+    fetchMock.mockResolvedValueOnce(new Response('%PDF-1.7', { status: 200, headers: { 'Content-Type': 'application/pdf' } }))
+    URL.createObjectURL = vi.fn().mockReturnValue('blob:pdf')
+    URL.revokeObjectURL = vi.fn()
+    const createElementSpy = vi.spyOn(document, 'createElement')
+
+    await api.downloadManifestLoadPdf(77, 'MAN-2026-000123')
+
+    const [url, options] = fetchMock.mock.calls[0]!
+    expect(url).toBe('http://localhost/api/admin/manifest-loads/77/pdf')
+    expect(options.credentials).toBe('include')
+    const anchor = createElementSpy.mock.results.find((result) => result.value instanceof HTMLAnchorElement)!.value as HTMLAnchorElement
+    expect(anchor.download).toBe('MAN-2026-000123.pdf')
+    createElementSpy.mockRestore()
+  })
+
+  test('downloadManifestLoadPdf con 409 avisa la falla de integridad', async () => {
+    const api = await import('app/features/admin/api')
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'El archivo no coincide con su huella.' }, 409))
+    await expect(api.downloadManifestLoadPdf(77, 'MAN-2026-000123')).rejects.toThrow('El archivo no coincide con su huella.')
+  })
+
+  test('resendManifestLoadDelivery reenvía a todos o a un destinatario (FR-017)', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ delivery: { id: 6 } }, 201)
+    await api.resendManifestLoadDelivery(77)
+    expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost/api/admin/manifest-loads/77/deliveries')
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({})
+
+    ok({ delivery: { id: 7 } }, 201)
+    await api.resendManifestLoadDelivery(77, 42)
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual({ recipient_id: 42 })
+  })
+
+  test('un 429 del reenvío es RateLimitError', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ message: 'Too Many Attempts.' }, 429)
+    await expect(api.resendManifestLoadDelivery(77)).rejects.toBeInstanceOf(api.RateLimitError)
+  })
+
+  test('correctCollectionRouteStopQuantities manda motivo, confirmación y cantidades (FR-011)', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ collection_route: { id: 51 }, voided_manifest_load: { id: 77, manifest_number: 'MAN-2026-000123' }, manifest_load: { id: 78 } })
+    await api.correctCollectionRouteStopQuantities(51, 901, {
+      expectedVersion: 7,
+      reason: 'Pesaje en báscula',
+      confirmVoid: true,
+      items: [{ transport_schedule_item_id: 3001, actual_quantity: 115 }],
+    })
+    const [url, options] = fetchMock.mock.calls[1]!
+    expect(url).toBe('http://localhost/api/admin/collection-routes/51/stops/901/correct-quantities')
+    expect(JSON.parse(options.body)).toEqual({
+      expected_version: 7,
+      reason: 'Pesaje en báscula',
+      confirm_void: true,
+      items: [{ transport_schedule_item_id: 3001, actual_quantity: 115 }],
+    })
+  })
+
+  // Quinta ronda (contracts): manifiesto de una recolección recogida antes de la spec 013.
+  test('issueCollectionRouteStopManifest manda expected_version a /issue-manifest', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ collection_route: { id: 51 }, manifest_load: { id: 79, manifest_number: 'MAN-2026-000125', status: { code: 'GENERATED', name: 'Generado' } } }, 201)
+    const result = await api.issueCollectionRouteStopManifest(51, 901, { expectedVersion: 7 })
+    const [url, options] = fetchMock.mock.calls[1]!
+    expect(url).toBe('http://localhost/api/admin/collection-routes/51/stops/901/issue-manifest')
+    expect(options.method).toBe('POST')
+    expect(JSON.parse(options.body)).toEqual({ expected_version: 7 })
+    expect(result.manifest_load.id).toBe(79)
+  })
+
+  test('el 422 de RN-193 conserva missing_manifests en el cuerpo del error', async () => {
+    const api = await import('app/features/admin/api')
+    const missing = [
+      {
+        stop_id: 902,
+        stop_sequence: 2,
+        generator: 'Clínica Norte',
+        branch: 'Sede Calle 80',
+        manifest_load_id: 77,
+        manifest_number: 'MAN-2026-000123',
+        status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+      },
+    ]
+    ok({ message: 'Falta el manifiesto firmado.', errors: { manifests: ['Falta…'] }, missing_manifests: missing }, 422)
+    const error = await api.unloadCollectionRouteStop(51, 905, { expectedVersion: 7 }).catch((caught) => caught)
+    expect(error).toBeInstanceOf(api.ApiValidationError)
+    expect(api.missingManifestsOf(error)).toEqual(missing)
+    expect(api.missingManifestsOf(new Error('x'))).toEqual([])
+  })
+})

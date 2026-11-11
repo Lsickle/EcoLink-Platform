@@ -540,14 +540,11 @@ export const updateTransportPersonnelSchema = createTransportPersonnelSchema
 export type UpdateTransportPersonnelFormValues = z.infer<typeof updateTransportPersonnelSchema>
 
 // POST /api/admin/manifest-loads -- ver `ManifestLoadController::store()`
-// (Módulo Manifiesto de Cargue, Fase 3). El resto de los campos
-// (branch/carrier/vehicle/personnel/driver_signer/items) se derivan
-// AUTOMÁTICAMENTE server-side del `transportScheduleId` -- este formulario
-// SOLO pide `generatorSignerPersonId` (vía `ContactSearchSelect`) y,
-// opcionalmente, `loadDate`/`observations`.
+// (flujo viejo, sin recorrido). Spec 013 (FR-003): ya no pide el firmante del
+// Generador; las firmas se registran después en pantalla. El resto de los
+// campos se derivan server-side del `transportScheduleId`.
 export const createManifestLoadSchema = z.object({
   transportScheduleId: z.number().int().positive(),
-  generatorSignerPersonId: z.number().int().positive('Selecciona el firmante del Generador.'),
   loadDate: z.string().trim().optional().or(z.literal('')),
   observations: z.string().trim().optional().or(z.literal('')),
 })

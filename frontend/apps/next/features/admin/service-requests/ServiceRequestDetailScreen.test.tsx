@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ServiceRequestDetailScreen } from './ServiceRequestDetailScreen'
 
@@ -9,6 +9,8 @@ const cancelServiceRequestMock = vi.fn()
 const fetchCancellationReasonsMock = vi.fn()
 const approveServiceRequestMock = vi.fn()
 const rejectServiceRequestMock = vi.fn()
+const downloadManifestLoadPdfMock = vi.fn()
+const fetchManifestLoadMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -21,6 +23,8 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchCancellationReasons: (...args: unknown[]) => fetchCancellationReasonsMock(...args),
     approveServiceRequest: (...args: unknown[]) => approveServiceRequestMock(...args),
     rejectServiceRequest: (...args: unknown[]) => rejectServiceRequestMock(...args),
+    downloadManifestLoadPdf: (...args: unknown[]) => downloadManifestLoadPdfMock(...args),
+    fetchManifestLoad: (...args: unknown[]) => fetchManifestLoadMock(...args),
   }
 })
 
@@ -806,6 +810,46 @@ describe('ServiceRequestDetailScreen', () => {
       fetchServiceRequestMock.mockResolvedValue({ service_request: baseServiceRequest({ service_status: APPROVED, collections: [] }) })
       render(<ServiceRequestDetailScreen serviceRequestId={7} />)
       expect(await screen.findByText('Todavía no hay recolecciones confirmadas para esta solicitud.')).toBeInTheDocument()
+    })
+
+    // Spec 013 (T086, T063, P9): manifiesto de cada recolección del Generador.
+    test('manifiesto de la recolección: estado, "Ver manifiesto", "Descargar PDF" y, si can_sign, "Firmar manifiesto"', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.read'], tenant_organization_id: 1 }
+      fetchManifestLoadMock.mockReturnValue(new Promise(() => {}))
+      fetchServiceRequestMock.mockResolvedValue({
+        service_request: baseServiceRequest({
+          service_status: APPROVED,
+          collections: [
+            {
+              ...collection,
+              status: 'COLLECTED',
+              manifest_load: { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'GENERATED', name: 'Generado' }, pdf_available: false, can_sign: true },
+            },
+            {
+              ...collection,
+              transport_schedule_id: 3302,
+              status: 'COLLECTED',
+              manifest_load: { id: 78, manifest_number: 'MAN-2026-000124', status: { code: 'SIGNED', name: 'Firmado' }, pdf_available: true, can_sign: false },
+            },
+          ],
+        }),
+      })
+      render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+      const block = await screen.findByRole('region', { name: 'Recolecciones' })
+
+      const pending = within(block).getByText('MAN-2026-000123').closest('li') as HTMLElement
+      expect(within(pending).getByText('Generado')).toBeInTheDocument()
+      expect(within(pending).getByRole('link', { name: 'Ver manifiesto MAN-2026-000123' })).toHaveAttribute('href', '/admin/manifest-loads/77')
+      expect(within(pending).queryByRole('button', { name: 'Descargar PDF' })).not.toBeInTheDocument()
+
+      const signed = within(block).getByText('MAN-2026-000124').closest('li') as HTMLElement
+      expect(within(signed).queryByRole('button', { name: 'Firmar manifiesto' })).not.toBeInTheDocument()
+      fireEvent.click(within(signed).getByRole('button', { name: 'Descargar PDF' }))
+      await waitFor(() => expect(downloadManifestLoadPdfMock).toHaveBeenCalledWith(78, 'MAN-2026-000124'))
+
+      fireEvent.click(within(pending).getByRole('button', { name: 'Firmar manifiesto' }))
+      expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+      expect(fetchManifestLoadMock).toHaveBeenCalledWith(77)
     })
 
     test('quien no es el Generador no ve el bloque', async () => {

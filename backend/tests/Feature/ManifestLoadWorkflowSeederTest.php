@@ -51,10 +51,10 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
         ->and(WorkflowTransition::query()->count())->toBe($transitionsBefore);
 });
 
-test('siembra exactamente 6 transiciones (2 humanas del grafo principal + 2 automáticas de firma + 2 de cancelación)', function () {
+test('siembra exactamente 11 transiciones (2 humanas + 2 automáticas de firma + 2 de cancelación + 5 automáticas de anulación, spec 013 P2)', function () {
     $version = Workflow::query()->where('code', 'MANIFEST_LOAD')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(6);
+    expect($version->transitions()->count())->toBe(11);
 });
 
 dataset('transiciones humanas autorizadas para LOGÍSTICA', [
@@ -126,3 +126,14 @@ test('registra el workflow_entity_binding de manifest_loads.manifest_status_id',
     expect($binding->workflow_id)->toBe($workflow->id)
         ->and($binding->status_catalog_table)->toBe('manifest_statuses');
 });
+
+dataset('estados desde los que se anula (spec 013, P2)', [['DRAFT'], ['GENERATED'], ['PARTIALLY_SIGNED'], ['SIGNED'], ['IN_TRANSIT']]);
+
+test('P2/RN-195: VOIDED es automática y sin rol desde Borrador, Generado, Parcialmente firmado, Firmado y En tránsito', function (string $from) {
+    $version = Workflow::query()->where('code', 'MANIFEST_LOAD')->firstOrFail()->currentVersion;
+    $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', 'VOIDED')->firstOrFail();
+
+    expect($transition->is_automatic)->toBeTrue()
+        ->and($transition->roles)->toHaveCount(0);
+})->with('estados desde los que se anula (spec 013, P2)');
+

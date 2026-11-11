@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError } from 'app/features/admin/api'
 import { TransportScheduleDetailScreen } from './TransportScheduleDetailScreen'
 
 const fetchTransportScheduleMock = vi.fn()
@@ -291,72 +292,39 @@ describe('TransportScheduleDetailScreen -- Generar Manifiesto de Cargue', () => 
     expect(screen.queryByRole('button', { name: 'Generar Manifiesto de Cargue' })).not.toBeInTheDocument()
   })
 
-  test('shows the action for the owner organization with manifest_loads.create in CONF, creates the manifest and redirects', async () => {
+  // Spec 013 (FR-003, T082): el manifiesto se genera sin pedir el firmante;
+  // el encargado y el conductor firman después, en pantalla.
+  test('shows the action for the owner organization with manifest_loads.create in CONF, creates the manifest without a signer and redirects', async () => {
     currentUser = {
       id: 1,
       is_platform_staff: false,
       permissions: ['transport_schedules.read', 'manifest_loads.create'],
       tenant_organization_id: 1,
     }
-    createManifestLoadMock.mockResolvedValue({ manifest_load: { id: 55, manifest_number: 'MAN-1-ABCDEFGH' } })
+    createManifestLoadMock.mockResolvedValue({ manifest_load: { id: 55, manifest_number: 'MAN-2026-000001' } })
     render(<TransportScheduleDetailScreen scheduleId={9} />)
     await screen.findByText('PRG-1-ABCDEFGH')
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto de Cargue' }))
     expect(await screen.findByRole('heading', { name: 'Generar Manifiesto de Cargue' })).toBeInTheDocument()
-    expect(screen.getByText('Firmante del Generador', { selector: 'label' })).toHaveAttribute('data-required')
+    expect(screen.queryByText('Firmante del Generador')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Firmante del Generador')).not.toBeInTheDocument()
     expect(screen.getByText('Fecha de Cargue', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
-
-    // Sin seleccionar firmante -- debe mostrar el error de validación local.
-    fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Selecciona el firmante del Generador.')
-    expect(createManifestLoadMock).not.toHaveBeenCalled()
-
-    searchContactsMock.mockResolvedValue({
-      data: [{ id: 40, first_name: 'María', last_name: 'Gómez', document_number: 'CC123', email: null, position_title: 'Coordinadora HSE' }],
-      current_page: 1,
-      last_page: 1,
-      total: 1,
-      per_page: 10,
-    })
-    fireEvent.change(screen.getByLabelText('Firmante del Generador'), { target: { value: 'María' } })
-    fireEvent.click(await screen.findByText(/María Gómez/))
+    expect(screen.getByText(/se firma en pantalla/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))
 
     await waitFor(() =>
       expect(createManifestLoadMock).toHaveBeenCalledWith({
         transport_schedule_id: 9,
-        generator_signer_person_id: 40,
         load_date: undefined,
         observations: undefined,
       })
     )
+    expect(createManifestLoadMock.mock.calls[0]![0]).not.toHaveProperty('generator_signer_person_id')
+    expect(searchContactsMock).not.toHaveBeenCalled()
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/manifest-loads/55'))
-  })
-
-  // Cierre del gap "0 resultados" (lote 2026-07-19): el firmante del
-  // Generador se busca acotado a la organización Generadora de ESTA
-  // programación, no a la del actor.
-  test('forwards the transport_schedule_id to the contact search', async () => {
-    currentUser = {
-      id: 1,
-      is_platform_staff: false,
-      permissions: ['transport_schedules.read', 'manifest_loads.create'],
-      tenant_organization_id: 1,
-    }
-    render(<TransportScheduleDetailScreen scheduleId={9} />)
-    await screen.findByText('PRG-1-ABCDEFGH')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto de Cargue' }))
-    expect(await screen.findByRole('heading', { name: 'Generar Manifiesto de Cargue' })).toBeInTheDocument()
-
-    fireEvent.change(screen.getByLabelText('Firmante del Generador'), { target: { value: 'María' } })
-
-    await waitFor(() =>
-      expect(searchContactsMock).toHaveBeenCalledWith({ q: 'María', perPage: 10, transportScheduleId: 9 })
-    )
   })
 
   test('shows the API validation error when creation fails', async () => {
@@ -366,24 +334,19 @@ describe('TransportScheduleDetailScreen -- Generar Manifiesto de Cargue', () => 
       permissions: ['transport_schedules.read', 'manifest_loads.create'],
       tenant_organization_id: 1,
     }
-    searchContactsMock.mockResolvedValue({
-      data: [{ id: 40, first_name: 'María', last_name: 'Gómez', document_number: 'CC123', email: null, position_title: null }],
-      current_page: 1,
-      last_page: 1,
-      total: 1,
-      per_page: 10,
-    })
-    createManifestLoadMock.mockRejectedValue(new Error('La persona indicada no pertenece a la organización Generadora.'))
+    createManifestLoadMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', {
+        transport_schedule_id: ['El manifiesto de esta recolección se genera al marcarla Recogido en el recorrido'],
+      })
+    )
     render(<TransportScheduleDetailScreen scheduleId={9} />)
     await screen.findByText('PRG-1-ABCDEFGH')
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto de Cargue' }))
-    fireEvent.change(await screen.findByLabelText('Firmante del Generador'), { target: { value: 'María' } })
-    fireEvent.click(await screen.findByText(/María Gómez/))
-    fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Generar Manifiesto' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'La persona indicada no pertenece a la organización Generadora.'
+      'El manifiesto de esta recolección se genera al marcarla Recogido en el recorrido'
     )
   })
 

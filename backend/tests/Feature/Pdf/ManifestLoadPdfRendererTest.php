@@ -1,0 +1,186 @@
+<?php
+
+use App\Models\File;
+use App\Models\ManifestLoad;
+use App\Services\ManifestLoadPdfRenderer;
+use Database\Seeders\OrganizationStatusSeeder;
+use Database\Seeders\PlatformOrganizationSeeder;
+use Illuminate\Support\Facades\Storage;
+use Tests\Support\PdfText;
+
+// Spec 013 (research R1, FR-009, FR-010, P1, P9, T026): plantilla v1 del PDF
+// y su guardado en el disco `manifests`.
+
+beforeEach(function () {
+    $this->seed(OrganizationStatusSeeder::class);
+    $this->seed(PlatformOrganizationSeeder::class);
+    Storage::fake('manifests');
+});
+
+/** @return array<string, mixed> */
+function rendererSnapshot(array $overrides = []): array
+{
+    return array_replace([
+        'template_version' => 'v1',
+        'manifest_number' => 'MAN-2026-000123',
+        'generator' => ['legal_name' => 'Clínica Norte Señorial S.A.S.', 'tax_id' => '900123456'],
+        'branch' => ['name' => 'Sede Calle 80', 'address' => 'Cl 80 # 20-10', 'municipality' => 'Bogotá D.C.'],
+        'carrier' => ['legal_name' => 'Gestor Ambiental Muñoz', 'tax_id' => '901000111'],
+        'vehicle' => ['plate_number' => 'TSX123'],
+        'driver' => ['full_name' => 'Pedro Gómez Ñañez', 'document_type' => 'CC', 'document_number' => '1012345678'],
+        'destination_plant' => ['name' => 'Planta Mosquera', 'address' => 'Km 3 vía Funza'],
+        'plant_masked' => false,
+        'lines' => [[
+            'line_number' => 1,
+            'waste' => ['name' => 'Biosanitarios', 'code' => 'RES-01'],
+            'classification' => ['stream' => 'Y1', 'hazard' => ['Infeccioso', 'Tóxico']],
+            'quantity' => '120.000', 'unit' => 'KG', 'actual_weight_kg' => '120.000', 'actual_volume_m3' => null,
+        ]],
+        'collected_at' => '2026-11-12T15:20:00Z',
+        'timezone' => 'America/Bogota',
+    ], $overrides);
+}
+
+/** @return list<array<string, mixed>> */
+function rendererSignatures(string $representativeMode = 'ON_SITE'): array
+{
+    $png = 'data:image/png;base64,'.base64_encode(file_get_contents(base_path('tests/Fixtures/signatures/valid.png')));
+
+    return [
+        ['role' => 'GENERATOR_REPRESENTATIVE', 'signer_name' => 'Ana Ruiz', 'signer_document_type' => 'CC', 'signer_document_number' => '52123456',
+            'is_registered_contact' => false, 'signed_at' => '2026-11-12T15:24:10Z', 'capture_mode' => $representativeMode,
+            'recorded_by_name' => 'María López', 'image_data_uri' => $png],
+        ['role' => 'DRIVER', 'signer_name' => 'Pedro Gómez Ñañez', 'signer_document_type' => 'CC', 'signer_document_number' => '1012345678',
+            'is_registered_contact' => true, 'signed_at' => '2026-11-12T15:25:02Z', 'capture_mode' => 'ON_SITE',
+            'recorded_by_name' => 'Logística G', 'image_data_uri' => $png],
+    ];
+}
+
+test('FR-009: el HTML trae encabezado, número, partes, residuos, fecha local, firmas y huella en grupos de 8', function () {
+    $hash = str_repeat('0123abcd', 8);
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures(), $hash);
+
+    expect($html)->toContain('EcoLink 360')
+        ->toContain('MAN-2026-000123')
+        ->toContain('Clínica Norte Señorial S.A.S.')
+        ->toContain('Sede Calle 80')
+        ->toContain('Gestor Ambiental Muñoz')
+        ->toContain('TSX123')
+        ->toContain('Pedro Gómez Ñañez')
+        ->toContain('Planta Mosquera')
+        ->toContain('Y1')
+        ->toContain('Infeccioso, Tóxico')
+        ->toContain('>120<')          // formato colombiano: 120.000 -> 120
+        ->not->toContain('120.000')
+        ->toContain('KG')
+        ->toContain('12/11/2026 10:20')           // 15:20 UTC en Bogotá
+        ->toContain('Ana Ruiz')
+        ->toContain('52123456')
+        ->toContain('12/11/2026 10:24')
+        ->toContain('<img src="data:image/png;base64,')
+        ->toContain('0123abcd 0123abcd 0123abcd');
+});
+
+test('P1: con la planta enmascarada el PDF no la nombra', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['destination_plant' => null, 'plant_masked' => true]), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toContain('asignada por el transportador')
+        ->not->toContain('Planta Mosquera')
+        ->not->toContain('Km 3 vía Funza');
+});
+
+test('P9: una firma remota del encargado muestra "Firmado de forma remota por {usuario}"', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures('REMOTE'), str_repeat('a', 64));
+
+    expect($html)->toContain('Firmado de forma remota por María López');
+
+    expect(ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64)))
+        ->not->toContain('Firmado de forma remota');
+});
+
+test('R1.4: el texto de otra organización sale escapado', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['generator' => ['legal_name' => '<img src=x onerror=alert(1)>', 'tax_id' => '1']]), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->not->toContain('<img src=x onerror')
+        ->toContain('&lt;img src=x onerror=alert(1)&gt;');
+});
+
+test('FR-009: el PDF real deja leer las tildes y la ñ', function () {
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(), rendererSignatures(), str_repeat('0123abcd', 8));
+
+    expect($bytes)->toStartWith('%PDF-')
+        ->and(strlen($bytes))->toBeLessThan(1024 * 1024);
+
+    $text = PdfText::extract($bytes);
+
+    if ($text === null) {
+        $this->markTestSkipped('Ghostscript no está disponible.');
+    }
+
+    expect($text)->toContain('Clínica Norte Señorial')
+        ->toContain('Gestor Ambiental Muñoz')
+        ->toContain('Pedro Gómez Ñañez')
+        ->toContain('Bogotá')
+        ->toContain('MAN-2026-000123')
+        ->toContain('0123abcd 0123abcd');
+});
+
+test('R9: store() escribe en manifests/{org}/{yyyy}/{uuid}/ y registra la fila files', function () {
+    $manifest = ManifestLoad::factory()->create();
+    $bytes = '%PDF-1.7 prueba';
+
+    $file = ManifestLoadPdfRenderer::store($manifest, $bytes, ['template_version' => 'v1', 'document_hash' => str_repeat('d', 64), 'content_hash' => str_repeat('c', 64)]);
+
+    $year = $manifest->created_at->format('Y');
+    expect($file->storage_path)->toMatch("#^manifests/{$manifest->carrier_organization_id}/{$year}/{$manifest->uuid}/manifiesto-[0-9a-f-]{36}\.pdf$#")
+        ->and($file->entity_type)->toBe('MANIFEST_LOAD')
+        ->and($file->entity_id)->toBe($manifest->id)
+        ->and($file->file_category)->toBe('MANIFEST_PDF')
+        ->and($file->storage_provider)->toBe('manifests')
+        ->and($file->original_filename)->toBe("{$manifest->manifest_number}.pdf")
+        ->and($file->file_hash_sha256)->toBe(hash('sha256', $bytes))
+        ->and($file->metadata)->toMatchArray(['template_version' => 'v1', 'document_hash' => str_repeat('d', 64)]);
+
+    Storage::disk('manifests')->assertExists($file->storage_path);
+    expect(Storage::disk('manifests')->get($file->storage_path))->toBe($bytes);
+});
+
+test('R1.1: si falla la fila files, el archivo escrito se borra', function () {
+    $manifest = ManifestLoad::factory()->create();
+    File::creating(fn () => throw new RuntimeException('falla simulada'));
+
+    expect(fn () => ManifestLoadPdfRenderer::store($manifest, '%PDF-1.7', []))->toThrow(RuntimeException::class);
+
+    expect(Storage::disk('manifests')->allFiles())->toBe([]);
+});
+
+test('marca de agua: el logo de EcoLink va de fondo, fijo, centrado y casi transparente', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toContain('class="watermark"')
+        ->toContain('file://'.resource_path('pdf/ecolink-360-logo.png'));
+
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
+
+    // La opacidad llega al PDF como un estado gráfico con alfa (/ca).
+    expect($bytes)->toMatch('#/ca 0\.0[6-8]#');
+});
+
+test('formato colombiano en Cantidad real, Kg y m³', function () {
+    $snapshot = rendererSnapshot(['lines' => [[
+        'line_number' => 1, 'waste' => ['name' => 'X', 'code' => null], 'classification' => ['stream' => null, 'hazard' => []],
+        'quantity' => '1234.125', 'unit' => 'KG', 'actual_weight_kg' => '24.500', 'actual_volume_m3' => '0.250',
+    ]]]);
+
+    $html = ManifestLoadPdfRenderer::renderHtml($snapshot, rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toContain('1.234,125')->toContain('24,5')->toContain('0,25')
+        ->not->toContain('1234.125')->not->toContain('24.500');
+});
+
+test('rendimiento: el PDF usa solo DejaVu Sans (sin Mono), sin subsetting, y pesa menos de 1 MB', function () {
+    $bytes = ManifestLoadPdfRenderer::renderPdf(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
+
+    expect($bytes)->not->toContain('DejaVuSansMono')
+        ->and(strlen($bytes))->toBeLessThan(1024 * 1024);
+});

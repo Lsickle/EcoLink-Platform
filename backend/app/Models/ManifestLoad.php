@@ -4,11 +4,14 @@ namespace App\Models;
 
 use App\Models\Concerns\HasUuid;
 use Database\Factories\ManifestLoadFactory;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 // esquema-bd (manifest_loads) + Módulo Manifiesto de Cargue, Fase 3 -- ver
@@ -41,6 +44,30 @@ class ManifestLoad extends Model
     /** @use HasFactory<ManifestLoadFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    public const STATUS_DRAFT = 'DRAFT';
+
+    public const STATUS_GENERATED = 'GENERATED';
+
+    public const STATUS_PARTIALLY_SIGNED = 'PARTIALLY_SIGNED';
+
+    public const STATUS_SIGNED = 'SIGNED';
+
+    public const STATUS_IN_TRANSIT = 'IN_TRANSIT';
+
+    public const STATUS_CANCELLED = 'CANCELLED';
+
+    /** Spec 013 (P2, RN-195). */
+    public const STATUS_VOIDED = 'VOIDED';
+
+    /** Spec 013 (FR-010): versión de la plantilla del PDF. */
+    public const TEMPLATE_VERSION = 'v1';
+
+    /** Spec 013 (FR-021, R6): años de conservación desde la firma. */
+    public const RETENTION_YEARS = 5;
+
+    /** Zona en la que se calcula la conservación (R6). */
+    public const RETENTION_TIMEZONE = 'America/Bogota';
+
     protected function casts(): array
     {
         return [
@@ -53,6 +80,13 @@ class ManifestLoad extends Model
             'driver_signed_at' => 'datetime',
             'device_captured_at' => 'datetime',
             'is_active' => 'boolean',
+            // Spec 013: solo cambian por forceFill en los servicios (no van en $fillable).
+            'version' => 'integer',
+            'content_snapshot' => 'array',
+            'collected_at' => 'datetime',
+            'signed_at' => 'datetime',
+            'retention_until' => 'date',
+            'voided_at' => 'datetime',
         ];
     }
 
@@ -111,6 +145,60 @@ class ManifestLoad extends Model
         return $this->hasMany(ManifestLoadItem::class);
     }
 
+    /** Spec 013 (R3): una por rol, solo inserción (RN-MAN-017). */
+    public function signatures(): HasMany
+    {
+        return $this->hasMany(ManifestLoadSignature::class);
+    }
+
+    /** Spec 013 (R5, RN-180): envíos del PDF firmado. */
+    public function deliveries(): HasMany
+    {
+        return $this->hasMany(ManifestLoadDelivery::class);
+    }
+
+    /** Spec 013 (FR-013): el manifiesto que reemplazó a este. */
+    public function replacedBy(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'replaced_by_manifest_load_id');
+    }
+
+    /** Spec 013 (FR-013): el manifiesto anulado al que este reemplaza. */
+    public function replaces(): HasOne
+    {
+        return $this->hasOne(self::class, 'replaced_by_manifest_load_id');
+    }
+
+    public function transportRouteStop(): BelongsTo
+    {
+        return $this->belongsTo(TransportRouteStop::class);
+    }
+
+    public function voidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by');
+    }
+
+    public function statusCode(): ?string
+    {
+        $this->loadMissing('manifestStatus');
+
+        return $this->manifestStatus?->code;
+    }
+
+    /** Spec 013 (RN-193, P11): firmado para transportar (Firmado o En tránsito). */
+    public function isSignedForTransport(): bool
+    {
+        return in_array($this->statusCode(), [self::STATUS_SIGNED, self::STATUS_IN_TRANSIT], true);
+    }
+
+    /** Spec 013 (FR-021, R6): estado derivado, sin job ni estado de workflow. */
+    public function retentionExpired(): bool
+    {
+        return $this->retention_until !== null
+            && $this->retention_until->toDateString() < CarbonImmutable::now(self::RETENTION_TIMEZONE)->toDateString();
+    }
+
     /**
      * RN-192 ("todo manifiesto debe tener transportador asignado"): ya
      * garantizado por `carrier_organization_id`/`vehicle_id`/
@@ -128,12 +216,91 @@ class ManifestLoad extends Model
      * de origen). Mismo criterio de acceso dual NO simétrico que
      * `ServiceRequestPolicy` (ver su docblock): solo el actor Gestor puede
      * crear/gestionar/transicionar, el Generador tiene solo lectura + firmar.
+     *
+     * Spec 013 (FR-019, research R7.1) amplía la lectura a:
+     *   - la planta receptora: dueña de `transport_schedule.destination_branch_id`;
+     *   - el Gestor de la cadena: `flow_type = CHAIN` y su
+     *     `gestor_organization_id` (mismo criterio que
+     *     `CollectionRoutePolicy::viewAsChainGestor`; en la delegada no).
+     * Ningún otro Generador entra, aunque sea del mismo recorrido (SC-005).
+     * `scopeAccessibleBy()` aplica la misma regla en SQL.
      */
     public function isAccessibleBy(User $actor): bool
     {
-        return $actor->isPlatformStaff()
-            || $this->carrier_organization_id === $actor->tenant_organization_id
-            || $this->generatorOrganizationId() === $actor->tenant_organization_id;
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        if ($tenantId === null) {
+            return false;
+        }
+
+        if ($this->carrier_organization_id === $tenantId || $this->generatorOrganizationId() === $tenantId) {
+            return true;
+        }
+
+        $this->loadMissing(['transportSchedule.destinationBranch', 'transportSchedule.wasteServiceRequest']);
+        $schedule = $this->transportSchedule;
+
+        return $schedule?->destinationBranch?->organization_id === $tenantId
+            || ($schedule?->wasteServiceRequest?->flow_type === WasteServiceRequest::FLOW_CHAIN
+                && $schedule->wasteServiceRequest->gestor_organization_id === $tenantId);
+    }
+
+    /**
+     * Spec 013 (R7.1): misma regla que `isAccessibleBy()`, en SQL.
+     *
+     * @param  Builder<ManifestLoad>  $query
+     */
+    public function scopeAccessibleBy(Builder $query, User $actor): void
+    {
+        if ($actor->isPlatformStaff()) {
+            return;
+        }
+
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->where(function (Builder $query) use ($tenantId) {
+            $query->where('manifest_loads.carrier_organization_id', $tenantId)
+                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('branches')
+                    ->whereColumn('branches.id', 'manifest_loads.generator_branch_id')
+                    ->where('branches.organization_id', $tenantId))
+                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('transport_schedules')
+                    ->join('branches as destination', 'destination.id', '=', 'transport_schedules.destination_branch_id')
+                    ->whereColumn('transport_schedules.id', 'manifest_loads.transport_schedule_id')
+                    ->where('destination.organization_id', $tenantId))
+                ->orWhereExists(fn ($sub) => $sub->selectRaw('1')->from('transport_schedules')
+                    ->join('waste_service_requests', 'waste_service_requests.id', '=', 'transport_schedules.waste_service_request_id')
+                    ->whereColumn('transport_schedules.id', 'manifest_loads.transport_schedule_id')
+                    ->where('waste_service_requests.flow_type', WasteServiceRequest::FLOW_CHAIN)
+                    ->where('waste_service_requests.gestor_organization_id', $tenantId));
+        });
+    }
+
+    /**
+     * Spec 013 (P9): el modo de la firma lo deduce el servidor por la
+     * organización del actor, nunca por un campo del cliente. REMOTE solo si
+     * el actor es del Generador y no de la transportadora (en el
+     * autotransporte son la misma organización: ON_SITE).
+     */
+    public function captureModeFor(User $actor): string
+    {
+        $tenantId = $actor->tenant_organization_id;
+
+        return ! $actor->isPlatformStaff()
+            && $tenantId !== null
+            && $tenantId !== $this->carrier_organization_id
+            && $tenantId === $this->generatorOrganizationId()
+            ? ManifestLoadSignature::CAPTURE_REMOTE
+            : ManifestLoadSignature::CAPTURE_ON_SITE;
     }
 
     /**

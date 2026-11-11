@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use RuntimeException;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -74,7 +75,21 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        self::assertManifestDiskIsSafe($this->app->isProduction());
         $this->configureRateLimiting();
+    }
+
+    /**
+     * Spec 013, cuarta ronda (H1, decisión del usuario 2026-11-10): en
+     * producción el PDF firmado y las firmas viven en S3 (bucket privado; el
+     * versionado y Object Lock quedan como tarea de despliegue). Con otro
+     * driver la app no arranca.
+     */
+    public static function assertManifestDiskIsSafe(bool $isProduction): void
+    {
+        if ($isProduction && config('filesystems.disks.'.config('filesystems.manifests_disk', 'manifests').'.driver') !== 's3') {
+            throw new RuntimeException('En producción MANIFEST_DISK debe ser s3: el PDF firmado del manifiesto no se guarda en disco local.');
+        }
     }
 
     /**
@@ -330,5 +345,13 @@ class AppServiceProvider extends ServiceProvider
         // recalcula km de recorridos (también de otras organizaciones).
         RateLimiter::for('branch-location-confirm', fn (Request $request) => Limit::perMinute((int) config('services.geo.confirm_per_minute', 20))
             ->by('geo-confirm:'.($request->user()?->id ?? $request->ip())));
+        // Spec 013 (research R3.8, R5.6, T034): firmas del manifiesto (cada una
+        // procesa una imagen) y reenvíos del correo (manda correos a terceros).
+        RateLimiter::for('manifest-signatures', fn (Request $request) => Limit::perMinute(20)
+            ->by('manifest-signatures:'.($request->user()?->id ?? $request->ip()))
+            ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Demasiadas firmas seguidas. Espere un momento e intente de nuevo.'], 429, $headers)));
+        RateLimiter::for('manifest-resend', fn (Request $request) => Limit::perMinute(6)
+            ->by('manifest-resend:'.($request->user()?->id ?? $request->ip()))
+            ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Espere un momento antes de reenviar.'], 429, $headers)));
     }
 }

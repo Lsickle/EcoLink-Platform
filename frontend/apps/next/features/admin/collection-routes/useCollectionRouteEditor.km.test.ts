@@ -194,6 +194,25 @@ describe('useCollectionRouteEditor (km)', () => {
     expect(result.current.stops[0]).toMatchObject({ leg_km: null, leg_km_source: 'CALCULATED' })
   })
 
+  // Spec 013 (prueba en navegador): la tarjeta seguía en "Generado" tras firmar.
+  // Un km del polling que llega en el mismo ciclo que la recarga no debe
+  // reescribir las paradas con la versión vieja (cierre obsoleto de `stops`).
+  test('applyKm justo después de reset no pisa las paradas recargadas (manifiesto firmado)', () => {
+    const { result } = renderHook(() =>
+      useCollectionRouteEditor({ stops: stopsFromDetail(detail()), organizationId: 31, capacity: { kg: null, m3: null } })
+    )
+    const signedManifest = { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'SIGNED', name: 'Firmado' }, signatures_done: 2 }
+    const reloaded = detail({
+      stops: detail().stops.map((stop) => (stop.stop_type === 'PICKUP' ? { ...stop, execution_status: 'COLLECTED', manifest_load: signedManifest } : stop)),
+    } as Partial<CollectionRouteDetail>)
+    act(() => {
+      const staleApplyKm = result.current.applyKm
+      result.current.reset(stopsFromDetail(reloaded))
+      staleApplyKm(kmStatus(), 5)
+    })
+    expect(result.current.stops[0]).toMatchObject({ execution_status: 'COLLECTED', manifest_load: signedManifest, leg_km: 14 })
+  })
+
   test('tras reset (guardado/recarga) el tramo deja de estar sucio y el polling vuelve a aplicar', () => {
     const { result } = renderHook(() =>
       useCollectionRouteEditor({ stops: stopsFromDetail(detail()), organizationId: 31, capacity: { kg: null, m3: null } })

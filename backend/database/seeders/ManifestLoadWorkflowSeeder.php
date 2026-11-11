@@ -54,6 +54,9 @@ class ManifestLoadWorkflowSeeder extends Seeder
 {
     private const CANCELLABLE_STATUSES = ['GENERATED', 'PARTIALLY_SIGNED'];
 
+    /** Spec 013 (P2, RN-195; DRAFT por decisión del usuario 2026-11-10, FR-012): solo las dispara `ManifestLoadIssuer` (authorizeActor: false). */
+    private const VOIDABLE_STATUSES = ['DRAFT', 'GENERATED', 'PARTIALLY_SIGNED', 'SIGNED', 'IN_TRANSIT'];
+
     public function run(): void
     {
         $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
@@ -93,6 +96,11 @@ class ManifestLoadWorkflowSeeder extends Seeder
         // Cancelación -- SOLO desde Generated/PartiallySigned.
         foreach (self::CANCELLABLE_STATUSES as $fromStatus) {
             $this->createTransition($version->id, $fromStatus, 'CANCELLED', roleId: $logistica->id);
+        }
+
+        // Spec 013 (P2): anulación automática y sin rol.
+        foreach (self::VOIDABLE_STATUSES as $fromStatus) {
+            $this->createTransition($version->id, $fromStatus, 'VOIDED', isAutomatic: true);
         }
 
         WorkflowEntityBinding::query()->updateOrCreate(

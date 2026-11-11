@@ -219,6 +219,18 @@ export type CollectionRoutePickupStop = CollectionRouteStopBase & {
   missing_weight: boolean
   missing_volume: boolean
   not_collected_reason: string | null
+  // Spec 013 (contracts "collect"): manifiesto vigente de la recolección.
+  manifest_load?: CollectionRouteStopManifest | null
+  // Quinta ronda: En ruta, Recogida y sin manifiesto vigente.
+  can_generate_manifest?: boolean
+}
+
+// Spec 013 (FR-001): `signatures_done` 0, 1 o 2.
+export type CollectionRouteStopManifest = {
+  id: number
+  manifest_number: string
+  status: { code: string; name: string } | null
+  signatures_done: number
 }
 
 export type CollectionRouteUnloadStop = CollectionRouteStopBase & {

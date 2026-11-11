@@ -55,6 +55,40 @@ export function ContactSearchSelect({
   const [results, setResults] = useState<ContactSearchResult[]>([])
   const [isOpen, setIsOpen] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
+  // Patrón combobox de ARIA (WAI-ARIA APG, spec 013): opción activa por teclado.
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const listboxId = `${htmlId}-listbox`
+  const optionId = (index: number) => `${htmlId}-option-${index}`
+  const expanded = isOpen && results.length > 0
+
+  useEffect(() => setActiveIndex(-1), [results])
+
+  function choose(result: ContactSearchResult) {
+    onSelect(result)
+    setQuery('')
+    setResults([])
+    setIsOpen(false)
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setIsOpen(true)
+      if (results.length > 0) setActiveIndex((index) => (index + 1) % results.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (results.length > 0) setActiveIndex((index) => (index <= 0 ? results.length - 1 : index - 1))
+    } else if (event.key === 'Enter') {
+      const active = expanded ? results[activeIndex] : undefined
+      if (active) {
+        event.preventDefault()
+        choose(active)
+      }
+    } else if (event.key === 'Escape' && isOpen) {
+      event.preventDefault()
+      setIsOpen(false)
+    }
+  }
 
   // Sin query (foco/clic inicial): también dispara la búsqueda -- mismo
   // criterio y misma corrección que `OrganizationSearchSelect.tsx`
@@ -116,6 +150,13 @@ export function ContactSearchSelect({
         <div className="relative">
           <Input
             id={htmlId}
+            role="combobox"
+            aria-expanded={expanded}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={expanded && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+            autoComplete="off"
+            onKeyDown={handleKeyDown}
             aria-required={required || undefined}
             placeholder={placeholder}
             value={query}
@@ -126,30 +167,25 @@ export function ContactSearchSelect({
             onFocus={() => setIsOpen(true)}
             onBlur={() => setTimeout(() => setIsOpen(false), 150)}
           />
-          {isOpen && results.length > 0 && (
-            <ul className="absolute z-10 mt-1 w-full rounded-md border border-border bg-popover shadow-md">
-              {results.map((result) => (
-                <li key={result.id}>
-                  <button
-                    type="button"
-                    // Sin esto, presionar la opción le quitaba el foco al input y la lista
-                    // se cerraba a los 150 ms (onBlur): un clic más lento nunca llegaba a
-                    // seleccionar (bug 2026-11-03, Crear Contacto).
-                    onMouseDown={(event) => event.preventDefault()}
-                    className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
-                    onClick={() => {
-                      onSelect(result)
-                      setQuery('')
-                      setResults([])
-                      setIsOpen(false)
-                    }}
-                  >
-                    {result.first_name} {result.last_name}{' '}
-                    <span className="text-muted-foreground">({result.document_number})</span>{' '}
-                    <span className="text-muted-foreground">
-                      — {result.position_title ?? 'Sin cargo registrado'}
-                    </span>
-                  </button>
+          {expanded && (
+            <ul id={listboxId} role="listbox" aria-label={label} className="absolute z-10 mt-1 w-full rounded-md border border-border bg-popover shadow-md">
+              {results.map((result, index) => (
+                <li
+                  key={result.id}
+                  id={optionId(index)}
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  // Sin esto, presionar la opción le quitaba el foco al input y la lista
+                  // se cerraba a los 150 ms (onBlur): un clic más lento nunca llegaba a
+                  // seleccionar (bug 2026-11-03, Crear Contacto).
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => choose(result)}
+                  className={`block w-full cursor-pointer px-3 py-2 text-left text-sm hover:bg-muted ${index === activeIndex ? 'bg-muted' : ''}`}
+                >
+                  {result.first_name} {result.last_name}{' '}
+                  <span className="text-muted-foreground">({result.document_number})</span>{' '}
+                  <span className="text-muted-foreground">— {result.position_title ?? 'Sin cargo registrado'}</span>
                 </li>
               ))}
             </ul>

@@ -39,6 +39,9 @@ class ManifestStatusSeeder extends Seeder
         'RECEIVED' => ['Recibido', 6, false, false],
         'CLOSED' => ['Cerrado', 7, false, true],
         'CANCELLED' => ['Cancelado', 8, false, true],
+        // Spec 013 (P2, RN-195): reemplazado por una corrección o anulado al
+        // cancelar la recolección; conserva su PDF y el enlace al reemplazo.
+        'VOIDED' => ['Anulado', 9, false, true],
     ];
 
     public function run(): void

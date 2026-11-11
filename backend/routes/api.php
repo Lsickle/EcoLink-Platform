@@ -624,6 +624,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('collection-routes/{route}/suggest-order', [CollectionRouteController::class, 'suggestOrder'])->middleware('throttle:route-optimization')->name('collection-routes.suggest-order');
         Route::scopeBindings()->group(function () {
             Route::post('collection-routes/{route}/stops/{stop}/collect', [CollectionRouteController::class, 'collect'])->name('collection-routes.stops.collect');
+            // Spec 013 (US4, FR-011): corrige lo real y reemplaza el manifiesto (RN-195).
+            Route::post('collection-routes/{route}/stops/{stop}/correct-quantities', [CollectionRouteController::class, 'correctQuantities'])->name('collection-routes.stops.correct-quantities');
+            // Spec 013, quinta ronda: manifiesto de una recolección Recogida antes de la 013.
+            Route::post('collection-routes/{route}/stops/{stop}/issue-manifest', [CollectionRouteController::class, 'issueManifest'])->name('collection-routes.stops.issue-manifest');
             Route::post('collection-routes/{route}/stops/{stop}/not-collected', [CollectionRouteController::class, 'notCollected'])->name('collection-routes.stops.not-collected');
             Route::post('collection-routes/{route}/stops/{stop}/unload', [CollectionRouteController::class, 'unload'])->name('collection-routes.stops.unload');
         });
@@ -701,9 +705,20 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // PartiallySigned. Ver docblock de ManifestLoadController.
         Route::get('manifest-loads', [ManifestLoadController::class, 'index'])->name('manifest-loads.index');
         Route::post('manifest-loads', [ManifestLoadController::class, 'store'])->name('manifest-loads.store');
+        // Spec 013 (FR-022): antes de `manifest-loads/{manifestLoad}`.
+        Route::get('manifest-loads/retention-expired', [ManifestLoadController::class, 'retentionExpired'])->name('manifest-loads.retention-expired');
         Route::get('manifest-loads/{manifestLoad}', [ManifestLoadController::class, 'show'])->name('manifest-loads.show');
         Route::post('manifest-loads/{manifestLoad}/generate', [ManifestLoadController::class, 'generate'])->name('manifest-loads.generate');
+        // Spec 013: la firma sin trazo se retiró (410); se borra al cerrar.
         Route::post('manifest-loads/{manifestLoad}/sign', [ManifestLoadController::class, 'sign'])->name('manifest-loads.sign');
+        // Spec 013 (FR-004 a FR-008, FR-020): firma con trazo, en sitio o remota.
+        Route::post('manifest-loads/{manifestLoad}/signatures', [ManifestLoadController::class, 'storeSignature'])
+            ->middleware('throttle:manifest-signatures')->name('manifest-loads.signatures.store');
+        // Spec 013 (US1-5, SC-003): el PDF guardado, nunca regenerado.
+        Route::get('manifest-loads/{manifestLoad}/pdf', [ManifestLoadController::class, 'pdf'])->name('manifest-loads.pdf');
+        // Spec 013 (FR-017, P7): reenvío del correo con el PDF.
+        Route::post('manifest-loads/{manifestLoad}/deliveries', [ManifestLoadController::class, 'resend'])
+            ->middleware('throttle:manifest-resend')->name('manifest-loads.deliveries.store');
         Route::post('manifest-loads/{manifestLoad}/start-transit', [ManifestLoadController::class, 'startTransit'])->name('manifest-loads.start-transit');
         Route::post('manifest-loads/{manifestLoad}/cancel', [ManifestLoadController::class, 'cancel'])->name('manifest-loads.cancel');
 

@@ -92,6 +92,10 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
         </DialogHeader>
         <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="-mx-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4">
+          {mode === 'collect' && (
+            // Spec 013 (FR-001): el manifiesto sale con estas cantidades reales.
+            <p className="text-xs text-muted-foreground">Al marcarla Recogido se genera el manifiesto de cargue para firmar en pantalla.</p>
+          )}
           {mode === 'collect' ? (
             stop.items.map((item) => {
               const id = item.transport_schedule_item_id ?? 0

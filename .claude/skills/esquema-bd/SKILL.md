@@ -304,6 +304,15 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Caché sin tablas** (store por defecto): claves `geo:nominatim:*` y `geo:ors:quota_exceeded`; ver `data-model.md`.
     - Gaps que siguen: `municipalities` sin coordenadas; `addresses` (RN-BRA-022) sigue sin existir (D-P01).
 
+24. **Spec 013 — Manifiesto de cargue en PDF firmado** (2026-11-12, `specs/013-manifiesto-cargue-pdf/data-model.md`, research R1–R10, decisiones P1–P12 y cuarta/quinta ronda del `plan.md`). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_12_000001` a `000007`, todas aditivas. `manifest_loads` y las tablas nuevas `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences` ya están en sus bloques `CREATE TABLE`. Aquí lo que solo vive en prosa:
+    - **`manifest_statuses`**: valor nuevo `VOIDED` "Anulado" (sort_order 9, final; amplía D-MAN-01 de 8 a 9). Workflow `MANIFEST_LOAD`: transiciones automáticas y sin rol `DRAFT|GENERATED|PARTIALLY_SIGNED|SIGNED|IN_TRANSIT -> VOIDED` (RN-195, FR-012). Las dispara solo `ManifestLoadIssuer` (corregir cantidades o cancelar la recolección). `Cancelled` queda para el flujo viejo antes de firmar; en un recorrido no se cancela a mano ni pasa a `IN_TRANSIT` (P2, P11).
+    - **Ciclo**: en un recorrido el manifiesto nace `GENERATED` al marcar "Recogido", con las cantidades reales y solo las líneas mayores que 0 (FR-001). En el flujo viejo nace en `DRAFT` con las cantidades programadas (FR-003, P12). La primera firma lo pasa a `PARTIALLY_SIGNED`; la segunda, a `SIGNED`, y en la misma transacción se fijan `document_hash`, el PDF (`pdf_file_id`, `pdf_sha256`), `signed_at` y `retention_until`. Corregir cantidades anula el vigente y crea uno nuevo enlazado con `replaced_by_manifest_load_id`.
+    - **RN-193**: `unload` de un recorrido se rechaza mientras alguna recolección `COLLECTED` de ese descargue no tenga su manifiesto activo `SIGNED` o `IN_TRANSIT`.
+    - **`files`**: `entity_type` nuevo `MANIFEST_LOAD` con categorías `MANIFEST_PDF` y `SIGNATURE`, en el disco `manifests` (`MANIFEST_DISK`; en producción la app no arranca si no es `s3`). `FileController` no sube ni borra archivos `MANIFEST_LOAD` y nunca sirve una `SIGNATURE`. `files.expires_at` no se usa: la conservación vive en `manifest_loads.retention_until`.
+    - **Inmutabilidad (RN-MAN-017, RN-MAN-019, RN-MAN-022, SC-006)**: tres triggers. `manifest_loads_immutable_documents` protege el documento, las huellas, `signed_at` y `retention_until` y no deja borrar un manifiesto firmado. `manifest_load_signatures_append_only` impide UPDATE y DELETE de firmas. `manifest_load_deliveries_no_delete` impide borrar envíos y destinatarios.
+    - **D-MAN-03 sin cambio**: con el consecutivo `MAN-{año}-{NNNNNN}` dos transportadoras pueden tener el mismo número; es único por organización, no global.
+    - Gaps que siguen: `notification_deliveries` (punto 82) sigue **sin construir**; los envíos del manifiesto viven en sus propias tablas, como en la spec 010. Deuda de despliegue: versionado y Object Lock del bucket S3.
+
 ## Convención de este documento
 
 - `PK` = llave primaria. `FK` = llave foránea (detallada en comentario debajo de cada tabla, con la regla ON DELETE/ON UPDATE cuando está definida).
@@ -313,7 +322,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -998,13 +1007,14 @@ CREATE TABLE manifest_load_items (
   -- FK approved_treatment_id -> waste_treatment_approvals.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??  -- corregido (era approved_waste_treatments, inexistente; diccionario ya lo tenía correcto)
 
 -- manifest_loads: Manifiestos de carga de residuos
+-- Migraciones 2026_07_20_000020 (base), 000022 (índice activo) y spec 013 2026_11_12_000001/000004/000006. Ver punto 24.
 CREATE TABLE manifest_loads (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-  tenant_organization_id BIGINT NOT NULL,
-  manifest_number VARCHAR(50) NOT NULL,           -- D-MAN-03 (2026-07-10): único por organización, no global — ver UNIQUE compuesto abajo
-  manifest_status_id BIGINT NOT NULL,             -- D-MAN-01 (2026-07-10): catálogo = # Workflow de Manifiestos.md (8 estados: Draft/Generated/PartiallySigned/Signed/InTransit/Received/Closed/Cancelled)
-  transport_schedule_id BIGINT NOT NULL,
+  tenant_organization_id BIGINT NOT NULL,         -- = carrier_organization_id
+  manifest_number VARCHAR(50) NOT NULL,           -- D-MAN-03: único por organización. Spec 013 (P5): nuevos MAN-{año}-{NNNNNN} por transportadora y año (document_sequences); los viejos conservan MAN-{org}-{8 aleatorios}
+  manifest_status_id BIGINT NOT NULL,             -- D-MAN-01 + spec 013 (P2): 9 estados, VOIDED "Anulado"
+  transport_schedule_id BIGINT NOT NULL,          -- FR-002: uno vigente por recolección
   generator_branch_id BIGINT NOT NULL,
   carrier_organization_id BIGINT NOT NULL,
   vehicle_id BIGINT NOT NULL,
@@ -1014,28 +1024,144 @@ CREATE TABLE manifest_loads (
   load_completed_at TIMESTAMPTZ NULL,
   declared_total_weight_kg NUMERIC(18,3) NULL,
   declared_total_volume_m3 NUMERIC(18,3) NULL,
-  generator_signer_person_id BIGINT NOT NULL,
-  generator_signed_at TIMESTAMPTZ NULL,
-  driver_signer_person_id BIGINT NOT NULL,
-  driver_signed_at TIMESTAMPTZ NULL,
-  pdf_file_id BIGINT NULL,
+  generator_signer_person_id BIGINT NULL,         -- spec 013 (hallazgo 3): pasa a NULL-able; caché de la firma del encargado (FR-006)
+  generator_signed_at TIMESTAMPTZ NULL,           -- caché de manifest_load_signatures
+  driver_signer_person_id BIGINT NOT NULL,        -- RN-192: conductor derivado de la programación o del recorrido
+  driver_signed_at TIMESTAMPTZ NULL,              -- caché de manifest_load_signatures
+  pdf_file_id BIGINT NULL,                        -- spec 013: PDF final (files MANIFEST_LOAD/MANIFEST_PDF), generado una sola vez (RN-MAN-019)
   observations TEXT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,        -- se apaga en CANCELLED y VOIDED (libera manifest_loads_active_unique)
+  sync_status VARCHAR(30) NOT NULL DEFAULT 'SYNCED', -- RN-183-187, sin uso
+  device_captured_at TIMESTAMPTZ NULL,
+  offline_integrity_hash VARCHAR(128) NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at TIMESTAMPTZ NULL
+  deleted_at TIMESTAMPTZ NULL,
+  transport_route_stop_id BIGINT NULL,            -- spec 013: parada que lo generó al marcar "Recogido" (FR-001); NULL en el flujo viejo
+  version INTEGER NOT NULL DEFAULT 1,             -- spec 013 (R3.7): concurrencia de firmas y transiciones (409)
+  content_snapshot JSONB NULL,                    -- spec 013 (R1.3, FR-010): instantánea de lo que se imprime; sin planta fuera del flujo directo (P1, D9/D10)
+  content_hash CHAR(64) NULL,                     -- SHA-256 del JSON canónico de la instantánea (lo que firma cada firmante)
+  document_hash CHAR(64) NULL,                    -- SHA-256 de content_hash + firmas: "Huella del documento" impresa en el PDF
+  template_version VARCHAR(20) NULL,              -- 'v1'
+  collected_at TIMESTAMPTZ NULL,                  -- executed_at de la parada, o load_date en el flujo viejo
+  signed_at TIMESTAMPTZ NULL,                     -- hora del servidor de la segunda firma (RN-MAN-016)
+  retention_until DATE NULL,                      -- FR-021, RN-MAN-022: firma (America/Bogota) + 5 años; anulado sin firma: anulación + 5 (P6). "Vencido" se calcula, no se escribe
+  voided_at TIMESTAMPTZ NULL,                     -- RN-195
+  voided_by BIGINT NULL,
+  void_reason TEXT NULL,
+  replaced_by_manifest_load_id BIGINT NULL,       -- FR-013: manifiesto que lo reemplazó al corregir cantidades
+  pdf_sha256 CHAR(64) NULL                        -- spec 013 cuarta ronda (M2): SHA-256 de los bytes del PDF; descarga y correo verifican contra este valor
 );
-  -- UNIQUE(tenant_organization_id, manifest_number)  -- D-MAN-03: reemplaza el UNIQUE global anterior
-  -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK manifest_status_id -> manifest_statuses.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK transport_schedule_id -> transport_schedules.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK generator_branch_id -> branches.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK carrier_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK vehicle_id -> vehicles.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK transport_personnel_id -> transport_personnel.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK generator_signer_person_id -> people.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??  -- corregido (era persons, inexistente; diccionario ya lo tenía correcto)
-  -- FK driver_signer_person_id -> people.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??  -- corregido (era persons, inexistente; diccionario ya lo tenía correcto)
-  -- FK pdf_file_id -> files.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- UNIQUE(tenant_organization_id, manifest_number)  -- D-MAN-03
+  -- UNIQUE INDEX manifest_loads_active_unique (transport_schedule_id) WHERE is_active AND deleted_at IS NULL
+  -- INDEX (transport_route_stop_id); INDEX manifest_loads_retention_until_index (retention_until) WHERE pdf_file_id IS NOT NULL OR voided_at IS NOT NULL  -- FR-022
+  -- CHECK manifest_loads_document_requires_pdf_check: document_hash IS NULL OR pdf_file_id IS NOT NULL
+  -- CHECK manifest_loads_document_requires_pdf_hash_check: document_hash IS NULL OR pdf_sha256 IS NOT NULL  (NOT VALID)
+  -- CHECK manifest_loads_void_check: voided_at IS NULL OR (void_reason IS NOT NULL AND is_active = false)
+  -- CHECK manifest_loads_replaced_check: replaced_by_manifest_load_id IS NULL OR replaced_by_manifest_load_id <> id
+  -- TRIGGER manifest_loads_immutable_documents (BEFORE UPDATE OR DELETE; RN-MAN-019, RN-MAN-022): rechaza cambiar pdf_file_id, document_hash,
+  --   content_hash, content_snapshot o pdf_sha256 una vez fijados; con signed_at fijado, tampoco signed_at ni retention_until;
+  --   rechaza DELETE y deleted_at en un manifiesto con firmas.
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE;  FK carrier_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK manifest_status_id -> manifest_statuses.id  ON DELETE RESTRICT
+  -- FK transport_schedule_id -> transport_schedules.id  ON DELETE RESTRICT
+  -- FK generator_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK vehicle_id -> vehicles.id  ON DELETE RESTRICT
+  -- FK transport_personnel_id -> transport_personnel.id  ON DELETE RESTRICT
+  -- FK generator_signer_person_id, driver_signer_person_id -> people.id  ON DELETE RESTRICT
+  -- FK pdf_file_id -> files.id  ON DELETE SET NULL
+  -- FK transport_route_stop_id -> transport_route_stops.id  ON DELETE RESTRICT
+  -- FK voided_by -> users.id  ON DELETE SET NULL
+  -- FK replaced_by_manifest_load_id -> manifest_loads.id  ON DELETE RESTRICT
+
+-- manifest_load_signatures: Firmas del manifiesto de cargue (NUEVO spec 013, migración 2026_11_12_000002; FR-004 a FR-007, FR-020, RN-MAN-016, RN-MAN-017, P9, P10)
+-- Una fila por rol, solo inserción. Orden: encargado y después conductor (FR-005).
+CREATE TABLE manifest_load_signatures (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NOT NULL,         -- = carrier_organization_id
+  manifest_load_id BIGINT NOT NULL,
+  signer_role VARCHAR(30) NOT NULL,               -- GENERATOR_REPRESENTATIVE | DRIVER
+  person_id BIGINT NULL,                          -- contacto del Generador, persona del usuario (remota) o persona del conductor
+  is_registered_contact BOOLEAN NOT NULL,         -- = (person_id IS NOT NULL); false = "no registrado como contacto" (FR-006, solo en sitio)
+  signer_name VARCHAR(200) NOT NULL,              -- copia al firmar
+  signer_document_type VARCHAR(20) NOT NULL,      -- lista cerrada en la API: CC, CE, TI, PA, PEP, PPT, NIT (sin tabla de catálogo)
+  signer_document_number VARCHAR(50) NOT NULL,
+  signature_file_id BIGINT NOT NULL,              -- PNG recodificado con GD (files MANIFEST_LOAD/SIGNATURE); nunca se sirve fuera del PDF
+  signature_sha256 CHAR(64) NOT NULL,
+  signed_content_hash CHAR(64) NOT NULL,          -- content_hash que vio el firmante
+  signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),   -- hora del servidor (RN-MAN-016)
+  recorded_by BIGINT NOT NULL,
+  recorded_by_organization_id BIGINT NOT NULL,
+  capture_mode VARCHAR(10) NOT NULL,              -- ON_SITE (transportador) | REMOTE (usuario del Generador: solo encargado, a nombre propio); lo fija el servidor. El personal de EcoLink no firma
+  ip_address VARCHAR(45) NULL,                    -- P10: solo lo ve el personal de EcoLink
+  user_agent VARCHAR(500) NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at ni deleted_at
+);
+  -- UNIQUE (manifest_load_id, signer_role)
+  -- CHECK signer_role IN ('GENERATOR_REPRESENTATIVE','DRIVER'); CHECK signer_role <> 'DRIVER' OR (person_id IS NOT NULL AND is_registered_contact)
+  -- CHECK is_registered_contact = (person_id IS NOT NULL); CHECK capture_mode IN ('ON_SITE','REMOTE'); CHECK capture_mode <> 'REMOTE' OR signer_role = 'GENERATOR_REPRESENTATIVE'
+  -- TRIGGER manifest_load_signatures_append_only: BEFORE UPDATE OR DELETE -> excepción (RN-MAN-017)
+  -- FK tenant_organization_id, recorded_by_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK manifest_load_id -> manifest_loads.id  ON DELETE RESTRICT
+  -- FK person_id -> people.id  ON DELETE RESTRICT
+  -- FK signature_file_id -> files.id  ON DELETE RESTRICT
+  -- FK recorded_by -> users.id  ON DELETE RESTRICT
+
+-- manifest_load_deliveries: Envíos del PDF firmado (NUEVO spec 013, migraciones 2026_11_12_000003 y 000007; FR-016, FR-017, RN-180, RN-MAN-021)
+CREATE TABLE manifest_load_deliveries (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NOT NULL,
+  manifest_load_id BIGINT NOT NULL,
+  kind VARCHAR(20) NOT NULL,                      -- INITIAL (al quedar firmado) | RESEND (manual: transportador o personal de EcoLink, P7)
+  requested_by BIGINT NULL,                       -- NULL en INITIAL
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- CHECK kind IN ('INITIAL','RESEND'); INDEX (manifest_load_id, requested_at)
+  -- TRIGGER manifest_load_deliveries_no_delete: BEFORE DELETE -> excepción (RN-180; cuarta ronda, B3)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK manifest_load_id -> manifest_loads.id  ON DELETE RESTRICT
+  -- FK requested_by -> users.id  ON DELETE SET NULL
+
+-- manifest_load_delivery_recipients: Destinatario de un envío y su resultado (NUEVO spec 013, mismo patrón que la spec 010)
+CREATE TABLE manifest_load_delivery_recipients (
+  id BIGINT PK AUTOINCREMENT,
+  delivery_id BIGINT NOT NULL,
+  email VARCHAR(255) NULL,                        -- NULL si NO_EMAIL (encargado sin correo o no registrado, P8)
+  display_name VARCHAR(200) NOT NULL,
+  user_id BIGINT NULL,
+  person_id BIGINT NULL,
+  source VARCHAR(30) NOT NULL,                    -- SIGNER | GENERATOR_LOGISTICA | GENERATOR_ADMIN | MANUAL
+  status VARCHAR(20) NOT NULL DEFAULT 'QUEUED',   -- QUEUED | SENT | FAILED | NO_EMAIL
+  sent_at TIMESTAMPTZ NULL,
+  failed_at TIMESTAMPTZ NULL,
+  error VARCHAR(50) NULL,                         -- solo código genérico: QUEUE_UNAVAILABLE | MAIL_TRANSPORT | INTEGRITY_MISMATCH | UNKNOWN
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- UNIQUE INDEX manifest_load_delivery_recipients_email_unique (delivery_id, lower(email)) WHERE email IS NOT NULL
+  -- CHECK status IN ('QUEUED','SENT','FAILED','NO_EMAIL'); CHECK status <> 'NO_EMAIL' OR email IS NULL
+  -- TRIGGER manifest_load_delivery_recipients_no_delete: BEFORE DELETE -> excepción (RN-180; cuarta ronda, B3)
+  -- FK delivery_id -> manifest_load_deliveries.id  ON DELETE RESTRICT  (cuarta ronda; antes CASCADE)
+  -- FK user_id -> users.id  ON DELETE SET NULL;  FK person_id -> people.id  ON DELETE SET NULL
+
+-- document_sequences: Consecutivo por organización, tipo de documento y año (NUEVO spec 013 P5, migración 2026_11_12_000005)
+-- Solo lo usa DocumentSequence::next() con INSERT ... ON CONFLICT DO UPDATE ... RETURNING dentro de la transacción del documento:
+-- seguro con concurrencia y un rollback no consume número. Sin backfill.
+CREATE TABLE document_sequences (
+  organization_id BIGINT NOT NULL,                -- para manifiestos: la transportadora
+  sequence_code VARCHAR(30) NOT NULL,             -- 'MANIFEST_LOAD'
+  year SMALLINT NOT NULL,                         -- año en organizations.timezone de la transportadora; reinicio anual
+  last_value INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- PK (organization_id, sequence_code, year)
+  -- CHECK last_value >= 0; CHECK year BETWEEN 2000 AND 9999; CHECK sequence_code IN ('MANIFEST_LOAD')
+  -- FK organization_id -> organizations.id  ON DELETE RESTRICT
 
 -- manifest_unload_items: Detalle de residuos descargados
 CREATE TABLE manifest_unload_items (
@@ -1141,6 +1267,7 @@ CREATE TABLE manifest_statuses (
   -- Mismo patrón que transport_statuses. manifest_loads.manifest_status_id y manifest_unloads.manifest_status_id -> manifest_statuses.id
   -- Seed confirmado (8 valores, D-MAN-01, issue MAN-17, 2026-07-10) — code/sort_order/is_initial/is_final:
   --   Draft(1,initial) · Generated(2) · PartiallySigned(3) · Signed(4) · InTransit(5) · Received(6) · Closed(7,final) · Cancelled(8,final, alcanzable desde Generated/PartiallySigned vía WF-MAN-009/010)
+  -- Spec 013 (P2, RN-195): + VOIDED "Anulado" (9, final), ver punto 24.
 
 -- organization_business_roles: Relación organización y roles negocio
 CREATE TABLE organization_business_roles (

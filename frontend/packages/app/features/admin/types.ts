@@ -3242,6 +3242,14 @@ export type ServiceRequestCollection = {
   not_collected_reason: string | null
   reception: { status: string; date: string | null; start_at: string | null; end_at: string | null } | null
   plant?: { name: string; address: string | null } | null
+  // Spec 013 (T063, P9): `can_sign` = firma remota del encargado disponible.
+  manifest_load?: {
+    id: number
+    manifest_number: string
+    status: { code: string; name: string } | null
+    pdf_available: boolean
+    can_sign: boolean
+  } | null
 }
 
 export type ServiceRequestItemPayload = {
@@ -3689,113 +3697,226 @@ export type AdminManifestStatus = {
   is_active: boolean
 }
 
-// Fila de `GET /api/admin/manifest-loads` -- ver
-// `ManifestLoadController::index()`, que eager-carga exactamente estas 5
-// relaciones (columnas mínimas cada una).
-export type AdminManifestLoad = {
+// ---- Spec 013: manifiesto de cargue firmado en PDF (contracts/api.md) -------
+// `GET /manifest-loads` y `GET /manifest-loads/{id}` ya NO serializan el
+// modelo: los arma `ManifestLoadPresenter` campo por campo (research R7.2).
+// Así, fuera del flujo directo el Generador nunca recibe la planta (D9/D10,
+// P1) y nadie recibe la imagen de una firma (R7.4). La web muestra lo que
+// llega y no reconstruye lo que el presenter oculta.
+
+export type ManifestLoadStatusCode =
+  | 'DRAFT'
+  | 'GENERATED'
+  | 'PARTIALLY_SIGNED'
+  | 'SIGNED'
+  | 'IN_TRANSIT'
+  | 'CANCELLED'
+  | 'VOIDED'
+
+export type ManifestLoadStatusRef = { code: ManifestLoadStatusCode | string; name: string }
+
+export type ManifestLoadSignerRole = 'GENERATOR_REPRESENTATIVE' | 'DRIVER'
+
+// P9: lo fija el servidor por la organización del actor; el cliente nunca lo manda.
+export type ManifestLoadCaptureMode = 'ON_SITE' | 'REMOTE'
+
+// Decisión del usuario 2026-11-10: lista cerrada, sin tabla de catálogo
+// (`StoreManifestLoadSignatureRequest::DOCUMENT_TYPES`). Otro valor -> 422.
+export const MANIFEST_SIGNER_DOCUMENT_TYPES = ['CC', 'CE', 'TI', 'PA', 'PEP', 'PPT', 'NIT'] as const
+export type ManifestSignerDocumentType = (typeof MANIFEST_SIGNER_DOCUMENT_TYPES)[number]
+
+// RN-MAN (P6, FR-021): `until` en `Y-m-d` (America/Bogota); `null` mientras
+// el manifiesto no está firmado ni anulado.
+export type ManifestLoadRetention = { until: string | null; expired: boolean }
+
+export type ManifestLoadLink = { id: number; manifest_number: string; status?: ManifestLoadStatusRef | null }
+
+// Fila de `GET /manifest-loads` y de `GET /manifest-loads/retention-expired`
+// (`ManifestLoadPresenter::row()`). No trae planta.
+export type ManifestLoadRow = {
   id: number
-  uuid: string
-  tenant_organization_id: number
   manifest_number: string
-  transport_schedule_id: number
-  generator_branch_id: number
-  carrier_organization_id: number
-  vehicle_id: number
-  transport_personnel_id: number
-  load_date: string
-  load_started_at: string | null
-  load_completed_at: string | null
-  declared_total_weight_kg: number | string | null
-  declared_total_volume_m3: number | string | null
-  generator_signer_person_id: number
-  generator_signed_at: string | null
-  driver_signer_person_id: number
-  driver_signed_at: string | null
-  pdf_file_id: number | null
-  observations: string | null
-  is_active: boolean
-  created_at: string
-  updated_at: string
-  manifest_status?: AdminManifestStatus
-  transport_schedule?: { id: number; schedule_number: string }
-  carrier_organization?: { id: number; legal_name: string }
-  generator_branch?: { id: number; name: string; organization_id: number }
-  vehicle?: { id: number; plate_number: string }
+  status: ManifestLoadStatusRef | null
+  transport_schedule: { id: number; schedule_number: string } | null
+  generator: { id: number; legal_name: string } | null
+  branch: { id: number; name: string } | null
+  carrier: { id: number; legal_name: string } | null
+  vehicle: { plate_number: string | null }
+  collected_at: string | null
+  signed_at: string | null
+  created_at: string | null
+  retention: ManifestLoadRetention
+  is_voided: boolean
+  replaced_by: { id: number; manifest_number: string } | null
 }
 
-// Ítem de carga (`manifest_load_items`) -- ver migración
-// `create_manifest_load_items_table` (esquema-bd). Derivado automáticamente
-// de un `transport_schedule_item` al crear el manifiesto -- no se selecciona
-// a mano (ver docblock de `ManifestLoadController::store()`).
-export type AdminManifestLoadItem = {
+// Línea de la instantánea (`content_snapshot.lines`): cantidades como texto
+// canónico ("120.000"), tal como las firma el Generador (R1.5).
+export type ManifestLoadLine = {
+  line_number: number | null
+  waste: { name: string | null; code: string | null } | null
+  classification: { stream: string | null; hazard: string[] } | null
+  quantity: string | null
+  unit: string | null
+  actual_weight_kg: string | null
+  actual_volume_m3: string | null
+}
+
+// `content_snapshot` (`ManifestLoadIssuer::buildSnapshot()`), que llega en
+// `preview` para la vista previa del panel de firma. Fuera del flujo directo
+// ya viene enmascarada (`destination_plant = null`, `plant_masked = true`).
+export type ManifestLoadSnapshot = {
+  template_version?: string
+  manifest_number: string
+  generator: { legal_name: string | null; tax_id: string | null }
+  branch: { name: string | null; address: string | null; municipality: string | null; address_line: string | null }
+  carrier: { legal_name: string | null; tax_id: string | null }
+  vehicle: { plate_number: string | null }
+  driver: { full_name: string | null; document_type: string | null; document_number: string | null }
+  destination_plant: { name: string; address: string | null } | null
+  plant_masked: boolean
+  lines: ManifestLoadLine[]
+  collected_at: string | null
+  timezone?: string
+}
+
+export type ManifestLoadSignature = {
+  role: ManifestLoadSignerRole
+  signer_name: string
+  signer_document_type: string | null
+  signer_document_number: string | null
+  is_registered_contact: boolean
+  signed_at: string | null
+  capture_mode: ManifestLoadCaptureMode
+  recorded_by: { id: number; name: string } | null
+  // P10: solo para el personal de EcoLink; para el resto la clave no llega.
+  ip_address?: string | null
+  user_agent?: string | null
+}
+
+export type ManifestLoadDeliveryRecipientStatus = 'QUEUED' | 'SENT' | 'FAILED' | 'NO_EMAIL'
+
+export type ManifestLoadDeliveryRecipient = {
   id: number
-  uuid: string
-  manifest_load_id: number
-  transport_schedule_item_id: number | null
-  waste_id: number
-  approved_treatment_id: number | null
-  declared_quantity: number | string
-  unit_of_measure: string
-  actual_weight_kg: number | string | null
-  actual_volume_m3: number | string | null
-  container_quantity: number | null
-  packaging_type: string | null
-  internal_container_code: string | null
-  packaging_condition: string | null
-  transport_approved: boolean
-  special_handling_required: boolean
-  observations: string | null
-  line_number: number
-  is_active: boolean
-  waste?: { id: number; name: string; code: string | null }
+  display_name: string
+  // Enmascarado (`m***@clinica.co`) para quien no es del Generador: se
+  // muestra tal cual, la web no lo desenmascara.
+  email: string | null
+  source: string
+  status: ManifestLoadDeliveryRecipientStatus | string
+  sent_at: string | null
+  failed_at?: string | null
+  error?: string | null
 }
 
-// GET /api/admin/manifest-loads/{id} -- ver `ManifestLoadController::show()`.
-// A diferencia de la fila de `index()`, TODAS las relaciones vienen SIEMPRE
-// eager-cargadas, incluyendo los firmantes (`generator_signer_person`/
-// `driver_signer_person`) que alimentan el panel de firmas de la UI.
-export type AdminManifestLoadDetail = Omit<
-  AdminManifestLoad,
-  'manifest_status' | 'transport_schedule' | 'carrier_organization' | 'generator_branch' | 'vehicle'
-> & {
-  manifest_status: AdminManifestStatus
-  transport_schedule: { id: number; schedule_number: string; organization_id: number }
-  generator_branch: { id: number; name: string; organization_id: number }
-  carrier_organization: { id: number; legal_name: string }
-  vehicle: AdminVehicle
-  transport_personnel: {
-    id: number
-    license_number: string | null
-    license_category: string | null
-    has_hazmat_permit: boolean
-    person: { id: number; first_name: string; last_name: string }
+export type ManifestLoadDelivery = {
+  id: number
+  kind: 'INITIAL' | 'RESEND' | string
+  requested_at: string | null
+  requested_by: { id: number; name: string } | null
+  recipients: ManifestLoadDeliveryRecipient[]
+}
+
+export type ManifestLoadSignerDefaults = {
+  person_id: number | null
+  signer_name: string | null
+  signer_document_type: string | null
+  signer_document_number: string | null
+}
+
+// `GET /manifest-loads/{id}` (`ManifestLoadPresenter::for()`).
+export type ManifestLoadDetail = {
+  id: number
+  manifest_number: string
+  version: number
+  status: ManifestLoadStatusRef | null
+  flow: { plant_masked: boolean }
+  transport_schedule: { id: number; schedule_number: string } | null
+  transport_route_stop_id: number | null
+  generator: { id: number; legal_name: string; tax_id: string | null } | null
+  branch: { id: number; name: string; address: string | null; municipality: string | null } | null
+  carrier: { id: number; legal_name: string; tax_id: string | null } | null
+  vehicle: { plate_number: string | null }
+  driver: { full_name: string | null; document_type: string | null; document_number: string | null }
+  destination_plant: { name: string; address: string | null } | null
+  collected_at: string | null
+  load_date?: string | null
+  items: ManifestLoadLine[]
+  signatures: ManifestLoadSignature[]
+  next_signer: ManifestLoadSignerRole | null
+  preview: ManifestLoadSnapshot | null
+  content_hash: string | null
+  document: {
+    document_hash: string | null
+    file_sha256: string | null
+    // Cuarta ronda (M2): huella de los bytes del PDF en manifest_loads (bajo el trigger).
+    // Opcional: puede no llegar todavía.
+    pdf_sha256?: string | null
+    file_size_bytes: number | null
+    template_version: string | null
+    pdf_available: boolean
   }
-  generator_signer_person: { id: number; first_name: string; last_name: string; document_number?: string }
-  driver_signer_person: { id: number; first_name: string; last_name: string; document_number?: string }
-  items: AdminManifestLoadItem[]
+  retention: ManifestLoadRetention
+  void: { reason: string | null; voided_at: string; voided_by: { id: number; name: string } | null } | null
+  replaced_by: ManifestLoadLink | null
+  replaces: ManifestLoadLink | null
+  deliveries: ManifestLoadDelivery[]
+  signer_defaults: ManifestLoadSignerDefaults | null
+  // Quinta ronda: modo de firma del usuario actual; null = no puede firmar.
+  signing_mode: ManifestLoadCaptureMode | null
+  permissions: {
+    can_sign: boolean
+    signable_roles: ManifestLoadSignerRole[]
+    can_resend: boolean
+    can_download: boolean
+  }
 }
 
-// POST /api/admin/manifest-loads -- ver `ManifestLoadController::store()`. El
-// resto de los campos (branch/carrier/vehicle/personnel/driver_signer/items)
-// se derivan AUTOMÁTICAMENTE server-side del `transport_schedule_id` -- NO se
-// aceptan independientes en este payload (ver docblock completo del
-// controller). `generator_signer_person_id` es la ÚNICA persona que se elige
-// a mano -- debe pertenecer a la organización Generadora dueña de la sede de
-// origen de la programación (anti-IDOR server-side,
-// `ManifestLoadController::assertPersonBelongsToOrganization()`).
+// POST /api/admin/manifest-loads (flujo viejo, FR-003): ya no pide el
+// firmante; si llegara `generator_signer_person_id`, el backend lo ignora.
 export type CreateManifestLoadPayload = {
   transport_schedule_id: number
-  generator_signer_person_id: number
   load_date?: string
   observations?: string
 }
 
-// POST .../sign -- ver `ManifestLoadController::sign()`/
-// `ManifestLoadSignatureService`. Anti-IDOR fino por tipo de firmante ya
-// resuelto server-side (`assertActorCanSign()`) -- el frontend solo oculta el
-// botón cuyo lado no le corresponde al actor, sin duplicar esa validación.
-export type SignManifestLoadPayload = {
-  signer_type: 'GENERATOR' | 'DRIVER'
+// POST /manifest-loads/{id}/signatures (FR-004 a FR-007, FR-020). El
+// encargado va con `person_id` (contacto registrado o, en la remota, la
+// persona del propio usuario) o con nombre/tipo/número libres. El conductor
+// solo manda el trazo. Nunca `capture_mode` (P9).
+export type CreateManifestLoadSignaturePayload = {
+  role: ManifestLoadSignerRole
+  expected_version: number
+  signature_png: string
+  content_hash?: string | null
+  person_id?: number
+  signer_name?: string
+  signer_document_type?: ManifestSignerDocumentType
+  signer_document_number?: string
+}
+
+// Quinta ronda: POST /collection-routes/{route}/stops/{stop}/issue-manifest.
+export type IssueCollectionRouteStopManifestResult = {
+  collection_route: import('./collectionRouteTypes').CollectionRouteDetail
+  manifest_load: { id: number; manifest_number: string; status: ManifestLoadStatusRef | null }
+}
+
+// 422 de RN-193 al marcar "Descargado" (contracts "unload").
+export type MissingManifest = {
+  stop_id: number
+  stop_sequence: number | null
+  generator: string | null
+  branch: string | null
+  manifest_load_id: number | null
+  manifest_number: string | null
+  status: ManifestLoadStatusRef | null
+}
+
+// POST /collection-routes/{route}/stops/{stop}/correct-quantities (FR-011).
+export type CorrectCollectionRouteStopQuantitiesResult = {
+  collection_route: import('./collectionRouteTypes').CollectionRouteDetail
+  voided_manifest_load: { id: number; manifest_number: string } | null
+  manifest_load: { id: number; manifest_number: string; status: ManifestLoadStatusRef | null }
 }
 
 // ---- Muelles (/api/admin/branch-locations) --------------------------------

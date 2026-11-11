@@ -24,6 +24,8 @@ use App\Models\WasteTreatmentApproval;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CancellationReasonSeeder;
 use Database\Seeders\CarteraStatusSeeder;
+use Database\Seeders\ManifestLoadWorkflowSeeder;
+use Database\Seeders\ManifestStatusSeeder;
 use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -136,6 +138,8 @@ final class CollectionRouteScenario
             CancellationReasonSeeder::class, CarteraStatusSeeder::class, ServiceRequestWorkflowSeeder::class,
             MeasurementUnitSeeder::class, TransportStatusSeeder::class, TransportScheduleWorkflowSeeder::class,
             TransportRouteWorkflowSeeder::class, UnloadRequestStatusSeeder::class, UnloadRequestWorkflowSeeder::class,
+            // Spec 013: "Recogido" genera el manifiesto de cargue.
+            ManifestStatusSeeder::class, ManifestLoadWorkflowSeeder::class,
         ] as $seeder) {
             $test->seed($seeder);
         }

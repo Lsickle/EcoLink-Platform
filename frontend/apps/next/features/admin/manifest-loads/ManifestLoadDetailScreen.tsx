@@ -1,23 +1,28 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { FileSignatureIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   ApiValidationError,
   cancelManifestLoad,
+  downloadManifestLoadPdf,
   fetchManifestLoad,
   generateManifestLoad,
-  signManifestLoad,
   startManifestLoadTransit,
-  type AdminManifestLoadDetail,
+  type ManifestLoadDetail,
 } from 'app/features/admin/api'
-import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { ManifestDeliveriesCard } from './ManifestDeliveriesCard'
+import { ManifestLinesTable } from './ManifestPreview'
+import { ManifestRetentionBadge } from './ManifestRetentionBadge'
+import { ManifestSignaturesCard } from './ManifestSignaturesCard'
+import { ManifestSigningDialog } from './ManifestSigningDialog'
+import { formatDateTime, formatHash, manifestStatusBadge, manifestStatusLabel } from './manifestFormat'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -35,87 +40,42 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
-const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  DRAFT: 'secondary',
-  GENERATED: 'outline',
-  PARTIALLY_SIGNED: 'outline',
-  SIGNED: 'default',
-  IN_TRANSIT: 'default',
-  CANCELLED: 'destructive',
-}
-
-// Estados desde los que `ManifestLoadSignatureService::sign()` acepta una
-// firma nueva -- mismo valor exacto que `SIGNABLE_STATUSES` del backend, ver
-// docblock de la clase.
-const SIGNABLE_STATUSES = ['GENERATED', 'PARTIALLY_SIGNED']
-
-function SignaturePanel({
-  title,
-  personName,
-  signedAt,
-  canSign,
-  isSigning,
-  onSign,
-}: {
-  title: string
-  personName: string
-  signedAt: string | null
-  canSign: boolean
-  isSigning: boolean
-  onSign: () => void
-}) {
+function ManifestLinkText({ link }: { link: { id: number; manifest_number: string; status?: { code: string; name?: string | null } | null } }) {
   return (
-    <Card>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <h4 className="text-sm font-semibold">{title}</h4>
-          <Badge variant={signedAt ? 'default' : 'outline'}>{signedAt ? 'Firmado' : 'Pendiente'}</Badge>
-        </div>
-        <p className="text-sm text-muted-foreground">{personName}</p>
-        {signedAt ? (
-          <p className="text-xs text-muted-foreground">Firmado el {formatDate(signedAt)}</p>
-        ) : canSign ? (
-          <Button size="sm" disabled={isSigning} onClick={onSign}>
-            {isSigning ? 'Firmando…' : `Firmar como ${title}`}
-          </Button>
-        ) : (
-          <p className="text-xs text-muted-foreground">Falta esta firma.</p>
-        )}
-      </CardContent>
-    </Card>
+    <Link href={`/admin/manifest-loads/${link.id}`} className="font-medium text-primary underline-offset-4 hover:underline">
+      {link.manifest_number}
+      {link.status ? ` (${manifestStatusLabel(link.status)})` : ''}
+    </Link>
   )
 }
 
 /**
- * Detalle de `manifest_loads` (Módulo Manifiesto de Cargue, Fase 3 -- backend
- * cerrado, 1247 tests Pest, hallazgo de seguridad ya cerrado). Diseño
- * PROPUESTO (2026-07-19, sin frame de Figma -- ver resumen del lote): mismo
- * lenguaje visual ya usado en `TransportScheduleDetailScreen.tsx` (cabecera
- * con badge de estado + botones de transición, secciones de datos generales
- * + tabla de ítems), agregando un panel de firmas nuevo (2 tarjetas
- * Generador/Conductor) propio de este dominio.
+ * Spec 013 (US1, US3, US4, US5, US6): detalle del manifiesto de cargue
+ * armado por `ManifestLoadPresenter`. Muestra lo que llega y nada más: fuera
+ * del flujo directo el Generador no recibe la planta (D9/D10, P1) y la web no
+ * la reconstruye; la IP y el user agent solo llegan al personal de EcoLink
+ * (P10).
  *
- * Acceso DUAL NO SIMÉTRICO (ver `ManifestLoadPolicy`): el lado transportador
- * (`carrier_organization_id`) puede generar/cancelar/iniciar tránsito; el
- * lado Generador (dueño de `generator_branch_id`) solo lee + firma como
- * GENERATOR. El frontend oculta cada botón de transición/firma según la
- * organización del actor -- confía en los 403/422 del backend
- * (`ManifestLoadPolicy`/`ManifestLoadSignatureService::assertActorCanSign()`)
- * como defensa final, sin duplicar esa lógica de autorización aquí.
+ * - Firmar: `permissions.can_sign`, nunca el personal de EcoLink (M1). El transportador firma en
+ *   sitio los dos roles; el usuario del Generador, solo como encargado y de
+ *   forma remota (P9).
+ * - "Descargar PDF" con `document.pdf_available` (CU-034.12).
+ * - Anulado (P2): motivo y enlaces al reemplazo y al reemplazado.
+ * - Flujo viejo (sin recorrido): Generar, Iniciar tránsito (P11) y Cancelar.
+ *   El presenter no trae permisos de esas transiciones: se ofrecen al
+ *   transportador con el permiso del rol y el backend decide (403/422).
  */
 export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: number | string }) {
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('manifest_loads.read')
 
-  const [detail, setDetail] = useState<AdminManifestLoadDetail | null>(null)
+  const [detail, setDetail] = useState<ManifestLoadDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-
   const [transitionError, setTransitionError] = useState<string | null>(null)
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [isStartingTransit, setIsStartingTransit] = useState(false)
-  const [isCancelling, setIsCancelling] = useState(false)
-  const [signingAs, setSigningAs] = useState<'GENERATOR' | 'DRIVER' | null>(null)
+  const [busyAction, setBusyAction] = useState<'generate' | 'transit' | 'cancel' | null>(null)
+  const [signingOpen, setSigningOpen] = useState(false)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
 
   function reload() {
     return fetchManifestLoad(manifestLoadId).then((result) => {
@@ -141,63 +101,31 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthorized, manifestLoadId])
 
-  async function handleGenerate() {
+  async function runTransition(action: 'generate' | 'transit' | 'cancel') {
     setTransitionError(null)
-    setIsGenerating(true)
+    setBusyAction(action)
     try {
-      await generateManifestLoad(manifestLoadId)
+      if (action === 'generate') await generateManifestLoad(manifestLoadId)
+      else if (action === 'transit') await startManifestLoadTransit(manifestLoadId)
+      else await cancelManifestLoad(manifestLoadId)
       await reload()
     } catch (error) {
       setTransitionError(errorMessage(error, 'manifest_status'))
     } finally {
-      setIsGenerating(false)
+      setBusyAction(null)
     }
   }
 
-  async function handleStartTransit() {
-    setTransitionError(null)
-    setIsStartingTransit(true)
+  async function downloadPdf(manifest: ManifestLoadDetail) {
+    setDownloadError(null)
     try {
-      await startManifestLoadTransit(manifestLoadId)
-      await reload()
+      await downloadManifestLoadPdf(manifest.id, manifest.manifest_number)
     } catch (error) {
-      setTransitionError(errorMessage(error, 'manifest_status'))
-    } finally {
-      setIsStartingTransit(false)
+      setDownloadError(error instanceof Error ? error.message : 'No se pudo descargar el PDF.')
     }
   }
 
-  async function handleCancel() {
-    setTransitionError(null)
-    setIsCancelling(true)
-    try {
-      await cancelManifestLoad(manifestLoadId)
-      await reload()
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'manifest_status'))
-    } finally {
-      setIsCancelling(false)
-    }
-  }
-
-  async function handleSign(signerType: 'GENERATOR' | 'DRIVER') {
-    setTransitionError(null)
-    setSigningAs(signerType)
-    try {
-      await signManifestLoad(manifestLoadId, { signer_type: signerType })
-      await reload()
-    } catch (error) {
-      setTransitionError(errorMessage(error, 'signer_type'))
-    } finally {
-      setSigningAs(null)
-    }
-  }
-
-  if (!isAuthorized || isLoading) {
-    return (
-      <EcoLinkSpinner />
-    )
-  }
+  if (!isAuthorized || isLoading) return <EcoLinkSpinner />
 
   if (loadError || !detail) {
     return (
@@ -207,29 +135,21 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
     )
   }
 
-  const isPlatformStaff = Boolean(user?.is_platform_staff)
   const permissions = user?.permissions ?? []
-  const isCarrierOwner = isPlatformStaff || detail.carrier_organization_id === user?.tenant_organization_id
-  const isGeneratorOwner = isPlatformStaff || detail.generator_branch.organization_id === user?.tenant_organization_id
-  const statusCode = detail.manifest_status.code
-  const isFinal = detail.manifest_status.is_final
-  const isSignable = SIGNABLE_STATUSES.includes(statusCode)
-
-  const canManage = isCarrierOwner && permissions.includes('manifest_loads.update') && !isFinal
-  const canGenerate = canManage && statusCode === 'DRAFT'
-  const canStartTransit = canManage && statusCode === 'SIGNED'
+  const isPlatformStaff = Boolean(user?.is_platform_staff)
+  const isCarrier = isPlatformStaff || (detail.carrier?.id !== undefined && detail.carrier.id === user?.tenant_organization_id)
+  const statusCode = detail.status?.code
+  const isRouteFlow = detail.transport_route_stop_id !== null
+  const canUpdate = isCarrier && permissions.includes('manifest_loads.update')
+  const canGenerate = canUpdate && statusCode === 'DRAFT'
+  const canStartTransit = canUpdate && !isRouteFlow && statusCode === 'SIGNED'
   const canCancel =
-    isCarrierOwner &&
-    permissions.includes('manifest_loads.cancel') &&
-    !isFinal &&
-    (statusCode === 'GENERATED' || statusCode === 'PARTIALLY_SIGNED')
-
-  const canSignAsGenerator =
-    isGeneratorOwner && permissions.includes('manifest_loads.sign') && !detail.generator_signed_at && isSignable
-  const canSignAsDriver =
-    isCarrierOwner && permissions.includes('manifest_loads.sign') && !detail.driver_signed_at && isSignable
-
-  const statusBadgeVariant = STATUS_BADGE_VARIANT[statusCode] || 'outline'
+    isCarrier && permissions.includes('manifest_loads.cancel') && !isRouteFlow && (statusCode === 'GENERATED' || statusCode === 'PARTIALLY_SIGNED')
+  const remoteSigner = detail.signing_mode === 'REMOTE'
+  // Cuarta ronda (M1): el personal de EcoLink no firma en ningún rol (403).
+  const canSign = !isPlatformStaff && detail.signing_mode !== null && detail.permissions.can_sign && detail.next_signer !== null
+  const pdfAvailable = detail.document.pdf_available
+  const driverDocument = [detail.driver.document_type, detail.driver.document_number].filter(Boolean).join(' ')
 
   return (
     <div className="flex flex-col gap-4">
@@ -239,123 +159,148 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground">
               <FileSignatureIcon className="size-5" aria-hidden="true" />
             </div>
-            <div>
+            <div className="flex flex-col gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-xl">{detail.manifest_number}</CardTitle>
-                <Badge variant={statusBadgeVariant}>{detail.manifest_status.name}</Badge>
+                <Badge variant={manifestStatusBadge(statusCode)}>{manifestStatusLabel(detail.status)}</Badge>
+                <ManifestRetentionBadge retention={detail.retention} />
               </div>
               <p className="text-sm text-muted-foreground">
-                {detail.carrier_organization.legal_name} · {detail.transport_schedule.schedule_number}
+                {detail.carrier?.legal_name ?? '—'}
+                {detail.transport_schedule ? ` · ${detail.transport_schedule.schedule_number}` : ''}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canSign && (
+              <Button size="sm" onClick={() => setSigningOpen(true)}>
+                {remoteSigner ? 'Firmar como encargado' : 'Firmar manifiesto'}
+              </Button>
+            )}
+            {pdfAvailable && (
+              <Button size="sm" variant="outline" onClick={() => void downloadPdf(detail)}>
+                Descargar PDF
+              </Button>
+            )}
             {canGenerate && (
-              <Button size="sm" disabled={isGenerating} onClick={handleGenerate}>
-                {isGenerating ? 'Generando…' : 'Generar'}
+              <Button size="sm" disabled={busyAction !== null} onClick={() => void runTransition('generate')}>
+                {busyAction === 'generate' ? 'Generando…' : 'Generar'}
               </Button>
             )}
             {canStartTransit && (
-              <Button size="sm" disabled={isStartingTransit} onClick={handleStartTransit}>
-                {isStartingTransit ? 'Iniciando…' : 'Iniciar Tránsito'}
+              <Button size="sm" disabled={busyAction !== null} onClick={() => void runTransition('transit')}>
+                {busyAction === 'transit' ? 'Iniciando…' : 'Iniciar tránsito'}
               </Button>
             )}
             {canCancel && (
-              <Button size="sm" variant="outline" disabled={isCancelling} onClick={handleCancel}>
-                {isCancelling ? 'Cancelando…' : 'Cancelar'}
+              <Button size="sm" variant="outline" disabled={busyAction !== null} onClick={() => void runTransition('cancel')}>
+                {busyAction === 'cancel' ? 'Cancelando…' : 'Cancelar'}
               </Button>
             )}
           </div>
         </CardHeader>
-        <CardContent className="pb-4">
+        <CardContent className="flex flex-col gap-2 pb-4">
           {transitionError && (
             <p className="text-sm text-destructive" role="alert">
               {transitionError}
             </p>
           )}
+          {downloadError && (
+            <p className="text-sm text-destructive" role="alert">
+              {downloadError}
+            </p>
+          )}
+          {detail.document.document_hash && (
+            <p className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+              <span>Huella del documento:</span>
+              <span className="font-mono break-all">{formatHash(detail.document.document_hash)}</span>
+            </p>
+          )}
+          {/* Cuarta ronda (M2): huella de los bytes del PDF; opcional mientras el backend la expone. */}
+          {detail.document.pdf_sha256 && (
+            <p className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+              <span>Huella del archivo:</span>
+              <span className="font-mono break-all">{formatHash(detail.document.pdf_sha256)}</span>
+            </p>
+          )}
         </CardContent>
       </Card>
+
+      {detail.void && (
+        <div role="alert" aria-label="Manifiesto anulado" className="flex flex-col gap-1 rounded-lg border border-destructive bg-destructive/5 p-3 text-sm">
+          <span className="font-semibold">Anulado</span>
+          <span>{`Motivo: ${detail.void.reason ?? '—'}`}</span>
+          <span className="text-muted-foreground">
+            {`Anulado el ${formatDateTime(detail.void.voided_at)}${detail.void.voided_by ? ` por ${detail.void.voided_by.name}` : ''}.`}
+          </span>
+          {detail.replaced_by && (
+            <span>
+              Lo reemplaza el manifiesto <ManifestLinkText link={detail.replaced_by} />.
+            </span>
+          )}
+        </div>
+      )}
+      {detail.replaces && (
+        <p className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+          Este manifiesto reemplaza al anulado <ManifestLinkText link={detail.replaces} />.
+        </p>
+      )}
+
+      <Card>
+        <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <InfoField label="Generador">{detail.generator?.legal_name ?? '—'}</InfoField>
+          <InfoField label="Sede">
+            {detail.branch?.name ?? '—'}
+            {detail.branch?.address ? ` · ${detail.branch.address}` : ''}
+            {detail.branch?.municipality ? `, ${detail.branch.municipality}` : ''}
+          </InfoField>
+          <InfoField label="Transportador">{detail.carrier?.legal_name ?? '—'}</InfoField>
+          <InfoField label="Placa">{detail.vehicle.plate_number ?? '—'}</InfoField>
+          <InfoField label="Conductor">
+            {detail.driver.full_name ?? '—'}
+            {driverDocument ? ` · ${driverDocument}` : ''}
+          </InfoField>
+          <InfoField label="Fecha de la recolección">{formatDateTime(detail.collected_at)}</InfoField>
+          <InfoField label="Planta de destino">
+            {detail.destination_plant ? (
+              `${detail.destination_plant.name}${detail.destination_plant.address ? ` · ${detail.destination_plant.address}` : ''}`
+            ) : (
+              'Asignada por el transportador'
+            )}
+          </InfoField>
+        </CardContent>
+      </Card>
+
+      <ManifestSignaturesCard signatures={detail.signatures} nextSigner={detail.next_signer} />
 
       <Card>
         <CardContent className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-4 border-b border-border pb-4 sm:grid-cols-2">
-            <InfoField label="Sede Generadora">{detail.generator_branch.name}</InfoField>
-            <InfoField label="Vehículo">
-              {detail.vehicle.plate_number} {detail.vehicle.brand ? `· ${detail.vehicle.brand} ${detail.vehicle.model ?? ''}` : ''}
-            </InfoField>
-            <InfoField label="Conductor">
-              {detail.transport_personnel.person.first_name} {detail.transport_personnel.person.last_name} ·{' '}
-              {detail.transport_personnel.license_number ?? '—'}
-            </InfoField>
-            <InfoField label="Fecha de Cargue">{formatDate(detail.load_date)}</InfoField>
-            <InfoField label="Última Actualización">{formatDate(detail.updated_at)}</InfoField>
-          </div>
-          {detail.observations && <InfoField label="Observaciones">{detail.observations}</InfoField>}
+          <h3 className="border-b border-border pb-3 text-sm font-semibold">Residuos</h3>
+          <ManifestLinesTable lines={detail.items} />
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <SignaturePanel
-          title="Generador"
-          personName={`${detail.generator_signer_person.first_name} ${detail.generator_signer_person.last_name}`}
-          signedAt={detail.generator_signed_at}
-          canSign={canSignAsGenerator}
-          isSigning={signingAs === 'GENERATOR'}
-          onSign={() => handleSign('GENERATOR')}
+      {(pdfAvailable || detail.deliveries.length > 0) && (
+        <ManifestDeliveriesCard
+          manifestId={detail.id}
+          deliveries={detail.deliveries}
+          canResend={detail.permissions.can_resend}
+          onResent={() => void reload()}
         />
-        <SignaturePanel
-          title="Conductor"
-          personName={`${detail.driver_signer_person.first_name} ${detail.driver_signer_person.last_name}`}
-          signedAt={detail.driver_signed_at}
-          canSign={canSignAsDriver}
-          isSigning={signingAs === 'DRIVER'}
-          onSign={() => handleSign('DRIVER')}
-        />
-      </div>
+      )}
 
-      <Card>
-        <CardContent className="flex flex-col gap-4">
-          <h3 className="border-b border-border pb-3 text-sm font-semibold">Ítems Cargados</h3>
-          <div className="overflow-hidden rounded-xl ring-1 ring-foreground/10">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Residuo</TableHead>
-                  <TableHead>Cantidad Declarada</TableHead>
-                  <TableHead>Peso Real</TableHead>
-                  <TableHead>Transporte Aprobado</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {detail.items.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="text-center text-muted-foreground">
-                      Sin ítems asociados.
-                    </TableCell>
-                  </TableRow>
-                )}
-                {detail.items.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>
-                      <div className="font-medium">{item.waste?.name ?? '—'}</div>
-                      <div className="text-xs text-muted-foreground">{item.waste?.code ?? '—'}</div>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {item.declared_quantity} {item.unit_of_measure}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">{item.actual_weight_kg ?? '—'}</TableCell>
-                    <TableCell>
-                      <Badge variant={item.transport_approved ? 'default' : 'destructive'}>
-                        {item.transport_approved ? 'Sí' : 'No'}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
+      {signingOpen && (
+        <ManifestSigningDialog
+          manifestLoadId={detail.id}
+          manifest={detail}
+          title={remoteSigner ? 'Firmar como encargado' : 'Firmar manifiesto'}
+          onClose={() => {
+            setSigningOpen(false)
+            void reload()
+          }}
+          onSigned={(updated) => setDetail(updated)}
+        />
+      )}
     </div>
   )
 }

@@ -40,57 +40,67 @@ use Illuminate\Validation\ValidationException;
  */
 class ManifestLoadWorkflowService
 {
-    public static function transition(ManifestLoad $manifestLoad, User $actor, string $toCode): ManifestLoad
+    /**
+     * Spec 013 (research R2.2, hallazgo 2): `$authorizeActor = false` solo lo
+     * usan los servicios (emisor, firmas, anulación), cuyo permiso ya validó
+     * la política del recorrido o del manifiesto. `$attributes` se guarda en
+     * el mismo UPDATE que el estado (p. ej. la anulación, que el CHECK
+     * `manifest_loads_void_check` exige junto con `is_active = false`).
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public static function transition(ManifestLoad $manifestLoad, User $actor, string $toCode, bool $authorizeActor = true, array $attributes = []): ManifestLoad
     {
-        $manifestLoad->loadMissing('manifestStatus');
-        $fromCode = $manifestLoad->manifestStatus?->code;
+        // Revisión de código de la spec 013 (carrera en cancel/startTransit): el
+        // estado de origen sale SIEMPRE de la base, bajo `lockForUpdate`, no del
+        // modelo que trae el llamador (puede estar viejo). `version`, si viene,
+        // se recalcula sobre la fila bloqueada.
+        return DB::transaction(function () use ($manifestLoad, $actor, $toCode, $authorizeActor, $attributes) {
+            $locked = ManifestLoad::query()->whereKey($manifestLoad->id)->lockForUpdate()->firstOrFail();
+            $fromCode = $locked->statusCode();
 
-        if ($fromCode === $toCode) {
-            return $manifestLoad;
-        }
+            if ($fromCode === $toCode) {
+                return $locked;
+            }
 
-        $workflow = Workflow::resolveFor('MANIFEST', $manifestLoad->carrier_organization_id, 'manifest_loads');
+            $workflow = Workflow::resolveFor('MANIFEST', $locked->carrier_organization_id, 'manifest_loads');
 
-        $transition = $workflow?->currentVersion
-            ?->transitions()
-            ->where('from_status_code', $fromCode)
-            ->where('to_status_code', $toCode)
-            ->with(['roles.role', 'roles.businessRole'])
-            ->first();
+            $transition = $workflow?->currentVersion
+                ?->transitions()
+                ->where('from_status_code', $fromCode)
+                ->where('to_status_code', $toCode)
+                ->with(['roles.role', 'roles.businessRole'])
+                ->first();
 
-        if ($transition === null) {
-            throw ValidationException::withMessages([
-                'manifest_status' => ["No existe una transición configurada de {$fromCode} a {$toCode} para este manifiesto."],
-            ]);
-        }
+            if ($transition === null) {
+                throw ValidationException::withMessages([
+                    'manifest_status' => ["No existe una transición configurada de {$fromCode} a {$toCode} para este manifiesto."],
+                ]);
+            }
 
-        self::assertActorAuthorizedForTransition($actor, $transition);
+            if ($authorizeActor) {
+                self::assertActorAuthorizedForTransition($actor, $transition);
+            }
 
-        $statusId = self::resolveManifestStatusId($toCode);
+            $attributes = [...$attributes, 'manifest_status_id' => self::resolveManifestStatusId($toCode)];
 
-        return DB::transaction(function () use ($manifestLoad, $actor, $fromCode, $toCode, $statusId) {
-            $attributes = ['manifest_status_id' => $statusId];
+            if (array_key_exists('version', $attributes)) {
+                $attributes['version'] = $locked->version + 1;
+            }
 
-            // Hallazgo Medio (revisión de seguridad Manifiesto de Cargue,
-            // 2026-07-19): apaga `manifest_loads.is_active` SOLO al llegar a
-            // `CANCELLED` -- libera el `transport_schedule_id` para que pueda
-            // emitirse un manifiesto de reemplazo (ver docblock de la
-            // migración `add_active_unique_index_to_manifest_loads_table`) y
-            // mantiene el índice único parcial `manifest_loads_active_unique`
-            // en sincronía con esta misma regla de negocio, en vez de solo
-            // vivir en la capa de aplicación. Deliberadamente NO se hace lo
-            // mismo para cualquier otro estado final (`Closed`, diferido a
-            // `manifest_unloads`) -- ver docblock de la migración para el
-            // razonamiento completo.
-            if ($toCode === 'CANCELLED') {
+            // Hallazgo Medio (revisión de seguridad, 2026-07-19): `is_active` se
+            // apaga al llegar a CANCELLED para liberar la programación y mantener
+            // `manifest_loads_active_unique` en sincronía. Spec 013 (P2): VOIDED
+            // también libera la programación para el reemplazo.
+            if ($toCode === 'CANCELLED' || $toCode === 'VOIDED') {
                 $attributes['is_active'] = false;
             }
 
-            $manifestLoad->forceFill($attributes)->save();
+            $locked->forceFill($attributes)->save();
 
-            self::logWorkflowTransition($manifestLoad, $actor, $fromCode, $toCode);
+            self::logWorkflowTransition($locked, $actor, $fromCode, $toCode);
 
-            return $manifestLoad->fresh();
+            return $locked->fresh();
         });
     }
 

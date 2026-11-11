@@ -3,6 +3,7 @@
 namespace App\Policies;
 
 use App\Models\ManifestLoad;
+use App\Models\ManifestLoadSignature;
 use App\Models\TransportSchedule;
 use App\Models\User;
 
@@ -67,14 +68,58 @@ class ManifestLoadPolicy
     }
 
     /**
-     * Autorización GRUESA (permiso + acceso al recurso, ambos lados) -- el
-     * anti-IDOR FINO de "solo la organización correspondiente al tipo de
-     * firmante" vive en `ManifestLoadSignatureService::assertActorCanSign()`,
-     * no aquí (mismo criterio de capas que `ServiceRequestPolicy::participatesInDecision()`
-     * delega el paso actual en `WasteServiceRequest::pendingDeciderOrganizationId()`).
+     * Spec 013 (FR-020, research R3.6, P9). Reemplaza al antiguo `sign()`:
+     *   - en sitio: `manifest_loads.sign` en la organización que programa
+     *     (`carrier_organization_id`) -> los dos roles (el personal de EcoLink no firma, M1);
+     *   - remota: `manifest_loads.sign` en la organización Generadora dueña de
+     *     la sede -> SOLO `GENERATOR_REPRESENTATIVE`; el conductor firma solo
+     *     en sitio (DRIVER -> false);
+     *   - cualquier otra organización (otro Generador del mismo recorrido, la
+     *     planta, el Gestor de la cadena) -> false.
      */
-    public function sign(User $actor, ManifestLoad $manifestLoad): bool
+    public function recordSignature(User $actor, ManifestLoad $manifestLoad, string $role): bool
     {
-        return $actor->hasPermission('manifest_loads.sign') && $manifestLoad->isAccessibleBy($actor);
+        if (! $actor->hasPermission('manifest_loads.sign') || ! in_array($role, ManifestLoadSignature::ROLES, true)) {
+            return false;
+        }
+
+        // Cuarta ronda (M1, decisión del usuario 2026-11-10): el personal de
+        // EcoLink ve, descarga y reenvía, pero no firma en ningún rol.
+        if ($actor->isPlatformStaff()) {
+            return false;
+        }
+
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId !== null && $manifestLoad->carrier_organization_id === $tenantId) {
+            return true;
+        }
+
+        return $role === ManifestLoadSignature::ROLE_REPRESENTATIVE
+            && $tenantId !== null
+            && $manifestLoad->generatorOrganizationId() === $tenantId;
+    }
+
+    /**
+     * Roles que el actor podría firmar (contracts `permissions.signable_roles`).
+     *
+     * @return list<string>
+     */
+    public function signableRoles(User $actor, ManifestLoad $manifestLoad): array
+    {
+        return array_values(array_filter(ManifestLoadSignature::ROLES, fn (string $role) => $this->recordSignature($actor, $manifestLoad, $role)));
+    }
+
+    /** Spec 013 (FR-017, P7): reenvío del correo. El Generador no reenvía. */
+    public function resend(User $actor, ManifestLoad $manifestLoad): bool
+    {
+        return $actor->hasPermission('manifest_loads.update')
+            && ($actor->isPlatformStaff() || $manifestLoad->carrier_organization_id === $actor->tenant_organization_id);
+    }
+
+    /** Spec 013 (FR-022): listado de manifiestos con conservación vencida. */
+    public function viewRetentionExpired(User $actor): bool
+    {
+        return $actor->isPlatformStaff() && $actor->hasPermission('manifest_loads.read');
     }
 }

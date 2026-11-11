@@ -34,6 +34,8 @@ use Database\Seeders\ServiceItemStatusSeeder;
 use Database\Seeders\ServiceStatusSeeder;
 use Database\Seeders\TransportScheduleWorkflowSeeder;
 use Database\Seeders\TransportStatusSeeder;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 
 // Módulo Manifiesto de Cargue, Fase 3 -- ManifestLoadController +
 // ManifestLoadWorkflowService + ManifestLoadSignatureService. Mismo patrón de
@@ -183,51 +185,73 @@ function mlScheduleFixture(Organization $generator, Organization $gestor, Branch
     return [$schedule->fresh(), $item, $personnel];
 }
 
+
+// Spec 013 (FR-003, P12, T045): el flujo viejo sigue funcionando, ahora sin
+// pedir el firmante al crear y con la firma con trazo (`/signatures`). Se
+// reescribieron los tests de `sign()` (firma sin trazo, retirada: 410) y los
+// que leían el modelo serializado (ahora responde el presenter).
+
+function mlSignature(): string
+{
+    return 'data:image/png;base64,'.base64_encode(file_get_contents(base_path('tests/Fixtures/signatures/valid.png')));
+}
+
+function mlSignRepresentative(ManifestLoad $manifest, User $actor, int $personId)
+{
+    return test()->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/signatures", [
+        'expected_version' => $manifest->fresh()->version, 'role' => 'GENERATOR_REPRESENTATIVE', 'person_id' => $personId, 'signature_png' => mlSignature(),
+        'content_hash' => $manifest->fresh()->content_hash,
+    ]);
+}
+
+function mlSignDriver(ManifestLoad $manifest, User $actor)
+{
+    return test()->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/signatures", [
+        'expected_version' => $manifest->fresh()->version, 'role' => 'DRIVER', 'signature_png' => mlSignature(),
+    ]);
+}
+
 // ---- store(): creación válida + anti-IDOR ----
 
-test('store crea la cabecera en DRAFT + items derivados del transport_schedule', function () {
+test('FR-003: store crea la cabecera en DRAFT + items con las cantidades programadas (P12); el firmante ya no se pide', function () {
+    Storage::fake('manifests');
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule, $item, $personnel] = mlScheduleFixture($generator, $gestor, $branch);
-
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
+    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
 
-    $response->assertJsonPath('manifest_load.carrier_organization_id', $gestor->id)
-        ->assertJsonPath('manifest_load.generator_branch_id', $branch->id)
-        ->assertJsonPath('manifest_load.vehicle_id', $schedule->vehicle_id)
-        ->assertJsonPath('manifest_load.transport_personnel_id', $schedule->transport_personnel_id)
-        ->assertJsonPath('manifest_load.driver_signer_person_id', $personnel->person_id)
-        ->assertJsonPath('manifest_load.manifest_status.code', 'DRAFT')
-        ->assertJsonPath('manifest_load.items.0.waste_id', $item->waste_id);
+    $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
+    $response->assertJsonPath('manifest_load.status.code', 'DRAFT')
+        ->assertJsonPath('manifest_load.carrier.id', $gestor->id)
+        ->assertJsonPath('manifest_load.branch.id', $branch->id);
 
-    expect(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->exists())->toBeTrue();
+    expect($manifest->carrier_organization_id)->toBe($gestor->id)
+        ->and($manifest->generator_branch_id)->toBe($branch->id)
+        ->and($manifest->vehicle_id)->toBe($schedule->vehicle_id)
+        ->and($manifest->transport_personnel_id)->toBe($schedule->transport_personnel_id)
+        ->and($manifest->driver_signer_person_id)->toBe($personnel->person_id)
+        ->and($manifest->generator_signer_person_id)->toBeNull()
+        ->and($manifest->manifest_number)->toMatch('/^MAN-\d{4}-000001$/')
+        ->and($manifest->items()->sole()->waste_id)->toBe($item->waste_id)
+        ->and((float) $manifest->items()->sole()->declared_quantity)->toBe(100.0);
 });
 
-test('store rechaza un generator_signer_person_id que NO pertenece a la organización Generadora dueña de la sede de cargue', function () {
+test('FR-003: si llega generator_signer_person_id se ignora', function () {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-
-    // El foreignPerson SÍ es contacto real de $gestor (organización distinta
-    // a $generator, la dueña de la sede de cargue) -- escenario más
-    // representativo que una persona sin ningún vínculo.
-    $foreignPerson = mlPersonInOrganization($gestor->id);
     $actor = mlActor(['manifest_loads.create'], $gestor->id);
 
     $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
         'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $foreignPerson->id,
-    ])->assertUnprocessable()->assertJsonValidationErrors('generator_signer_person_id');
+        'generator_signer_person_id' => mlPersonInOrganization($gestor->id)->id,
+    ])->assertCreated();
 
-    expect(ManifestLoad::query()->count())->toBe(0);
+    expect(ManifestLoad::query()->sole()->generator_signer_person_id)->toBeNull();
 });
 
 test('store rechaza un actor que NO pertenece a la organización dueña del transport_schedule (anti-IDOR)', function () {
@@ -236,72 +260,48 @@ test('store rechaza un actor que NO pertenece a la organización dueña del tran
     $foreignGestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create'], $foreignGestor->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertForbidden();
+    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertForbidden();
 
     expect(ManifestLoad::query()->count())->toBe(0);
 });
 
 // ---- generate(): DRAFT -> GENERATED ----
 
-test('generate() transiciona DRAFT->GENERATED y escribe un WorkflowLog', function () {
+test('generate() transiciona DRAFT->GENERATED con la instantánea y escribe un WorkflowLog', function () {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.update'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
+    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
 
     $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")
         ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'GENERATED');
+        ->assertJsonPath('manifest_load.status.code', 'GENERATED');
 
-    $log = WorkflowLog::query()
-        ->where('process_type', 'MANIFEST_LOAD')
-        ->where('process_id', $manifest->id)
-        ->where('new_status', 'GENERATED')
-        ->first();
+    $log = WorkflowLog::query()->where('process_type', 'MANIFEST_LOAD')->where('process_id', $manifest->id)->where('new_status', 'GENERATED')->first();
 
     expect($log)->not->toBeNull()
         ->and($log->previous_status)->toBe('DRAFT')
-        ->and($log->tenant_organization_id)->toBe($gestor->id);
+        ->and($log->tenant_organization_id)->toBe($gestor->id)
+        ->and($manifest->fresh()->content_snapshot['lines'][0]['quantity'])->toBe('100.000')
+        ->and($manifest->fresh()->content_hash)->toHaveLength(64);
 });
 
 test('generate() rechaza generar un manifiesto que ya está Generado', function () {
-    $generator = mlGeneratorOrganization();
-    $gestor = mlGestorOrganization();
-    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
-    $actor = mlActor(['manifest_loads.create', 'manifest_loads.update'], $gestor->id);
-
-    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
-    $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
-    $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertOk();
+    [$manifest, , $gestor] = mlGeneratedManifestFixture();
+    $actor = mlActor(['manifest_loads.update'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")
         ->assertUnprocessable()
         ->assertJsonValidationErrors('manifest_status');
 });
 
-// ---- sign(): firma cruzada + recálculo de estado + WorkflowLog ----
+// ---- firmas (spec 013) ----
 
 /**
  * @return array{0: ManifestLoad, 1: Organization, 2: Organization}
@@ -312,13 +312,9 @@ function mlGeneratedManifestFixture(): array
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.update'], $gestor->id);
 
-    $response = test()->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
+    $response = test()->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
 
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
     test()->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertOk();
@@ -326,87 +322,67 @@ function mlGeneratedManifestFixture(): array
     return [$manifest->fresh(), $generator, $gestor];
 }
 
-test('sign(): la primera firma (DRIVER) mueve Generated->PartiallySigned; la segunda (GENERATOR) mueve a Signed', function () {
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
-
-    $carrierActor = mlActor(['manifest_loads.sign'], $gestor->id);
-    $generatorActor = mlActor(['manifest_loads.sign'], $generator->id);
-
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])
-        ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'PARTIALLY_SIGNED');
-
-    $this->actingAs($generatorActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'GENERATOR'])
-        ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'SIGNED');
-
-    $logs = WorkflowLog::query()
-        ->where('process_type', 'MANIFEST_LOAD')
-        ->where('process_id', $manifest->id)
-        ->orderBy('id')
-        ->get();
-
-    // generate() (DRAFT->GENERATED) + sign DRIVER (GENERATED->PARTIALLY_SIGNED) + sign GENERATOR (PARTIALLY_SIGNED->SIGNED)
-    expect($logs)->toHaveCount(3);
-    expect($logs[1]->new_status)->toBe('PARTIALLY_SIGNED');
-    expect($logs[2]->new_status)->toBe('SIGNED');
-});
-
-test('sign() rechaza una segunda firma del MISMO tipo (ya firmado)', function () {
+test('FR-003: firma con trazo del encargado y del conductor deja SIGNED con PDF (encargado primero)', function () {
+    Storage::fake('manifests');
+    Notification::fake();
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign'], $gestor->id);
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'PARTIALLY_SIGNED');
+    mlSignDriver($manifest, $carrierActor)
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED')->assertJsonPath('manifest_load.document.pdf_available', true);
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])
-        ->assertUnprocessable()
-        ->assertJsonValidationErrors('signer_type');
+    $logs = WorkflowLog::query()->where('process_type', 'MANIFEST_LOAD')->where('process_id', $manifest->id)->orderBy('id')->get();
+    expect($logs)->toHaveCount(3)
+        ->and($logs[1]->new_status)->toBe('PARTIALLY_SIGNED')
+        ->and($logs[2]->new_status)->toBe('SIGNED');
+
+    $this->actingAs($carrierActor)->get("/api/admin/manifest-loads/{$manifest->id}/pdf")->assertOk();
 });
 
-test('sign() rechaza (403) firmar como GENERADOR desde una organización que NO es la Generadora dueña de la sede de cargue', function () {
-    [$manifest] = mlGeneratedManifestFixture();
-    $foreignActor = mlActor(['manifest_loads.sign'], mlGeneratorOrganization()->id);
+test('firmas: un rol repetido -> 422', function () {
+    Storage::fake('manifests');
+    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    $carrierActor = mlActor(['manifest_loads.sign'], $gestor->id);
+    $contact = mlPersonInOrganization($generator->id);
 
-    $this->actingAs($foreignActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'GENERATOR'])
-        ->assertForbidden();
+    mlSignRepresentative($manifest, $carrierActor, $contact->id)->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, $contact->id)->assertUnprocessable()->assertJsonValidationErrors('role');
 });
 
-test('sign() rechaza (403) firmar como CONDUCTOR desde una organización que NO es la Transportadora del manifiesto', function () {
-    [$manifest] = mlGeneratedManifestFixture();
-    $foreignActor = mlActor(['manifest_loads.sign'], mlGestorOrganization()->id);
+test('firmas: otra organización (Generador o Gestor ajeno) -> 403', function () {
+    Storage::fake('manifests');
+    [$manifest, $generator] = mlGeneratedManifestFixture();
+    $contact = mlPersonInOrganization($generator->id);
 
-    $this->actingAs($foreignActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])
-        ->assertForbidden();
+    mlSignRepresentative($manifest, mlActor(['manifest_loads.sign'], mlGeneratorOrganization()->id), $contact->id)->assertForbidden();
+    mlSignDriver($manifest, mlActor(['manifest_loads.sign'], mlGestorOrganization()->id))->assertForbidden();
 });
 
-test('sign() rechaza firmar un manifiesto todavía en DRAFT (no generado)', function () {
+test('firmas: un manifiesto todavía en DRAFT no se firma', function () {
+    Storage::fake('manifests');
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.sign'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
+    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
 
-    $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])
-        ->assertUnprocessable()
-        ->assertJsonValidationErrors('manifest_status');
+    mlSignRepresentative($manifest, $actor, mlPersonInOrganization($generator->id)->id)
+        ->assertUnprocessable()->assertJsonValidationErrors('manifest_status');
 });
 
-// ---- startTransit(): RN-193, guarda explícita de firma completa ----
+// ---- startTransit(): RN-193 ----
 
 test('startTransit() rechaza (422) mientras falte cualquiera de las 2 firmas (RN-193)', function () {
+    Storage::fake('manifests');
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.update'], $gestor->id);
 
-    // Solo firma el conductor -- PartiallySigned, no Signed.
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
         ->assertUnprocessable()
@@ -414,55 +390,54 @@ test('startTransit() rechaza (422) mientras falte cualquiera de las 2 firmas (RN
 });
 
 test('startTransit() transiciona Signed->InTransit una vez completadas AMBAS firmas', function () {
+    Storage::fake('manifests');
+    Notification::fake();
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.update'], $gestor->id);
-    $generatorActor = mlActor(['manifest_loads.sign'], $generator->id);
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])->assertOk();
-    $this->actingAs($generatorActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'GENERATOR'])->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignDriver($manifest, $carrierActor)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
         ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'IN_TRANSIT');
+        ->assertJsonPath('manifest_load.status.code', 'IN_TRANSIT');
 });
 
 // ---- cancel(): solo desde Generated/PartiallySigned ----
 
 test('cancel() alcanzable desde Generated y escribe WorkflowLog', function () {
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, , $gestor] = mlGeneratedManifestFixture();
     $actor = mlActor(['manifest_loads.cancel'], $gestor->id);
 
     $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
         ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'CANCELLED');
+        ->assertJsonPath('manifest_load.status.code', 'CANCELLED');
 
-    $log = WorkflowLog::query()
-        ->where('process_type', 'MANIFEST_LOAD')
-        ->where('process_id', $manifest->id)
-        ->where('new_status', 'CANCELLED')
-        ->first();
+    $log = WorkflowLog::query()->where('process_type', 'MANIFEST_LOAD')->where('process_id', $manifest->id)->where('new_status', 'CANCELLED')->first();
 
     expect($log)->not->toBeNull()->and($log->previous_status)->toBe('GENERATED');
 });
 
 test('cancel() alcanzable desde PartiallySigned', function () {
+    Storage::fake('manifests');
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.cancel'], $gestor->id);
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
         ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'CANCELLED');
+        ->assertJsonPath('manifest_load.status.code', 'CANCELLED');
 });
 
 test('cancel() RECHAZA (422) desde Signed (transición inexistente)', function () {
+    Storage::fake('manifests');
+    Notification::fake();
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.cancel'], $gestor->id);
-    $generatorActor = mlActor(['manifest_loads.sign'], $generator->id);
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])->assertOk();
-    $this->actingAs($generatorActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'GENERATOR'])->assertOk();
+    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignDriver($manifest, $carrierActor)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
         ->assertUnprocessable()
@@ -474,14 +449,9 @@ test('cancel() RECHAZA (422) desde Draft (transición inexistente, RN de esta ta
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.cancel'], $gestor->id);
 
-    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
+    $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
 
     $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
@@ -489,107 +459,75 @@ test('cancel() RECHAZA (422) desde Draft (transición inexistente, RN de esta ta
         ->assertJsonValidationErrors('manifest_status');
 });
 
-// ---- store(): unicidad de manifiesto activo por transport_schedule_id (Hallazgo Medio, revisión de seguridad Manifiesto de Cargue, 2026-07-19) ----
+// ---- store(): unicidad de manifiesto activo por transport_schedule_id ----
 
 test('store() rechaza (422) un segundo manifiesto para el mismo transport_schedule_id mientras exista uno ACTIVO', function () {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create'], $gestor->id);
 
-    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
-    // El primer manifiesto sigue en DRAFT (activo, no CANCELLED) -- un
-    // segundo manifiesto para la MISMA programación debe rechazarse.
-    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertUnprocessable()->assertJsonValidationErrors('transport_schedule_id');
+    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
+    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])
+        ->assertUnprocessable()->assertJsonValidationErrors('transport_schedule_id');
 
     expect(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->count())->toBe(1);
 });
 
-test('store() SÍ permite crear un manifiesto de reemplazo si el anterior para la misma programación fue CANCELLED', function () {
+test('store() SÍ permite crear un manifiesto de reemplazo si el anterior para la misma programación fue CANCELLED; P5: toma el siguiente número', function () {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.update', 'manifest_loads.cancel'], $gestor->id);
 
-    $first = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
+    $first = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $firstManifest = ManifestLoad::query()->findOrFail($first->json('manifest_load.id'));
     $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$firstManifest->id}/generate")->assertOk();
-    $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$firstManifest->id}/cancel")
-        ->assertOk()
-        ->assertJsonPath('manifest_load.manifest_status.code', 'CANCELLED');
+    $this->actingAs($actor)->postJson("/api/admin/manifest-loads/{$firstManifest->id}/cancel")->assertOk()->assertJsonPath('manifest_load.status.code', 'CANCELLED');
 
     expect($firstManifest->fresh()->is_active)->toBeFalse();
 
-    $this->actingAs($actor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
+    $second = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
 
-    expect(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->count())->toBe(2);
-    expect(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->where('is_active', true)->count())->toBe(1);
+    expect(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->count())->toBe(2)
+        ->and(ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->where('is_active', true)->count())->toBe(1)
+        ->and($second->json('manifest_load.manifest_number'))->toEndWith('-000002');
 });
 
-// ---- index()/show(): aislamiento (carrier + generator + platform staff) ----
+// ---- index()/show(): aislamiento ----
 
 test('index(): la organización Transportadora y la Generadora ven el manifiesto; una tercera organización no', function () {
     [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
 
-    $carrierViewer = mlActor(['manifest_loads.read'], $gestor->id);
-    $view = $this->actingAs($carrierViewer)->getJson('/api/admin/manifest-loads')->assertOk();
-    expect($view->json('total'))->toBe(1);
-
-    $generatorViewer = mlActor(['manifest_loads.read'], $generator->id);
-    $view2 = $this->actingAs($generatorViewer)->getJson('/api/admin/manifest-loads')->assertOk();
-    expect($view2->json('total'))->toBe(1);
-
-    $foreignViewer = mlActor(['manifest_loads.read'], mlGestorOrganization()->id);
-    $view3 = $this->actingAs($foreignViewer)->getJson('/api/admin/manifest-loads')->assertOk();
-    expect($view3->json('total'))->toBe(0);
+    expect($this->actingAs(mlActor(['manifest_loads.read'], $gestor->id))->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(1)
+        ->and($this->actingAs(mlActor(['manifest_loads.read'], $generator->id))->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(1)
+        ->and($this->actingAs(mlActor(['manifest_loads.read'], mlGestorOrganization()->id))->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(0);
 });
 
 test('show(): una organización ajena recibe 403 (IDOR)', function () {
     [$manifest] = mlGeneratedManifestFixture();
 
-    $foreignActor = mlActor(['manifest_loads.read'], mlGestorOrganization()->id);
-
-    $this->actingAs($foreignActor)->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertForbidden();
+    $this->actingAs(mlActor(['manifest_loads.read'], mlGestorOrganization()->id))->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertForbidden();
 });
 
 test('show(): el Generador (solo lectura) SÍ puede ver el manifiesto pero NO gestionar transiciones', function () {
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
-    $generatorActor = mlActor(['manifest_loads.read'], $generator->id);
+    [$manifest, $generator] = mlGeneratedManifestFixture();
 
-    $this->actingAs($generatorActor)->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertOk();
-
-    // Sin manifest_loads.update -- 403 aunque tuviera el permiso, el Generador
-    // no es la organización carrier dueña del manifiesto.
-    $generatorActorWithUpdate = mlActor(['manifest_loads.update'], $generator->id);
-    $this->actingAs($generatorActorWithUpdate)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertForbidden();
+    $this->actingAs(mlActor(['manifest_loads.read'], $generator->id))->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertOk();
+    $this->actingAs(mlActor(['manifest_loads.update'], $generator->id))->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertForbidden();
 });
 
 // ---- LOGÍSTICA real (RolePermissionSeeder de producción) ----
 
-test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->sign(driver)->sign(generator)->startTransit', function () {
+test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->firma encargado->firma conductor->startTransit', function () {
+    Storage::fake('manifests');
+    Notification::fake();
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
     [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
-    $generatorSigner = mlPersonInOrganization($generator->id);
 
     $carrierActor = mlActor(['manifest_loads.create'], $gestor->id);
     $generatorActor = mlActor(['manifest_loads.sign'], $generator->id);
@@ -597,22 +535,22 @@ test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->sign(dr
     expect($carrierActor->hasRole('LOGÍSTICA'))->toBeTrue()
         ->and($carrierActor->hasRole('ADMINISTRADOR'))->toBeFalse();
 
-    $response = $this->actingAs($carrierActor)->postJson('/api/admin/manifest-loads', [
-        'transport_schedule_id' => $schedule->id,
-        'generator_signer_person_id' => $generatorSigner->id,
-    ])->assertCreated();
-
+    $response = $this->actingAs($carrierActor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")
-        ->assertOk()->assertJsonPath('manifest_load.manifest_status.code', 'GENERATED');
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'GENERATED');
 
-    $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'DRIVER'])
-        ->assertOk()->assertJsonPath('manifest_load.manifest_status.code', 'PARTIALLY_SIGNED');
+    // P9: el encargado firma de forma remota desde la cuenta del Generador.
+    // Cuarta ronda: la remota es a nombre propio (persona del usuario) y lleva la huella.
+    $ownPerson = mlPersonInOrganization($generator->id);
+    $generatorActor->forceFill(['person_id' => $ownPerson->id])->save();
+    mlSignRepresentative($manifest, $generatorActor, $ownPerson->id)
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'PARTIALLY_SIGNED')
+        ->assertJsonPath('manifest_load.signatures.0.capture_mode', 'REMOTE');
 
-    $this->actingAs($generatorActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/sign", ['signer_type' => 'GENERATOR'])
-        ->assertOk()->assertJsonPath('manifest_load.manifest_status.code', 'SIGNED');
+    mlSignDriver($manifest, $carrierActor)->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
-        ->assertOk()->assertJsonPath('manifest_load.manifest_status.code', 'IN_TRANSIT');
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'IN_TRANSIT');
 });

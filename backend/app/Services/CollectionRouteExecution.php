@@ -2,8 +2,10 @@
 
 namespace App\Services;
 
+use App\Models\ManifestLoad;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
+use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
 use App\Models\UnloadRequest;
 use App\Models\User;
@@ -76,39 +78,151 @@ class CollectionRouteExecution
             self::assertStillAuthorized($locked, $stop);
             $schedule = $stop->transportSchedule;
 
-            $scheduleItems = $schedule->items()->where('is_active', true)->with('measurementUnit:id,code')->get()->keyBy('id');
-            $given = collect($items)->keyBy(fn (array $item) => (int) $item['transport_schedule_item_id']);
-
-            if ($given->keys()->sort()->values()->all() !== $scheduleItems->keys()->sort()->values()->all()) {
-                throw ValidationException::withMessages([
-                    'items' => ['Indique la cantidad real de TODOS los residuos de esta recolección (y solo de ellos).'],
-                ]);
-            }
-
-            foreach ($scheduleItems as $id => $scheduleItem) {
-                /** @var TransportScheduleItem $scheduleItem */
-                $actual = (float) $given->get($id)['actual_quantity'];
-                $load = LoadMeasurementService::actual(
-                    $scheduleItem->measurementUnit?->code,
-                    $actual,
-                    (float) $scheduleItem->scheduled_quantity,
-                    $scheduleItem->estimated_weight_kg === null ? null : (float) $scheduleItem->estimated_weight_kg,
-                    $scheduleItem->estimated_volume_m3 === null ? null : (float) $scheduleItem->estimated_volume_m3,
-                );
-
-                $scheduleItem->forceFill([
-                    'actual_quantity' => $actual,
-                    'actual_weight_kg' => $load['kg'],
-                    'actual_volume_m3' => $load['m3'],
-                ])->save();
-            }
+            self::applyActualQuantities($schedule, $items);
 
             TransportScheduleWorkflowService::transition($schedule, $actor, 'FIN');
             self::markStop($stop, TransportRouteStop::STATUS_COLLECTED, $actor);
+            // Spec 013 (FR-001, R2.1): el manifiesto nace aquí, con lo real y en
+            // la misma transacción; si todo vino en 0, 422 y se revierte.
+            ManifestLoadIssuer::issueForCollection($schedule, $stop->fresh(), $actor);
             CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
 
             return $locked->fresh();
         });
+    }
+
+    /**
+     * Spec 013 (US4, FR-011, FR-013, RN-195, research R2.4, P2–P4): corrige
+     * las cantidades reales de una recolección Recogida. Solo con el
+     * recorrido En ruta y antes de "Descargado" (P4). Anula SIEMPRE el
+     * manifiesto vigente y genera uno nuevo (P3); si ya tenía al menos una
+     * firma, exige `confirm_void` (422 `CONFIRM_VOID_REQUIRED`).
+     *
+     * @param  list<array{transport_schedule_item_id: int, actual_quantity: float|int|string}>  $items
+     * @return array{route: TransportRoute, voided: ManifestLoad, manifest: ManifestLoad}
+     */
+    public static function correctQuantities(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, array $items, string $reason, bool $confirmVoid, User $actor): array
+    {
+        return DB::transaction(function () use ($route, $stop, $expectedVersion, $items, $reason, $confirmVoid, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            self::assertStatus($locked, 'EJEC', 'Solo se corrigen cantidades con el recorrido En ruta.');
+
+            $stop = TransportRouteStop::query()->whereKey($stop->id)->where('transport_route_id', $locked->id)->lockForUpdate()->first();
+            abort_if($stop === null, 404);
+
+            $unloadStop = $stop->unload_stop_id === null ? null : TransportRouteStop::query()->find($stop->unload_stop_id);
+
+            if (! $stop->isPickup() || $stop->execution_status !== TransportRouteStop::STATUS_COLLECTED
+                || $unloadStop === null || $unloadStop->execution_status !== TransportRouteStop::STATUS_PENDING) {
+                throw ValidationException::withMessages([
+                    'stop' => ['Solo se corrigen las cantidades de una recolección Recogida cuyo descargue todavía no se marcó Descargado.'],
+                ]);
+            }
+
+            $schedule = $stop->transportSchedule()->firstOrFail();
+            $manifest = ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->where('is_active', true)->lockForUpdate()->first();
+
+            if ($manifest === null) {
+                throw ValidationException::withMessages(['stop' => ['Esta recolección no tiene un manifiesto vigente.']]);
+            }
+
+            if (! $confirmVoid && $manifest->signatures()->exists()) {
+                $exception = ValidationException::withMessages([
+                    'confirm_void' => ["Se anulará el manifiesto {$manifest->manifest_number} ({$manifest->manifestStatus?->name}) y habrá que firmar uno nuevo."],
+                ]);
+                $exception->errorBag = 'CONFIRM_VOID_REQUIRED';
+
+                throw $exception;
+            }
+
+            self::applyActualQuantities($schedule, $items);
+            [$voided, $replacement] = ManifestLoadIssuer::voidAndReplace($manifest, $schedule, $stop, $reason, $actor);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
+
+            return ['route' => $locked->fresh(), 'voided' => $voided, 'manifest' => $replacement];
+        });
+    }
+
+    /**
+     * Spec 013, quinta ronda: una recolección marcada "Recogido" antes de la
+     * spec 013 no tiene manifiesto y su descargue quedaría bloqueado por
+     * RN-193. Se genera con las cantidades reales que ya tiene, con la misma
+     * autorización que "Recogido". Idempotente: con un manifiesto activo,
+     * `ManifestLoadVersionConflict` (409) con el existente.
+     *
+     * @return array{route: TransportRoute, manifest: ManifestLoad}
+     */
+    public static function issueMissingManifest(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, User $actor): array
+    {
+        return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
+            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+            self::assertStatus($locked, 'EJEC', 'Solo se genera el manifiesto con el recorrido En ruta.');
+
+            $stop = TransportRouteStop::query()->whereKey($stop->id)->where('transport_route_id', $locked->id)->lockForUpdate()->first();
+            abort_if($stop === null, 404);
+
+            if (! $stop->isPickup() || $stop->execution_status !== TransportRouteStop::STATUS_COLLECTED) {
+                throw ValidationException::withMessages(['stop' => ['Solo se genera el manifiesto de una recolección Recogida.']]);
+            }
+
+            $existing = ManifestLoad::query()->where('transport_schedule_id', $stop->transport_schedule_id)->where('is_active', true)->lockForUpdate()->first();
+
+            if ($existing !== null) {
+                throw new ManifestLoadVersionConflict($existing, 'Esta recolección ya tiene un manifiesto vigente.');
+            }
+
+            $manifest = ManifestLoadIssuer::issueForCollection($stop->transportSchedule()->firstOrFail(), $stop, $actor);
+            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
+
+            return ['route' => $locked->fresh(), 'manifest' => $manifest];
+        });
+    }
+
+    /** Spec 013, quinta ronda: la parada Recogida no tiene manifiesto vigente. */
+    public static function canGenerateManifest(TransportRoute $route, TransportRouteStop $stop): bool
+    {
+        return $route->statusCode() === 'EJEC'
+            && $stop->isPickup()
+            && $stop->execution_status === TransportRouteStop::STATUS_COLLECTED
+            && $stop->transportSchedule !== null
+            && $stop->transportSchedule->activeManifestLoad === null;
+    }
+
+    /**
+     * FR-028 (spec 012): cantidad real de TODOS los ítems activos, convertida
+     * a kg y m³ con `LoadMeasurementService`. La usan "Recogido" y la
+     * corrección de la spec 013.
+     *
+     * @param  list<array{transport_schedule_item_id: int, actual_quantity: float|int|string}>  $items
+     */
+    private static function applyActualQuantities(TransportSchedule $schedule, array $items): void
+    {
+        $scheduleItems = $schedule->items()->where('is_active', true)->with('measurementUnit:id,code')->get()->keyBy('id');
+        $given = collect($items)->keyBy(fn (array $item) => (int) $item['transport_schedule_item_id']);
+
+        if ($given->keys()->sort()->values()->all() !== $scheduleItems->keys()->sort()->values()->all()) {
+            throw ValidationException::withMessages([
+                'items' => ['Indique la cantidad real de TODOS los residuos de esta recolección (y solo de ellos).'],
+            ]);
+        }
+
+        foreach ($scheduleItems as $id => $scheduleItem) {
+            /** @var TransportScheduleItem $scheduleItem */
+            $actual = (float) $given->get($id)['actual_quantity'];
+            $load = LoadMeasurementService::actual(
+                $scheduleItem->measurementUnit?->code,
+                $actual,
+                (float) $scheduleItem->scheduled_quantity,
+                $scheduleItem->estimated_weight_kg === null ? null : (float) $scheduleItem->estimated_weight_kg,
+                $scheduleItem->estimated_volume_m3 === null ? null : (float) $scheduleItem->estimated_volume_m3,
+            );
+
+            $scheduleItem->forceFill([
+                'actual_quantity' => $actual,
+                'actual_weight_kg' => $load['kg'],
+                'actual_volume_m3' => $load['m3'],
+            ])->save();
+        }
     }
 
     public static function notCollected(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, string $reason, User $actor): TransportRoute
@@ -154,6 +268,8 @@ class CollectionRouteExecution
                     'stops' => ['Faltan por resolver las recolecciones de las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').' antes de marcar este descargue.'],
                 ]);
             }
+
+            self::assertManifestsSigned($stop);
 
             UnloadRequestAutomationService::applyActualsForUnload($stop);
             self::markStop($stop, TransportRouteStop::STATUS_UNLOADED, $actor);
@@ -251,6 +367,57 @@ class CollectionRouteExecution
         }
 
         return $errors;
+    }
+
+    /**
+     * Spec 013 (US2, FR-014, RN-193, research R4, P11): cada recolección
+     * Recogida de este descargue tiene su manifiesto vigente Firmado (o En
+     * tránsito). No se exige a las No recogidas ni a las canceladas (US2-3).
+     */
+    private static function assertManifestsSigned(TransportRouteStop $unloadStop): void
+    {
+        $collected = TransportRouteStop::query()
+            ->where('unload_stop_id', $unloadStop->id)
+            ->where('execution_status', TransportRouteStop::STATUS_COLLECTED)
+            ->with([
+                'transportSchedule:id,source_branch_id',
+                'transportSchedule.sourceBranch:id,name,organization_id',
+                'transportSchedule.sourceBranch.organization:id,legal_name',
+                'transportSchedule.activeManifestLoad:id,transport_schedule_id,manifest_number,manifest_status_id,is_active',
+                'transportSchedule.activeManifestLoad.manifestStatus:id,code,name',
+            ])
+            ->orderBy('stop_sequence')
+            ->get();
+
+        $missing = $collected
+            ->reject(fn (TransportRouteStop $pickup) => $pickup->transportSchedule?->activeManifestLoad?->isSignedForTransport() ?? false)
+            ->values()
+            ->map(function (TransportRouteStop $pickup) {
+                $manifest = $pickup->transportSchedule?->activeManifestLoad;
+                $branch = $pickup->transportSchedule?->sourceBranch;
+
+                return [
+                    'stop_id' => $pickup->id,
+                    'stop_sequence' => $pickup->stop_sequence,
+                    'generator' => $branch?->organization?->legal_name,
+                    'branch' => $branch?->name,
+                    'manifest_load_id' => $manifest?->id,
+                    'manifest_number' => $manifest?->manifest_number,
+                    'status' => $manifest?->manifestStatus?->only(['code', 'name']),
+                ];
+            })
+            ->all();
+
+        if ($missing === []) {
+            return;
+        }
+
+        $parts = array_map(fn (array $item) => "parada {$item['stop_sequence']} ("
+            .implode(' · ', array_filter([$item['generator'], $item['branch']]))
+            .($item['manifest_load_id'] === null ? ' · sin manifiesto' : " · {$item['manifest_number']}, {$item['status']['name']}")
+            .')', $missing);
+
+        throw CollectionRouteMissingManifests::for($missing, 'Falta el manifiesto firmado de: '.implode('; ', $parts).'.');
     }
 
     private static function assertStillAuthorized(TransportRoute $route, TransportRouteStop $stop): void

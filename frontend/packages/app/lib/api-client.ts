@@ -58,6 +58,17 @@ export class ConflictError extends Error {
   }
 }
 
+// Spec 013 (T073): 403 con el mensaje del servidor. Extiende `Error`, así que
+// los `catch` genéricos que ya mostraban `error.message` no cambian; quien
+// necesita un texto propio (p. ej. "No tiene permiso para firmar este
+// manifiesto") lo distingue con `instanceof`.
+export class ForbiddenError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ForbiddenError'
+  }
+}
+
 // Spec 012b (contracts "Servicio externo no disponible", research R8): 503
 // con `code` (`GEOCODER_*`, `ROUTING_*`) y `retry_after`. Distinto del 429 de
 // Laravel (`RateLimitError`, demasiados intentos del usuario). Extiende
@@ -144,6 +155,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (response.status === 409) {
     throw new ConflictError(body?.message ?? 'El recurso cambió mientras tanto. Recarga e inténtalo de nuevo.', body ?? null)
+  }
+
+  if (response.status === 403) {
+    throw new ForbiddenError(body?.message ?? 'No tiene permiso para realizar esta acción.')
   }
 
   if (response.status === 503 && typeof body?.code === 'string') {

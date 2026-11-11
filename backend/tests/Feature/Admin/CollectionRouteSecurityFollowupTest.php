@@ -25,8 +25,10 @@ use App\Services\UnloadRequestAutomationService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\ManifestLoadScenario;
 
 // Spec 012: segunda pasada de la revisión de seguridad (2026-11-09).
 // Aislamiento entre organizaciones (D4, D9, D10, research R16).
@@ -352,6 +354,9 @@ test('BAJO 6: con la Modalidad 3 revocada se puede marcar No recogido, descargar
 
     sfuRouteAction($this, $route, "stops/{$pickupB->id}/collect", $collectBody($pickupB), $actor)->assertUnprocessable()->assertJsonValidationErrors('stop');
     sfuRouteAction($this, $route, "stops/{$pickupB->id}/not-collected", ['reason' => 'Autorización revocada.'], $actor)->assertOk();
+    // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
+    Storage::fake('manifests');
+    ManifestLoadScenario::signCollected($this, $pickupA, $actor);
     sfuRouteAction($this, $route, "stops/{$unload->id}/unload", [], $actor)->assertOk();
     sfuRouteAction($this, $route, 'finish', [], $actor)->assertOk();
 

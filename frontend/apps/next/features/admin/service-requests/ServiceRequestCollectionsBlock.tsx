@@ -1,6 +1,13 @@
+'use client'
+
+import { useState } from 'react'
+import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import type { ServiceRequestCollection, ServiceRequestSchedulingStatus } from 'app/features/admin/api'
+import { downloadManifestLoadPdf, type ServiceRequestCollection, type ServiceRequestSchedulingStatus } from 'app/features/admin/api'
+import { ManifestSigningDialog } from '../manifest-loads/ManifestSigningDialog'
+import { manifestStatusBadge, manifestStatusLabel } from '../manifest-loads/manifestFormat'
 import { formatDate } from 'app/features/admin/formatDate'
 import { formatQuantity, formatWindow } from '../collection-routes/collectionRouteFormat'
 
@@ -24,6 +31,60 @@ export const SCHEDULING_STATUS_LABEL: Record<ServiceRequestSchedulingStatus, str
   SCHEDULED: 'Programada',
 }
 
+type CollectionManifest = NonNullable<ServiceRequestCollection['manifest_load']>
+
+/**
+ * Spec 013 (T086, T063, P9): manifiesto de la recolección para su Generador:
+ * estado, "Ver manifiesto", "Descargar PDF" si ya está firmado y "Firmar
+ * manifiesto" (firma remota del encargado, a nombre propio) si `can_sign`.
+ */
+function CollectionManifestActions({ manifest, onSign }: { manifest: CollectionManifest; onSign: (id: number) => void }) {
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground">Manifiesto:</span>
+        <span className="font-medium">{manifest.manifest_number}</span>
+        <Badge variant={manifestStatusBadge(manifest.status?.code)}>{manifestStatusLabel(manifest.status)}</Badge>
+        <Link
+          href={`/admin/manifest-loads/${manifest.id}`}
+          aria-label={`Ver manifiesto ${manifest.manifest_number}`}
+          className="text-primary underline-offset-4 hover:underline"
+        >
+          Ver manifiesto
+        </Link>
+        {manifest.pdf_available && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={async () => {
+              setError(null)
+              try {
+                await downloadManifestLoadPdf(manifest.id, manifest.manifest_number)
+              } catch (caught) {
+                setError(caught instanceof Error ? caught.message : 'No se pudo descargar el PDF.')
+              }
+            }}
+          >
+            Descargar PDF
+          </Button>
+        )}
+        {manifest.can_sign && (
+          <Button type="button" size="sm" onClick={() => onSign(manifest.id)}>
+            Firmar manifiesto
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /**
  * Spec 012 (FR-018, FR-018a, D9): recolecciones de la Solicitud de Cargue
  * tal como las ve su Generador dueño (`collections[]` de `show()`): fecha,
@@ -39,6 +100,7 @@ export function ServiceRequestCollectionsBlock({
   /** Nombre del residuo por `waste_service_request_item_id`. */
   wasteNames: Record<number, string>
 }) {
+  const [signingId, setSigningId] = useState<number | null>(null)
   return (
     <section aria-label="Recolecciones">
       <Card>
@@ -84,6 +146,7 @@ export function ServiceRequestCollectionsBlock({
                         )} (${RECEPTION_STATUS[collection.reception.status] ?? 'Programada'})`}
                       </span>
                     )}
+                    {collection.manifest_load && <CollectionManifestActions manifest={collection.manifest_load} onSign={setSigningId} />}
                     {collection.plant && (
                       <span className="text-muted-foreground">
                         {collection.plant.name}
@@ -97,6 +160,9 @@ export function ServiceRequestCollectionsBlock({
           )}
         </CardContent>
       </Card>
+      {signingId !== null && (
+        <ManifestSigningDialog manifestLoadId={signingId} title="Firmar como encargado" onClose={() => setSigningId(null)} />
+      )}
     </section>
   )
 }

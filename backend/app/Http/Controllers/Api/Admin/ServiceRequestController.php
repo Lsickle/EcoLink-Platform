@@ -328,7 +328,7 @@ class ServiceRequestController extends Controller
         // Spec 012 (FR-018, D9): las recolecciones, solo para el Generador
         // dueño, calculadas ANTES de la máscara (que reescribe el Gestor y
         // cambiaría el flujo calculado de las filas sin `flow_type`).
-        $collections = $this->isGeneratorView($serviceRequest, $actor) ? GeneratorCollectionsView::present($serviceRequest) : null;
+        $collections = $this->isGeneratorView($serviceRequest, $actor) ? GeneratorCollectionsView::present($serviceRequest, $actor) : null;
 
         // Destinatario de la cabecera (2026-08-18): la contraparte comercial y
         // el Gestor detrás ven el detalle COMPLETO. Con un solo destinatario ya

@@ -219,7 +219,7 @@ describe('ContactSearchSelect', () => {
     render(<ContactSearchSelect label="Contacto" htmlId="contact" selectedId={null} selectedLabel={null} onSelect={onSelect} onClear={() => {}} />)
 
     fireEvent.focus(screen.getByLabelText('Contacto'))
-    const option = await screen.findByRole('button', { name: /Juan Pérez/ })
+    const option = await screen.findByRole('option', { name: /Juan Pérez/ })
 
     expect(fireEvent.mouseDown(option)).toBe(false)
     fireEvent.click(option)
@@ -242,7 +242,59 @@ describe('ContactSearchSelect', () => {
     await act(async () => pending.get('ana')!({ ...emptyPage, data: [contact(1, 'Ana')] }))
     await act(async () => pending.get('a')!({ ...emptyPage, data: [contact(1, 'Ana'), contact(2, 'Andrés')] }))
 
-    expect(screen.getByRole('button', { name: /Ana Prueba/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Andrés Prueba/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Ana Prueba/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Andrés Prueba/ })).not.toBeInTheDocument()
+  })
+
+  // Spec 013 (prueba en navegador): patrón combobox de ARIA (WAI-ARIA APG).
+  describe('patrón combobox de ARIA', () => {
+    const people = [
+      { id: 1, first_name: 'Ana', last_name: 'Ruiz', document_number: '11', email: null, position_title: null },
+      { id: 2, first_name: 'Beto', last_name: 'Gil', document_number: '22', email: null, position_title: null },
+    ]
+
+    test('combobox con aria-expanded y aria-controls; listbox con opciones y aria-selected', async () => {
+      searchContactsMock.mockResolvedValue({ ...emptyPage, data: people, total: 2 })
+      render(<ContactSearchSelect label="Contacto" htmlId="contact" selectedId={null} selectedLabel={null} onSelect={() => {}} onClear={() => {}} />)
+      const input = screen.getByRole('combobox', { name: 'Contacto' })
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+      expect(input).toHaveAttribute('aria-autocomplete', 'list')
+
+      fireEvent.focus(input)
+      const listbox = await screen.findByRole('listbox')
+      expect(input).toHaveAttribute('aria-expanded', 'true')
+      expect(input).toHaveAttribute('aria-controls', listbox.id)
+      const options = screen.getAllByRole('option')
+      expect(options).toHaveLength(2)
+      options.forEach((option) => expect(option).toHaveAttribute('aria-selected', 'false'))
+    })
+
+    test('flechas mueven la opción activa (aria-activedescendant) y Enter selecciona; Escape cierra', async () => {
+      searchContactsMock.mockResolvedValue({ ...emptyPage, data: people, total: 2 })
+      const onSelect = vi.fn()
+      render(<ContactSearchSelect label="Contacto" htmlId="contact" selectedId={null} selectedLabel={null} onSelect={onSelect} onClear={() => {}} />)
+      const input = screen.getByRole('combobox', { name: 'Contacto' })
+      fireEvent.focus(input)
+      await screen.findByRole('listbox')
+      await waitFor(() => expect(searchContactsMock).toHaveBeenCalledTimes(1))
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      const [ana, beto] = screen.getAllByRole('option')
+      await waitFor(() => expect(input).toHaveAttribute('aria-activedescendant', ana!.id))
+      expect(ana).toHaveAttribute('aria-selected', 'true')
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      expect(input).toHaveAttribute('aria-activedescendant', beto!.id)
+      fireEvent.keyDown(input, { key: 'ArrowUp' })
+      expect(input).toHaveAttribute('aria-activedescendant', ana!.id)
+
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(onSelect).toHaveBeenCalledWith(people[0])
+
+      fireEvent.focus(input)
+      await screen.findByRole('listbox')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+    })
   })
 })

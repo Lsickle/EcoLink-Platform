@@ -93,7 +93,17 @@ class FileController extends Controller
         // inspección/descargue en planta (CU-069), sin tabla de evidencias
         // propia (decisión ya tomada en Fase 5).
         'MANIFEST_UNLOAD' => ['PHOTO_EVIDENCE'],
+        // Spec 013 (R6, R9): nada se sube por aquí; el PDF y las firmas los
+        // escribe solo el servidor (ManifestLoadPdfRenderer).
+        'MANIFEST_LOAD' => [],
     ];
+
+    /**
+     * Spec 013 (R7.4): categorías del manifiesto de cargue que NUNCA se
+     * sirven por este controlador. La imagen de una firma es un dato personal
+     * sensible y solo vive dentro del PDF.
+     */
+    private const UNSERVABLE_CATEGORIES = ['MANIFEST_LOAD' => ['SIGNATURE']];
 
     /**
      * Whitelist de extensiones permitidas por categoría -- NUNCA se confía
@@ -235,6 +245,7 @@ class FileController extends Controller
     {
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
+        $this->assertServable($file);
 
         $this->authorizeEntity('view', $entity);
 
@@ -260,6 +271,7 @@ class FileController extends Controller
     {
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
+        $this->assertServable($file);
 
         $this->authorizeEntity('view', $entity);
 
@@ -276,6 +288,14 @@ class FileController extends Controller
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
 
+        // Hallazgo 4 de la spec 013 (RN-MAN-019, RN-MAN-022): el PDF firmado y
+        // las firmas del manifiesto no se borran, ni siquiera de forma lógica.
+        if ($file->entity_type === 'MANIFEST_LOAD') {
+            $this->authorizeEntity('view', $entity);
+
+            throw ValidationException::withMessages(['file' => ['Los archivos del manifiesto no se pueden borrar (RN-MAN-019).']]);
+        }
+
         $this->authorizeEntity('update', $entity);
         $this->assertNotLastRequiredSds($file, $entity);
 
@@ -289,6 +309,11 @@ class FileController extends Controller
         );
 
         return response()->json(['message' => 'Archivo eliminado.']);
+    }
+
+    private function assertServable(File $file): void
+    {
+        abort_if(in_array($file->file_category, self::UNSERVABLE_CATEGORIES[$file->entity_type] ?? [], true), 403, 'La imagen de la firma solo está disponible dentro del PDF del manifiesto.');
     }
 
     /**

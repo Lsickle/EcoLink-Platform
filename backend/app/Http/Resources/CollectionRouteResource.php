@@ -8,6 +8,7 @@ use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
 use App\Services\CollectionRouteEditor;
+use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLoadCalculator;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\GeoCapabilities;
@@ -72,7 +73,8 @@ class CollectionRouteResource
     public static function present(TransportRoute $route, bool $withOrganization = false): array
     {
         $route->loadMissing(self::RELATIONS);
-        $stops = $route->stops()->with(self::STOP_RELATIONS)->get();
+        // Spec 013 (contracts "collect"): el manifiesto vigente de cada recolección.
+        $stops = $route->stops()->with([...self::STOP_RELATIONS, 'transportSchedule.activeManifestLoad' => fn ($query) => $query->select(['id', 'transport_schedule_id', 'manifest_number', 'manifest_status_id', 'is_active'])->with('manifestStatus:id,code,name')->withCount('signatures')])->get();
 
         $capacityKg = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle);
         $capacityM3 = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle);
@@ -127,7 +129,7 @@ class CollectionRouteResource
             'started_at' => $route->started_at?->toJSON(),
             'finished_at' => $route->finished_at?->toJSON(),
             'cancelled_at' => $route->cancelled_at?->toJSON(),
-            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null))->values()->all(),
+            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null, $route))->values()->all(),
             'warnings' => [...CollectionRouteEditor::warnings($route, $stops, $totals), ...self::locationChangedWarnings($route)],
         ];
 
@@ -220,7 +222,7 @@ class CollectionRouteResource
      * @param  array<string, mixed>|null  $computed
      * @return array<string, mixed>
      */
-    private static function stop(TransportRouteStop $stop, ?array $computed): array
+    private static function stop(TransportRouteStop $stop, ?array $computed, TransportRoute $route): array
     {
         $base = [
             'id' => $stop->id,
@@ -290,6 +292,30 @@ class CollectionRouteResource
             'missing_weight' => $computed['stop_missing_weight'] ?? false,
             'missing_volume' => $computed['stop_missing_volume'] ?? false,
             'not_collected_reason' => $stop->not_collected_reason,
+            'manifest_load' => self::manifestLoad($schedule),
+            // Spec 013, quinta ronda: Recogida antes de la 013 y sin manifiesto -> botón "Generar manifiesto".
+            'can_generate_manifest' => CollectionRouteExecution::canGenerateManifest($route, $stop),
+        ];
+    }
+
+    /**
+     * Spec 013 (contracts "collect"): `{ id, manifest_number, status, signatures_done }`.
+     *
+     * @return array{id: int, manifest_number: string, status: array{code: string, name: string}|null, signatures_done: int}|null
+     */
+    private static function manifestLoad(mixed $schedule): ?array
+    {
+        $manifest = $schedule?->relationLoaded('activeManifestLoad') ? $schedule->activeManifestLoad : null;
+
+        if ($manifest === null) {
+            return null;
+        }
+
+        return [
+            'id' => $manifest->id,
+            'manifest_number' => $manifest->manifest_number,
+            'status' => $manifest->manifestStatus?->only(['code', 'name']),
+            'signatures_done' => (int) ($manifest->signatures_count ?? 0),
         ];
     }
 

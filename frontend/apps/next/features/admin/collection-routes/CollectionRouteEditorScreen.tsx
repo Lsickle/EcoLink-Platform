@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -29,8 +30,11 @@ import {
   type SuggestOrderProposal,
   finishCollectionRoute,
   startCollectionRoute,
+  issueCollectionRouteStopManifest,
+  missingManifestsOf,
   unloadCollectionRouteStop,
   updateCollectionRoute,
+  type MissingManifest,
   type CollectionRouteResourceVehicle,
   type CollectionRouteAny,
   type CollectionRouteDetail,
@@ -40,6 +44,9 @@ import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
 import { CollectionRouteStopList } from './CollectionRouteStopList'
+import { CorrectQuantitiesDialog } from './CorrectQuantitiesDialog'
+import { ManifestSigningDialog } from '../manifest-loads/ManifestSigningDialog'
+import { manifestStatusLabel } from '../manifest-loads/manifestFormat'
 import { PendingCollectionsPanel } from './PendingCollectionsPanel'
 import { RouteMapPanel } from './RouteMapPanel'
 import { SuggestOrderDialog } from './SuggestOrderDialog'
@@ -158,11 +165,15 @@ function suggestOrderReasonLabel(reason: string | null | undefined): string | nu
  */
 export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const { user } = useAuth()
+  const router = useRouter()
   const { isAuthorized } = useRequireAuth('transport_schedules.read')
   const permissions = user?.permissions ?? []
   const canUpdate = permissions.includes('transport_schedules.update')
   const canCancel = permissions.includes('transport_schedules.cancel')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
+  // Spec 013 (FR-020, cuarta ronda M1): firma el transportador con
+  // `manifest_loads.sign`; el personal de EcoLink no firma.
+  const canSignManifests = !isPlatformStaff && permissions.includes('manifest_loads.sign')
   // Organización dueña del recorrido: para la compatibilidad de plantas en el
   // editor (lógica local, nunca se manda al backend por sí sola).
   const tenantOrganizationId = isPlatformStaff ? null : (user?.tenant_organization_id ?? null)
@@ -200,6 +211,11 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const [cancelReason, setCancelReason] = useState('')
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [execution, setExecution] = useState<ExecutionTarget>(null)
+  // Spec 013: firma del manifiesto, corrección de cantidades y bloqueo RN-193.
+  const [signingManifestId, setSigningManifestId] = useState<number | null>(null)
+  const [correction, setCorrection] = useState<EditorPickupStop | null>(null)
+  const [missingManifests, setMissingManifests] = useState<{ message: string; list: MissingManifest[] } | null>(null)
+  const [issuedManifest, setIssuedManifest] = useState<{ id: number; manifest_number: string } | null>(null)
 
   // Spec 012b: origen del km de regreso, parada resaltada (mapa <-> lista),
   // polling de km, sede a confirmar y propuesta de "Sugerir orden".
@@ -269,16 +285,22 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     [reset]
   )
 
+  // Spec 013 (prueba en navegador): solo se aplica la respuesta de la última
+  // recarga; una vieja que llega tarde no pisa la tarjeta ya firmada.
+  const loadSeqRef = useRef(0)
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setIsLoading(true)
     try {
       const { collection_route: loaded } = await fetchCollectionRoute(routeId)
+      if (seq !== loadSeqRef.current) return
       applyRoute(loaded)
       setLoadError(null)
     } catch (error) {
+      if (seq !== loadSeqRef.current) return
       setLoadError(error instanceof Error ? error.message : 'Error inesperado.')
     } finally {
-      setIsLoading(false)
+      if (seq === loadSeqRef.current) setIsLoading(false)
     }
   }, [routeId, applyRoute])
 
@@ -566,6 +588,35 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     }
   }
 
+  // Quinta ronda (contracts "issue-manifest"): recolección Recogida sin
+  // manifiesto. 409 con `manifest_load` = ya existía, se va a él; 409 sin
+  // él = versión vieja (aviso de recarga); 422 en `stop` = el mensaje.
+  async function issueManifest(stopId: number | null) {
+    if (!route || route.read_only || stopId === null) return
+    setActionError(null)
+    setNotices([])
+    setIssuedManifest(null)
+    setIsWorking(true)
+    try {
+      const result = await issueCollectionRouteStopManifest(route.id, stopId, { expectedVersion: route.version })
+      applyRoute(result.collection_route)
+      setMissingManifests(null)
+      setIssuedManifest(result.manifest_load)
+    } catch (error) {
+      const existing = error instanceof ConflictError ? (error.body?.manifest_load as { id?: number } | undefined) : undefined
+      if (existing?.id) {
+        router.push(`/admin/manifest-loads/${existing.id}`)
+      } else if (error instanceof ConflictError) {
+        setHasConflict(true)
+      } else {
+        const errors = splitRouteErrors(error)
+        setActionError([...errors.general, ...Object.values(errors.fields)].join(' ') || null)
+      }
+    } finally {
+      setIsWorking(false)
+    }
+  }
+
   async function confirm() {
     if (!detail) return
     setConfirmOpen(false)
@@ -664,6 +715,61 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         <p className="text-sm text-destructive" role="alert">
           {actionError}
         </p>
+      )}
+      {issuedManifest && (
+        <div role="status" aria-label="Manifiesto generado" className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+          <span>{`Se generó el manifiesto ${issuedManifest.manifest_number}. Falta firmarlo.`}</span>
+          {canSignManifests ? (
+            <Button type="button" size="sm" onClick={() => setSigningManifestId(issuedManifest.id)}>
+              Ir a firmar
+            </Button>
+          ) : (
+            <Link href={`/admin/manifest-loads/${issuedManifest.id}`} className="font-medium text-primary underline-offset-4 hover:underline">
+              Ver manifiesto
+            </Link>
+          )}
+        </div>
+      )}
+      {missingManifests && (
+        <div role="alert" aria-label="Manifiestos sin firmar" className="flex flex-col gap-2 rounded-lg border border-destructive bg-destructive/5 p-3 text-sm">
+          <span className="font-medium">{missingManifests.message}</span>
+          <ul className="flex flex-col gap-1">
+            {missingManifests.list.map((item) => (
+              <li key={item.stop_id} className="flex flex-wrap items-center gap-2">
+                <span>
+                  {[`Parada ${item.stop_sequence ?? '—'}`, item.generator, item.branch].filter(Boolean).join(' · ')}
+                  {item.manifest_load_id === null ? ' · sin manifiesto' : ' · '}
+                </span>
+                {item.manifest_load_id !== null && (
+                  <Link href={`/admin/manifest-loads/${item.manifest_load_id}`} className="font-medium text-primary underline-offset-4 hover:underline">
+                    {`${item.manifest_number ?? 'Manifiesto'} (${manifestStatusLabel(item.status)})`}
+                  </Link>
+                )}
+                {item.manifest_load_id === null &&
+                  canUpdate &&
+                  editor.stops.some((candidate) => candidate.stop_type === 'PICKUP' && candidate.stop_id === item.stop_id && candidate.can_generate_manifest) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      aria-label={`Generar manifiesto de la parada ${item.stop_sequence ?? ''}`.trim()}
+                      disabled={isWorking}
+                      onClick={() => void issueManifest(item.stop_id)}
+                    >
+                      Generar manifiesto
+                    </Button>
+                  )}
+                {item.manifest_load_id !== null && canSignManifests && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => setSigningManifestId(item.manifest_load_id)}>
+                    {`Firmar ${item.manifest_number ?? 'manifiesto'}`}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <span className="text-xs text-muted-foreground">
+            Firme cada manifiesto (encargado del Generador y conductor) y vuelva a marcar el descargue.
+          </span>
+        </div>
       )}
       {missingUnloadMessage && (
         <p className="text-sm text-destructive" role="alert">
@@ -867,11 +973,26 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             isBusy={isWorking}
             onCollect={(stop) => setExecution({ mode: 'collect', stop })}
             onNotCollected={(stop) => setExecution({ mode: 'not_collected', stop })}
-            onUnload={(stop) =>
-              void runAction(() => unloadCollectionRouteStop(current.id, stop.stop_id ?? 0, { expectedVersion: current.version }), () => [
-                'Descargue registrado. La Solicitud de Descargue de la planta tomó las cantidades reales.',
-              ])
-            }
+            onUnload={(stop) => {
+              setMissingManifests(null)
+              void runAction(
+                async () => {
+                  try {
+                    return await unloadCollectionRouteStop(current.id, stop.stop_id ?? 0, { expectedVersion: current.version })
+                  } catch (error) {
+                    // RN-193 (FR-014): sin manifiesto firmado no hay "Descargado".
+                    const list = missingManifestsOf(error)
+                    if (list.length > 0) setMissingManifests({ message: error instanceof Error ? error.message : '', list })
+                    throw error
+                  }
+                },
+                () => ['Descargue registrado. La Solicitud de Descargue de la planta tomó las cantidades reales.']
+              )
+            }}
+            canSignManifests={canSignManifests}
+            onSignManifest={(stop) => stop.manifest_load && setSigningManifestId(stop.manifest_load.id)}
+            onCorrectQuantities={canUpdate ? (stop) => setCorrection(stop) : undefined}
+            onGenerateManifest={canUpdate ? (stop) => void issueManifest(stop.stop_id) : undefined}
           />
 
           <div className="flex flex-wrap items-end gap-3">
@@ -1159,9 +1280,64 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             setHasConflict(true)
           }}
           onDone={(updated) => {
+            const mode = execution.mode
+            const stopId = execution.stop.stop_id
             setExecution(null)
             applyRoute(updated)
-            setNotices([execution.mode === 'collect' ? 'Recolección marcada como recogida.' : 'Recolección marcada como no recogida. Se avisó al Generador.'])
+            setNotices([mode === 'collect' ? 'Recolección marcada como recogida. Firme el manifiesto de cargue.' : 'Recolección marcada como no recogida. Se avisó al Generador.'])
+            // Spec 013 (FR-001, FR-004): al marcar Recogido se abre la firma.
+            if (mode === 'collect' && canSignManifests) {
+              const collected = updated.stops.find((candidate) => candidate.id === stopId)
+              const manifest = collected && collected.stop_type === 'PICKUP' ? collected.manifest_load : null
+              if (manifest) setSigningManifestId(manifest.id)
+            }
+          }}
+        />
+      )}
+
+      {correction && (
+        <CorrectQuantitiesDialog
+          routeId={current.id}
+          version={current.version}
+          stop={correction}
+          onClose={() => setCorrection(null)}
+          onConflict={() => {
+            setCorrection(null)
+            setHasConflict(true)
+          }}
+          onDone={(result) => {
+            setCorrection(null)
+            applyRoute(result.collection_route)
+            setNotices([
+              result.voided_manifest_load
+                ? `Se anuló el manifiesto ${result.voided_manifest_load.manifest_number} y se generó ${result.manifest_load.manifest_number} para firmar.`
+                : `Se generó el manifiesto ${result.manifest_load.manifest_number} para firmar.`,
+            ])
+            if (canSignManifests) setSigningManifestId(result.manifest_load.id)
+          }}
+        />
+      )}
+
+      {signingManifestId !== null && (
+        <ManifestSigningDialog
+          manifestLoadId={signingManifestId}
+          onSigned={(signed) => {
+            // La tarjeta se actualiza con la respuesta de la firma, sin esperar
+            // la recarga; cualquier recarga en vuelo queda invalidada.
+            loadSeqRef.current += 1
+            setIsLoading(false)
+            applyRoute({
+              ...current,
+              stops: current.stops.map((stop) =>
+                stop.stop_type === 'PICKUP' && stop.manifest_load?.id === signed.id
+                  ? { ...stop, manifest_load: { ...stop.manifest_load, status: signed.status, signatures_done: signed.signatures.length } }
+                  : stop
+              ),
+            })
+          }}
+          onClose={() => {
+            setSigningManifestId(null)
+            void load()
           }}
         />
       )}

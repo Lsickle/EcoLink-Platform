@@ -27,6 +27,9 @@ import { executionStatusLabel, formatKm, formatQuantity } from './collectionRout
 import { stopLocation, stopPoint } from './stopGeo'
 import { legMatchesOrder, type Capacity, type EditorPickupStop, type EditorStop, type EditorUnloadStop, type StopLoad } from './useCollectionRouteEditor'
 
+// Spec 013: estados del manifiesto que aún admiten firma.
+const SIGNABLE_MANIFEST_STATUSES = ['GENERATED', 'PARTIALLY_SIGNED']
+
 // D7 / research R10: los textos de @dnd-kit vienen en inglés; se traducen.
 export const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
   draggable:
@@ -107,6 +110,14 @@ export interface CollectionRouteStopListProps {
   onCollect?: (stop: EditorPickupStop) => void
   onNotCollected?: (stop: EditorPickupStop) => void
   onUnload?: (stop: EditorUnloadStop) => void
+  /** Spec 013 (T076): retomar la firma del manifiesto de una recolección recogida. */
+  onSignManifest?: (stop: EditorPickupStop) => void
+  /** `manifest_loads.sign` (o personal de EcoLink); el backend decide igual (403). */
+  canSignManifests?: boolean
+  /** Spec 013 (T084, P4): corregir cantidades antes de "Descargado". */
+  onCorrectQuantities?: (stop: EditorPickupStop) => void
+  /** Quinta ronda: generar el manifiesto de una recolección que no lo tiene. */
+  onGenerateManifest?: (stop: EditorPickupStop) => void
   isBusy?: boolean
   /** Spec 012b (US2, FR-010): escribir un km (lo vuelve MANUAL). Sin esto, `onUpdate`. */
   onLegKmChange?: (key: string, km: number | null) => void
@@ -190,6 +201,10 @@ function SortableStopRow({
   onCollect,
   onNotCollected,
   onUnload,
+  onSignManifest,
+  canSignManifests = false,
+  onCorrectQuantities,
+  onGenerateManifest,
   isBusy = false,
   onLegKmChange,
   onRecalculateLeg,
@@ -244,6 +259,11 @@ function SortableStopRow({
   const execution = executionStatusLabel(stop.execution_status)
   const unloadKey = stop.stop_type === 'PICKUP' ? assignment[stop.key] : null
   const assignedUnload = unloadKey ? (stops.find((candidate) => candidate.key === unloadKey) as EditorUnloadStop | undefined) : undefined
+  // Spec 013: manifiesto vigente de la recolección recogida.
+  const manifest = stop.stop_type === 'PICKUP' ? (stop.manifest_load ?? null) : null
+  const manifestSignable = manifest !== null && SIGNABLE_MANIFEST_STATUSES.includes(manifest.status?.code ?? '')
+  const canCorrect =
+    executing && stop.stop_type === 'PICKUP' && stop.execution_status === 'COLLECTED' && assignedUnload?.execution_status === 'PENDING'
 
   return (
     <li
@@ -506,6 +526,41 @@ function SortableStopRow({
             <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onNotCollected?.(stop)}>
               Marcar no recogido
             </Button>
+          </div>
+        )}
+        {stop.stop_type === 'PICKUP' && stop.execution_status === 'COLLECTED' && (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {manifest ? (
+              <>
+                <Link
+                  href={`/admin/manifest-loads/${manifest.id}`}
+                  aria-label={`Manifiesto ${manifest.manifest_number}`}
+                  className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  {manifest.manifest_number}
+                </Link>
+                <Badge variant={manifest.status?.code === 'SIGNED' || manifest.status?.code === 'IN_TRANSIT' ? 'default' : 'outline'}>
+                  {manifest.status?.name ?? '—'}
+                </Badge>
+              </>
+            ) : (
+              <span className="text-xs text-muted-foreground">Sin manifiesto</span>
+            )}
+            {executing && !manifest && stop.stop_type === 'PICKUP' && stop.can_generate_manifest && onGenerateManifest && (
+              <Button type="button" size="sm" disabled={isBusy} onClick={() => onGenerateManifest(stop)}>
+                Generar manifiesto
+              </Button>
+            )}
+            {executing && manifestSignable && canSignManifests && onSignManifest && (
+              <Button type="button" size="sm" disabled={isBusy} onClick={() => onSignManifest(stop)}>
+                Firmar manifiesto
+              </Button>
+            )}
+            {canCorrect && onCorrectQuantities && (
+              <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onCorrectQuantities(stop)}>
+                Corregir cantidades
+              </Button>
+            )}
           </div>
         )}
         {executing && stop.execution_status === 'PENDING' && stop.stop_type === 'UNLOAD' && (

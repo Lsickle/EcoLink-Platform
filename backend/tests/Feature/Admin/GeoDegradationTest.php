@@ -8,14 +8,17 @@ use App\Services\Geo\FakeGeocoder;
 use App\Services\Geo\FakeRoutingService;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\ManifestLoadScenario;
 
 // Spec 012b (FR-022, SC-004, research R8, T087): con los servicios externos
 // caídos, sin cuota o sin clave, el ciclo completo de un recorrido funciona.
 
 beforeEach(function () {
     Notification::fake();
+    Storage::fake('manifests');
     $this->s = CollectionRouteScenario::make($this)->withConfirmedLocations();
 });
 
@@ -45,6 +48,8 @@ function geoFullCycle($test): TransportRoute
         ->map(fn ($item) => ['transport_schedule_item_id' => $item->id, 'actual_quantity' => (float) $item->scheduled_quantity])->all();
     $act("stops/{$a->id}/collect", ['items' => $items])->assertOk();
     $act("stops/{$b->id}/not-collected", ['reason' => 'Cerrado'])->assertOk();
+    // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
+    ManifestLoadScenario::signCollected($test, $a, $s->gestorUser);
     $act("stops/{$unload->id}/unload")->assertOk();
     $act('finish')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 

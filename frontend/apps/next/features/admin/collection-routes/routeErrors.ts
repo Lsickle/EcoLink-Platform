@@ -28,9 +28,13 @@ export const CONFLICT_MESSAGE =
 export function splitRouteErrors(error: unknown): RouteErrors {
   const result: RouteErrors = { fields: {}, stops: {}, general: [] }
   if (error instanceof ApiValidationError) {
+    // Spec 013 (RN-193, T077): con `missing_manifests` el editor muestra la
+    // lista estructurada (con enlaces); el texto plano de `manifests` sobra.
+    const hasMissingManifests = Array.isArray(error.body?.missing_manifests) && error.body.missing_manifests.length > 0
     for (const [key, messages] of Object.entries(error.errors)) {
       const message = messages[0]
       if (!message) continue
+      if (key === 'manifests' && hasMissingManifests) continue
       const stopMatch = /^stops\.(\d+)(\.|$)/.exec(key)
       if (stopMatch) {
         const index = Number(stopMatch[1])

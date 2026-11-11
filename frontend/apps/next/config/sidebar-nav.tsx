@@ -17,6 +17,7 @@ import type * as React from "react"
 import { LINKED_ORGANIZATIONS_URLS, type SidebarAudience } from "@/config/sidebar-visibility"
 import {
   AlertTriangleIcon,
+  ArchiveIcon,
   BuildingIcon,
   CalendarClockIcon,
   CalendarDaysIcon,
@@ -312,6 +313,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/manifest-loads",
         icon: <FileSignatureIcon />,
         permission: "manifest_loads.read",
+      },
+      // Spec 013 (FR-022, US6): conservación vencida, solo personal de
+      // EcoLink (el backend responde 403 a cualquier otro).
+      {
+        title: "Manifiestos con conservación vencida",
+        url: "/admin/manifest-loads/retention-expired",
+        icon: <ArchiveIcon />,
+        permission: "manifest_loads.read",
+        audience: "staff",
       },
       // Módulo Manifiesto de Descargue, Fase 5 (última fase del plan).
       {

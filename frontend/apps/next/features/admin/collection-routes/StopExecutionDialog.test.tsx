@@ -83,6 +83,25 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
     await waitFor(() => expect(notCollectedMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6, reason: 'El Generador no estaba.' }))
   })
 
+  // Spec 013 (T075, edge case): todas las cantidades en 0 -> el mensaje del servidor.
+  test('todas las cantidades en 0: muestra el mensaje del servidor y no cierra', async () => {
+    const onDone = vi.fn()
+    collectMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { items: ['Si no se recogió nada, márquela No recogido.'] })
+    )
+    render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={stop} onClose={vi.fn()} onDone={onDone} />)
+    fireEvent.change(screen.getByLabelText('Cantidad real de Biosanitarios (KG)'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('Cantidad real de Cortopunzantes (LT)'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
+    expect(await screen.findByText('Si no se recogió nada, márquela No recogido.')).toBeInTheDocument()
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  test('Recogido avisa que después se firma el manifiesto (FR-001)', () => {
+    render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={stop} onClose={vi.fn()} onDone={vi.fn()} />)
+    expect(screen.getByText('Al marcarla Recogido se genera el manifiesto de cargue para firmar en pantalla.')).toBeInTheDocument()
+  })
+
   test('muestra el error del servidor', async () => {
     notCollectedMock.mockRejectedValue(new ApiValidationError('Datos inválidos.', { reason: ['El motivo es demasiado corto.'] }))
     render(<StopExecutionDialog mode="not_collected" routeId={51} version={6} stop={stop} onClose={vi.fn()} onDone={vi.fn()} />)

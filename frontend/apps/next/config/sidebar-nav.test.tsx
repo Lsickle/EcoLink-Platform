@@ -74,4 +74,15 @@ describe('sidebar-nav', () => {
       permission: 'transport_schedules.read',
     })
   })
+
+  // Spec 013 (T087, FR-022): los manifiestos con conservación vencida, en
+  // Logística y solo para el personal de EcoLink.
+  test('"Manifiestos con conservación vencida" está en Logística, solo para el personal de EcoLink', () => {
+    const logistics = sidebarModuleGroups.find((group) => group.code === 'LOGISTICA')
+    expect(logistics?.items.find((item) => item.url === '/admin/manifest-loads/retention-expired')).toMatchObject({
+      title: 'Manifiestos con conservación vencida',
+      audience: 'staff',
+      permission: 'manifest_loads.read',
+    })
+  })
 })

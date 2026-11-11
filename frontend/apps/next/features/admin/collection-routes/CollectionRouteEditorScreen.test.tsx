@@ -13,6 +13,11 @@ const unloadStopMock = vi.fn()
 const fetchResourcesMock = vi.fn()
 const fetchUnloadBranchesMock = vi.fn()
 const pendingPanelPropsMock = vi.fn()
+const collectStopMock = vi.fn()
+const fetchManifestLoadMock = vi.fn()
+const correctQuantitiesMock = vi.fn()
+const issueManifestMock = vi.fn()
+const routerPushMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -25,12 +30,32 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     startCollectionRoute: (...args: unknown[]) => startRouteMock(...args),
     finishCollectionRoute: (...args: unknown[]) => finishRouteMock(...args),
     unloadCollectionRouteStop: (...args: unknown[]) => unloadStopMock(...args),
+    collectCollectionRouteStop: (...args: unknown[]) => collectStopMock(...args),
+    fetchManifestLoad: (...args: unknown[]) => fetchManifestLoadMock(...args),
+    correctCollectionRouteStopQuantities: (...args: unknown[]) => correctQuantitiesMock(...args),
+    issueCollectionRouteStopManifest: (...args: unknown[]) => issueManifestMock(...args),
     fetchCollectionRouteResources: (...args: unknown[]) => fetchResourcesMock(...args),
     fetchCollectionRouteUnloadBranches: (...args: unknown[]) => fetchUnloadBranchesMock(...args),
   }
 })
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: routerPushMock, replace: vi.fn() }) }))
+
+// Spec 013: jsdom no tiene canvas (research R10).
+vi.mock('signature_pad', () => ({
+  default: class {
+    clear() {}
+    isEmpty() {
+      return true
+    }
+    toDataURL() {
+      return ''
+    }
+    off() {}
+    addEventListener() {}
+    removeEventListener() {}
+  },
+}))
 
 // Panel de pendientes probado aparte: aquí solo su callback `onAdd`.
 vi.mock('./PendingCollectionsPanel', () => ({
@@ -592,5 +617,255 @@ describe('CollectionRouteEditorScreen: acciones (US5)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Poner en ruta' }))
     await waitFor(() => expect(startRouteMock).toHaveBeenCalledWith(51, { expectedVersion: 3 }))
     expect(await screen.findByText('En ruta')).toBeInTheDocument()
+  })
+})
+
+// Spec 013 (T075, T077, T084): manifiesto de cargue en la ejecución del recorrido.
+describe('CollectionRouteEditorScreen: manifiesto de cargue (spec 013)', () => {
+  const generated = { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'GENERATED', name: 'Generado' }, signatures_done: 0 }
+  const executing = (stops: unknown[], overrides: Record<string, unknown> = {}) =>
+    detail({ version: 6, status: { code: 'EJEC', name: 'En ejecución' }, stops, ...overrides })
+  const manifest = {
+    id: 77,
+    manifest_number: 'MAN-2026-000123',
+    version: 1,
+    status: { code: 'GENERATED', name: 'Generado' },
+    flow: { plant_masked: false },
+    transport_schedule: { id: 3301, schedule_number: 'PRG-31-XYZ' },
+    transport_route_stop_id: 901,
+    generator: { id: 77, legal_name: 'Clínica Norte', tax_id: null },
+    branch: { id: 140, name: 'Sede Calle 80', address: null, municipality: null },
+    carrier: { id: 31, legal_name: 'Transportes Andinos', tax_id: null },
+    vehicle: { plate_number: 'TSX123' },
+    driver: { full_name: 'Luis Pérez', document_type: 'CC', document_number: '1' },
+    destination_plant: null,
+    collected_at: '2026-11-12T15:20:00Z',
+    items: [],
+    signatures: [],
+    next_signer: 'GENERATOR_REPRESENTATIVE',
+    preview: null,
+    content_hash: null,
+    document: { document_hash: null, file_sha256: null, file_size_bytes: null, template_version: 'v1', pdf_available: false },
+    retention: { until: null, expired: false },
+    void: null,
+    replaced_by: null,
+    replaces: null,
+    deliveries: [],
+    signer_defaults: null,
+    permissions: { can_sign: true, signable_roles: ['GENERATOR_REPRESENTATIVE', 'DRIVER'], can_resend: false, can_download: false },
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      tenant_organization_id: 31,
+      permissions: ['transport_schedules.read', 'transport_schedules.update', 'manifest_loads.read', 'manifest_loads.sign'],
+    }
+    fetchResourcesMock.mockResolvedValue(resources())
+    fetchUnloadBranchesMock.mockResolvedValue({ data: [unloadBranch()] })
+    fetchManifestLoadMock.mockResolvedValue({ manifest_load: manifest })
+  })
+
+  test('después de "Recogido" se abre el panel de firma, a pantalla completa en el celular (390 px)', async () => {
+    collectStopMock.mockResolvedValue({
+      collection_route: executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()], { version: 7 }),
+    })
+    await renderEditor(executing([pickupStop(), unloadStop()]))
+
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Marcar recogido' }))
+    const executionDialog = await screen.findByRole('dialog')
+    fireEvent.click(within(executionDialog).getByRole('button', { name: 'Marcar recogido' }))
+    await waitFor(() => expect(collectStopMock).toHaveBeenCalled())
+
+    const dialog = await screen.findByTestId('manifest-signing-dialog')
+    expect(dialog.className).toContain('h-dvh')
+    expect(dialog.className).toContain('max-w-full')
+    expect(dialog.className).toContain('rounded-none')
+    // Prueba en navegador: a 390 px medía 404. La rejilla del diálogo no crece
+    // con el contenido (minmax(0, 1fr)) ni se sale del viewport.
+    expect(dialog.className).toContain('grid-cols-1')
+    expect(dialog.className).toContain('min-w-0')
+    expect(dialog.className).toContain('overflow-x-hidden')
+    await waitFor(() => expect(fetchManifestLoadMock).toHaveBeenCalledWith(77))
+    expect(await within(dialog).findByRole('checkbox', { name: 'No está registrado como contacto' })).toBeInTheDocument()
+  })
+
+  test('la parada recogida muestra el estado del manifiesto y "Firmar manifiesto" para retomar', async () => {
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
+    const row = stopRows()[0]!
+    expect(within(row).getByRole('link', { name: 'Manifiesto MAN-2026-000123' })).toHaveAttribute('href', '/admin/manifest-loads/77')
+    expect(within(row).getByText('Generado')).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Firmar manifiesto' }))
+    expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+  })
+
+  // Cuarta ronda (M1): el personal de EcoLink no firma.
+  test('el personal de EcoLink no ve "Firmar manifiesto"', async () => {
+    currentUser = { ...currentUser, is_platform_staff: true }
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
+    expect(within(stopRows()[0]!).getByRole('link', { name: 'Manifiesto MAN-2026-000123' })).toBeInTheDocument()
+    expect(within(stopRows()[0]!).queryByRole('button', { name: 'Firmar manifiesto' })).not.toBeInTheDocument()
+  })
+
+  test('un manifiesto ya firmado no ofrece "Firmar manifiesto"', async () => {
+    await renderEditor(
+      executing([
+        pickupStop({ execution_status: 'COLLECTED', manifest_load: { ...generated, status: { code: 'SIGNED', name: 'Firmado' }, signatures_done: 2 } }),
+        unloadStop(),
+      ])
+    )
+    expect(within(stopRows()[0]!).getByText('Firmado')).toBeInTheDocument()
+    expect(within(stopRows()[0]!).queryByRole('button', { name: 'Firmar manifiesto' })).not.toBeInTheDocument()
+  })
+
+  test('"Descargado" sin manifiesto firmado (RN-193): motivo, lista con enlaces y "sin manifiesto"', async () => {
+    unloadStopMock.mockRejectedValue(
+      new ApiValidationError(
+        'Falta el manifiesto firmado de 2 recolecciones de este descargue.',
+        { manifests: ['Falta el manifiesto firmado de: parada 1 y parada 3.'] },
+        {
+          message: 'Falta el manifiesto firmado de 2 recolecciones de este descargue.',
+          missing_manifests: [
+            { stop_id: 901, stop_sequence: 1, generator: 'Clínica Norte', branch: 'Sede Calle 80', manifest_load_id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' } },
+            { stop_id: 903, stop_sequence: 3, generator: 'Hotel Sur', branch: 'Principal', manifest_load_id: null, manifest_number: null, status: null },
+          ],
+        }
+      )
+    )
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
+    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
+
+    const list = await screen.findByRole('alert', { name: 'Manifiestos sin firmar' })
+    expect(within(list).getByText('Falta el manifiesto firmado de 2 recolecciones de este descargue.')).toBeInTheDocument()
+    expect(within(list).getByText(/Parada 1 · Clínica Norte · Sede Calle 80/)).toBeInTheDocument()
+    expect(within(list).getByRole('link', { name: 'MAN-2026-000123 (Parcialmente firmado)' })).toHaveAttribute('href', '/admin/manifest-loads/77')
+    expect(within(list).getByText(/Parada 3 · Hotel Sur · Principal · sin manifiesto/)).toBeInTheDocument()
+    expect(within(list).getByText(/Firme cada manifiesto/)).toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: 'Firmar MAN-2026-000123' }))
+    expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+  })
+
+  test('"Corregir cantidades" solo en paradas Recogidas cuyo descargue está pendiente (P4)', async () => {
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
+    expect(within(stopRows()[0]!).getByRole('button', { name: 'Corregir cantidades' })).toBeInTheDocument()
+  })
+
+  test('sin "Corregir cantidades" si el descargue asignado ya se hizo', async () => {
+    await renderEditor(
+      executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop({ execution_status: 'UNLOADED' })])
+    )
+    expect(within(stopRows()[0]!).queryByRole('button', { name: 'Corregir cantidades' })).not.toBeInTheDocument()
+  })
+
+  test('al corregir, abre la firma del manifiesto nuevo', async () => {
+    correctQuantitiesMock.mockResolvedValue({
+      collection_route: executing(
+        [pickupStop({ execution_status: 'COLLECTED', manifest_load: { ...generated, id: 78, manifest_number: 'MAN-2026-000124' } }), unloadStop()],
+        { version: 7 }
+      ),
+      voided_manifest_load: { id: 77, manifest_number: 'MAN-2026-000123' },
+      manifest_load: { id: 78, manifest_number: 'MAN-2026-000124', status: { code: 'GENERATED', name: 'Generado' } },
+    })
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Corregir cantidades' }))
+    const correction = await screen.findByRole('dialog')
+    fireEvent.change(within(correction).getByLabelText(/Motivo de la corrección/), { target: { value: 'Pesaje en báscula' } })
+    fireEvent.click(within(correction).getByRole('button', { name: 'Corregir cantidades' }))
+    await waitFor(() => expect(correctQuantitiesMock).toHaveBeenCalled())
+    expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+    await waitFor(() => expect(fetchManifestLoadMock).toHaveBeenCalledWith(78))
+    expect(screen.getByText(/Se anuló el manifiesto MAN-2026-000123/)).toBeInTheDocument()
+  })
+})
+
+// Quinta ronda (contracts): recolecciones Recogidas antes de la spec 013, sin manifiesto.
+describe('CollectionRouteEditorScreen: "Generar manifiesto" (quinta ronda)', () => {
+  const executing = (stops: unknown[], overrides: Record<string, unknown> = {}) =>
+    detail({ version: 6, status: { code: 'EJEC', name: 'En ejecución' }, stops, ...overrides })
+  const withoutManifest = () => pickupStop({ execution_status: 'COLLECTED', manifest_load: null, can_generate_manifest: true })
+  const issued = { id: 79, manifest_number: 'MAN-2026-000125', status: { code: 'GENERATED', name: 'Generado' } }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      tenant_organization_id: 31,
+      permissions: ['transport_schedules.read', 'transport_schedules.update', 'manifest_loads.read', 'manifest_loads.sign'],
+    }
+    fetchResourcesMock.mockResolvedValue(resources())
+    fetchUnloadBranchesMock.mockResolvedValue({ data: [unloadBranch()] })
+    fetchManifestLoadMock.mockReturnValue(new Promise(() => {}))
+  })
+
+  test('solo con can_generate_manifest aparece en la parada; 201 actualiza el recorrido y ofrece firmar', async () => {
+    issueManifestMock.mockResolvedValue({
+      collection_route: executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: { ...issued, signatures_done: 0 } }), unloadStop()], { version: 7 }),
+      manifest_load: issued,
+    })
+    await renderEditor(executing([withoutManifest(), unloadStop()]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Generar manifiesto' }))
+    await waitFor(() => expect(issueManifestMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))
+
+    const offer = await screen.findByRole('status', { name: 'Manifiesto generado' })
+    expect(within(offer).getByText(/Se generó el manifiesto MAN-2026-000125/)).toBeInTheDocument()
+    expect(within(stopRows()[0]!).getByRole('link', { name: 'Manifiesto MAN-2026-000125' })).toBeInTheDocument()
+    fireEvent.click(within(offer).getByRole('button', { name: 'Ir a firmar' }))
+    expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+    expect(fetchManifestLoadMock).toHaveBeenCalledWith(79)
+  })
+
+  test('sin can_generate_manifest no aparece', async () => {
+    await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: null, can_generate_manifest: false }), unloadStop()]))
+    expect(screen.queryByRole('button', { name: 'Generar manifiesto' })).not.toBeInTheDocument()
+  })
+
+  test('409 con manifest_load: ya existía y lleva a ese manifiesto', async () => {
+    issueManifestMock.mockRejectedValue(new ConflictError('La recolección ya tiene manifiesto.', { manifest_load: issued }))
+    await renderEditor(executing([withoutManifest(), unloadStop()]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Generar manifiesto' }))
+    await waitFor(() => expect(routerPushMock).toHaveBeenCalledWith('/admin/manifest-loads/79'))
+    expect(screen.queryByText(/Otra persona modificó este recorrido/)).not.toBeInTheDocument()
+  })
+
+  test('409 sin manifest_load: versión vieja, pide recargar', async () => {
+    issueManifestMock.mockRejectedValue(new ConflictError('El recorrido cambió.', { collection_route: { id: 51 } }))
+    await renderEditor(executing([withoutManifest(), unloadStop()]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Generar manifiesto' }))
+    expect(await screen.findByText(/Otra persona modificó este recorrido/)).toBeInTheDocument()
+    expect(routerPushMock).not.toHaveBeenCalled()
+  })
+
+  test('422 en stop: muestra el mensaje', async () => {
+    issueManifestMock.mockRejectedValue(new ApiValidationError('Datos inválidos.', { stop: ['La parada no está Recogida.'] }))
+    await renderEditor(executing([withoutManifest(), unloadStop()]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Generar manifiesto' }))
+    expect(await screen.findByText('La parada no está Recogida.')).toBeInTheDocument()
+  })
+
+  test('en el bloqueo RN-193, la recolección sin manifiesto ofrece "Generar manifiesto"', async () => {
+    unloadStopMock.mockRejectedValue(
+      new ApiValidationError(
+        'Falta el manifiesto firmado de 1 recolección de este descargue.',
+        { manifests: ['Falta el manifiesto firmado de: parada 1.'] },
+        {
+          missing_manifests: [
+            { stop_id: 901, stop_sequence: 1, generator: 'Clínica Norte', branch: 'Sede Calle 80', manifest_load_id: null, manifest_number: null, status: null },
+          ],
+        }
+      )
+    )
+    issueManifestMock.mockResolvedValue({
+      collection_route: executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: { ...issued, signatures_done: 0 } }), unloadStop()], { version: 7 }),
+      manifest_load: issued,
+    })
+    await renderEditor(executing([withoutManifest(), unloadStop()]))
+    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
+    const list = await screen.findByRole('alert', { name: 'Manifiestos sin firmar' })
+    fireEvent.click(within(list).getByRole('button', { name: 'Generar manifiesto de la parada 1' }))
+    await waitFor(() => expect(issueManifestMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))
+    expect(await screen.findByRole('status', { name: 'Manifiesto generado' })).toBeInTheDocument()
   })
 })

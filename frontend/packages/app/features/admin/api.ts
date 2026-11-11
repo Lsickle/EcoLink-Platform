@@ -1,4 +1,4 @@
-import { apiFetch, apiUrl } from '../../lib/api-client'
+import { ApiValidationError, apiFetch, apiUrl } from '../../lib/api-client'
 import type {
   CollectionRouteAny,
   CollectionRouteBoard,
@@ -45,8 +45,6 @@ import type {
   LinkedOrganizationRow,
   AdminGeneratorSubgestorRelationship,
   AdminGestorCarrierAuthorization,
-  AdminManifestLoad,
-  AdminManifestLoadDetail,
   AdminManifestUnload,
   AdminManifestUnloadDetail,
   AdminMunicipality,
@@ -187,7 +185,13 @@ import type {
   UpdateUnloadRequestPayload,
   RejectWastePayload,
   RoleActivityEvent,
-  SignManifestLoadPayload,
+  CreateManifestLoadSignaturePayload,
+  CorrectCollectionRouteStopQuantitiesResult,
+  IssueCollectionRouteStopManifestResult,
+  ManifestLoadDelivery,
+  ManifestLoadDetail,
+  ManifestLoadRow,
+  MissingManifest,
   SignManifestUnloadPayload,
   TreatmentApprovalCommercialStatus,
   TreatmentApprovalTechnicalStatus,
@@ -231,7 +235,9 @@ import type {
 
 export { apiUrl } from '../../lib/api-client'
 
-export { ApiValidationError, ConflictError, GeoServiceError, RateLimitError } from '../../lib/api-client'
+export { ApiValidationError, ConflictError, ForbiddenError, GeoServiceError, RateLimitError } from '../../lib/api-client'
+
+export { MANIFEST_SIGNER_DOCUMENT_TYPES } from './types'
 
 function buildQuery(params: Record<string, number | string | undefined>): string {
   const query = new URLSearchParams()
@@ -3339,6 +3345,38 @@ export async function unloadCollectionRouteStop(
   return postRouteAction(`${id}/stops/${stopId}/unload`, { expected_version: params.expectedVersion })
 }
 
+// Spec 013 (FR-011, US4, P2–P4): solo con el recorrido En ruta, la parada
+// Recogida y su descargue pendiente. Si el manifiesto vigente tiene alguna
+// firma y falta `confirmVoid`, 422 con `code: CONFIRM_VOID_REQUIRED`.
+export async function correctCollectionRouteStopQuantities(
+  id: number | string,
+  stopId: number | string,
+  params: {
+    expectedVersion: number
+    reason: string
+    confirmVoid?: boolean
+    items: Array<{ transport_schedule_item_id: number; actual_quantity: number }>
+  }
+): Promise<CorrectCollectionRouteStopQuantitiesResult> {
+  return postRouteAction(`${id}/stops/${stopId}/correct-quantities`, {
+    expected_version: params.expectedVersion,
+    reason: params.reason,
+    ...(params.confirmVoid ? { confirm_void: true } : {}),
+    items: params.items,
+  })
+}
+
+// Quinta ronda (contracts): manifiesto de una recolección marcada Recogido
+// antes de la spec 013. 409 con `manifest_load` = ya existía; 409 sin él =
+// versión vieja; 422 en `stop` si el recorrido o la parada no lo permiten.
+export async function issueCollectionRouteStopManifest(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number }
+): Promise<IssueCollectionRouteStopManifestResult> {
+  return postRouteAction(`${id}/stops/${stopId}/issue-manifest`, { expected_version: params.expectedVersion })
+}
+
 export async function finishCollectionRoute(
   id: number | string,
   params: { expectedVersion: number }
@@ -3431,6 +3469,8 @@ export async function createTransportRoute(
 // hallazgo de seguridad ya cerrado -- ver docblock completo de
 // `ManifestLoadController`/AVISO en `AdminManifestLoad` (types.ts)).
 
+// Spec 013 (US5, contracts "GET /manifest-loads"): filas del presenter, ya
+// filtradas por acceso; `retention` = `active` | `expired`.
 export async function fetchManifestLoads(
   params: {
     page?: number
@@ -3438,29 +3478,82 @@ export async function fetchManifestLoads(
     search?: string
     organizationId?: number | string
     status?: string
+    retention?: 'active' | 'expired'
   } = {}
-): Promise<Paginated<AdminManifestLoad>> {
+): Promise<Paginated<ManifestLoadRow>> {
   const query = buildQuery({
     page: params.page,
     per_page: params.perPage,
     search: params.search,
     organization_id: params.organizationId,
     status: params.status,
+    retention: params.retention,
   })
   return apiFetch(`/api/admin/manifest-loads${query}`)
 }
 
-export async function fetchManifestLoad(id: number | string): Promise<{ manifest_load: AdminManifestLoadDetail }> {
+// Spec 013 (FR-022, US6): solo el personal de EcoLink; ordenado por
+// `retention_until` ascendente, incluye los anulados. Nada se borra.
+export async function fetchRetentionExpiredManifestLoads(
+  params: { organizationId?: number | string; year?: number; page?: number; perPage?: number } = {}
+): Promise<Paginated<ManifestLoadRow>> {
+  const query = buildQuery({
+    organization_id: params.organizationId,
+    year: params.year,
+    page: params.page,
+    per_page: params.perPage,
+  })
+  return apiFetch(`/api/admin/manifest-loads/retention-expired${query}`)
+}
+
+export async function fetchManifestLoad(id: number | string): Promise<{ manifest_load: ManifestLoadDetail }> {
   return apiFetch(`/api/admin/manifest-loads/${id}`)
 }
 
-// POST /api/admin/manifest-loads -- ver `ManifestLoadController::store()`. La
-// respuesta real del backend es `manifestLoad->fresh(['items',
-// 'manifestStatus', 'carrierOrganization:id,legal_name', 'vehicle',
-// 'transportPersonnel'])` -- el caller (formulario de creación, embebido en
-// `TransportScheduleDetailScreen.tsx`) solo necesita `id` para redirigir al
-// detalle (que sí hace un `show()` completo), mismo criterio que
-// `createTransportSchedule()`.
+// Spec 013 (FR-004 a FR-007, FR-020, P9): reemplaza al viejo `/sign`, que
+// responde 410. 409 (`ConflictError`): versión o huella del contenido
+// distintas; 403 (`ForbiddenError`): el actor no puede firmar ese rol.
+export async function createManifestLoadSignature(
+  id: number | string,
+  payload: CreateManifestLoadSignaturePayload
+): Promise<{ manifest_load: ManifestLoadDetail }> {
+  return apiFetch(`/api/admin/manifest-loads/${id}/signatures`, { method: 'POST', body: JSON.stringify(payload) })
+}
+
+// Spec 013 (US1-5, CU-034.12): bytes guardados, nunca regenerados.
+export function manifestLoadPdfUrl(id: number | string): string {
+  return apiUrl(`/api/admin/manifest-loads/${id}/pdf`)
+}
+
+// Misma descarga autenticada que `downloadFile()` (RN-181): un `<a href>`
+// plano no manda `Accept: application/json` ni deja mostrar el 409 de
+// integridad o el 404 de "aún sin PDF".
+export async function downloadManifestLoadPdf(id: number | string, manifestNumber: string): Promise<void> {
+  saveBlob(await fetchAuthenticatedBlob(`/api/admin/manifest-loads/${id}/pdf`), `${manifestNumber}.pdf`)
+}
+
+// Spec 013 (FR-017, P7): transportador y personal de EcoLink. Sin
+// `recipientId`, a todos los destinatarios actuales. 429 -> `RateLimitError`.
+export async function resendManifestLoadDelivery(
+  id: number | string,
+  recipientId?: number
+): Promise<{ delivery: ManifestLoadDelivery }> {
+  return apiFetch(`/api/admin/manifest-loads/${id}/deliveries`, {
+    method: 'POST',
+    body: JSON.stringify(recipientId ? { recipient_id: recipientId } : {}),
+  })
+}
+
+// RN-193 (contracts "unload"): recolecciones del descargue sin manifiesto
+// firmado, tal como las manda el 422. Cualquier otro error -> [].
+export function missingManifestsOf(error: unknown): MissingManifest[] {
+  if (!(error instanceof ApiValidationError)) return []
+  const list = error.body?.missing_manifests
+  return Array.isArray(list) ? (list as MissingManifest[]) : []
+}
+
+// POST /api/admin/manifest-loads -- flujo viejo (FR-003): sin firmante. El
+// caller solo necesita `id` para redirigir al detalle.
 export async function createManifestLoad(
   payload: CreateManifestLoadPayload
 ): Promise<{ manifest_load: { id: number; manifest_number: string } }> {
@@ -3470,16 +3563,6 @@ export async function createManifestLoad(
 // POST .../generate -- Draft -> Generated (rol LOGÍSTICA, lado transportador).
 export async function generateManifestLoad(id: number | string): Promise<{ manifest_load: { id: number } }> {
   return apiFetch(`/api/admin/manifest-loads/${id}/generate`, { method: 'POST' })
-}
-
-// POST .../sign -- ver `ManifestLoadController::sign()`. Recalcula el estado
-// automáticamente (Generated/PartiallySigned/Signed según cuántas firmas
-// haya) -- el caller siempre recarga el detalle completo después.
-export async function signManifestLoad(
-  id: number | string,
-  payload: SignManifestLoadPayload
-): Promise<{ manifest_load: { id: number } }> {
-  return apiFetch(`/api/admin/manifest-loads/${id}/sign`, { method: 'POST', body: JSON.stringify(payload) })
 }
 
 // POST .../start-transit -- Signed -> InTransit. RN-193 (ya gateada

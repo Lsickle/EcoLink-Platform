@@ -22,6 +22,8 @@ use App\Policies\CollectionRoutePolicy;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLifecycle;
+use App\Services\CollectionRouteMissingManifests;
+use App\Services\ManifestLoadVersionConflict;
 use App\Services\CollectionRouteVersionConflict;
 use App\Services\Geo\Contracts\RouteOptimizer;
 use App\Services\Geo\Contracts\RoutingService;
@@ -859,6 +861,81 @@ class CollectionRouteController extends Controller
     }
 
     /** US6 (FR-030). */
+    /**
+     * Spec 013 (US4, FR-011, contracts "correct-quantities"): corrige las
+     * cantidades reales, anula el manifiesto vigente y genera otro (RN-195).
+     */
+    public function correctQuantities(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer'],
+            'reason' => ['required', 'string', 'min:3', 'max:2000'],
+            'confirm_void' => ['sometimes', 'boolean'],
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.transport_schedule_item_id' => ['required', 'integer'],
+            'items.*.actual_quantity' => ['required', 'numeric', 'min:0', 'max:9999999'],
+        ]);
+
+        return $this->withVersionConflict(function () use ($request, $route, $stop, $actor, $data) {
+            try {
+                $result = CollectionRouteExecution::correctQuantities($route, $stop, $data['expected_version'], $data['items'], $data['reason'], (bool) ($data['confirm_void'] ?? false), $actor);
+            } catch (ValidationException $exception) {
+                if ($exception->errorBag !== 'CONFIRM_VOID_REQUIRED') {
+                    throw $exception;
+                }
+
+                return response()->json(['message' => $exception->errors()['confirm_void'][0], 'code' => 'CONFIRM_VOID_REQUIRED', 'errors' => $exception->errors()], 422);
+            }
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_CORRECT_QUANTITIES', 'SUCCESS', "Recorrido '{$result['route']->route_code}': cantidades corregidas.", $actor, [
+                'transport_route_id' => $result['route']->id, 'stop_id' => $stop->id,
+                'voided_manifest_load_id' => $result['voided']->id, 'manifest_load_id' => $result['manifest']->id,
+            ]);
+
+            return response()->json([
+                'collection_route' => CollectionRouteResource::present($result['route'], self::exposesOrganization()),
+                'voided_manifest_load' => ['id' => $result['voided']->id, 'manifest_number' => $result['voided']->manifest_number],
+                'manifest_load' => ['id' => $result['manifest']->id, 'manifest_number' => $result['manifest']->manifest_number, 'status' => $result['manifest']->manifestStatus?->only(['code', 'name'])],
+            ]);
+        });
+    }
+
+    /**
+     * Spec 013, quinta ronda: genera el manifiesto de una recolección que se
+     * marcó "Recogido" antes de la spec 013 (sin manifiesto, RN-193). Mismos
+     * permisos que "Recogido". 409 con el existente si ya tiene uno vigente.
+     */
+    public function issueManifest(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $data = $request->validate(['expected_version' => ['required', 'integer']]);
+
+        return $this->withVersionConflict(function () use ($request, $route, $stop, $actor, $data) {
+            try {
+                $result = CollectionRouteExecution::issueMissingManifest($route, $stop, $data['expected_version'], $actor);
+            } catch (ManifestLoadVersionConflict $conflict) {
+                $existing = $conflict->manifestLoad;
+
+                return response()->json([
+                    'message' => $conflict->getMessage(),
+                    'manifest_load' => ['id' => $existing->id, 'manifest_number' => $existing->manifest_number, 'status' => $existing->manifestStatus?->only(['code', 'name'])],
+                ], 409);
+            }
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ISSUE_MANIFEST', 'SUCCESS', "Recorrido '{$result['route']->route_code}': manifiesto generado para una recolección sin manifiesto.", $actor, [
+                'transport_route_id' => $result['route']->id, 'stop_id' => $stop->id, 'manifest_load_id' => $result['manifest']->id,
+            ]);
+
+            return response()->json([
+                'collection_route' => CollectionRouteResource::present($result['route'], self::exposesOrganization()),
+                'manifest_load' => ['id' => $result['manifest']->id, 'manifest_number' => $result['manifest']->manifest_number, 'status' => $result['manifest']->manifestStatus?->only(['code', 'name'])],
+            ], 201);
+        });
+    }
+
     public function finish(Request $request, TransportRoute $route): JsonResponse
     {
         return $this->execute($request, $route, 'finish', [], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteExecution::finish($route, $data['expected_version'], $actor));
@@ -875,7 +952,16 @@ class CollectionRouteController extends Controller
         $data = $request->validate(['expected_version' => ['required', 'integer'], ...$rules]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data, $event, $action) {
-            $updated = $action($route, $actor, $data);
+            try {
+                $updated = $action($route, $actor, $data);
+            } catch (CollectionRouteMissingManifests $missing) {
+                // Spec 013 (RN-193, contracts "unload"): 422 con la lista para enlazar.
+                return response()->json([
+                    'message' => $missing->headline,
+                    'errors' => $missing->errors(),
+                    'missing_manifests' => $missing->missing,
+                ], 422);
+            }
 
             $this->logSecurityEvent($request, 'COLLECTION_ROUTE_'.strtoupper($event), 'SUCCESS', "Recorrido '{$updated->route_code}': {$event}.", $actor, [
                 'transport_route_id' => $updated->id, 'organization_id' => $updated->organization_id,

@@ -129,6 +129,17 @@ class TransportSchedule extends Model
         return $this->hasOne(TransportRouteStop::class);
     }
 
+    /** Spec 013 (FR-002): el manifiesto de cargue vigente de esta recolección. */
+    public function activeManifestLoad(): HasOne
+    {
+        return $this->hasOne(ManifestLoad::class)->where('is_active', true);
+    }
+
+    public function manifestLoads(): HasMany
+    {
+        return $this->hasMany(ManifestLoad::class);
+    }
+
     public function createdBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

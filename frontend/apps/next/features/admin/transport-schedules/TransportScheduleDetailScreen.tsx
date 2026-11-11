@@ -23,7 +23,6 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { createManifestLoadSchema } from 'app/features/admin/schemas'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
-import { ContactSearchSelect } from '../ContactSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 
 function errorMessage(error: unknown, key: string): string {
@@ -78,13 +77,11 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
  * duplicados (`manifest_loads_active_unique`) si se intenta generar más de
  * uno para la misma programación.
  *
- * `ContactSearchSelect` recibe `transportScheduleId={scheduleId}` (lote
- * 2026-07-19, cierre del gap "0 resultados" señalado en un lote anterior):
- * `OrganizationController::searchContacts()` ahora acota la búsqueda del
- * firmante a la organización Generadora real de ESTA programación (en vez de
- * la organización del actor), para que un actor de tenant normal (Gestor/
- * transportador, no platform staff) también pueda encontrar contactos del
- * Generador al crear el manifiesto.
+ * Spec 013 (FR-003, T082): "Generar Manifiesto de Cargue" ya no pide el
+ * firmante del Generador. El encargado y el conductor firman después en
+ * pantalla, desde el detalle del manifiesto. Una programación que es parte de
+ * un recorrido no ofrece la acción (su manifiesto se genera al marcarla
+ * Recogido; el backend responde 422 en `transport_schedule_id`).
  */
 export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: number | string }) {
   const router = useRouter()
@@ -101,8 +98,6 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
   const [isCancelling, setIsCancelling] = useState(false)
 
   const [manifestDialogOpen, setManifestDialogOpen] = useState(false)
-  const [generatorSignerPersonId, setGeneratorSignerPersonId] = useState<number | null>(null)
-  const [generatorSignerPersonLabel, setGeneratorSignerPersonLabel] = useState<string | null>(null)
   const [manifestLoadDate, setManifestLoadDate] = useState('')
   const [manifestObservations, setManifestObservations] = useState('')
   const [manifestFormError, setManifestFormError] = useState<string | null>(null)
@@ -172,8 +167,6 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
   }
 
   function resetManifestForm() {
-    setGeneratorSignerPersonId(null)
-    setGeneratorSignerPersonLabel(null)
     setManifestLoadDate('')
     setManifestObservations('')
     setManifestFormError(null)
@@ -190,7 +183,6 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
 
     const parsed = createManifestLoadSchema.safeParse({
       transportScheduleId: Number(scheduleId),
-      generatorSignerPersonId: generatorSignerPersonId ?? 0,
       loadDate: manifestLoadDate,
       observations: manifestObservations,
     })
@@ -204,14 +196,13 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
     try {
       const { manifest_load: created } = await createManifestLoad({
         transport_schedule_id: parsed.data.transportScheduleId,
-        generator_signer_person_id: parsed.data.generatorSignerPersonId,
         load_date: parsed.data.loadDate || undefined,
         observations: parsed.data.observations || undefined,
       })
       handleManifestDialogOpenChange(false)
       router.push(`/admin/manifest-loads/${created.id}`)
     } catch (error) {
-      setManifestFormError(errorMessage(error, 'generator_signer_person_id'))
+      setManifestFormError(errorMessage(error, 'transport_schedule_id'))
     } finally {
       setIsCreatingManifest(false)
     }
@@ -292,25 +283,9 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
                     <DialogTitle>Generar Manifiesto de Cargue</DialogTitle>
                   </DialogHeader>
                   <form onSubmit={handleCreateManifest} className="flex flex-col gap-4" noValidate>
-                    <ContactSearchSelect
-                      label="Firmante del Generador"
-                      htmlId="manifestGeneratorSignerPersonId"
-                      required
-                      selectedId={generatorSignerPersonId}
-                      selectedLabel={generatorSignerPersonLabel}
-                      transportScheduleId={scheduleId}
-                      onSelect={(result) => {
-                        setGeneratorSignerPersonId(result.id)
-                        setGeneratorSignerPersonLabel(`${result.first_name} ${result.last_name} (${result.document_number})`)
-                      }}
-                      onClear={() => {
-                        setGeneratorSignerPersonId(null)
-                        setGeneratorSignerPersonLabel(null)
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Debe ser un contacto de la organización Generadora dueña de la sede de origen ({detail.source_branch.name}),
-                      no de tu propia organización.
+                    <p className="text-sm text-muted-foreground">
+                      El manifiesto se genera con las cantidades programadas. Después, el encargado del Generador y el
+                      conductor lo firman: se firma en pantalla desde el detalle del manifiesto.
                     </p>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestLoadDate">

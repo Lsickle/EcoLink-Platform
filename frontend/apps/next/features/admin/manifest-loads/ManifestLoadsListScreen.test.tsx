@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { ManifestLoadRow } from 'app/features/admin/api'
 import { ManifestLoadsListScreen } from './ManifestLoadsListScreen'
 
 const fetchManifestLoadsMock = vi.fn()
@@ -30,50 +31,35 @@ vi.mock('app/provider/auth', () => ({
 
 const emptyPage = { data: [], current_page: 1, last_page: 1, total: 0, per_page: 15 }
 
-function manifestLoadsPage(overrides: Partial<Record<string, unknown>> = {}) {
+// `ManifestLoadPresenter::row()` (contracts "GET /manifest-loads"): sin planta.
+function row(overrides: Partial<ManifestLoadRow> = {}): ManifestLoadRow {
   return {
-    ...emptyPage,
-    data: [
-      {
-        id: 55,
-        uuid: 'man-55',
-        tenant_organization_id: 1,
-        manifest_number: 'MAN-1-ABCDEFGH',
-        transport_schedule_id: 9,
-        generator_branch_id: 3,
-        carrier_organization_id: 1,
-        vehicle_id: 5,
-        transport_personnel_id: 6,
-        load_date: '2026-07-19',
-        load_started_at: null,
-        load_completed_at: null,
-        declared_total_weight_kg: null,
-        declared_total_volume_m3: null,
-        generator_signer_person_id: 40,
-        generator_signed_at: null,
-        driver_signer_person_id: 41,
-        driver_signed_at: null,
-        pdf_file_id: null,
-        observations: null,
-        is_active: true,
-        created_at: '2026-07-19T00:00:00Z',
-        updated_at: '2026-07-19T00:00:00Z',
-        manifest_status: { id: 1, code: 'DRAFT', name: 'Borrador', sort_order: 1, is_initial: true, is_final: false },
-        transport_schedule: { id: 9, schedule_number: 'PRG-1-ABCDEFGH' },
-        carrier_organization: { id: 1, legal_name: 'Gestor Ambiental S.A.S.' },
-        generator_branch: { id: 3, name: 'Bodega Central', organization_id: 2 },
-        vehicle: { id: 5, plate_number: 'ABC123' },
-      },
-    ],
-    total: 1,
+    id: 55,
+    manifest_number: 'MAN-2026-000123',
+    status: { code: 'SIGNED', name: 'Firmado' },
+    transport_schedule: { id: 9, schedule_number: 'PRG-31-ABCDEFGH' },
+    generator: { id: 77, legal_name: 'Clínica Norte' },
+    branch: { id: 140, name: 'Sede Calle 80' },
+    carrier: { id: 31, legal_name: 'Subgestor S' },
+    vehicle: { plate_number: 'TSX123' },
+    collected_at: '2026-11-12T15:20:00Z',
+    signed_at: '2026-11-12T15:25:02Z',
+    created_at: '2026-11-12T15:20:00Z',
+    retention: { until: '2031-11-12', expired: false },
+    is_voided: false,
+    replaced_by: null,
     ...overrides,
   }
 }
 
-describe('ManifestLoadsListScreen', () => {
+function page(rows: ManifestLoadRow[]) {
+  return { ...emptyPage, data: rows, total: rows.length }
+}
+
+describe('ManifestLoadsListScreen (T085, US5)', () => {
   beforeEach(() => {
     currentUser = { id: 1, is_platform_staff: false, permissions: ['manifest_loads.read'] }
-    fetchManifestLoadsMock.mockResolvedValue(manifestLoadsPage())
+    fetchManifestLoadsMock.mockResolvedValue(page([row()]))
   })
 
   afterEach(() => {
@@ -81,58 +67,98 @@ describe('ManifestLoadsListScreen', () => {
     pushMock.mockReset()
   })
 
-  test('renders the manifest number, schedule, generator branch and status badge', async () => {
+  test('número, programación, Generador, sede, placa, estado y conservación; sin columna de planta', async () => {
     render(<ManifestLoadsListScreen />)
-
-    await screen.findByText('MAN-1-ABCDEFGH')
-    expect(screen.getByText('PRG-1-ABCDEFGH')).toBeInTheDocument()
-    expect(screen.getByText('Bodega Central')).toBeInTheDocument()
-    expect(screen.getByText('ABC123')).toBeInTheDocument()
-    expect(screen.getByText('Borrador')).toBeInTheDocument()
+    await screen.findByText('MAN-2026-000123')
+    const tableRow = screen.getByText('MAN-2026-000123').closest('tr') as HTMLElement
+    expect(within(tableRow).getByText('PRG-31-ABCDEFGH')).toBeInTheDocument()
+    expect(within(tableRow).getByText('Clínica Norte')).toBeInTheDocument()
+    expect(within(tableRow).getByText('Sede Calle 80')).toBeInTheDocument()
+    expect(within(tableRow).getByText('TSX123')).toBeInTheDocument()
+    expect(within(tableRow).getByText('Firmado')).toBeInTheDocument()
+    expect(within(tableRow).getByText('Se conserva 5 años · hasta 12/11/2031')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Conservación' })).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: /Planta/ })).not.toBeInTheDocument()
   })
 
-  test('does not show the "Organización" column for a tenant actor', async () => {
+  test('anulado: estado "Anulado" y número del reemplazo; conservación vencida', async () => {
+    fetchManifestLoadsMock.mockResolvedValue(
+      page([
+        row({
+          status: { code: 'VOIDED', name: 'Anulado' },
+          is_voided: true,
+          replaced_by: { id: 56, manifest_number: 'MAN-2026-000124' },
+          retention: { until: '2025-01-10', expired: true },
+        }),
+      ])
+    )
     render(<ManifestLoadsListScreen />)
-    await screen.findByText('MAN-1-ABCDEFGH')
-
-    expect(screen.queryByText('Gestor Ambiental S.A.S.')).not.toBeInTheDocument()
+    await screen.findByText('MAN-2026-000123')
+    expect(screen.getByText('Anulado')).toBeInTheDocument()
+    expect(screen.getByText('Reemplazado por MAN-2026-000124')).toBeInTheDocument()
+    expect(screen.getByText('Conservación vencida · 10/01/2025')).toBeInTheDocument()
   })
 
-  test('shows the "Organización" column for platform staff', async () => {
+  test('la columna "Organización" (transportador) solo para el personal de EcoLink', async () => {
+    const { unmount } = render(<ManifestLoadsListScreen />)
+    await screen.findByText('MAN-2026-000123')
+    expect(screen.queryByText('Subgestor S')).not.toBeInTheDocument()
+    unmount()
+
     currentUser = { id: 1, is_platform_staff: true, permissions: ['manifest_loads.read'] }
     render(<ManifestLoadsListScreen />)
-
-    expect(await screen.findByText('Gestor Ambiental S.A.S.')).toBeInTheDocument()
+    expect(await screen.findByText('Subgestor S')).toBeInTheDocument()
   })
 
-  test('filters by status', async () => {
+  test('el Select de estado carga sus opciones, incluido "Anulado", y filtra', async () => {
     render(<ManifestLoadsListScreen />)
-    await screen.findByText('MAN-1-ABCDEFGH')
+    await screen.findByText('MAN-2026-000123')
     fetchManifestLoadsMock.mockClear()
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
-    const option = await screen.findByRole('option', { name: 'Firmado' })
+    const listbox = await screen.findByRole('listbox')
+    expect(within(listbox).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Todos',
+      'Borrador',
+      'Generado',
+      'Parcialmente firmado',
+      'Firmado',
+      'En tránsito',
+      'Cancelado',
+      'Anulado',
+    ])
+    const option = within(listbox).getByRole('option', { name: 'Anulado' })
     await act(async () => {
       fireEvent.pointerDown(option)
       fireEvent.click(option)
     })
-
-    expect(fetchManifestLoadsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'SIGNED' }))
+    expect(fetchManifestLoadsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'VOIDED' }))
   })
 
-  test('navigates to the detail page when a row is clicked', async () => {
+  test('filtra por conservación (vigente o vencida)', async () => {
     render(<ManifestLoadsListScreen />)
-    await screen.findByText('MAN-1-ABCDEFGH')
+    await screen.findByText('MAN-2026-000123')
+    fetchManifestLoadsMock.mockClear()
 
-    fireEvent.click(screen.getByText('MAN-1-ABCDEFGH'))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por conservación' }))
+    const option = await screen.findByRole('option', { name: 'Vencida' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    expect(fetchManifestLoadsMock).toHaveBeenCalledWith(expect.objectContaining({ retention: 'expired' }))
+  })
 
+  test('el número navega al detalle', async () => {
+    render(<ManifestLoadsListScreen />)
+    await screen.findByText('MAN-2026-000123')
+    fireEvent.click(screen.getByText('MAN-2026-000123'))
     expect(pushMock).toHaveBeenCalledWith('/admin/manifest-loads/55')
   })
 
-  test('shows an empty message when there are no results', async () => {
+  test('mensaje sin resultados', async () => {
     fetchManifestLoadsMock.mockResolvedValue(emptyPage)
     render(<ManifestLoadsListScreen />)
-
     expect(await screen.findByText(/No hay manifiestos de cargue/i)).toBeInTheDocument()
   })
 })

@@ -7,12 +7,15 @@ use App\Models\TransportScheduleItem;
 use App\Models\UnloadRequest;
 use App\Notifications\CollectionScheduleNotification;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\ManifestLoadScenario;
 
 // Spec 012 US6 (FR-027 a FR-030, research R6, T063): ejecución desde la web.
 
 beforeEach(function () {
     Notification::fake();
+    Storage::fake('manifests');
     $this->s = CollectionRouteScenario::make($this);
     $route = $this->s->createRoute($this, $this->s->gestorUser, $this->s->routePayload([
         $this->s->pickupPayload($this->s->requestA),
@@ -103,6 +106,8 @@ test('FR-029: Descargado solo con sus recolecciones resueltas; la UR toma las ca
     expect($response->json('errors.stops.0'))->toContain('2');
 
     ceAct($this, "stops/{$this->pickupB->id}/not-collected", ['reason' => 'Sin residuos.'])->assertOk();
+    // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
+    ManifestLoadScenario::signCollected($this, $this->pickupA, $this->s->gestorUser);
     ceAct($this, "stops/{$this->unload->id}/unload")->assertOk()->assertJsonPath('collection_route.stops.2.execution_status', 'UNLOADED');
 
     $lines = UnloadRequest::query()->where('transport_route_id', $this->route->id)->sole()->items()->where('is_active', true)->get();
@@ -117,6 +122,9 @@ test('FR-030: Finalizar exige todo resuelto (422 con la lista) y después no se 
 
     ceAct($this, "stops/{$this->pickupA->id}/collect", ['items' => ceItems($this->pickupA)])->assertOk();
     ceAct($this, "stops/{$this->pickupB->id}/collect", ['items' => ceItems($this->pickupB)])->assertOk();
+    // Spec 013 (RN-193): el descargue exige los manifiestos firmados.
+    ManifestLoadScenario::signCollected($this, $this->pickupA, $this->s->gestorUser);
+    ManifestLoadScenario::signCollected($this, $this->pickupB, $this->s->gestorUser);
     ceAct($this, "stops/{$this->unload->id}/unload")->assertOk();
     ceAct($this, 'finish')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 

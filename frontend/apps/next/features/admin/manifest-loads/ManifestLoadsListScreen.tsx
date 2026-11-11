@@ -7,43 +7,43 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
-import { fetchManifestLoads, type AdminManifestLoad } from 'app/features/admin/api'
+import { fetchManifestLoads, type ManifestLoadRow } from 'app/features/admin/api'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { ManifestRetentionBadge } from './ManifestRetentionBadge'
+import { formatDateTime, manifestStatusBadge, manifestStatusLabel } from './manifestFormat'
 
 const PER_PAGE = 15
 const SEARCH_DEBOUNCE_MS = 300
 const allFilterValue = 'all'
 
-// `manifest_statuses.code` reales sembrados (D-MAN-01, ver docblock de
-// `AdminManifestStatus` en types.ts) -- solo los 6 alcanzables por
-// `ManifestLoadController` (`Received`/`Closed` pertenecen al futuro
-// `manifest_unloads`, Fase 5, nunca aparecen en un `manifest_load`).
+// `manifest_statuses.code` alcanzables por un manifiesto de cargue (D-MAN-01),
+// más `VOIDED` "Anulado" (spec 013, P2). `Received`/`Closed` son de
+// `manifest_unloads`.
 const STATUS_FILTER_OPTIONS = [
   { value: allFilterValue, label: 'Todos' },
   { value: 'DRAFT', label: 'Borrador' },
   { value: 'GENERATED', label: 'Generado' },
-  { value: 'PARTIALLY_SIGNED', label: 'Parcialmente Firmado' },
+  { value: 'PARTIALLY_SIGNED', label: 'Parcialmente firmado' },
   { value: 'SIGNED', label: 'Firmado' },
-  { value: 'IN_TRANSIT', label: 'En Tránsito' },
+  { value: 'IN_TRANSIT', label: 'En tránsito' },
   { value: 'CANCELLED', label: 'Cancelado' },
+  { value: 'VOIDED', label: 'Anulado' },
 ]
 
-const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
-  DRAFT: 'secondary',
-  GENERATED: 'outline',
-  PARTIALLY_SIGNED: 'outline',
-  SIGNED: 'default',
-  IN_TRANSIT: 'default',
-  CANCELLED: 'destructive',
-}
-
-function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {
-  return (code && STATUS_BADGE_VARIANT[code]) || 'outline'
-}
+// Spec 013 (FR-021, FR-022): `retention` = `active` | `expired`.
+const RETENTION_FILTER_OPTIONS = [
+  { value: allFilterValue, label: 'Toda conservación' },
+  { value: 'active', label: 'Vigente' },
+  { value: 'expired', label: 'Vencida' },
+]
 
 /**
+ * Spec 013 (US5, FR-018, FR-019): filas de `ManifestLoadPresenter::row()`,
+ * ya filtradas por acceso y sin planta. Filtro de estado con "Anulado" y de
+ * conservación; distintivo de conservación por fila.
+ *
  * Listado de `manifest_loads` (Módulo Manifiesto de Cargue, Fase 3 -- backend
  * cerrado, 1247 tests Pest, hallazgo de seguridad ya cerrado). Diseño
  * PROPUESTO (2026-07-19, sin frame de Figma para este módulo -- ver resumen
@@ -66,7 +66,7 @@ export function ManifestLoadsListScreen() {
   const { isAuthorized } = useRequireAuth('manifest_loads.read')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
 
-  const [manifestLoads, setManifestLoads] = useState<AdminManifestLoad[]>([])
+  const [manifestLoads, setManifestLoads] = useState<ManifestLoadRow[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -75,6 +75,7 @@ export function ManifestLoadsListScreen() {
   const [organizationFilterId, setOrganizationFilterId] = useState<number | null>(null)
   const [organizationFilterLabel, setOrganizationFilterLabel] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState(allFilterValue)
+  const [retentionFilter, setRetentionFilter] = useState(allFilterValue)
 
   const [page, setPage] = useState(1)
   const [lastPage, setLastPage] = useState(1)
@@ -98,6 +99,7 @@ export function ManifestLoadsListScreen() {
       search: search || undefined,
       organizationId: isPlatformStaff && organizationFilterId ? organizationFilterId : undefined,
       status: statusFilter === allFilterValue ? undefined : statusFilter,
+      retention: retentionFilter === allFilterValue ? undefined : (retentionFilter as 'active' | 'expired'),
     })
       .then((result) => {
         if (cancelled) return
@@ -116,7 +118,7 @@ export function ManifestLoadsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, statusFilter])
+  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, statusFilter, retentionFilter])
 
   if (!isAuthorized) {
     return (
@@ -178,6 +180,26 @@ export function ManifestLoadsListScreen() {
               ))}
             </SelectContent>
           </Select>
+          <Select
+            items={RETENTION_FILTER_OPTIONS}
+            value={retentionFilter}
+            onValueChange={(value) => {
+              if (!value) return
+              setRetentionFilter(value as string)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger aria-label="Filtrar por conservación" className="w-full sm:w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {RETENTION_FILTER_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -197,16 +219,18 @@ export function ManifestLoadsListScreen() {
                 <TableHead>Número</TableHead>
                 <TableHead>Programación</TableHead>
                 {isPlatformStaff && <TableHead>Organización</TableHead>}
-                <TableHead>Sede Generadora</TableHead>
+                <TableHead>Generador</TableHead>
+                <TableHead>Sede</TableHead>
                 <TableHead>Vehículo</TableHead>
-                <TableHead>Fecha de Cargue</TableHead>
+                <TableHead>Recolección</TableHead>
                 <TableHead>Estado</TableHead>
+                <TableHead>Conservación</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {manifestLoads.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={isPlatformStaff ? 7 : 6} className="text-center text-muted-foreground">
+                  <TableCell colSpan={isPlatformStaff ? 9 : 8} className="text-center text-muted-foreground">
                     No hay manifiestos de cargue que coincidan con los filtros.
                   </TableCell>
                 </TableRow>
@@ -226,17 +250,22 @@ export function ManifestLoadsListScreen() {
                     {manifestLoad.transport_schedule?.schedule_number ?? '—'}
                   </TableCell>
                   {isPlatformStaff && (
-                    <TableCell className="text-muted-foreground">
-                      {manifestLoad.carrier_organization?.legal_name ?? '—'}
-                    </TableCell>
+                    <TableCell className="text-muted-foreground">{manifestLoad.carrier?.legal_name ?? '—'}</TableCell>
                   )}
-                  <TableCell className="text-muted-foreground">{manifestLoad.generator_branch?.name ?? '—'}</TableCell>
+                  <TableCell className="text-muted-foreground">{manifestLoad.generator?.legal_name ?? '—'}</TableCell>
+                  <TableCell className="text-muted-foreground">{manifestLoad.branch?.name ?? '—'}</TableCell>
                   <TableCell className="text-muted-foreground">{manifestLoad.vehicle?.plate_number ?? '—'}</TableCell>
-                  <TableCell className="text-muted-foreground">{manifestLoad.load_date}</TableCell>
+                  <TableCell className="text-muted-foreground">{formatDateTime(manifestLoad.collected_at ?? manifestLoad.created_at)}</TableCell>
                   <TableCell>
-                    <Badge variant={statusBadgeVariant(manifestLoad.manifest_status?.code)}>
-                      {manifestLoad.manifest_status?.name ?? '—'}
-                    </Badge>
+                    <div className="flex flex-col items-start gap-1">
+                      <Badge variant={manifestStatusBadge(manifestLoad.status?.code)}>{manifestStatusLabel(manifestLoad.status)}</Badge>
+                      {manifestLoad.replaced_by && (
+                        <span className="text-xs text-muted-foreground">{`Reemplazado por ${manifestLoad.replaced_by.manifest_number}`}</span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <ManifestRetentionBadge retention={manifestLoad.retention} />
                   </TableCell>
                 </TableRow>
               ))}

@@ -87,6 +87,10 @@ class TransportScheduleWorkflowService
             // `FIN`, así que no cambia comportamiento observable allí.
             if ($toCode === 'CANC') {
                 $schedule->items()->update(['is_active' => false]);
+
+                // Spec 013 (FR-012, RN-MAN-022, RN-196, research R2.6): cancelar
+                // una recolección con manifiesto lo anula y lo conserva.
+                ManifestLoadIssuer::voidActiveForSchedule($schedule, $actor, ManifestLoadIssuer::CANCELLED_REASON);
             }
 
             self::logWorkflowTransition($schedule, $actor, $fromCode, $toCode);

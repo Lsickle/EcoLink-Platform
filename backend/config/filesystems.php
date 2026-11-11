@@ -15,6 +15,9 @@ return [
 
     'default' => env('FILESYSTEM_DISK', 'local'),
 
+    // Spec 013 (R9): disco del manifiesto de cargue (ver `disks.manifests`).
+    'manifests_disk' => 'manifests',
+
     /*
     |--------------------------------------------------------------------------
     | Filesystem Disks
@@ -36,6 +39,28 @@ return [
             'serve' => true,
             'throw' => false,
             'report' => false,
+        ],
+
+        // Spec 013 (research R9, T006): PDF y firmas del manifiesto de cargue.
+        // `MANIFEST_DISK=local` (por defecto) guarda en storage/app/private;
+        // en producción, `MANIFEST_DISK=s3` con un bucket privado (deuda:
+        // versionado y Object Lock). `files.storage_provider` guarda
+        // 'manifests', así que cambiar de driver es solo configuración.
+        'manifests' => env('MANIFEST_DISK', 'local') === 's3' ? [
+            'driver' => 's3',
+            'key' => env('AWS_ACCESS_KEY_ID'),
+            'secret' => env('AWS_SECRET_ACCESS_KEY'),
+            'region' => env('AWS_DEFAULT_REGION'),
+            'bucket' => env('MANIFEST_BUCKET', env('AWS_BUCKET')),
+            'visibility' => 'private',
+            'throw' => true,
+            'report' => true,
+        ] : [
+            'driver' => 'local',
+            'root' => storage_path('app/private'),
+            'serve' => false,
+            'throw' => true,
+            'report' => true,
         ],
 
         'public' => [

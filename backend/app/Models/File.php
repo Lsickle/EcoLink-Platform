@@ -53,6 +53,10 @@ class File extends Model
         // `ManifestUnload::isAccessibleBy()`/`ManifestUnloadPolicy`, resuelta
         // automáticamente por `File::resolveEntity()`.
         'MANIFEST_UNLOAD' => ManifestUnload::class,
+        // Spec 013 (R7.4, R9): PDF firmado (MANIFEST_PDF) e imágenes de firma
+        // (SIGNATURE) del manifiesto de cargue. Solo los escribe el servidor;
+        // FileController no los sube ni los borra, y la firma no se descarga.
+        'MANIFEST_LOAD' => ManifestLoad::class,
     ];
 
     protected function casts(): array
