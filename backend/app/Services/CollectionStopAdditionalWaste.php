@@ -219,7 +219,10 @@ class CollectionStopAdditionalWaste
         return [$locked, self::assertAddable($locked, $lockedStop)];
     }
 
-    /** Recorrido En ruta; recolección pendiente y sin manifiesto vigente (aclaración 18). */
+    /**
+     * Recorrido En ruta; quien programa sigue autorizado (T049, H2);
+     * recolección pendiente y sin manifiesto vigente (aclaración 18).
+     */
     private static function assertAddable(TransportRoute $route, ?TransportRouteStop $stop): TransportRouteStop
     {
         abort_if($stop === null, 404);
@@ -233,6 +236,13 @@ class CollectionStopAdditionalWaste
 
         if (! $stop->isPickup() || $stop->execution_status !== TransportRouteStop::STATUS_PENDING || $stop->transportSchedule === null) {
             throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::STOP_NOT_PENDING, 'stop', 'Solo se agregan o retiran residuos en una recolección pendiente.');
+        }
+
+        // T049 (revisión de seguridad T048, H2): como `collect()`, quien
+        // programa sigue autorizado (Modalidad 3) antes de ver los elegibles
+        // o escribir en la solicitud del Generador.
+        if (! CollectionRouteExecution::organizationStillSchedules($route, $stop)) {
+            throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::CARRIER_NOT_AUTHORIZED, 'stop', CollectionRouteExecution::UNAUTHORIZED_MESSAGE);
         }
 
         return $stop;

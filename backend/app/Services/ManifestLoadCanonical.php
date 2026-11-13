@@ -57,7 +57,7 @@ final class ManifestLoadCanonical
     {
         $remote = $signature->capture_mode === ManifestLoadSignature::CAPTURE_REMOTE;
 
-        return [
+        $payload = [
             'role' => $signature->signer_role,
             'signer_name' => $signature->signer_name,
             'signer_document_type' => $signature->signer_document_type,
@@ -68,6 +68,16 @@ final class ManifestLoadCanonical
             'capture_mode' => $signature->capture_mode,
             'remote_recorded_by' => $remote ? self::userName($signature->recordedBy) : null,
         ];
+
+        // Spec 014 (T067): la calidad del firmante del transportador en sitio
+        // entra en la huella. Solo si existe: las firmas anteriores (sin
+        // calidad) conservan exactamente el JSON con el que se calculó su
+        // `document_hash` (vectores de `ManifestCanonicalTest`).
+        if ($signature->signer_capacity !== null) {
+            $payload['signer_capacity'] = $signature->signer_capacity;
+        }
+
+        return $payload;
     }
 
     /** Nombre visible de un usuario: su persona o, si no tiene, su usuario. */

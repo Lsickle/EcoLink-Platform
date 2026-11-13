@@ -5,12 +5,15 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Person;
+use App\Models\Role;
 use App\Models\TransportPersonnel;
 use App\Models\User;
 use App\Policies\TransportPersonnelPolicy;
 use App\Services\TransportPersonnelUserLink;
+use App\Services\CollectionRouteCrew;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -105,7 +108,8 @@ class TransportPersonnelController extends Controller
             throw ValidationException::withMessages(['user_id' => ['El usuario no pertenece a la organización de la ficha.']]);
         }
 
-        $linked = TransportPersonnelUserLink::link($transportPersonnel, $user, $actor);
+        // T064 (aclaración 29): 422 `PERSON_MISMATCH` (`CodedUnprocessable`, se renderiza sola).
+        $linked = TransportPersonnelUserLink::link($transportPersonnel, $user, $actor)->fresh(['organization:id,legal_name', 'person']);
 
         $this->logSecurityEvent(
             $request, 'TRANSPORT_PERSONNEL_USER_LINKED', 'SUCCESS',
@@ -113,7 +117,57 @@ class TransportPersonnelController extends Controller
             ['transport_personnel_id' => $linked->id, 'organization_id' => $linked->organization_id, 'target_user_id' => $user->id],
         );
 
-        return response()->json(['transport_personnel' => self::withLinkedUser($linked->fresh(['organization:id,legal_name', 'person']))]);
+        // `warnings` se conserva vacía por compatibilidad del contrato (T064: el aviso pasó a 422).
+        return response()->json(['transport_personnel' => self::withLinkedUser($linked), 'warnings' => []]);
+    }
+
+    /**
+     * Spec 014 (US6, T065, aclaración 29, contracts §4): "Crear cuenta desde
+     * la ficha". Misma autorización que ligar (`transport_personnel.update`
+     * y misma organización, o el personal de EcoLink); las reglas (422) en
+     * `TransportPersonnelUserLink::invite()`. Evento de seguridad
+     * `TRANSPORT_PERSONNEL_USER_INVITED`.
+     *
+     * Revisión de código (hallazgo 4): además, la misma autorización que el
+     * alta normal de usuarios (`UserPolicy::create`, `users.create`) y poder
+     * asignar el rol CONDUCTOR_AUXILIAR con la regla de ese alta
+     * (`Role::isAccessibleBy`, global o del mismo tenant). Sin ellas, 403.
+     */
+    public function inviteUser(Request $request, TransportPersonnel $transportPersonnel)
+    {
+        $actor = $request->user();
+        abort_unless((new TransportPersonnelPolicy)->update($actor, $transportPersonnel), 403, 'No tiene acceso a este conductor.');
+        abort_unless(Gate::forUser($actor)->allows('create', User::class), 403, 'No tiene permiso para crear usuarios.');
+        abort_unless(
+            Role::query()->where('code', TransportPersonnelUserLink::ROLE_CODE)->first()?->isAccessibleBy($actor) ?? false,
+            403,
+            'No puede asignar el rol Conductor/Auxiliar.',
+        );
+
+        $data = $request->validate([
+            'username' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'email' => ['sometimes', 'nullable', 'string', 'email', 'max:255'],
+        ]);
+
+        $result = TransportPersonnelUserLink::invite($transportPersonnel, $data, $actor);
+        $user = $result['user'];
+        $personnel = $result['personnel']->fresh(['organization:id,legal_name', 'person']);
+
+        $this->logSecurityEvent(
+            $request, 'TRANSPORT_PERSONNEL_USER_INVITED', 'SUCCESS',
+            "Cuenta '{$user->username}' creada e invitada desde el conductor #{$personnel->id}.", $actor,
+            [
+                'transport_personnel_id' => $personnel->id, 'organization_id' => $personnel->organization_id, 'target_user_id' => $user->id,
+                // Revisión de seguridad US6 (M2): a qué correo se envió y si se fijó en la persona.
+                'invited_email' => $result['email'], 'person_email_set' => $result['person_email_set'],
+            ],
+        );
+
+        // Revisión de seguridad US6 (M2): el destino, enmascarado, para que quien invita lo confirme.
+        return response()->json([
+            'transport_personnel' => self::withLinkedUser($personnel),
+            'invited_email_masked' => TransportPersonnelUserLink::maskEmail($result['email']),
+        ], 201);
     }
 
     /** Spec 014 (US3, T034, contracts §4): desliga la cuenta de la ficha. */
@@ -138,17 +192,29 @@ class TransportPersonnelController extends Controller
 
     /**
      * Spec 014 (US3, FR-022a): la ficha con su cuenta ligada como
-     * `user: {id, username, name} | null`, sin el resto del usuario.
+     * `user: {id, username, name, status, is_operational} | null`, sin el
+     * resto del usuario.
+     *
+     * T071 (aclaraciones 30 y 36): `status` es el código de estado de la
+     * cuenta (ACTIVE, PENDING_ACTIVATION, …) e `is_operational` dice si
+     * cuenta como cuenta activa para confirmar y poner en ruta, con la misma
+     * regla que `CollectionRouteCrew::accountReady()`.
      *
      * @return array<string, mixed>
      */
     private static function withLinkedUser(TransportPersonnel $personnel): array
     {
-        $user = $personnel->user_id === null ? null : User::query()->with('person:id,full_name')->find($personnel->user_id);
+        $user = $personnel->user_id === null ? null : User::query()->with(['person:id,full_name', 'status:id,code'])->find($personnel->user_id);
 
         return [
             ...$personnel->toArray(),
-            'user' => $user === null ? null : ['id' => $user->id, 'username' => $user->username, 'name' => $user->person?->full_name],
+            'user' => $user === null ? null : [
+                'id' => $user->id,
+                'username' => $user->username,
+                'name' => $user->person?->full_name,
+                'status' => $user->status?->code,
+                'is_operational' => CollectionRouteCrew::accountReady($personnel),
+            ],
         ];
     }
 
@@ -268,12 +334,7 @@ class TransportPersonnelController extends Controller
             return;
         }
 
-        $belongs = $person->organizationLinks()
-            ->where('organization_id', $organizationId)
-            ->where('is_active', true)
-            ->exists();
-
-        if (! $belongs) {
+        if (! $person->hasActiveLinkWith($organizationId)) {
             throw ValidationException::withMessages([
                 'person_id' => ['La persona indicada no pertenece a la organización.'],
             ]);

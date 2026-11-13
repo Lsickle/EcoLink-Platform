@@ -3,8 +3,10 @@
 use App\Models\Role;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
+use App\Models\TransportStatus;
 use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
+use Carbon\CarbonInterface;
 use Tests\Support\CollectionRouteScenario;
 
 // Spec 014 (US3, T032, FR-021, FR-023, SC-005, research R7): el usuario
@@ -28,12 +30,21 @@ beforeEach(function () {
     $this->auxiliar = casLinked($this->s->assistant);
 });
 
+/** Spec 014 (T066): la cuenta que el escenario ya ligó a la ficha (misma persona). */
 function casLinked(TransportPersonnel $personnel): User
 {
-    $user = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $personnel->organization_id);
-    $personnel->forceFill(['user_id' => $user->id])->save();
+    return $personnel->fresh()->user ?? CollectionRouteScenario::crewAccount($personnel);
+}
 
-    return $user;
+function casForceStatus(TransportRoute $route, string $code, ?CarbonInterface $finishedAt = null): TransportRoute
+{
+    // T049b / aclaración 27: un Finalizado lleva su `finished_at` (la ventana de 30 días se cuenta desde ahí).
+    $route->forceFill([
+        'transport_status_id' => TransportStatus::query()->where('code', $code)->value('id'),
+        ...($code === 'FIN' ? ['finished_at' => $finishedAt ?? now()] : []),
+    ])->save();
+
+    return $route->fresh();
 }
 
 function casIds($response): array
@@ -45,6 +56,9 @@ test('FR-021: GET /collection-routes solo trae los recorridos donde la ficha es 
     $assistantOnly = $this->s->createRoute($this, $this->s->gestorUser, $this->s->routePayload([
         $this->s->unloadPayload($this->s->plant2),
     ], ['transport_personnel_id' => $this->s->otherDriver->id, 'assistant_personnel_id' => $this->s->driver->id, 'departure_at' => now()->addDays(3)->setTime(12, 0)->toIso8601ZuluString()]));
+    // T038a: un Borrador no se lista; sin recolecciones no se confirma por API,
+    // así que se fuerza a Finalizado (visible y distinto del filtro CONF).
+    casForceStatus($assistantOnly, 'FIN');
 
     $response = $this->actingAs($this->conductor)->getJson('/api/admin/collection-routes')->assertOk();
     expect(casIds($response))->toEqualCanonicalizing([$this->assigned->id, $assistantOnly->id])
@@ -170,4 +184,132 @@ test('isAssignedTo: conductor y auxiliar sí; no asignado no', function () {
         ->and(CollectionRoutePolicy::isAssignedTo($this->auxiliar, $this->assigned))->toBeTrue()
         ->and(CollectionRoutePolicy::isAssignedTo($this->conductor, $this->unassigned))->toBeFalse()
         ->and(CollectionRoutePolicy::isAssignedTo($this->s->gestorUser, $this->assigned))->toBeFalse();
+});
+
+/**
+ * T038a / aclaración 22: el Conductor/Auxiliar ve y ejecuta sus recorridos
+ * solo en Confirmado, En ruta o Finalizado. BOR y CANC se alcanzan por API
+ * (crear sin confirmar; cancelar el Confirmado); FIN se fuerza porque llegar
+ * ahí exige ejecutar el recorrido entero (cubierto en otros tests).
+ */
+dataset('cas_route_states', [
+    'BOR' => [fn ($test) => $test->s->createRoute($test, $test->s->gestorUser, $test->s->routePayload([
+        $test->s->unloadPayload($test->s->plant2),
+    ], ['departure_at' => now()->addDays(4)->setTime(12, 0)->toIso8601ZuluString()])), false],
+    'CONF' => [fn ($test) => $test->assigned, true],
+    'EJEC' => [function ($test) {
+        $test->s->depart($test, $test->s->gestorUser, $test->assigned)->assertOk();
+
+        return $test->assigned->fresh();
+    }, true],
+    'FIN' => [fn ($test) => casForceStatus($test->assigned, 'FIN'), true],
+    'CANC' => [function ($test) {
+        $test->actingAs($test->s->gestorUser)->postJson("/api/admin/collection-routes/{$test->assigned->id}/cancel", [
+            'expected_version' => $test->assigned->fresh()->version, 'reason' => 'Se reprograma.',
+        ])->assertOk();
+
+        return $test->assigned->fresh();
+    }, false],
+]);
+
+test('T038a / aclaración 22: el Conductor/Auxiliar ve su recorrido solo en CONF, EJEC o FIN (show y listado)', function (Closure $arrange, bool $visible) {
+    $route = $arrange($this);
+    expect(CollectionRoutePolicy::isAssignedTo($this->conductor, $route))->toBe($visible);
+
+    foreach ([$this->conductor, $this->auxiliar] as $actor) {
+        if ($actor === $this->auxiliar && $route->assistant_personnel_id !== $this->s->assistant->id) {
+            continue;
+        }
+
+        $show = $this->actingAs($actor)->getJson("/api/admin/collection-routes/{$route->id}");
+        $visible ? $show->assertOk() : $show->assertForbidden();
+
+        $listed = casIds($this->actingAs($actor)->getJson('/api/admin/collection-routes')->assertOk());
+        $visible ? expect($listed)->toContain($route->id) : expect($listed)->not->toContain($route->id);
+    }
+
+    // El filtro por estado tampoco los trae.
+    $filtered = casIds($this->actingAs($this->conductor)->getJson('/api/admin/collection-routes?status='.$route->statusCode())->assertOk());
+    $visible ? expect($filtered)->toContain($route->id) : expect($filtered)->toBe([]);
+})->with('cas_route_states');
+
+test('T038a / aclaración 22: en BOR y CANC el Conductor/Auxiliar no ejecuta (403); Logística sigue viéndolos', function (Closure $arrange, bool $visible) {
+    $route = $arrange($this);
+    $stop = $route->stops()->orderBy('stop_sequence')->first();
+
+    $execution = $this->actingAs($this->conductor)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/arrive", ['expected_version' => $route->fresh()->version]);
+    $visible ? expect($execution->status())->not->toBe(403) : $execution->assertForbidden();
+
+    $start = $this->actingAs($this->conductor)->postJson("/api/admin/collection-routes/{$route->id}/start", ['expected_version' => $route->fresh()->version]);
+    $visible ? expect($start->status())->not->toBe(403) : $start->assertForbidden();
+
+    $this->actingAs($this->s->gestorUser)->getJson("/api/admin/collection-routes/{$route->id}")->assertOk();
+    expect(casIds($this->actingAs($this->s->gestorUser)->getJson('/api/admin/collection-routes')->assertOk()))->toContain($route->id);
+})->with('cas_route_states');
+
+/**
+ * T049b / aclaración 27 (H6): el Conductor/Auxiliar ve un recorrido
+ * Finalizado solo durante 30 días desde `finished_at`
+ * (`CollectionRoutePolicy::ASSIGNED_FINISHED_VISIBLE_DAYS`). Logística no cambia.
+ */
+test('T049b / aclaración 27: un recorrido FIN se ve 30 días desde la finalización; después, ni en show ni en el listado', function (int $daysAgo, bool $visible) {
+    $this->travelTo(now()->startOfMinute());
+    $route = casForceStatus($this->assigned, 'FIN', now()->subDays($daysAgo)->subMinutes($visible ? 0 : 1));
+
+    expect(CollectionRoutePolicy::ASSIGNED_FINISHED_VISIBLE_DAYS)->toBe(30);
+
+    foreach ([$this->conductor, $this->auxiliar] as $actor) {
+        expect(CollectionRoutePolicy::isAssignedTo($actor, $route))->toBe($visible);
+        $show = $this->actingAs($actor)->getJson("/api/admin/collection-routes/{$route->id}");
+        $visible ? $show->assertOk() : $show->assertForbidden();
+        $listed = casIds($this->actingAs($actor)->getJson('/api/admin/collection-routes')->assertOk());
+        $visible ? expect($listed)->toContain($route->id) : expect($listed)->not->toContain($route->id);
+        expect(CollectionRoutePolicy::assignedRoutes(CollectionRoutePolicy::assignablePersonnel($actor))->whereKey($route->id)->exists())->toBe($visible);
+    }
+
+    $this->actingAs($this->s->gestorUser)->getJson("/api/admin/collection-routes/{$route->id}")->assertOk();
+    expect(casIds($this->actingAs($this->s->gestorUser)->getJson('/api/admin/collection-routes')->assertOk()))->toContain($route->id);
+})->with([
+    'hoy' => [0, true],
+    'hace 29 días' => [29, true],
+    'justo 30 días' => [30, true],
+    'pasados 30 días' => [30, false],
+    'hace 45 días' => [45, false],
+]);
+
+test('T049b / aclaración 27: un recorrido FIN sin finished_at no se le muestra al Conductor/Auxiliar', function () {
+    $route = casForceStatus($this->assigned, 'FIN');
+    $route->forceFill(['finished_at' => null])->save();
+
+    expect(CollectionRoutePolicy::isAssignedTo($this->conductor, $route->fresh()))->toBeFalse();
+    $this->actingAs($this->conductor)->getJson("/api/admin/collection-routes/{$route->id}")->assertForbidden();
+});
+
+test('T049b / aclaración 27: la ventana no afecta CONF ni EJEC aunque tengan finished_at viejo', function () {
+    $this->assigned->forceFill(['finished_at' => now()->subDays(90)])->save();
+
+    expect(CollectionRoutePolicy::isAssignedTo($this->conductor, $this->assigned->fresh()))->toBeTrue();
+});
+
+test('T049b / aclaración 27: el Conductor/Auxiliar no ve el documento del otro miembro de la tripulación; el suyo sí', function () {
+    $driverPerson = $this->s->driver->person;
+    $assistantPerson = $this->s->assistant->person;
+    $uri = "/api/admin/collection-routes/{$this->assigned->id}";
+
+    $asConductor = $this->actingAs($this->conductor)->getJson($uri)->assertOk();
+    expect($asConductor->json('collection_route.driver.person'))->toBe([
+        'full_name' => $driverPerson->full_name, 'document_type' => $driverPerson->document_type, 'document_number' => $driverPerson->document_number,
+    ])
+        ->and($asConductor->json('collection_route.assistant.person'))->toBe(['full_name' => $assistantPerson->full_name]);
+
+    $asAuxiliar = $this->actingAs($this->auxiliar)->getJson($uri)->assertOk();
+    expect($asAuxiliar->json('collection_route.assistant.person'))->toBe([
+        'full_name' => $assistantPerson->full_name, 'document_type' => $assistantPerson->document_type, 'document_number' => $assistantPerson->document_number,
+    ])
+        ->and($asAuxiliar->json('collection_route.driver.person'))->toBe(['full_name' => $driverPerson->full_name]);
+
+    // Logística sigue viendo los dos documentos.
+    $asLogistics = $this->actingAs($this->s->gestorUser)->getJson($uri)->assertOk();
+    expect($asLogistics->json('collection_route.driver.person.document_number'))->toBe($driverPerson->document_number)
+        ->and($asLogistics->json('collection_route.assistant.person.document_number'))->toBe($assistantPerson->document_number);
 });

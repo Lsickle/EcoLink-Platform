@@ -115,6 +115,8 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
                     value={quantities[id] ?? ''}
                     onChange={(event) => setQuantities((current) => ({ ...current, [id]: event.target.value }))}
                   />
+                  {/* Spec 014 (US5, FR-033): el residuo agregado en el punto se pesa como los demás. */}
+                  {item.added_on_site && <span className="text-xs text-sky-800 dark:text-sky-300">Incluido en sitio a solicitud del Generador</span>}
                 </div>
               )
             })

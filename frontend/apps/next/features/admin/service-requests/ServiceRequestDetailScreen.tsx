@@ -27,6 +27,7 @@ import {
   type ServiceRequestDecider,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
+import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { ServiceRequestCollectionsBlock, SCHEDULING_STATUS_LABEL } from './ServiceRequestCollectionsBlock'
@@ -648,8 +649,27 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                     <TableRow key={item.id}>
                       <TableCell>{item.item_sequence}</TableCell>
                       <TableCell>
-                        <div className="font-medium">{item.waste_name_snapshot}</div>
+                        <div className={item.withdrawn ? 'font-medium text-muted-foreground line-through' : 'font-medium'}>{item.waste_name_snapshot}</div>
                         <div className="text-xs text-muted-foreground">{item.waste_code_snapshot ?? '—'}</div>
+                        {/* Spec 014 (US5, FR-030, FR-035, FR-036): agregado en el punto y su retiro. */}
+                        {item.added_on_site && (
+                          <div className="mt-1 flex flex-col items-start gap-0.5">
+                            <Badge variant="outline" className="border-sky-600 text-sky-800 dark:text-sky-300">
+                              Incluido en sitio a solicitud del Generador
+                            </Badge>
+                            <span className="text-xs text-muted-foreground">
+                              {`Agregado${item.added_on_site.by.name ? ` por ${item.added_on_site.by.name}` : ''} el ${formatDateTime(item.added_on_site.at)}`}
+                            </span>
+                          </div>
+                        )}
+                        {item.withdrawn && (
+                          <div className="mt-1 flex flex-col items-start gap-0.5">
+                            <Badge variant="secondary">Retirado</Badge>
+                            <span className="text-xs text-muted-foreground">
+                              {`Retirado el ${formatDateTime(item.withdrawn.at)}. Motivo: ${item.withdrawn.reason ?? '—'}`}
+                            </span>
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
                         <div>{item.treatment_snapshot ?? '—'}</div>

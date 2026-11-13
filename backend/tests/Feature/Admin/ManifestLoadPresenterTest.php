@@ -80,11 +80,15 @@ test('contracts: los correos salen enmascarados para el transportador y completo
 test('P9: permissions, signable_roles y can_sign según la política', function () {
     $manifest = $this->m->collect($this->m->pickupA);
 
-    $carrier = ManifestLoadPresenter::for($manifest, $this->m->s->gestorUser)['permissions'];
+    // Spec 014 (T067): en sitio firma el conductor del recorrido; Logística, nada en un original.
+    $carrier = ManifestLoadPresenter::for($manifest, $this->m->s->driverUser)['permissions'];
+    $logistics = ManifestLoadPresenter::for($manifest, $this->m->s->gestorUser)['permissions'];
     $generator = ManifestLoadPresenter::for($manifest, $this->m->s->generatorAUser)['permissions'];
 
     expect($carrier['signable_roles'])->toBe(['GENERATOR_REPRESENTATIVE', 'DRIVER'])
         ->and($carrier['can_sign'])->toBeTrue()
+        ->and($logistics['signable_roles'])->toBe([])
+        ->and($logistics['can_sign'])->toBeFalse()
         ->and($generator['signable_roles'])->toBe(['GENERATOR_REPRESENTATIVE'])
         ->and($generator['can_sign'])->toBeTrue()
         ->and($generator['can_resend'])->toBeFalse()
@@ -108,7 +112,7 @@ test('P9: cada firma trae capture_mode y recorded_by para todos los que ven el m
     foreach ([$this->m->s->gestorUser, $this->m->s->generatorAUser] as $viewer) {
         $signatures = ManifestLoadPresenter::for($signed, $viewer)['signatures'];
         expect($signatures[0]['capture_mode'])->toBe('ON_SITE')
-            ->and($signatures[0]['recorded_by']['id'])->toBe($this->m->s->gestorUser->id)
+            ->and($signatures[0]['recorded_by']['id'])->toBe($this->m->s->driverUser->id)
             ->and($signatures[1]['role'])->toBe('DRIVER');
     }
 });

@@ -55,6 +55,32 @@ Estado verificado en el código el 2026-11-11:
 21. **Punto saltado con llegada**: si se registró la llegada a un punto de descargue que después queda saltado (todas sus recolecciones fueron No recogido), ese punto acepta "Registrar salida", y el recorrido no se finaliza hasta registrarla. Los puntos saltados o cancelados sin llegada siguen sin llevar marcas.
 22. **Qué recorridos ve el Conductor/Auxiliar**: los asignados en estado Confirmado, En ruta o Finalizado. No ve los Borradores ni los Cancelados.
 23. **Punto cancelado con llegada**: se trata igual que un punto saltado (aclaración 21): acepta "Registrar salida", y el recorrido no se finaliza hasta registrarla.
+24. **Descargue del residuo adicional** (2026-11-13, precisa la aclaración 19): Logística puede elegir cualquier punto de descargue del recorrido que esté después del punto de recolección y que todavía no se haya descargado, aunque no sea el descargue del resto de lo recogido en ese punto. El residuo baja en ese descargue: allí se registra su peso real y allí cuenta para el bloqueo por manifiesto sin firmar (RN-193) y para la carga a bordo. Si la planta no es la del tratamiento aprobado, se avisa como en la aclaración 19.
+
+### Decisiones tras la revisión de seguridad (2026-11-13)
+
+25. **[Reemplazada por las aclaraciones 31 y 32]** **Firma del conductor (H1)**: con cuenta Conductor/Auxiliar, solo registra la firma como conductor quien sea el conductor del manifiesto; el Auxiliar solo registra la firma del encargado en sitio. Logística conserva la capacidad de la 013 (dispositivo compartido en sitio).
+26. **Personal de EcoLink (N2)**: puede registrar horas, anular marcas y agregar residuos en cualquier recorrido, para soporte operativo; queda trazado. (Distinto de las firmas, que sigue sin poder hacer: 013, M1.)
+27. **Historial del Conductor/Auxiliar (H6)**: ve sus recorridos Finalizados y sus manifiestos solo durante 30 días desde la finalización. No ve el número de documento del otro miembro de la tripulación.
+28. **Reasignar una ficha (H3)**: la cuenta ligada hereda todo el historial de la ficha (dentro de la ventana de 30 días de la aclaración 27); al ligar se avisa si la cuenta es de una persona distinta a la de la ficha.
+
+### Cuentas personales y firmas del transportador (2026-11-13, reemplaza la aclaración 25)
+
+29. **Una cuenta por persona**: cada conductor y cada auxiliar tiene su ficha de personal y su propio usuario de EcoLink, y ambos son de la **misma persona** (misma cédula). Ligar una cuenta a la ficha de otra persona se **rechaza** (deja de ser solo un aviso). Desde la ficha se puede crear la cuenta invitando a esa misma persona. El permiso para ejecutar viene del rol de usuario Conductor/Auxiliar.
+30. **Cuenta obligatoria para operar**: no se puede confirmar ni poner en ruta un recorrido cuyo conductor o auxiliar (si tiene) no tenga una cuenta activa ligada a su ficha.
+31. **Firma del transportador en sitio**: la registra el conductor o el auxiliar del recorrido, cada uno desde su cuenta y a su propio nombre; el manifiesto dice si firmó el conductor o el auxiliar, con nombre y cédula. Preferiblemente firma el conductor. Logística no firma en sitio.
+32. **Firma remota en correcciones**: solo en un manifiesto que se volvió a generar por una corrección, la firma del transportador la registra de forma remota Logística (no el conductor), a su nombre y marcada como remota. La firma del encargado del Generador en ese manifiesto puede ser remota desde su cuenta, como en la 013. El manifiesto original siempre se firma en sitio.
+33. **Fuera de alcance**: reasignar rápido recorridos o servicios a otro conductor o vehículo (ausencia, daño, accidente) va en una spec aparte.
+34. **Manifiestos sin recorrido** (programación suelta, flujo de la 013): también aplican las aclaraciones 29–31. La firma del transportador en sitio la registra el conductor de la programación desde su propia cuenta ligada a su ficha (Logística ya no firma en sitio), y la programación no se confirma ni se ejecuta sin la cuenta activa de su conductor.
+35. **Reemplazos**: un manifiesto de reemplazo se puede firmar en sitio por el conductor o el auxiliar si siguen en la sede, o de forma remota por Logística (aclaración 32). Lo que se registre primero queda.
+36. **Cuenta pendiente de activar**: no cuenta como cuenta activa; bloquea confirmar y poner en ruta (aclaración 30).
+
+### Revisión de seguridad de US6 (2026-11-13)
+
+37. **Sin datos reales**: no hay operación real en producción, así que no se necesita una transición para recorridos ya confirmados sin cuentas. Antes del primer uso real se crean las cuentas de conductores y auxiliares.
+38. **Autotransporte**: la firma del encargado del Generador se registra solo en sitio, en el dispositivo del conductor.
+39. **Usuario con dos roles**: un usuario puede tener a la vez Logística (o Administrador) y Conductor/Auxiliar. Si es el conductor o el auxiliar asignado del manifiesto, firma en sitio como tal; en lo demás actúa como Logística.
+40. **Programación suelta**: firman en sitio el conductor o el auxiliar, igual que en los recorridos.
 
 ## User Scenarios & Testing *(mandatory)*
 

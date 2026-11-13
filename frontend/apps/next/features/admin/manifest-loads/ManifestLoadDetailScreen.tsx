@@ -56,8 +56,11 @@ function ManifestLinkText({ link }: { link: { id: number; manifest_number: strin
  * la reconstruye; la IP y el user agent solo llegan al personal de EcoLink
  * (P10).
  *
- * - Firmar: `permissions.can_sign`, nunca el personal de EcoLink (M1). El transportador firma en
- *   sitio los dos roles; el usuario del Generador, solo como encargado y de
+ * - Firmar: `permissions.can_sign`, nunca el personal de EcoLink (M1). En sitio
+ *   firman los dos roles el conductor o el auxiliar del recorrido o, sin
+ *   recorrido, de la programación (spec 014, aclaraciones 31 y 34; Logística
+ *   ya no firma en sitio: el backend no le da `signable_roles` y aquí se le
+ *   explica quién firma); el usuario del Generador, solo como encargado y de
  *   forma remota (P9).
  * - "Descargar PDF" con `document.pdf_available` (CU-034.12).
  * - Anulado (P2): motivo y enlaces al reemplazo y al reemplazado.
@@ -145,9 +148,22 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
   const canStartTransit = canUpdate && !isRouteFlow && statusCode === 'SIGNED'
   const canCancel =
     isCarrier && permissions.includes('manifest_loads.cancel') && !isRouteFlow && (statusCode === 'GENERATED' || statusCode === 'PARTIALLY_SIGNED')
-  const remoteSigner = detail.signing_mode === 'REMOTE'
+  // Spec 014 (US6, T068): Logística firma como transportador solo de forma remota y solo en un reemplazo.
+  const remoteCarrier = detail.carrier_signer?.capture_mode === 'REMOTE'
+  const remoteSigner = detail.signing_mode === 'REMOTE' && !remoteCarrier
   // Cuarta ronda (M1): el personal de EcoLink no firma en ningún rol (403).
   const canSign = !isPlatformStaff && detail.signing_mode !== null && detail.permissions.can_sign && detail.next_signer !== null
+  const signLabel = remoteCarrier ? 'Firmar de forma remota como transportador' : remoteSigner ? 'Firmar como encargado' : 'Firmar manifiesto'
+  // Spec 014 (T072, aclaraciones 31 y 34): el transportador que no puede firmar
+  // (Logística, ADMINISTRADOR) ve quién registra las firmas en sitio.
+  const showsOnSiteSignersHint =
+    !isPlatformStaff &&
+    isCarrier &&
+    detail.signing_mode === null &&
+    detail.next_signer !== null &&
+    (statusCode === 'GENERATED' || statusCode === 'PARTIALLY_SIGNED')
+  const onSiteSignersHint = `Las firmas en sitio las registra el conductor o el auxiliar ${isRouteFlow ? 'del recorrido' : 'de la programación'} desde su cuenta de EcoLink.`
+  const waitsRepresentativeForRemoteCarrier = !isPlatformStaff && remoteCarrier && detail.next_signer === 'GENERATOR_REPRESENTATIVE'
   const pdfAvailable = detail.document.pdf_available
   const driverDocument = [detail.driver.document_type, detail.driver.document_number].filter(Boolean).join(' ')
 
@@ -174,7 +190,7 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
           <div className="flex flex-wrap items-center gap-2">
             {canSign && (
               <Button size="sm" onClick={() => setSigningOpen(true)}>
-                {remoteSigner ? 'Firmar como encargado' : 'Firmar manifiesto'}
+                {signLabel}
               </Button>
             )}
             {pdfAvailable && (
@@ -200,6 +216,10 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-2 pb-4">
+          {waitsRepresentativeForRemoteCarrier && (
+            <p className="text-sm text-muted-foreground">Podrá firmar de forma remota como transportador cuando firme el encargado del Generador.</p>
+          )}
+          {showsOnSiteSignersHint && <p className="text-sm text-muted-foreground">{onSiteSignersHint}</p>}
           {transitionError && (
             <p className="text-sm text-destructive" role="alert">
               {transitionError}
@@ -260,7 +280,9 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
             {detail.driver.full_name ?? '—'}
             {driverDocument ? ` · ${driverDocument}` : ''}
           </InfoField>
-          <InfoField label="Fecha de la recolección">{formatDateTime(detail.collected_at)}</InfoField>
+          {/* Spec 014 (FR-012, FR-013): mismas filas que el PDF v3; "—" en los anteriores a la v3. */}
+          <InfoField label="Hora de llegada al punto">{formatDateTime(detail.arrived_at)}</InfoField>
+          <InfoField label="Hora de generación del manifiesto">{formatDateTime(detail.collected_at)}</InfoField>
           <InfoField label="Planta de destino">
             {detail.destination_plant ? (
               `${detail.destination_plant.name}${detail.destination_plant.address ? ` · ${detail.destination_plant.address}` : ''}`
@@ -293,7 +315,7 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
         <ManifestSigningDialog
           manifestLoadId={detail.id}
           manifest={detail}
-          title={remoteSigner ? 'Firmar como encargado' : 'Firmar manifiesto'}
+          title={signLabel}
           onClose={() => {
             setSigningOpen(false)
             void reload()

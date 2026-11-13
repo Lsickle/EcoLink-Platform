@@ -17,6 +17,7 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { TransportPersonnelAccountCard } from './TransportPersonnelAccountCard'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -47,7 +48,9 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
  * actividad para conductores.
  */
 export function TransportPersonnelDetailScreen({ transportPersonnelId }: { transportPersonnelId: number | string }) {
-  const { isAuthorized } = useRequireAuth('transport_personnel.read')
+  const { isAuthorized, user } = useRequireAuth('transport_personnel.read')
+  // Spec 014 (US3, FR-022a): ligar la cuenta exige poder editar la ficha (el backend valida además la organización).
+  const canEdit = Boolean(user?.permissions?.includes('transport_personnel.update'))
   const [driver, setDriver] = useState<AdminTransportPersonnelDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -247,6 +250,8 @@ export function TransportPersonnelDetailScreen({ transportPersonnelId }: { trans
           </form>
         </CardContent>
       </Card>
+
+      {canEdit && <TransportPersonnelAccountCard driver={driver} onChange={(updated) => setDriver((current) => (current ? { ...current, user: updated.user ?? null } : updated))} />}
     </div>
   )
 }

@@ -5,8 +5,10 @@ namespace App\Policies;
 use App\Models\Organization;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
+use App\Models\TransportSchedule;
 use App\Models\User;
 use App\Models\WasteServiceRequest;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -26,6 +28,27 @@ use Illuminate\Database\Eloquent\Builder;
  */
 class CollectionRoutePolicy
 {
+    /**
+     * Spec 014 (T038a, aclaración 22): estados en que el Conductor/Auxiliar ve
+     * y ejecuta sus recorridos -- Confirmado, En ruta, Finalizado. No ve los
+     * Borradores ni los Cancelados.
+     */
+    public const ASSIGNED_VISIBLE_STATUSES = ['CONF', 'EJEC', 'FIN'];
+
+    /**
+     * Spec 014 (T049b, aclaración 27, revisión de seguridad H6): días que el
+     * Conductor/Auxiliar sigue viendo un recorrido Finalizado -- y sus
+     * manifiestos -- contados desde `finished_at`. Un FIN sin `finished_at`
+     * no se le muestra (no hay desde cuándo contar).
+     */
+    public const ASSIGNED_FINISHED_VISIBLE_DAYS = 30;
+
+    /** Inicio de la ventana de aclaración 27: `finished_at` >= este instante. */
+    public static function assignedFinishedCutoff(): CarbonInterface
+    {
+        return now()->subDays(self::ASSIGNED_FINISHED_VISIBLE_DAYS);
+    }
+
     public function viewAny(User $actor): bool
     {
         return $actor->hasPermission('transport_schedules.read');
@@ -95,10 +118,15 @@ class CollectionRoutePolicy
      * Spec 014 (US3, FR-020, FR-023, R6): ficha ligada al actor que da
      * alcance -- activa, no borrada y de la organización del actor (la
      * misma regla que `link()` exige; se revalida por si cambió después).
+     *
+     * Revisión de seguridad US6, M1 (aclaración 29): además, la ficha debe
+     * ser de la MISMA persona que la cuenta (`users.person_id =
+     * transport_personnel.person_id`); un vínculo heredado de otra persona,
+     * o una cuenta sin persona, no da alcance ni firma.
      */
     public static function assignablePersonnel(User $actor): ?TransportPersonnel
     {
-        if ($actor->tenant_organization_id === null) {
+        if ($actor->tenant_organization_id === null || $actor->person_id === null) {
             return null;
         }
 
@@ -107,36 +135,90 @@ class CollectionRoutePolicy
         return $actor->transportPersonnel()
             ->where('is_active', true)
             ->where('organization_id', $actor->tenant_organization_id)
+            ->where('person_id', $actor->person_id)
             ->first();
     }
 
     /**
      * Spec 014 (US3, T035, FR-021, FR-023): el actor está asignado al
      * recorrido -- su ficha (ver `assignablePersonnel()`) es el conductor o
-     * el auxiliar, y el recorrido es de su organización. No mira permisos.
+     * el auxiliar, el recorrido es de su organización y está en CONF, EJEC o
+     * FIN (T038a, aclaración 22); si está en FIN, finalizado dentro de los
+     * últimos 30 días (T049b, aclaración 27). No mira permisos.
      */
     public static function isAssignedTo(User $actor, TransportRoute $route): bool
     {
         $personnel = self::assignablePersonnel($actor);
+        $status = $route->statusCode();
 
         return $personnel !== null
             && $route->isTrip()
             && (int) $route->organization_id === (int) $actor->tenant_organization_id
+            && in_array($status, self::ASSIGNED_VISIBLE_STATUSES, true)
+            && ($status !== 'FIN' || ($route->finished_at !== null && $route->finished_at->greaterThanOrEqualTo(self::assignedFinishedCutoff())))
             && in_array((int) $personnel->id, array_map('intval', array_filter([$route->transport_personnel_id, $route->assistant_personnel_id])), true);
     }
 
     /**
      * Spec 014 (US3, FR-021): recorridos de la organización de la ficha donde
-     * es conductor o auxiliar.
+     * es conductor o auxiliar, en CONF, EJEC o FIN (T038a, aclaración 22);
+     * los FIN, solo los finalizados en los últimos 30 días (T049b,
+     * aclaración 27). La usan el listado y el scope
+     * `ManifestLoad::withinAssignment`.
      */
     public static function assignedRoutes(TransportPersonnel $personnel): Builder
     {
+        $notFinished = array_values(array_diff(self::ASSIGNED_VISIBLE_STATUSES, ['FIN']));
+
         return TransportRoute::query()
             ->trips()
             ->where('organization_id', $personnel->organization_id)
+            ->whereHas('transportStatus', fn (Builder $query) => $query->whereIn('code', self::ASSIGNED_VISIBLE_STATUSES))
+            ->where(fn (Builder $query) => $query
+                ->whereHas('transportStatus', fn (Builder $query) => $query->whereIn('code', $notFinished))
+                ->orWhere('finished_at', '>=', self::assignedFinishedCutoff()))
             ->where(fn (Builder $query) => $query
                 ->where('transport_personnel_id', $personnel->id)
                 ->orWhere('assistant_personnel_id', $personnel->id));
+    }
+
+    /**
+     * Spec 014 (US6, T070, aclaración 34): programaciones SUELTAS (flujo de
+     * la 013, sin recorrido) de la organización de la ficha donde es
+     * conductor o auxiliar, en CONF, EJEC o FIN -- mismo criterio de estados
+     * que el recorrido (aclaración 22): no ve Borradores, pendientes ni
+     * Canceladas. La ventana de 30 días (aclaración 27) se aplica sobre el
+     * manifiesto (`ManifestLoadPolicy::withinAssignment`), porque la
+     * programación suelta no registra cuándo terminó.
+     *
+     * Revisión de código (hallazgo 9): "suelta" = sin parada en ningún
+     * recorrido (`transport_route_stops.transport_schedule_id`). La que
+     * pertenece a un recorrido solo da alcance por `assignedRoutes()`.
+     */
+    public static function assignedLooseSchedules(TransportPersonnel $personnel): Builder
+    {
+        return TransportSchedule::query()
+            ->where('organization_id', $personnel->organization_id)
+            ->whereDoesntHave('routeStop')
+            ->whereHas('transportStatus', fn (Builder $query) => $query->whereIn('code', self::ASSIGNED_VISIBLE_STATUSES))
+            ->where(fn (Builder $query) => $query
+                ->where('transport_personnel_id', $personnel->id)
+                ->orWhere('assistant_personnel_id', $personnel->id));
+    }
+
+    /**
+     * T070: `assignedLooseSchedules()` para una programación en memoria
+     * (hallazgo 9: tampoco si tiene parada en un recorrido). No mira permisos.
+     */
+    public static function isAssignedToSchedule(User $actor, TransportSchedule $schedule): bool
+    {
+        $personnel = self::assignablePersonnel($actor);
+
+        return $personnel !== null
+            && (int) $schedule->organization_id === (int) $actor->tenant_organization_id
+            && in_array((int) $personnel->id, array_map('intval', array_filter([$schedule->transport_personnel_id, $schedule->assistant_personnel_id])), true)
+            && in_array($schedule->transportStatus()->value('code'), self::ASSIGNED_VISIBLE_STATUSES, true)
+            && ! $schedule->routeStop()->exists();
     }
 
     /** Editar, confirmar, ejecutar y finalizar (`update`) o cancelar (`cancel`). */

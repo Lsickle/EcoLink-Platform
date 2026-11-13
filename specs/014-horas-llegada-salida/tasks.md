@@ -123,7 +123,7 @@
 
 - [X] T023a [US1] Aclaración 21 de la spec: un punto SKIPPED con llegada vigente acepta `depart` (hoy da `STOP_NOT_PENDING`), y la auto-finalización exige su salida. Los SKIPPED/CANCELLED sin llegada no cuentan. Test en `B/tests/Feature/Admin/RouteCheckpointAutoFinishTest.php` y ajuste en `B/app/Services/CollectionRouteCheckpoints.php`.
 
-- [ ] T023b [US1] Aclaración 23: un punto CANCELLED con llegada vigente acepta `depart` y la auto-finalización exige su salida, igual que SKIPPED (T023a). Test en `B/tests/Feature/Admin/RouteCheckpointAutoFinishTest.php`, ajuste en `B/app/Services/CollectionRouteCheckpoints.php` y `can_depart` en `B/app/Http/Resources/CollectionRouteResource.php`.
+- [X] T023b [US1] Aclaración 23: un punto CANCELLED con llegada vigente acepta `depart` y la auto-finalización exige su salida, igual que SKIPPED (T023a). Test en `B/tests/Feature/Admin/RouteCheckpointAutoFinishTest.php`, ajuste en `B/app/Services/CollectionRouteCheckpoints.php` y `can_depart` en `B/app/Http/Resources/CollectionRouteResource.php`.
 
 **Checkpoint**: US1 funciona por API con Logística.
 
@@ -215,7 +215,7 @@
 - [X] T037 [US3] `B/app/Policies/ManifestLoadPolicy.php` (`view`, `pdf`, `recordSignature`) y el listado de manifiestos: si el actor es Conductor/Auxiliar (sin `transport_schedules.read`), solo los manifiestos cuyo recorrido (parada → recorrido) le está asignado.
 - [X] T038 [US3] `User::transportPersonnel()` (hasOne por `user_id`) en `B/app/Models/User.php`. `GET /api/user` incluye `transport_personnel_id` para que el frontend sepa si está ligado.
 
-- [ ] T038a [US3] Aclaración 22: el Conductor/Auxiliar solo ve y ejecuta sus recorridos en CONF, EJEC o FIN (no BOR ni CANC), en el listado (`assignedIndex`), en `view`/`execute` (`CollectionRoutePolicy::isAssignedTo` o equivalente) y en sus manifiestos. Tests en `B/tests/Feature/Admin/ConductorAuxiliarScopeTest.php`.
+- [X] T038a [US3] Aclaración 22: el Conductor/Auxiliar solo ve y ejecuta sus recorridos en CONF, EJEC o FIN (no BOR ni CANC), en el listado (`assignedIndex`), en `view`/`execute` (`CollectionRoutePolicy::isAssignedTo` o equivalente) y en sus manifiestos. Tests en `B/tests/Feature/Admin/ConductorAuxiliarScopeTest.php`.
 
 ---
 
@@ -265,29 +265,57 @@
   - programación del recorrido y líneas de la Solicitud de Descargue (`added_on_site: boolean`).
 - [X] T047 [US5] Verificar `CollectionRouteExecution::applyActualQuantities` y `UnloadRequestAutomationService::applyActualsForUnload` con el ítem nuevo. Si un ítem de programación activo no tiene línea de descargue, `applyActualsForUnload` debe fallar con 422 en vez de saltarlo en silencio (test en T041).
 
+- [ ] T047a [US5] ⏸ PAUSADA (2026-11-13): el usuario planteó el descargue por totales con reparto proporcional (futura spec 015), que haría innecesario este cambio. No implementar hasta que el usuario valide el análisis. Aclaración 24 (descargue por residuo). Tests primero en `B/tests/Feature/Admin/AdditionalWasteOtherUnloadTest.php`:
+  - `unload_stops` ofrece los descargues posteriores al punto y no descargados;
+  - el residuo agregado a otro descargue registra su peso al descargar ESE descargue y no el del punto;
+  - el descargue del punto no exige ni registra ese residuo;
+  - el descargue elegido exige el manifiesto firmado de la recolección de origen (RN-193) y que esa recolección esté resuelta;
+  - el descargue elegido no queda SKIPPED si recibe ese residuo;
+  - la carga a bordo lo cuenta hasta su descargue;
+  - un descargue anterior al punto o ya UNLOADED → `INVALID_UNLOAD_STOP`.
+  - Implementación: migración `transport_schedule_items.unload_stop_id`; noción de "descargue efectivo" usada en `UnloadRequestAutomationService` (`applyActualsForUnload`, `desiredForPlant`/`syncForRoute`), `CollectionRouteExecution` (`unload`: recolecciones resueltas y `assertManifestsSigned`; `skipUnloadWithoutCollections`), `CollectionRouteLoadCalculator` y `CollectionStopAdditionalWaste`.
+
 ---
 
 ## Phase 8: Revisión de seguridad (constitución V)
 
-- [ ] T048 Invocar `especialista-seguridad` sobre el backend de la 014. Alcance:
+- [X] T048 Invocar `especialista-seguridad` sobre el backend de la 014. Alcance:
   - research R7: IDOR entre recorridos del mismo transportador, firmas fuera de lo asignado, manifiestos del rol nuevo;
   - vínculo usuario↔ficha y personas compartidas;
   - inmutabilidad de las marcas;
   - residuo adicional: elegibilidad, contraparte, cadena y delegada, y datos en el correo a la planta;
   - backfill.
   - Registrar los hallazgos en `specs/014-horas-llegada-salida/research.md` (sección "Revisión de seguridad").
-- [ ] T049 Cerrar los hallazgos aceptados con TDD (test que reproduce → arreglo) y llevar al usuario los que requieran decisión (constitución III).
+- [ ] T049 (parte técnica hecha 2026-11-13: H2, H3-aviso, H7, H8-evento; faltan las decisiones de negocio H1, N2, H6, H3-historial, H4/N3) Cerrar los hallazgos aceptados con TDD (test que reproduce → arreglo) y llevar al usuario los que requieran decisión (constitución III).
+
+- [ ] T049a ✗ CANCELADA (reemplazada por US6, aclaraciones 31–32). Aclaración 25 (H1): en `B/app/Policies/ManifestLoadPolicy.php::recordSignature` (o el servicio de firmas), si el actor ve solo lo asignado (`CollectionRoutePolicy::seesOnlyAssigned`), el rol DRIVER solo se permite cuando su ficha es la del conductor del manifiesto (`manifest_loads.transport_personnel_id`); el Auxiliar → 403 para DRIVER y sí puede GENERATOR_REPRESENTATIVE en sitio. Logística sin cambios. Tests primero.
+- [X] T049b Aclaración 27 (H6): para el actor que ve solo lo asignado, los recorridos FIN y sus manifiestos son visibles solo si `finished_at` está dentro de los últimos 30 días (constante en `CollectionRoutePolicy`), en `isAssignedTo`, `assignedRoutes` y `ManifestLoad::withinAssignment`. `CollectionRouteResource` (personal del recorrido) no devuelve el `document_number` del otro miembro de la tripulación a ese actor. Frontend: tolerar el documento ausente. Tests primero.
+
+## Phase 8b: User Story 6 — Cuentas personales y firmas del transportador (aclaraciones 29–32)
+
+- [X] T064 [US6] Tests primero en `B/tests/Feature/Admin/TransportPersonnelUserLinkTest.php`: ligar una cuenta cuya `person_id` difiere de la ficha → 422 `PERSON_MISMATCH` (antes era aviso); misma persona → OK.
+- [X] T065 [US6] "Crear cuenta desde la ficha": endpoint `POST /api/admin/transport-personnel/{transportPersonnel}/user-invitation` (ADMINISTRADOR) que invita un usuario nuevo **reutilizando la persona de la ficha** (variante de `UserProvisioningService::createPendingUser` que acepta una persona existente), con el rol CONDUCTOR_AUXILIAR y la ficha ya ligada; correo de invitación como hoy. 422 si la ficha ya tiene cuenta, si la persona ya tiene usuario o si no hay correo (permite enviarlo en el cuerpo si la persona no tiene). Tests primero.
+- [X] T066 [US6] Aclaración 30: `confirm` y `start` del recorrido responden 422 (`CREW_ACCOUNT_REQUIRED`, con quién falta) si el conductor o el auxiliar asignado no tiene una cuenta activa ligada. Tests primero; ajustar los escenarios de test existentes para ligar cuentas a sus fichas.
+- [X] T067 [US6] Aclaración 31 (firma en sitio): la firma del transportador en sitio solo la registra un usuario con alcance por asignación que sea el conductor o el auxiliar del recorrido del manifiesto; la firma toma la persona de SU ficha (no la del conductor del manifiesto) y guarda en qué calidad firmó (conductor o auxiliar). Logística → 403 en sitio. La captura de la firma del encargado del Generador en sitio también la registra el conductor o el auxiliar. Decidir en el plan cómo guardar la calidad (columna nueva en `manifest_load_signatures`, que es solo inserción) y reflejarlo en el snapshot/PDF ("Conductor" o "Auxiliar"). Tests primero.
+- [X] T068 [US6] Aclaración 32 (firma remota en correcciones): la firma del transportador remota solo la registra Logística (ADMINISTRADOR o LOGÍSTICA del transportador) y solo en un manifiesto de reemplazo (otro manifiesto anulado apunta a él con `replaced_by_manifest_load_id`); a su nombre, `capture_mode` REMOTE, y el PDF dice "Firma remota del transportador por {nombre}". En el original → 422. El staff de EcoLink sigue sin firmar (013, M1). Tests primero.
+- [X] T069 [US6] Web: en la ficha, "Crear cuenta" e indicador de cuenta ligada; en el recorrido, aviso de tripulación sin cuenta antes de confirmar; en el manifiesto, la acción de firma remota del transportador para Logística solo en reemplazos, y la etiqueta "Conductor"/"Auxiliar" en las firmas. Tests Vitest primero.
+
+- [X] T070 [US6] Aclaración 34 (manifiestos sin recorrido): en el flujo de programación suelta (`POST /manifest-loads` → generar → firmar), la firma del transportador en sitio solo la registra el conductor de la programación con su cuenta ligada (`signer_capacity` CONDUCTOR; auxiliar si la programación lo tiene), la del encargado en sitio también la captura él, y Logística → 403 en sitio. Confirmar/ejecutar la programación exige la cuenta activa del conductor (`CREW_ACCOUNT_REQUIRED`). Tests primero; ajustar escenarios de la 013.
+- [X] T071 [US6] Backend para la web: `status` de la cuenta ligada en la respuesta de la ficha (`withLinkedUser`) y `missing_crew` en el detalle del recorrido (`CollectionRouteResource`) para avisar antes de confirmar. Tests primero.
+- [X] T072 [US6] Web: usar `status` y `missing_crew` (aviso previo en el editor); filtrar la lista de "Ligar cuenta" a la cuenta de la misma persona de la ficha; texto "Pendiente de la firma del transportador (conductor o auxiliar)"; firma en sitio en manifiestos sin recorrido según T070. Tests Vitest primero.
+
+- [X] T073 [US6] Aclaración 39: la firma en sitio (encargado y transportador) se permite a un usuario que es el conductor o el auxiliar asignado del manifiesto (misma persona que su ficha), aunque además tenga LOGÍSTICA o ADMINISTRADOR. Sin ser asignado, Logística sigue sin firmar en sitio. Tests primero en `B/tests/Feature/Admin/ManifestLoadCarrierSignatureTest.php`.
 
 ---
 
 ## Phase 9: Web
 
-- [ ] T050 [P] Cliente y tipos en `P/features/admin/api.ts` y `P/features/admin/collectionRouteTypes.ts`:
+- [X] T050 [P] Cliente y tipos en `P/features/admin/api.ts` y `P/features/admin/collectionRouteTypes.ts`:
   - `arriveCollectionRouteStop`, `departCollectionRouteStop`, `voidCollectionRouteCheckpoint`;
   - `listAdditionalWastes`, `addAdditionalWaste`, `withdrawAdditionalWaste`;
   - `linkTransportPersonnelUser`, `unlinkTransportPersonnelUser`;
   - tipos de `checkpoints`, `start_departure`, `permissions` por parada, `added_on_site` y `arrived_at`.
-- [ ] T051 [P] [US1] Tests Vitest en `W/features/admin/collection-routes/CollectionRouteStopList.test.tsx` y `CollectionRouteEditorScreen.test.tsx`:
+- [X] T051 [P] [US1] Tests Vitest en `W/features/admin/collection-routes/CollectionRouteStopList.test.tsx` y `CollectionRouteEditorScreen.test.tsx`:
   - "Registrar salida" del inicio en lugar de "Poner en ruta";
   - sin "Finalizar recorrido";
   - por parada: "Registrar llegada" habilita Recogido / No recogido / Descargado, y "Registrar salida" solo con resultado;
@@ -295,29 +323,29 @@
   - horas programada, llegada y salida, quién y tiempo en el punto, en hora de Bogotá con `formatTime` (TZ distinta en el test);
   - "completada al desplegar" cuando `source = BACKFILL`;
   - el recorrido pasa a Finalizado tras la última salida.
-- [ ] T052 [US1] Implementar en `W/features/admin/collection-routes/CollectionRouteEditorScreen.tsx` y `CollectionRouteStopList.tsx` (botones, estados, `runAction` con los códigos 422 nuevos, historial de anuladas tachado).
-- [ ] T053 [P] [US4] Test y componente `W/features/admin/collection-routes/CheckpointVoidDialog.tsx` (+ `.test.tsx`): motivo obligatorio, muestra la marca a anular, maneja `LATER_CHECKPOINT_EXISTS` y `MANIFEST_EXISTS` ("use Corregir"). Solo con `can_void`.
-- [ ] T054 [P] [US5] Test y componente `W/features/admin/collection-routes/AdditionalWasteDialog.tsx` (+ `.test.tsx`):
+- [X] T052 [US1] Implementar en `W/features/admin/collection-routes/CollectionRouteEditorScreen.tsx` y `CollectionRouteStopList.tsx` (botones, estados, `runAction` con los códigos 422 nuevos, historial de anuladas tachado).
+- [X] T053 [P] [US4] Test y componente `W/features/admin/collection-routes/CheckpointVoidDialog.tsx` (+ `.test.tsx`): motivo obligatorio, muestra la marca a anular, maneja `LATER_CHECKPOINT_EXISTS` y `MANIFEST_EXISTS` ("use Corregir"). Solo con `can_void`.
+- [X] T054 [P] [US5] Test y componente `W/features/admin/collection-routes/AdditionalWasteDialog.tsx` (+ `.test.tsx`):
   - lista de elegibles y selector del punto de descargue (verificar que el Select carga opciones, memoria `feedback_selects_not_showing_options`);
   - advertencia de planta y de capacidad;
   - retiro con motivo;
   - marca "Incluido en sitio a solicitud del Generador" en el punto.
   - Solo con `can_add_additional_waste`.
-- [ ] T055 [P] [US3] Test y pantalla `W/features/admin/collection-routes/MyRoutesScreen.tsx` (+ `.test.tsx`) y `W/app/(dashboard)/admin/my-routes/page.tsx`:
+- [X] T055 [P] [US3] Test y pantalla `W/features/admin/collection-routes/MyRoutesScreen.tsx` (+ `.test.tsx`) y `W/app/(dashboard)/admin/my-routes/page.tsx`:
   - listado de recorridos asignados;
   - aviso sin ficha;
   - abre el editor en modo ejecución sin acciones de planificación.
   - Ítem "Mis recorridos" en `W/config/sidebar-nav.tsx` con `transport_routes.read_assigned`.
-- [ ] T056 [US3] El editor respeta los permisos del rol (`useRequireAuth` acepta `transport_schedules.read` o `transport_routes.read_assigned` en `W/app/(dashboard)/admin/collection-routes/[id]/page.tsx`). Oculta planificar, guardar, confirmar, cancelar, Corregir y residuo adicional cuando no hay permiso.
-- [ ] T057 [P] [US3] Test y sección "Cuenta de usuario" en `W/features/admin/transport-personnel/TransportPersonnelDetailScreen.tsx` (+ test): ligar un usuario de la organización con el rol (selector que carga opciones), desligar y errores 422.
-- [ ] T058 [P] [US2] `W/features/admin/manifest-loads/ManifestLoadDetailScreen.tsx` (+ test): "Hora de llegada al punto" y "Hora de generación del manifiesto"; marca de inclusión en las líneas. Detalle de la solicitud de servicio (`W/features/admin/service-requests/`): marca y retiro del residuo agregado.
+- [X] T056 [US3] El editor respeta los permisos del rol (`useRequireAuth` acepta `transport_schedules.read` o `transport_routes.read_assigned` en `W/app/(dashboard)/admin/collection-routes/[id]/page.tsx`). Oculta planificar, guardar, confirmar, cancelar, Corregir y residuo adicional cuando no hay permiso.
+- [X] T057 [P] [US3] Test y sección "Cuenta de usuario" en `W/features/admin/transport-personnel/TransportPersonnelDetailScreen.tsx` (+ test): ligar un usuario de la organización con el rol (selector que carga opciones), desligar y errores 422.
+- [X] T058 [P] [US2] `W/features/admin/manifest-loads/ManifestLoadDetailScreen.tsx` (+ test): "Hora de llegada al punto" y "Hora de generación del manifiesto"; marca de inclusión en las líneas. Detalle de la solicitud de servicio (`W/features/admin/service-requests/`): marca y retiro del residuo agregado.
 
 ---
 
 ## Phase 10: Cierre
 
-- [ ] T059 Suite completa backend (`composer test`, en paralelo, con `next dev` apagado) y `yarn vitest run` y chequeo de tipos en `W`. Todo en verde.
-- [ ] T060 `/code-review` sobre el diff de la 014 y cerrar los hallazgos con TDD.
+- [X] T059 Suite completa backend (`composer test`, en paralelo, con `next dev` apagado) y `yarn vitest run` y chequeo de tipos en `W`. Todo en verde.
+- [X] T060 `/code-review` sobre el diff de la 014 y cerrar los hallazgos con TDD.
 - [ ] T061 Quickstart manual en el navegador (escritorio y celular emulado, Playwright si hace falta), escenarios 1–11, con los usuarios S12 y una cuenta Conductor/Auxiliar.
 - [ ] T062 [P] Reflejar en el repo de documentación (`/mnt/c/Users/david/OneDrive/Proyecto Web - Gestion de Servicios Ambientales/.claude/skills/esquema-bd/SKILL.md`) la tabla `transport_route_checkpoints` y las columnas nuevas (gap declarado), y recopiar la skill a `.claude/skills/esquema-bd` de este repo. Pedir confirmación al usuario antes de editar el repo de docs.
 - [ ] T063 Commit (`feat(programacion): …` con CU-035.5/CU-037.3) y actualizar la memoria `project_spec014_horas_llegada_salida`.

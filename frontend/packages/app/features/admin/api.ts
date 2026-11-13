@@ -1,5 +1,8 @@
 import { ApiValidationError, apiFetch, apiUrl } from '../../lib/api-client'
 import type {
+  AddAdditionalWasteResult,
+  AdditionalWasteOptions,
+  CollectionRouteRejection,
   CollectionRouteAny,
   CollectionRouteBoard,
   CollectionRouteConfirmResult,
@@ -3257,10 +3260,13 @@ export async function fetchCollectionRoutes(
     organizationId?: number | string
     page?: number
     perPage?: number
+    /** Spec 014 (revisión de código, hallazgos 3 y 5): `assigned` = solo los recorridos de la ficha del usuario, ordenados en el servidor (EJEC, CONF, FIN). */
+    scope?: 'assigned'
   } = {}
 ): Promise<CollectionRoutePage<CollectionRouteListRow>> {
   return apiFetch(
     `/api/admin/collection-routes${buildQuery({
+      scope: params.scope,
       date_from: params.dateFrom,
       date_to: params.dateTo,
       status: params.status,
@@ -3377,11 +3383,83 @@ export async function issueCollectionRouteStopManifest(
   return postRouteAction(`${id}/stops/${stopId}/issue-manifest`, { expected_version: params.expectedVersion })
 }
 
-export async function finishCollectionRoute(
+// Spec 014 (FR-010, aclaración 8): `finishCollectionRoute` se retiró; el
+// backend responde 410 y el recorrido se finaliza con la salida del último
+// punto (`departCollectionRouteStop`).
+
+// Spec 014 (FR-002, FR-009, CU-037.3): "Registrar llegada". 422 con `code`
+// (`ROUTE_NOT_EXECUTING`, `STOP_NOT_PENDING`, `ALREADY_RECORDED`) -> `rejectionOf()`.
+export async function arriveCollectionRouteStop(
   id: number | string,
+  stopId: number | string,
   params: { expectedVersion: number }
 ): Promise<{ collection_route: CollectionRouteDetail }> {
-  return postRouteAction(`${id}/finish`, { expected_version: params.expectedVersion })
+  return postRouteAction(`${id}/stops/${stopId}/arrive`, { expected_version: params.expectedVersion })
+}
+
+// Spec 014 (FR-002, FR-007, FR-008, FR-010, CU-035.5): "Registrar salida" de
+// un punto. La del último pendiente deja el recorrido Finalizado. 422 con
+// `ARRIVAL_REQUIRED`, `OUTCOME_REQUIRED`, `MANIFEST_NOT_SIGNED`, `ALREADY_RECORDED`.
+export async function departCollectionRouteStop(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/stops/${stopId}/depart`, { expected_version: params.expectedVersion })
+}
+
+// Spec 014 (US4, FR-014 a FR-018): anular una marca con motivo (3-1000).
+export async function voidCollectionRouteCheckpoint(
+  id: number | string,
+  checkpointId: number | string,
+  params: { expectedVersion: number; reason: string }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/checkpoints/${checkpointId}/void`, { expected_version: params.expectedVersion, reason: params.reason })
+}
+
+// Spec 014 (US5, FR-028, FR-029): residuos que Logística puede agregar en el
+// punto y descargues donde pueden ir.
+export async function listAdditionalWastes(id: number | string, stopId: number | string): Promise<AdditionalWasteOptions> {
+  return apiFetch(`/api/admin/collection-routes/${id}/stops/${stopId}/additional-wastes`)
+}
+
+// Spec 014 (US5, FR-030 a FR-032): 201 con `warnings` (planta y capacidad).
+export async function addAdditionalWaste(
+  id: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number; wasteTreatmentApprovalId: number; unloadStopId: number }
+): Promise<AddAdditionalWasteResult> {
+  return postRouteAction(`${id}/stops/${stopId}/additional-wastes`, {
+    expected_version: params.expectedVersion,
+    waste_treatment_approval_id: params.wasteTreatmentApprovalId,
+    unload_stop_id: params.unloadStopId,
+  })
+}
+
+// Spec 014 (US5, FR-035): `itemId` = `waste_service_request_item_id`.
+export async function withdrawAdditionalWaste(
+  id: number | string,
+  stopId: number | string,
+  itemId: number | string,
+  params: { expectedVersion: number; reason: string }
+): Promise<{ collection_route: CollectionRouteDetail }> {
+  return postRouteAction(`${id}/stops/${stopId}/additional-wastes/${itemId}/withdraw`, {
+    expected_version: params.expectedVersion,
+    reason: params.reason,
+  })
+}
+
+// Spec 014 (contracts §1, §3): `code` y datos para enlazar de un 422 de las
+// marcas, la anulación o el residuo adicional. Sin `code`, null.
+export function rejectionOf(error: unknown): CollectionRouteRejection | null {
+  if (!(error instanceof ApiValidationError) || typeof error.body?.code !== 'string') return null
+  const body = error.body as Record<string, unknown>
+  const firstError = Object.values(error.errors)[0]?.[0]
+  return {
+    ...(body as Partial<CollectionRouteRejection>),
+    code: body.code as string,
+    message: firstError ?? error.message,
+  }
 }
 
 // ---- Conductores (/api/admin/transport-personnel) --------------------------
@@ -3426,6 +3504,35 @@ export async function updateTransportPersonnel(
   payload: UpdateTransportPersonnelPayload
 ): Promise<{ transport_personnel: AdminTransportPersonnel }> {
   return apiFetch(`/api/admin/transport-personnel/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+}
+
+// Spec 014 (US3, FR-022a, contracts §4): liga una cuenta con el rol
+// Conductor/Auxiliar de la misma organización a la ficha. 422 en `user_id`
+// (otra organización, sin el rol, ficha ya ligada, usuario ligado a otra
+// ficha) o en `transport_personnel` (ficha inactiva). T064 (aclaración 29):
+// la cuenta de otra persona es 422 `code: PERSON_MISMATCH` en `user_id`.
+export async function linkTransportPersonnelUser(
+  id: number | string,
+  userId: number
+): Promise<{ transport_personnel: AdminTransportPersonnelDetail }> {
+  return apiFetch(`/api/admin/transport-personnel/${id}/user`, { method: 'POST', body: JSON.stringify({ user_id: userId }) })
+}
+
+// Spec 014 (US6, T065, aclaración 29, contracts §4): "Crear cuenta desde la
+// ficha". Invita un usuario PENDING_ACTIVATION de la MISMA persona de la ficha,
+// con el rol CONDUCTOR_AUXILIAR y ya ligado. `email` solo si la persona no
+// tiene correo; `username` opcional (se genera del correo). 201; 422 en
+// `transport_personnel` (ficha inactiva, ya con cuenta o persona con usuario),
+// `email` o `username`.
+export async function inviteTransportPersonnelUser(
+  id: number | string,
+  payload: { username?: string; email?: string }
+): Promise<{ transport_personnel: AdminTransportPersonnelDetail }> {
+  return apiFetch(`/api/admin/transport-personnel/${id}/user-invitation`, { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export async function unlinkTransportPersonnelUser(id: number | string): Promise<{ transport_personnel: AdminTransportPersonnelDetail }> {
+  return apiFetch(`/api/admin/transport-personnel/${id}/user`, { method: 'DELETE' })
 }
 
 // ---- Rutas de Transporte (/api/admin/transport-routes) ---------------------

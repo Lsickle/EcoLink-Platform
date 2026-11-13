@@ -71,7 +71,9 @@ test('quinta ronda: en la remota basta con el trazo y la huella (sin person_id)'
 
 test('quinta ronda: signing_mode en el detalle', function () {
     $this->actingAs($this->remoteUser)->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertJsonPath('manifest_load.signing_mode', 'REMOTE');
-    $this->actingAs($this->m->s->gestorUser)->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertJsonPath('manifest_load.signing_mode', 'ON_SITE');
+    // Spec 014 (T067): en sitio firma el conductor del recorrido; Logística no firma en un original.
+    $this->actingAs($this->m->s->driverUser)->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertJsonPath('manifest_load.signing_mode', 'ON_SITE');
+    $this->actingAs($this->m->s->gestorUser)->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertJsonPath('manifest_load.signing_mode', null);
     $this->actingAs($this->m->s->staffUser())->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertJsonPath('manifest_load.signing_mode', null);
     $this->actingAs($this->m->s->generatorBUser)->getJson("/api/admin/manifest-loads/{$this->manifest->id}")->assertForbidden();
 });

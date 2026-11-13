@@ -44,7 +44,11 @@ Convenciones del proyecto: PostgreSQL 17, `timestamptz` en UTC, FKs con nombre p
 |---|---|---|
 | `user_id` | bigint NULL UNIQUE FK users `nullOnDelete` | cuenta Conductor/Auxiliar ligada (R6) |
 
-Validaciones (servicio): `users.tenant_organization_id = transport_personnel.organization_id`; el usuario tiene el rol `CONDUCTOR_AUXILIAR`; la ficha está activa. Al revocar el rol al usuario, se desliga la ficha.
+Validaciones (servicio): `users.tenant_organization_id = transport_personnel.organization_id`; el usuario tiene el rol `CONDUCTOR_AUXILIAR`; la ficha está activa; **la cuenta es de la misma persona que la ficha** (`users.person_id = transport_personnel.person_id`, T064, aclaración 29; si no, 422 `PERSON_MISMATCH`). Al revocar el rol al usuario, se desliga la ficha.
+
+"Crear cuenta desde la ficha" (T065) reutiliza `transport_personnel.person_id` como `users.person_id` (`UserProvisioningService::createPendingUserForPerson`); si la persona no tenía correo, el de la invitación se guarda también en `people.email`.
+
+"Cuenta activa para operar" (T066, aclaración 30, `CollectionRouteCrew::accountReady`): `user_id` apunta a un usuario no borrado, `is_active`, estado `ACTIVE`, con el rol vigente, de la organización y de la persona de la ficha.
 
 ## 3. `waste_service_request_items` (existente) — residuo adicional
 
@@ -60,7 +64,9 @@ Validaciones (servicio): `users.tenant_organization_id = transport_personnel.org
 
 CHECKs: los tres `added_on_site_*` todos o ninguno; los tres `withdrawn_*` todos o ninguno, y solo si `added_on_site_at IS NOT NULL`.
 
-`transport_schedule_items` y `unload_request_items` no cambian: llegan a la marca por `waste_service_request_item_id` / `transport_schedule_item_id`. Al retirar, `transport_schedule_items.is_active = false` y la línea de descargue se desactiva con el mecanismo existente (`deactivateLinesForSchedule` acotado al ítem).
+`transport_schedule_items` gana `unload_stop_id` (bigint NULL, FK `transport_route_stops`, `restrictOnDelete`): el descargue propio del ítem (aclaración 24). NULL = hereda el `unload_stop_id` de su parada de recolección. Solo lo fija el residuo adicional. El **descargue efectivo** de un ítem es `COALESCE(transport_schedule_items.unload_stop_id, parada.unload_stop_id)`.
+
+`unload_request_items` no cambia: llegan a la marca por `waste_service_request_item_id` / `transport_schedule_item_id`. Al retirar, `transport_schedule_items.is_active = false` y la línea de descargue se desactiva con el mecanismo existente (`deactivateLinesForSchedule` acotado al ítem).
 
 ## 4. `manifest_loads.content_snapshot` (existente) — plantilla v3
 
@@ -80,6 +86,26 @@ Claves nuevas en snapshots generados desde v3 (los anteriores no cambian):
   - `transport_routes.void_checkpoint` → ADMINISTRADOR, LOGÍSTICA.
 - CONDUCTOR_AUXILIAR también recibe `manifest_loads.sign` y `manifest_loads.read` (acotados a lo asignado por la policy).
 - `workflow_transition_roles`: CONDUCTOR_AUXILIAR en las transiciones de ejecución de los workflows de recorrido, programación y manifiesto (research R7).
+
+## 7. `manifest_load_signatures` (existente) — calidad del firmante del transportador (T067, T068)
+
+**Decisión de diseño**: columna nueva en la tabla de firmas (no en `manifest_loads` ni en el snapshot de contenido), porque la calidad es un hecho de la firma y no del contenido firmado: el `content_hash` no cambia y el encargado sigue firmando el mismo contenido.
+
+| Columna nueva | Tipo | Notas |
+|---|---|---|
+| `signer_capacity` | varchar(20) NULL | `CONDUCTOR` \| `AUXILIAR` en la firma `DRIVER` en sitio; `NULL` en el encargado y en la firma remota del transportador |
+
+Migración `2026_11_13_000005`:
+- `ADD COLUMN` y los CHECK no disparan el trigger `manifest_load_signatures_append_only` (es `BEFORE UPDATE OR DELETE` por fila): las firmas existentes no se reescriben y la tabla sigue siendo solo de inserción.
+- CHECK `manifest_load_signatures_capacity_check`: `signer_capacity` es `NULL` o (`CONDUCTOR`/`AUXILIAR` con `signer_role = 'DRIVER'` y `capture_mode = 'ON_SITE'`).
+- CHECK `manifest_load_signatures_on_site_capacity_check` **NOT VALID**: toda firma `DRIVER` `ON_SITE` nueva lleva calidad. Las anteriores a la spec quedan sin calidad (no se infiere) y se rotulan "Conductor" como en la 013.
+- Se elimina `manifest_load_signatures_remote_role_check` (la remota era solo del encargado): ahora también puede ser remota la del transportador. La regla "solo en un reemplazo y solo Logística/ADMINISTRADOR" la aplican la política y el servicio. `manifest_load_signatures_driver_person_check` se mantiene: la remota del transportador lleva la persona del usuario.
+
+Valor de la calidad: la de la ficha del actor en el recorrido del manifiesto (`transport_personnel_id` → `CONDUCTOR`, `assistant_personnel_id` → `AUXILIAR`). En el flujo sin recorrido, desde T070 (aclaración 34) es igual pero con la programación suelta: la ficha del actor frente a `transport_schedules.transport_personnel_id` → `CONDUCTOR` y `transport_schedules.assistant_personnel_id` → `AUXILIAR` (antes de T070 lo registraba Logística con la ficha del manifiesto y se guardaba `CONDUCTOR`).
+
+Huella (`ManifestLoadCanonical::signaturePayload`): `signer_capacity` entra en el JSON de `document_hash` **solo cuando no es nulo**. Así las firmas anteriores (y la remota) conservan exactamente el JSON con el que se calculó su `document_hash`, y los vectores de `ManifestCanonicalTest` no cambian. `capture_mode` y `remote_recorded_by` ya distinguían la firma remota.
+
+PDF: el rótulo sale de la calidad ("Conductor" / "Auxiliar"; remota: "Transportador" con "Firma remota del transportador por {nombre}"). El nombre y el documento son los de la firma (`signer_name`, `signer_document_*`), es decir, de quien firmó.
 
 ## 6. Transiciones afectadas
 

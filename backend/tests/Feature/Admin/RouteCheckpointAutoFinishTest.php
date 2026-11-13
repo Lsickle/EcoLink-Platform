@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\CancellationReason;
 use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
@@ -118,4 +119,84 @@ test('T023a / aclaración 21: un SKIPPED sin llegada sigue rechazando llegada y 
 
     $this->m->arrive($this->m->unload)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
     $this->m->depart($this->m->unload)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
+});
+
+/**
+ * T023b / aclaración 23: en la realidad una parada llega a CANCELLED durante
+ * EJEC cuando el Generador cancela su solicitud con el recorrido En ruta
+ * (`CollectionRouteLifecycle::removeCancelledServiceRequest`, vía
+ * `POST /service-requests/{id}/cancel`). Aquí se recorre ese mismo camino.
+ */
+function afCancelRequestInRoute($test, $user, $serviceRequest): void
+{
+    $test->actingAs($user)->postJson("/api/admin/service-requests/{$serviceRequest->id}/cancel", [
+        'cancellation_reason_id' => CancellationReason::query()->where('code', 'OTHER')->value('id'),
+        'cancellation_details' => 'Ya no necesitamos la recolección.',
+    ])->assertOk();
+}
+
+test('T023b / aclaración 23: un punto CANCELLED con llegada acepta la salida y el recorrido no finaliza hasta registrarla', function () {
+    $this->m->arrive($this->m->pickupB)->assertOk();
+    afCancelRequestInRoute($this, $this->m->s->generatorBUser, $this->m->s->requestB);
+    expect($this->m->pickupB->fresh()->execution_status)->toBe(TransportRouteStop::STATUS_CANCELLED);
+
+    $this->m->arrive($this->m->pickupA)->assertOk();
+    $this->m->signBoth($this->m->collect($this->m->pickupA));
+    $this->m->depart($this->m->pickupA)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
+    $this->m->arrive($this->m->unload)->assertOk();
+    afPost($this, $this->m->unload, 'unload')->assertOk();
+
+    $response = $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
+    $stopB = collect($response->json('collection_route.stops'))->firstWhere('id', $this->m->pickupB->id);
+    expect($this->m->route->fresh()->finished_at)->toBeNull()
+        ->and($stopB['permissions']['can_depart'])->toBeTrue()
+        ->and($stopB['permissions']['can_arrive'])->toBeFalse();
+
+    Carbon::setTestNow('2026-11-12 18:30:00');
+    $this->m->depart($this->m->pickupB)->assertOk()
+        ->assertJsonPath('collection_route.status.code', 'FIN')
+        ->assertJsonPath('collection_route.finished_at', '2026-11-12T18:30:00.000000Z');
+});
+
+test('T023b / aclaración 23: un CANCELLED sin llegada sigue rechazando llegada y salida, y no cuenta para finalizar', function () {
+    afCancelRequestInRoute($this, $this->m->s->generatorBUser, $this->m->s->requestB);
+    expect($this->m->pickupB->fresh()->execution_status)->toBe(TransportRouteStop::STATUS_CANCELLED);
+
+    $this->m->arrive($this->m->pickupB)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
+    $this->m->depart($this->m->pickupB)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
+
+    $this->m->arrive($this->m->pickupA)->assertOk();
+    $this->m->signBoth($this->m->collect($this->m->pickupA));
+    $this->m->depart($this->m->pickupA)->assertOk();
+    $this->m->arrive($this->m->unload)->assertOk();
+    afPost($this, $this->m->unload, 'unload')->assertOk();
+    $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
+});
+
+test('T023b / aclaración 23: anular la llegada de un CANCELLED se comporta como la de un SKIPPED (se anula y el punto deja de exigir salida)', function () {
+    $this->m->arrive($this->m->pickupB)->assertOk();
+    afCancelRequestInRoute($this, $this->m->s->generatorBUser, $this->m->s->requestB);
+    $arrival = TransportRouteCheckpoint::query()->where('transport_route_stop_id', $this->m->pickupB->id)->where('checkpoint_type', 'ARRIVAL')->sole();
+
+    $this->m->voidCheckpoint($arrival->id)->assertOk();
+
+    $this->m->arrive($this->m->pickupB)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
+    $this->m->depart($this->m->pickupB)->assertUnprocessable()->assertJsonPath('code', 'STOP_NOT_PENDING');
+
+    $this->m->arrive($this->m->pickupA)->assertOk();
+    $this->m->signBoth($this->m->collect($this->m->pickupA));
+    $this->m->depart($this->m->pickupA)->assertOk();
+    $this->m->arrive($this->m->unload)->assertOk();
+    afPost($this, $this->m->unload, 'unload')->assertOk();
+    $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
+});
+
+test('T023b / aclaración 23: la salida de un CANCELLED con llegada se anula como cualquier marca (la última vigente)', function () {
+    $this->m->arrive($this->m->pickupB)->assertOk();
+    afCancelRequestInRoute($this, $this->m->s->generatorBUser, $this->m->s->requestB);
+    $this->m->depart($this->m->pickupB)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
+    $departure = TransportRouteCheckpoint::query()->where('transport_route_stop_id', $this->m->pickupB->id)->where('checkpoint_type', 'DEPARTURE')->sole();
+
+    $this->m->voidCheckpoint($departure->id)->assertOk();
+    $this->m->depart($this->m->pickupB)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
 });

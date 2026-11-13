@@ -25,7 +25,7 @@ use Illuminate\Support\Facades\DB;
  */
 class CollectionRouteCheckpoints
 {
-    /** R3: puntos que no llevan marcas ni cuentan para finalizar. */
+    /** R3: puntos que no llevan marcas ni cuentan para finalizar, salvo con llegada vigente (aclaraciones 21 y 23). */
     private const STATUSES_WITHOUT_CHECKPOINTS = [TransportRouteStop::STATUS_SKIPPED, TransportRouteStop::STATUS_CANCELLED];
 
     /** Resultados que habilitan la salida (FR-007). */
@@ -86,17 +86,18 @@ class CollectionRouteCheckpoints
                 throw self::alreadyRecorded($existing, 'stop', 'La salida');
             }
 
-            // Aclaración 21 (T023a): un punto SKIPPED con llegada vigente sí
-            // acepta la salida; sin llegada, ni SKIPPED ni CANCELLED llevan marcas.
-            $skippedAfterArrival = $stop->execution_status === TransportRouteStop::STATUS_SKIPPED && self::hasActiveArrival($stop);
+            // Aclaraciones 21 y 23 (T023a, T023b): un punto SKIPPED o CANCELLED
+            // con llegada vigente sí acepta la salida, sin exigir resultado;
+            // sin llegada, ninguno de los dos lleva marcas.
+            $closedAfterArrival = in_array($stop->execution_status, self::STATUSES_WITHOUT_CHECKPOINTS, true) && self::hasActiveArrival($stop);
 
-            if (in_array($stop->execution_status, self::STATUSES_WITHOUT_CHECKPOINTS, true) && ! $skippedAfterArrival) {
+            if (in_array($stop->execution_status, self::STATUSES_WITHOUT_CHECKPOINTS, true) && ! $closedAfterArrival) {
                 throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::STOP_NOT_PENDING, 'stop', 'Este punto se omitió o se canceló; no lleva marcas.');
             }
 
             self::assertArrived($stop);
 
-            if (! $skippedAfterArrival && ! in_array($stop->execution_status, self::OUTCOME_STATUSES, true)) {
+            if (! $closedAfterArrival && ! in_array($stop->execution_status, self::OUTCOME_STATUSES, true)) {
                 throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::OUTCOME_REQUIRED, 'stop', 'Marque Recogido, No recogido o Descargado antes de registrar la salida.');
             }
 
@@ -288,19 +289,22 @@ class CollectionRouteCheckpoints
         }
 
         $status = $manifest->manifestStatus?->only(['code', 'name']);
+        // T049 (revisión de seguridad T048, H7): sin estado (p. ej. catálogo
+        // borrado) sigue siendo un 422, no un 500.
+        $statusLabel = $status['name'] ?? $status['code'] ?? 'sin estado';
 
         throw CollectionRouteCheckpointRejected::because(
             CollectionRouteCheckpointRejected::MANIFEST_NOT_SIGNED,
             'manifest',
-            "El manifiesto {$manifest->manifest_number} está {$status['name']}; fírmelo antes de registrar la salida.",
+            "El manifiesto {$manifest->manifest_number} está {$statusLabel}; fírmelo antes de registrar la salida.",
             ['manifest_load' => ['id' => $manifest->id, 'manifest_number' => $manifest->manifest_number, 'status' => $status]],
         );
     }
 
     /**
      * FR-010 / R3: todos los puntos, salvo SKIPPED y CANCELLED, tienen su
-     * salida vigente. Aclaración 21 (T023a): un SKIPPED con llegada vigente
-     * sí cuenta y exige su salida.
+     * salida vigente. Aclaraciones 21 y 23 (T023a, T023b): un SKIPPED o
+     * CANCELLED con llegada vigente sí cuenta y exige su salida.
      */
     private static function allStopsDeparted(TransportRoute $route): bool
     {
@@ -309,7 +313,7 @@ class CollectionRouteCheckpoints
             ->where(fn ($query) => $query
                 ->whereNotIn('execution_status', self::STATUSES_WITHOUT_CHECKPOINTS)
                 ->orWhere(fn ($skipped) => $skipped
-                    ->where('execution_status', TransportRouteStop::STATUS_SKIPPED)
+                    ->whereIn('execution_status', self::STATUSES_WITHOUT_CHECKPOINTS)
                     ->whereHas('checkpoints', fn ($checkpoints) => $checkpoints->active()->where('checkpoint_type', TransportRouteCheckpoint::TYPE_ARRIVAL))))
             ->whereDoesntHave('checkpoints', fn ($query) => $query->active()->where('checkpoint_type', TransportRouteCheckpoint::TYPE_DEPARTURE))
             ->exists();

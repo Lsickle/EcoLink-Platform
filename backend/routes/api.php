@@ -700,6 +700,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // Spec 014 (US3, FR-022a): cuenta Conductor/Auxiliar ligada a la ficha.
         Route::post('transport-personnel/{transportPersonnel}/user', [TransportPersonnelController::class, 'linkUser'])->name('transport-personnel.user.link');
         Route::delete('transport-personnel/{transportPersonnel}/user', [TransportPersonnelController::class, 'unlinkUser'])->name('transport-personnel.user.unlink');
+        // Spec 014 (US6, T065, aclaración 29): crear la cuenta de la persona de la ficha.
+        Route::post('transport-personnel/{transportPersonnel}/user-invitation', [TransportPersonnelController::class, 'inviteUser'])->name('transport-personnel.user.invitation');
 
         // CRUD MÍNIMO de Rutas (`transport_routes`, CU-059) -- gap real:
         // `TransportScheduleController::assignToRoute()` ya exigía

@@ -167,7 +167,7 @@ final class ManifestLoadScenario
             $payload['person_id'] = $this->defaultContactFor($manifest)->id;
         }
 
-        return $this->test->actingAs($actor ?? $this->carrierUserForManifest($manifest))
+        return $this->test->actingAs($actor ?? self::onSiteSignerFor($manifest))
             ->withHeader('User-Agent', 'PestBrowser/1.0')
             ->postJson("/api/admin/manifest-loads/{$manifest->id}/signatures", array_replace($payload, $overrides));
     }
@@ -177,7 +177,7 @@ final class ManifestLoadScenario
     {
         $manifest = $manifest->fresh();
 
-        return $this->test->actingAs($actor ?? $this->carrierUserForManifest($manifest))
+        return $this->test->actingAs($actor ?? self::onSiteSignerFor($manifest))
             ->postJson("/api/admin/manifest-loads/{$manifest->id}/signatures", array_replace([
                 'expected_version' => $manifest->version, 'role' => 'DRIVER', 'signature_png' => self::signaturePng(),
             ], $overrides));
@@ -215,6 +215,8 @@ final class ManifestLoadScenario
     public static function signCollected(TestCase $test, TransportRouteStop $stop, User $actor): ManifestLoad
     {
         $manifest = ManifestLoad::query()->where('transport_schedule_id', $stop->transport_schedule_id)->where('is_active', true)->sole();
+        // Spec 014 (T067, aclaración 31): en sitio firma el conductor del recorrido, no Logística.
+        $actor = self::onSiteSignerFor($manifest, $actor);
 
         $test->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/signatures", [
             'expected_version' => $manifest->version, 'role' => 'GENERATOR_REPRESENTATIVE', 'signature_png' => self::signaturePng(),
@@ -295,9 +297,16 @@ final class ManifestLoadScenario
         return $route->organization_id === $this->s->subgestor->id ? $this->s->subgestorUser : $this->s->gestorUser;
     }
 
-    private function carrierUserForManifest(ManifestLoad $manifest): User
+    /**
+     * Spec 014 (T067, aclaración 31): quien firma en sitio un manifiesto de
+     * recorrido es la cuenta ligada al conductor del recorrido. Sin recorrido
+     * (flujo de la 013) o sin cuenta ligada, `$fallback`.
+     */
+    public static function onSiteSignerFor(ManifestLoad $manifest, ?User $fallback = null): User
     {
-        return $manifest->carrier_organization_id === $this->s->subgestor->id ? $this->s->subgestorUser : $this->s->gestorUser;
+        $driverAccount = $manifest->collectionRoute()?->driver()->first()?->user()->first();
+
+        return $driverAccount ?? $fallback ?? throw new \LogicException('El manifiesto no tiene recorrido con conductor ligado: indique quién firma.');
     }
 
     private function start(TransportRoute $route, User $actor): TransportRoute

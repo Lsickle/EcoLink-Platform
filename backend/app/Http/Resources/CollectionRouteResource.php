@@ -10,6 +10,7 @@ use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
 use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
+use App\Services\CollectionRouteCrew;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLoadCalculator;
@@ -69,6 +70,9 @@ class CollectionRouteResource
         'unloadRequest.unloadRequestStatus:id,code,name',
     ];
 
+    /** Hallazgo 7: estados en que se calcula `missing_crew` (antes de confirmar y de poner en ruta). */
+    public const CREW_CHECK_STATUSES = ['BOR', 'CONF'];
+
     /**
      * `$withOrganization`: el `organization_id` de quien programa, solo para
      * el personal de EcoLink (lo necesita para pedir `unload-branches`). La
@@ -88,6 +92,12 @@ class CollectionRouteResource
             ->orderBy('recorded_at')->orderBy('id')
             ->get();
         $actor = request()->user();
+        // Hallazgo 7 (revisión de código): la ficha que da alcance al actor
+        // por asignación se resuelve una sola vez por respuesta (null si no
+        // ve solo lo asignado).
+        $assignedPersonnelId = $actor !== null && CollectionRoutePolicy::seesOnlyAssigned($actor)
+            ? (int) CollectionRoutePolicy::assignablePersonnel($actor)?->id
+            : null;
         $context = [
             'checkpoints' => $checkpoints->groupBy(fn (TransportRouteCheckpoint $checkpoint) => (int) $checkpoint->transport_route_stop_id),
             'executing' => $route->transportStatus?->code === 'EJEC' && $checkpoints->contains(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->transport_route_stop_id === null && $checkpoint->checkpoint_type === TransportRouteCheckpoint::TYPE_DEPARTURE && ! $checkpoint->isVoided()),
@@ -127,8 +137,17 @@ class CollectionRouteResource
                 'capacity_m3' => $capacityM3,
                 'is_assignable' => CollectionRouteEditor::vehicleProblem($route->vehicle) === null,
             ],
-            'driver' => self::personnel($route->driver),
-            'assistant' => self::personnel($route->assistant),
+            // Spec 014 (T049b, aclaración 27, H6): al Conductor/Auxiliar no se le
+            // devuelve el documento del otro miembro de la tripulación.
+            'driver' => self::personnel($route->driver, self::showsCrewDocument($assignedPersonnelId, $route->driver)),
+            'assistant' => self::personnel($route->assistant, self::showsCrewDocument($assignedPersonnelId, $route->assistant)),
+            // Spec 014 (US6, T071, aclaración 30): quién de la tripulación no
+            // tiene cuenta activa ligada (misma forma que el 422
+            // `CREW_ACCOUNT_REQUIRED`), para avisar antes de confirmar. Solo
+            // a quien gestiona el recorrido; al resto, null. Hallazgo 7: solo
+            // se calcula en BOR y CONF (donde confirmar y poner en ruta lo
+            // exigen); en EJEC, FIN y CANC, `[]`.
+            'missing_crew' => ! $context['can_manage'] ? null : (in_array($route->transportStatus?->code, self::CREW_CHECK_STATUSES, true) ? CollectionRouteCrew::missingAccounts($route) : []),
             'start_branch' => $route->startBranch === null ? null : ['id' => $route->startBranch->id, 'name' => $route->startBranch->name, 'location' => $route->startBranch->locationPayload()],
             'observations' => $route->observations,
             'return_leg_km' => self::number($route->return_leg_km),
@@ -366,9 +385,10 @@ class CollectionRouteResource
 
         return [
             'can_arrive' => $canMark && $arrival === null && $stop->execution_status === TransportRouteStop::STATUS_PENDING,
-            // Aclaración 21 (T023a): un punto SKIPPED con llegada vigente también sale.
+            // Aclaraciones 21 y 23 (T023a, T023b): un punto SKIPPED o CANCELLED
+            // con llegada vigente también sale.
             'can_depart' => $canMark && $arrival !== null && $departure === null
-                && in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED, TransportRouteStop::STATUS_SKIPPED], true),
+                && in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED, TransportRouteStop::STATUS_SKIPPED, TransportRouteStop::STATUS_CANCELLED], true),
             'can_add_additional_waste' => $context['can_manage'] && CollectionStopAdditionalWaste::isAddableStop($stop, $context['executing']),
         ];
     }
@@ -454,9 +474,12 @@ class CollectionRouteResource
     }
 
     /**
-     * @return array{id: int, person: array{full_name: string|null, document_type: string|null, document_number: string|null}|null}|null
+     * `$withDocument = false` (T049b, aclaración 27): omite `document_type` y
+     * `document_number`.
+     *
+     * @return array{id: int, person: array{full_name: string|null, document_type?: string|null, document_number?: string|null}|null}|null
      */
-    public static function personnel(?TransportPersonnel $personnel): ?array
+    public static function personnel(?TransportPersonnel $personnel, bool $withDocument = true): ?array
     {
         if ($personnel === null) {
             return null;
@@ -469,10 +492,27 @@ class CollectionRouteResource
             'id' => $personnel->id,
             'person' => $person === null ? null : [
                 'full_name' => $person->full_name,
-                'document_type' => $person->document_type,
-                'document_number' => $person->document_number,
+                ...($withDocument ? [
+                    'document_type' => $person->document_type,
+                    'document_number' => $person->document_number,
+                ] : []),
             ],
         ];
+    }
+
+    /**
+     * Spec 014 (T049b, aclaración 27, H6): el actor con alcance por
+     * asignación ve el documento solo de su propia ficha; el resto, siempre.
+     * `$assignedPersonnelId`: null si el actor no ve solo lo asignado; 0 si
+     * lo ve pero no tiene ficha que dé alcance.
+     */
+    private static function showsCrewDocument(?int $assignedPersonnelId, ?TransportPersonnel $personnel): bool
+    {
+        if ($assignedPersonnelId === null || $personnel === null) {
+            return true;
+        }
+
+        return $assignedPersonnelId === (int) $personnel->id;
     }
 
     public static function number(mixed $value): ?float

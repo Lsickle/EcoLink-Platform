@@ -5,6 +5,7 @@ use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
+use App\Models\TransportStatus;
 use App\Models\User;
 use App\Policies\ManifestLoadPolicy;
 use Illuminate\Support\Facades\Notification;
@@ -27,12 +28,10 @@ beforeEach(function () {
     $this->outsider = caeLinked($this->m->s->otherDriver);
 });
 
+/** Spec 014 (T066): la cuenta que el escenario ya ligó a la ficha (misma persona). */
 function caeLinked(TransportPersonnel $personnel): User
 {
-    $user = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $personnel->organization_id);
-    $personnel->forceFill(['user_id' => $user->id])->save();
-
-    return $user;
+    return $personnel->fresh()->user ?? CollectionRouteScenario::crewAccount($personnel);
 }
 
 function caePost($test, User $actor, TransportRouteStop $stop, string $action, array $body = [])
@@ -159,3 +158,54 @@ test('R7: cambiar el conductor del recorrido quita el acceso al manifiesto', fun
     $this->actingAs($this->outsider)->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertOk();
     expect(ManifestLoad::query()->whereKey($manifest->id)->exists())->toBeTrue();
 });
+
+test('T038a / aclaración 22: el Conductor/Auxiliar ve los manifiestos de sus recorridos solo en CONF, EJEC o FIN', function (string $code, bool $visible) {
+    $manifest = $this->m->collect($this->m->pickupA);
+    $this->m->route->forceFill([
+        'transport_status_id' => TransportStatus::query()->where('code', $code)->value('id'),
+        ...($code === 'FIN' ? ['finished_at' => now()] : []),
+    ])->save();
+    $ids = fn (User $actor) => collect($this->actingAs($actor)->getJson('/api/admin/manifest-loads')->assertOk()->json('data'))->pluck('id')->all();
+
+    foreach ([$this->conductor, $this->auxiliar] as $actor) {
+        $show = $this->actingAs($actor)->getJson("/api/admin/manifest-loads/{$manifest->id}");
+        $visible ? $show->assertOk() : $show->assertForbidden();
+        $visible ? expect($ids($actor))->toBe([$manifest->id]) : expect($ids($actor))->toBe([]);
+        expect(ManifestLoadPolicy::withinAssignment($actor, $manifest->fresh()))->toBe($visible);
+    }
+
+    // Logística no cambia.
+    $this->actingAs($this->m->s->gestorUser)->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertOk();
+})->with([
+    'BOR' => ['BOR', false],
+    'CONF' => ['CONF', true],
+    'EJEC' => ['EJEC', true],
+    'FIN' => ['FIN', true],
+    'CANC' => ['CANC', false],
+]);
+
+test('T049b / aclaración 27: los manifiestos de un recorrido FIN se ven 30 días desde la finalización', function (int $daysAgo, bool $visible) {
+    $this->travelTo(now()->startOfMinute());
+    $manifest = $this->m->collect($this->m->pickupA);
+    $this->m->route->forceFill([
+        'transport_status_id' => TransportStatus::query()->where('code', 'FIN')->value('id'),
+        'finished_at' => now()->subDays($daysAgo)->subMinutes($visible ? 0 : 1),
+    ])->save();
+    $ids = fn (User $actor) => collect($this->actingAs($actor)->getJson('/api/admin/manifest-loads')->assertOk()->json('data'))->pluck('id')->all();
+
+    foreach ([$this->conductor, $this->auxiliar] as $actor) {
+        $show = $this->actingAs($actor)->getJson("/api/admin/manifest-loads/{$manifest->id}");
+        $visible ? $show->assertOk() : $show->assertForbidden();
+        $pdf = $this->actingAs($actor)->get("/api/admin/manifest-loads/{$manifest->id}/pdf");
+        $visible ? expect($pdf->status())->not->toBe(403) : $pdf->assertForbidden();
+        expect($ids($actor))->toBe($visible ? [$manifest->id] : [])
+            ->and(ManifestLoadPolicy::withinAssignment($actor, $manifest->fresh()))->toBe($visible);
+    }
+
+    $this->actingAs($this->m->s->gestorUser)->getJson("/api/admin/manifest-loads/{$manifest->id}")->assertOk();
+    expect($ids($this->m->s->gestorUser))->toContain($manifest->id);
+})->with([
+    'hace 29 días' => [29, true],
+    'justo 30 días' => [30, true],
+    'pasados 30 días' => [30, false],
+]);

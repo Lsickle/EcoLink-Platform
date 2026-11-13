@@ -114,7 +114,8 @@ export type CollectionRoutePendingRequest = {
 // `Paginated<T>` plano de Laravel que usan los demás listados).
 export type CollectionRoutePage<T> = {
   data: T[]
-  meta: { current_page: number; last_page: number; total: number }
+  // Spec 014 (US3, contracts §4): `unlinked: true` = Conductor/Auxiliar sin ficha ligada.
+  meta: { current_page: number; last_page: number; total: number; unlinked?: boolean }
 }
 
 // Opciones de los filtros geográficos de `pending-items` (hallazgo de
@@ -162,7 +163,12 @@ export type CollectionRouteResources = {
 
 export type CollectionRoutePersonnel = {
   id: number
-  person: { full_name: string | null; document_type: string | null; document_number: string | null } | null
+  /**
+   * Spec 014 (T049b, aclaración 27): al Conductor/Auxiliar no se le envía el
+   * documento del otro miembro de la tripulación (`document_type` y
+   * `document_number` ausentes); el suyo sí.
+   */
+  person: { full_name: string | null; document_type?: string | null; document_number?: string | null } | null
 }
 
 export type CollectionRouteStopItem = {
@@ -177,6 +183,51 @@ export type CollectionRouteStopItem = {
   actual_quantity: number | null
   actual_weight_kg: number | null
   actual_volume_m3: number | null
+  /** Spec 014 (US5, contracts §3): "Incluido en sitio a solicitud del Generador". */
+  added_on_site?: boolean
+}
+
+// ---- Spec 014 (contracts §2): marcas de paso ---------------------------------
+
+export type CollectionRouteCheckpointUser = { id: number; name: string | null }
+
+/** `BACKFILL`: completada al desplegar (FR-026), sin `recorded_by`. */
+export type CollectionRouteCheckpointSource = 'USER' | 'BACKFILL'
+
+export type CollectionRouteCheckpointType = 'ARRIVAL' | 'DEPARTURE'
+
+/** Marca vigente. `can_void` va en cada marca (US4, T030), no en `permissions`. */
+export type CollectionRouteCheckpoint = {
+  id: number
+  recorded_at: string
+  recorded_by: CollectionRouteCheckpointUser | null
+  source: CollectionRouteCheckpointSource | string
+  can_void: boolean
+}
+
+/** Marca anulada (FR-015): se conserva en el historial del punto. */
+export type CollectionRouteVoidedCheckpoint = {
+  id: number
+  checkpoint_type: CollectionRouteCheckpointType | string
+  recorded_at: string
+  recorded_by: CollectionRouteCheckpointUser | null
+  voided_at: string
+  voided_by: CollectionRouteCheckpointUser | null
+  void_reason: string | null
+}
+
+export type CollectionRouteStopCheckpoints = {
+  arrival: CollectionRouteCheckpoint | null
+  departure: CollectionRouteCheckpoint | null
+  dwell_seconds: number | null
+  voided: CollectionRouteVoidedCheckpoint[]
+}
+
+/** Guía de interfaz (research R4): el servidor revalida todo. */
+export type CollectionRouteStopPermissions = {
+  can_arrive: boolean
+  can_depart: boolean
+  can_add_additional_waste: boolean
 }
 
 type CollectionRouteStopBase = {
@@ -192,6 +243,9 @@ type CollectionRouteStopBase = {
   cumulative_km: number | null
   load_after: CollectionRouteLoad | null
   executed_at: string | null
+  // Spec 014 (FR-024, contracts §2). Opcionales: respuestas anteriores a la 014.
+  checkpoints?: CollectionRouteStopCheckpoints
+  permissions?: CollectionRouteStopPermissions
 }
 
 export type CollectionRoutePickupStop = CollectionRouteStopBase & {
@@ -265,6 +319,13 @@ export type CollectionRouteDetail = {
   } | null
   driver: CollectionRoutePersonnel | null
   assistant: CollectionRoutePersonnel | null
+  /**
+   * Spec 014 (T071, aclaraciones 30 y 36): tripulación sin cuenta activa
+   * ligada a su ficha, misma forma que el 422 `CREW_ACCOUNT_REQUIRED`
+   * (`[]` si no falta nadie). Solo para quien gestiona el recorrido; al
+   * Conductor/Auxiliar le llega `null`.
+   */
+  missing_crew?: CollectionRouteMissingCrew[] | null
   start_branch: { id: number; name: string; location?: GeoLocation } | null
   observations: string | null
   return_leg_km: number | null
@@ -295,6 +356,8 @@ export type CollectionRouteDetail = {
   cancellation_reason: string | null
   confirmed_at: string | null
   started_at: string | null
+  /** Spec 014 (FR-001): salida del punto de inicio; `started_at` = su `recorded_at`. */
+  start_departure?: CollectionRouteCheckpoint | null
   finished_at: string | null
   cancelled_at: string | null
   stops: CollectionRouteStop[]
@@ -418,4 +481,76 @@ export type CollectionRouteUnloadBranch = {
   municipality: { id: number; name: string } | null
   organization: { id: number; legal_name: string }
   is_own: boolean
+}
+
+// ---- Spec 014 (US5, contracts §3): residuo adicional en el punto ------------
+
+export type AdditionalWasteEligible = {
+  waste_treatment_approval_id: number
+  waste: { id: number; name: string; code: string | null }
+  treatment: { name: string | null }
+  /** `null` cuando la planta no se debe ver (cadena o delegada, D9/D10). */
+  treatment_plant: { id: number; name: string } | null
+  plant_in_route: boolean
+}
+
+export type AdditionalWasteUnloadStop = {
+  id: number
+  stop_sequence: number
+  branch: { id: number; name: string }
+}
+
+export type AdditionalWasteOptions = {
+  eligible: AdditionalWasteEligible[]
+  unload_stops: AdditionalWasteUnloadStop[]
+}
+
+export type AddAdditionalWasteResult = {
+  collection_route: CollectionRouteDetail
+  /** `PLANT_NOT_TREATMENT_BRANCH` y `CAPACITY_EXCEEDED_KG/M3` (no bloquean). */
+  warnings: CollectionRouteWarning[]
+}
+
+/** 422 de las marcas, la anulación y el residuo adicional (contracts §1, §3). */
+export type CollectionRouteRejectionCode =
+  | 'ROUTE_NOT_EXECUTING'
+  | 'STOP_NOT_PENDING'
+  | 'ALREADY_RECORDED'
+  | 'ARRIVAL_REQUIRED'
+  | 'OUTCOME_REQUIRED'
+  | 'MANIFEST_NOT_SIGNED'
+  | 'ROUTE_CLOSED'
+  | 'LATER_CHECKPOINT_EXISTS'
+  | 'MANIFEST_EXISTS'
+  | 'OUTCOME_EXISTS'
+  | 'ALREADY_VOIDED'
+  | 'NOT_ELIGIBLE'
+  | 'ALREADY_IN_STOP'
+  | 'INVALID_UNLOAD_STOP'
+  | 'NOT_ADDED_ON_SITE'
+  | 'ALREADY_WITHDRAWN'
+  | 'CREW_ACCOUNT_REQUIRED'
+
+/**
+ * Spec 014 (US6, T066, aclaración 30): miembro de la tripulación sin cuenta
+ * activa ligada a su ficha (`CollectionRouteCrew::missingAccounts()`), en el
+ * orden conductor y luego auxiliar.
+ */
+export type CollectionRouteMissingCrew = {
+  role: 'CONDUCTOR' | 'AUXILIAR' | (string & {})
+  transport_personnel_id: number
+  name: string | null
+}
+
+export type CollectionRouteRejection = {
+  code: CollectionRouteRejectionCode | string
+  message: string
+  /** `ALREADY_RECORDED`: hora de la marca existente. */
+  recorded_at?: string
+  /** `MANIFEST_NOT_SIGNED` (null si la recolección no tiene manifiesto) y `MANIFEST_EXISTS`. */
+  manifest_load?: { id: number; manifest_number: string; status: { code: string; name: string } | null } | null
+  /** `LATER_CHECKPOINT_EXISTS`: la marca que hay que anular primero. */
+  later_checkpoint?: { id: number; checkpoint_type: string; transport_route_stop_id: number | null; recorded_at: string }
+  /** `CREW_ACCOUNT_REQUIRED` (confirmar o "Registrar salida" del inicio): quién falta. */
+  missing_crew?: CollectionRouteMissingCrew[]
 }

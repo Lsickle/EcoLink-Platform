@@ -99,52 +99,87 @@ class UserProvisioningService
                 'phone' => $data['phone'] ?? null,
             ]);
 
-            // Mecanismo de invitación: el usuario SIEMPRE nace
-            // PENDING_ACTIVATION. `password_hash` es un placeholder
-            // aleatorio, NUNCA comunicado -- inutilizable hasta que se
-            // acepte la invitación (ver UserInvitation::issueFor()).
-            $pendingStatus = UserStatus::query()->where('code', 'PENDING_ACTIVATION')->firstOrFail();
-
-            $user = User::query()->create([
-                // Hallazgo Crítico (ver UserManagementController): del actor
-                // autenticado por defecto, nunca de un input del cliente sin
-                // control -- salvo la excepción de platform staff, ver
-                // resolveTenantOrganizationId() y el docblock de clase.
-                'tenant_organization_id' => self::resolveTenantOrganizationId($data, $actor),
-                'organization_id' => $data['organization_id'] ?? null,
-                'person_id' => $person->id,
-                'username' => $data['username'] ?? self::generateUniqueUsername($data['email']),
-                'email' => $data['email'],
-                'password_hash' => Str::random(64),
-                'user_status_id' => $pendingStatus->id,
-                // esquema-bd: users.created_by/updated_by (auditoría
-                // estándar) -- mismo criterio que RoleController::store(),
-                // resuelto por UserManagementController::show() a
-                // {id, username} vía User::createdBy()/updatedBy().
-                'created_by' => $actor->id,
-                'updated_by' => $actor->id,
-            ]);
-
-            PasswordHistory::query()->create([
-                'user_id' => $user->id,
-                'password_hash' => $user->password_hash,
-            ]);
-
-            // RN-027/CU-006.7: todo usuario debe tener al menos un rol.
-            foreach (array_unique($data['role_ids']) as $roleId) {
-                UserRole::query()->create([
-                    'user_id' => $user->id,
-                    'role_id' => $roleId,
-                    'assigned_by' => $actor->id,
-                    'assigned_at' => now(),
-                    'is_active' => true,
-                ]);
-            }
-
-            UserInvitation::issueFor($user, $actor);
-
-            return $user;
+            return self::createPendingUserRecord($person, $data, $actor);
         });
+    }
+
+    /**
+     * Spec 014 (US6, T065, aclaración 29): "Crear cuenta desde la ficha".
+     * Igual que `createPendingUser()` (PENDING_ACTIVATION, historial de
+     * contraseña, roles e invitación por correo) pero REUTILIZA una persona
+     * existente -- la de la ficha de personal de transporte -- en vez de
+     * crear otra (una cuenta por persona). Las reglas propias del flujo
+     * (persona sin usuario, correo, ficha) las valida el llamador
+     * (`TransportPersonnelUserInvitation`); aquí se mantienen los chequeos de
+     * roles y organización del flujo general. Debe llamarse dentro de una
+     * transacción si el llamador escribe algo más.
+     *
+     * @param  array{email: string, username?: ?string, role_ids: array<int, int>, organization_id?: ?int}  $data
+     */
+    public static function createPendingUserForPerson(Person $person, array $data, User $actor): User
+    {
+        return DB::transaction(function () use ($person, $data, $actor) {
+            self::assertRolesAccessibleBy($data['role_ids'], $actor);
+            self::assertOrganizationInActorScope(isset($data['organization_id']) ? (int) $data['organization_id'] : null, $actor);
+
+            return self::createPendingUserRecord($person, $data, $actor);
+        });
+    }
+
+    /**
+     * Usuario PENDING_ACTIVATION + historial + roles + invitación, sobre una
+     * persona ya resuelta (compartido por `createPendingUser()` y
+     * `createPendingUserForPerson()`).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function createPendingUserRecord(Person $person, array $data, User $actor): User
+    {
+        // Mecanismo de invitación: el usuario SIEMPRE nace
+        // PENDING_ACTIVATION. `password_hash` es un placeholder
+        // aleatorio, NUNCA comunicado -- inutilizable hasta que se
+        // acepte la invitación (ver UserInvitation::issueFor()).
+        $pendingStatus = UserStatus::query()->where('code', 'PENDING_ACTIVATION')->firstOrFail();
+
+        $user = User::query()->create([
+            // Hallazgo Crítico (ver UserManagementController): del actor
+            // autenticado por defecto, nunca de un input del cliente sin
+            // control -- salvo la excepción de platform staff, ver
+            // resolveTenantOrganizationId() y el docblock de clase.
+            'tenant_organization_id' => self::resolveTenantOrganizationId($data, $actor),
+            'organization_id' => $data['organization_id'] ?? null,
+            'person_id' => $person->id,
+            'username' => $data['username'] ?? self::generateUniqueUsername($data['email']),
+            'email' => $data['email'],
+            'password_hash' => Str::random(64),
+            'user_status_id' => $pendingStatus->id,
+            // esquema-bd: users.created_by/updated_by (auditoría
+            // estándar) -- mismo criterio que RoleController::store(),
+            // resuelto por UserManagementController::show() a
+            // {id, username} vía User::createdBy()/updatedBy().
+            'created_by' => $actor->id,
+            'updated_by' => $actor->id,
+        ]);
+
+        PasswordHistory::query()->create([
+            'user_id' => $user->id,
+            'password_hash' => $user->password_hash,
+        ]);
+
+        // RN-027/CU-006.7: todo usuario debe tener al menos un rol.
+        foreach (array_unique($data['role_ids']) as $roleId) {
+            UserRole::query()->create([
+                'user_id' => $user->id,
+                'role_id' => $roleId,
+                'assigned_by' => $actor->id,
+                'assigned_at' => now(),
+                'is_active' => true,
+            ]);
+        }
+
+        UserInvitation::issueFor($user, $actor);
+
+        return $user;
     }
 
     /**

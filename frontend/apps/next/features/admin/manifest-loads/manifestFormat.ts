@@ -1,6 +1,6 @@
 // Spec 013: formato compartido de las pantallas del manifiesto de cargue.
 // La UI nunca muestra códigos internos (SIGNED, GENERATOR_REPRESENTATIVE...).
-import type { ManifestLoadLine, ManifestLoadSignerRole } from 'app/features/admin/api'
+import type { ManifestLoadCaptureMode, ManifestLoadLine, ManifestLoadSignerCapacity, ManifestLoadSignerRole } from 'app/features/admin/api'
 import { formatDateTime, formatQuantity } from '../collection-routes/collectionRouteFormat'
 
 export { formatDateTime }
@@ -8,6 +8,22 @@ export { formatDateTime }
 export const SIGNER_ROLE_LABEL: Record<ManifestLoadSignerRole, string> = {
   GENERATOR_REPRESENTATIVE: 'Encargado del Generador',
   DRIVER: 'Conductor',
+}
+
+/**
+ * Spec 014 (US6, T067, T068, data-model §7): rótulo de la firma del
+ * transportador, igual que el PDF v3. En sitio, "Conductor" o "Auxiliar"
+ * según `signer_capacity` (las anteriores a la spec, sin calidad, siguen como
+ * "Conductor"); la remota, "Transportador". El encargado no cambia.
+ */
+export function signatureRoleLabel(
+  role: ManifestLoadSignerRole,
+  capacity: ManifestLoadSignerCapacity | null | undefined,
+  captureMode: ManifestLoadCaptureMode | null | undefined
+): string {
+  if (role !== 'DRIVER') return SIGNER_ROLE_LABEL[role] ?? '—'
+  if (captureMode === 'REMOTE') return 'Transportador'
+  return capacity === 'AUXILIAR' ? 'Auxiliar' : 'Conductor'
 }
 
 // Nombres del catálogo `manifest_statuses` (D-MAN-01, P2); si el backend

@@ -1,3 +1,4 @@
+import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { ManifestLoadLine, ManifestLoadSnapshot } from 'app/features/admin/api'
 import { formatCanonicalQuantity, formatDateTime, lineClassification } from './manifestFormat'
@@ -41,6 +42,12 @@ export function ManifestLinesTable({ lines }: { lines: ManifestLoadLine[] }) {
               <TableCell>
                 <div className="font-medium">{line.waste?.name ?? '—'}</div>
                 {line.waste?.code && <div className="text-xs text-muted-foreground">{line.waste.code}</div>}
+                {/* Spec 014 (US5, FR-033). */}
+                {line.added_on_site && (
+                  <Badge variant="outline" className="mt-1 border-sky-600 text-sky-800 dark:text-sky-300">
+                    Incluido en sitio a solicitud del Generador
+                  </Badge>
+                )}
               </TableCell>
               <TableCell className="text-muted-foreground">{lineClassification(line)}</TableCell>
               <TableCell>{`${formatCanonicalQuantity(line.quantity)} ${line.unit ?? ''}`.trim()}</TableCell>
@@ -75,7 +82,9 @@ export function ManifestPreview({ snapshot }: { snapshot: ManifestLoadSnapshot }
           {driver.full_name ?? '—'}
           {driverDocument ? ` · ${driverDocument}` : ''}
         </Field>
-        <Field label="Fecha de la recolección">{formatDateTime(snapshot.collected_at)}</Field>
+        {/* Spec 014 (FR-012): lo mismo que dirá el PDF v3. */}
+        <Field label="Hora de llegada al punto">{formatDateTime(snapshot.arrived_at)}</Field>
+        <Field label="Hora de generación del manifiesto">{formatDateTime(snapshot.collected_at)}</Field>
       </dl>
       <p className="text-sm">
         {snapshot.destination_plant ? (

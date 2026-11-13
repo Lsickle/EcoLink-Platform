@@ -7,6 +7,8 @@ use Database\Factories\ManifestLoadFactory;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use App\Policies\CollectionRoutePolicy;
+use App\Policies\ManifestLoadActorContext;
+use App\Policies\ManifestLoadPolicy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -257,7 +259,8 @@ class ManifestLoad extends Model
      * Spec 014 (US3, T037, R7): misma regla que
      * `ManifestLoadPolicy::withinAssignment()`, en SQL. Sin alcance por
      * asignación no filtra; con él, solo los manifiestos de paradas de los
-     * recorridos donde la ficha del actor es conductor o auxiliar.
+     * recorridos donde la ficha del actor es conductor o auxiliar, y (T070)
+     * los de sus programaciones sueltas.
      *
      * @param  Builder<ManifestLoad>  $query
      */
@@ -275,9 +278,18 @@ class ManifestLoad extends Model
             return;
         }
 
-        $query->whereIn('manifest_loads.transport_route_stop_id', TransportRouteStop::query()
-            ->whereIn('transport_route_id', CollectionRoutePolicy::assignedRoutes($personnel)->select('transport_routes.id'))
-            ->select('transport_route_stops.id'));
+        $query->where(fn (Builder $query) => $query
+            ->whereIn('manifest_loads.transport_route_stop_id', TransportRouteStop::query()
+                ->whereIn('transport_route_id', CollectionRoutePolicy::assignedRoutes($personnel)->select('transport_routes.id'))
+                ->select('transport_route_stops.id'))
+            // T070 (aclaración 34): sin parada, los de sus programaciones sueltas;
+            // ya firmados, solo 30 días desde la firma (aclaración 27).
+            ->orWhere(fn (Builder $query) => $query
+                ->whereNull('manifest_loads.transport_route_stop_id')
+                ->where(fn (Builder $query) => $query
+                    ->whereNull('manifest_loads.signed_at')
+                    ->orWhere('manifest_loads.signed_at', '>=', CollectionRoutePolicy::assignedFinishedCutoff()))
+                ->whereIn('manifest_loads.transport_schedule_id', CollectionRoutePolicy::assignedLooseSchedules($personnel)->select('transport_schedules.id'))));
     }
 
     /**
@@ -318,13 +330,36 @@ class ManifestLoad extends Model
 
     /**
      * Spec 013 (P9): el modo de la firma lo deduce el servidor por la
-     * organización del actor, nunca por un campo del cliente. REMOTE solo si
-     * el actor es del Generador y no de la transportadora (en el
-     * autotransporte son la misma organización: ON_SITE).
+     * organización del actor, nunca por un campo del cliente. Encargado:
+     * REMOTE solo si el actor es del Generador y no de la transportadora (en
+     * el autotransporte son la misma organización: ON_SITE).
+     *
+     * Spec 014 (US6, T068, aclaración 32): transportador (`DRIVER`) en un
+     * manifiesto de recorrido: REMOTE si lo registra un usuario de la
+     * transportadora sin alcance por asignación (Logística o ADMINISTRADOR;
+     * la política exige además que sea un reemplazo); el Conductor/Auxiliar
+     * siempre firma ON_SITE. En el flujo sin recorrido no cambia (ON_SITE).
      */
-    public function captureModeFor(User $actor): string
+    public function captureModeFor(User $actor, ?string $role = null, ?ManifestLoadActorContext $context = null): string
     {
         $tenantId = $actor->tenant_organization_id;
+
+        if ($role === ManifestLoadSignature::ROLE_DRIVER) {
+            $context = ManifestLoadActorContext::for($actor, $this, $context);
+
+            return ! $actor->isPlatformStaff()
+                && $tenantId !== null
+                && $tenantId === $this->carrier_organization_id
+                && $this->transport_route_stop_id !== null
+                && ! $context->seesOnlyAssigned()
+                // Spec 014 (T073, aclaraciones 35 y 39): el usuario con
+                // LOGÍSTICA/ADMINISTRADOR que es la tripulación de este
+                // manifiesto firma en sitio, también en un reemplazo (el modo
+                // lo fija el servidor; no hay remota para él aquí).
+                && ! $context->isCrew()
+                ? ManifestLoadSignature::CAPTURE_REMOTE
+                : ManifestLoadSignature::CAPTURE_ON_SITE;
+        }
 
         return ! $actor->isPlatformStaff()
             && $tenantId !== null
@@ -332,6 +367,27 @@ class ManifestLoad extends Model
             && $tenantId === $this->generatorOrganizationId()
             ? ManifestLoadSignature::CAPTURE_REMOTE
             : ManifestLoadSignature::CAPTURE_ON_SITE;
+    }
+
+    /**
+     * Spec 014 (US6, T068, aclaración 32): manifiesto que se volvió a generar
+     * por una corrección -- otro, anulado, apunta a este con
+     * `replaced_by_manifest_load_id`.
+     */
+    public function isReplacement(): bool
+    {
+        // Revisión de código (hallazgo 8): la relación `replaces()`, sin
+        // consultar de nuevo si ya viene cargada (p. ej. en el detalle).
+        return $this->relationLoaded('replaces') ? $this->replaces !== null : $this->replaces()->exists();
+    }
+
+    /**
+     * Spec 014 (T067): recorrido de la parada del manifiesto, o null (flujo
+     * sin recorrido). Hallazgo 8: antes `route()`.
+     */
+    public function collectionRoute(): ?TransportRoute
+    {
+        return $this->transport_route_stop_id === null ? null : $this->transportRouteStop()->first()?->transportRoute()->first();
     }
 
     /**

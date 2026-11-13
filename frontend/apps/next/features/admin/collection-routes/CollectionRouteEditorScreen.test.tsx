@@ -8,7 +8,10 @@ const updateRouteMock = vi.fn()
 const confirmRouteMock = vi.fn()
 const cancelRouteMock = vi.fn()
 const startRouteMock = vi.fn()
-const finishRouteMock = vi.fn()
+const arriveStopMock = vi.fn()
+const departStopMock = vi.fn()
+const voidCheckpointMock = vi.fn()
+const listAdditionalWastesMock = vi.fn()
 const unloadStopMock = vi.fn()
 const fetchResourcesMock = vi.fn()
 const fetchUnloadBranchesMock = vi.fn()
@@ -28,7 +31,10 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     confirmCollectionRoute: (...args: unknown[]) => confirmRouteMock(...args),
     cancelCollectionRoute: (...args: unknown[]) => cancelRouteMock(...args),
     startCollectionRoute: (...args: unknown[]) => startRouteMock(...args),
-    finishCollectionRoute: (...args: unknown[]) => finishRouteMock(...args),
+    arriveCollectionRouteStop: (...args: unknown[]) => arriveStopMock(...args),
+    departCollectionRouteStop: (...args: unknown[]) => departStopMock(...args),
+    voidCollectionRouteCheckpoint: (...args: unknown[]) => voidCheckpointMock(...args),
+    listAdditionalWastes: (...args: unknown[]) => listAdditionalWastesMock(...args),
     unloadCollectionRouteStop: (...args: unknown[]) => unloadStopMock(...args),
     collectCollectionRouteStop: (...args: unknown[]) => collectStopMock(...args),
     fetchManifestLoad: (...args: unknown[]) => fetchManifestLoadMock(...args),
@@ -91,7 +97,7 @@ vi.mock('./PendingCollectionsPanel', () => ({
   },
 }))
 
-let currentUser = {
+let currentUser: { id: number; is_platform_staff: boolean; tenant_organization_id: number; permissions: string[] } = {
   id: 1,
   is_platform_staff: false,
   tenant_organization_id: 31,
@@ -608,15 +614,111 @@ describe('CollectionRouteEditorScreen: acciones (US5)', () => {
 
     fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
     await waitFor(() => expect(unloadStopMock).toHaveBeenCalledWith(51, 905, { expectedVersion: 6 }))
-    expect(screen.getByRole('button', { name: 'Finalizar recorrido' })).toBeInTheDocument()
+    // Spec 014 (FR-010): ya no hay "Finalizar recorrido".
+    expect(screen.queryByRole('button', { name: 'Finalizar recorrido' })).not.toBeInTheDocument()
   })
 
-  test('Confirmado: poner En ruta', async () => {
-    startRouteMock.mockResolvedValue({ collection_route: detail({ version: 5, status: { code: 'EJEC', name: 'En ejecución' } }) })
-    await renderEditor(detail({ status: { code: 'CONF', name: 'Confirmada' } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Poner en ruta' }))
+  // Spec 014 (FR-001): "Registrar salida" del punto de inicio reemplaza a "Poner en ruta".
+  test('Confirmado: "Registrar salida" del punto de inicio pone el recorrido En ruta', async () => {
+    startRouteMock.mockResolvedValue({
+      collection_route: detail({
+        version: 5,
+        status: { code: 'EJEC', name: 'En ejecución' },
+        start_departure: { id: 91, recorded_at: '2026-11-12T12:05:00Z', recorded_by: { id: 1, name: 'Andrea Rojas' }, source: 'USER', can_void: false },
+      }),
+    })
+    await renderEditor(detail({ status: { code: 'CONF', name: 'Confirmada' }, start_departure: null }))
+    expect(screen.queryByRole('button', { name: 'Poner en ruta' })).not.toBeInTheDocument()
+    const start = screen.getByRole('group', { name: 'Punto de inicio' })
+    fireEvent.click(within(start).getByRole('button', { name: 'Registrar salida' }))
     await waitFor(() => expect(startRouteMock).toHaveBeenCalledWith(51, { expectedVersion: 3 }))
     expect(await screen.findByText('En ruta')).toBeInTheDocument()
+    expect(screen.getByText('Salida del punto de inicio registrada a las 07:05. El recorrido está en ruta.')).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'Punto de inicio' })).getByText('Salida: 07:05 · Andrea Rojas')).toBeInTheDocument()
+  })
+})
+
+// Spec 014 (US6, T066, T069, aclaración 30): tripulación sin cuenta activa.
+describe('CollectionRouteEditorScreen: tripulación sin cuenta (US6)', () => {
+  const crewMessage =
+    'No se puede confirmar ni poner en ruta: el auxiliar (Luis Rojas) no tiene una cuenta activa de EcoLink ligada a su ficha. Créela desde la ficha de personal.'
+  const crewRejection = () =>
+    new ApiValidationError('Datos inválidos.', { crew: [crewMessage] }, {
+      code: 'CREW_ACCOUNT_REQUIRED',
+      errors: { crew: [crewMessage] },
+      missing_crew: [
+        { role: 'CONDUCTOR', transport_personnel_id: 11, name: 'Pedro Díaz' },
+        { role: 'AUXILIAR', transport_personnel_id: 12, name: 'Luis Rojas' },
+      ],
+    })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fetchResourcesMock.mockResolvedValue(resources({ vehicles: [], drivers: [], assistants: [], start_branches: [] }))
+    fetchUnloadBranchesMock.mockResolvedValue({ data: [] })
+  })
+
+  function expectCrewBlock() {
+    const block = screen.getByRole('alert', { name: 'Tripulación sin cuenta activa' })
+    expect(within(block).getByText(crewMessage)).toBeInTheDocument()
+    expect(within(block).getByText('Conductor:')).toBeInTheDocument()
+    expect(within(block).getByRole('link', { name: 'Pedro Díaz' })).toHaveAttribute('href', '/admin/transport-personnel/11')
+    expect(within(block).getByText('Auxiliar:')).toBeInTheDocument()
+    expect(within(block).getByRole('link', { name: 'Luis Rojas' })).toHaveAttribute('href', '/admin/transport-personnel/12')
+  }
+
+  test('confirmar: 422 CREW_ACCOUNT_REQUIRED muestra quién falta con enlace a su ficha', async () => {
+    confirmRouteMock.mockRejectedValue(crewRejection())
+    await renderEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar recorrido' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Sí, confirmar' }))
+    await waitFor(() => expect(confirmRouteMock).toHaveBeenCalled())
+    await screen.findByRole('alert', { name: 'Tripulación sin cuenta activa' })
+    expectCrewBlock()
+  })
+
+  test('"Registrar salida" del inicio: 422 CREW_ACCOUNT_REQUIRED muestra quién falta', async () => {
+    startRouteMock.mockRejectedValue(crewRejection())
+    await renderEditor(detail({ status: { code: 'CONF', name: 'Confirmada' }, start_departure: null }))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Punto de inicio' })).getByRole('button', { name: 'Registrar salida' }))
+    await screen.findByRole('alert', { name: 'Tripulación sin cuenta activa' })
+    expectCrewBlock()
+  })
+
+  // T071/T072: `missing_crew` del detalle avisa ANTES de confirmar.
+  const missingCrew = [
+    { role: 'CONDUCTOR', transport_personnel_id: 11, name: 'Pedro Díaz' },
+    { role: 'AUXILIAR', transport_personnel_id: 12, name: 'Luis Rojas' },
+  ]
+
+  test('borrador con missing_crew: aviso previo con enlaces a las fichas y "Confirmar recorrido" deshabilitado', async () => {
+    await renderEditor(detail({ missing_crew: missingCrew }))
+    const notice = screen.getByRole('note', { name: 'Aviso de tripulación sin cuenta' })
+    expect(notice).toHaveTextContent('Tripulación sin cuenta activa: Conductor Pedro Díaz, Auxiliar Luis Rojas')
+    expect(within(notice).getByRole('link', { name: 'Pedro Díaz' })).toHaveAttribute('href', '/admin/transport-personnel/11')
+    expect(within(notice).getByRole('link', { name: 'Luis Rojas' })).toHaveAttribute('href', '/admin/transport-personnel/12')
+    expect(notice).toHaveTextContent(/no se puede confirmar ni registrar la salida/i)
+    const confirmButton = screen.getByRole('button', { name: 'Confirmar recorrido' })
+    expect(confirmButton).toBeDisabled()
+    expect(confirmButton).toHaveAccessibleDescription(/Tripulación sin cuenta activa/)
+    fireEvent.click(confirmButton)
+    expect(confirmRouteMock).not.toHaveBeenCalled()
+  })
+
+  test('solo falta el auxiliar: el aviso nombra solo al auxiliar', async () => {
+    await renderEditor(detail({ missing_crew: [missingCrew[1]] }))
+    expect(screen.getByRole('note', { name: 'Aviso de tripulación sin cuenta' })).toHaveTextContent('Tripulación sin cuenta activa: Auxiliar Luis Rojas')
+  })
+
+  test('confirmado con missing_crew: el aviso también se muestra (bloquea "Registrar salida")', async () => {
+    await renderEditor(detail({ status: { code: 'CONF', name: 'Confirmada' }, start_departure: null, missing_crew: missingCrew }))
+    expect(screen.getByRole('note', { name: 'Aviso de tripulación sin cuenta' })).toBeInTheDocument()
+  })
+
+  test('missing_crew vacío o null (Conductor/Auxiliar): sin aviso y "Confirmar recorrido" habilitado', async () => {
+    await renderEditor(detail({ missing_crew: [] }))
+    expect(screen.queryByRole('note', { name: 'Aviso de tripulación sin cuenta' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmar recorrido' })).toBeEnabled()
   })
 })
 
@@ -867,5 +969,156 @@ describe('CollectionRouteEditorScreen: "Generar manifiesto" (quinta ronda)', () 
     fireEvent.click(within(list).getByRole('button', { name: 'Generar manifiesto de la parada 1' }))
     await waitFor(() => expect(issueManifestMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))
     expect(await screen.findByRole('status', { name: 'Manifiesto generado' })).toBeInTheDocument()
+  })
+})
+
+// Spec 014 (T051, T052, T056, US1, US3): marcas de paso en el editor.
+describe('CollectionRouteEditorScreen: llegada y salida por punto (spec 014)', () => {
+  const arrival = { id: 92, recorded_at: '2026-11-12T15:42:00Z', recorded_by: { id: 1, name: 'Andrea Rojas' }, source: 'USER', can_void: false }
+  const startDeparture = { id: 91, recorded_at: '2026-11-12T12:05:00Z', recorded_by: { id: 1, name: 'Andrea Rojas' }, source: 'USER', can_void: false }
+  const noMarks = { arrival: null, departure: null, dwell_seconds: null, voided: [] }
+  const perms = (overrides: Record<string, boolean> = {}) => ({ can_arrive: false, can_depart: false, can_add_additional_waste: false, ...overrides })
+  const executing = (stops: unknown[], overrides: Record<string, unknown> = {}) =>
+    detail({ version: 6, status: { code: 'EJEC', name: 'En ejecución' }, start_departure: startDeparture, stops, ...overrides })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      tenant_organization_id: 31,
+      permissions: ['transport_schedules.read', 'transport_schedules.update', 'transport_routes.execute', 'manifest_loads.read', 'manifest_loads.sign'],
+    }
+    fetchResourcesMock.mockResolvedValue(resources())
+    fetchUnloadBranchesMock.mockResolvedValue({ data: [unloadBranch()] })
+    fetchManifestLoadMock.mockReturnValue(new Promise(() => {}))
+  })
+
+  test('En ruta: sin "Finalizar recorrido"; "Registrar llegada" llama al servidor y avisa la hora', async () => {
+    arriveStopMock.mockResolvedValue({
+      collection_route: executing([pickupStop({ checkpoints: { ...noMarks, arrival }, permissions: perms() }), unloadStop({ checkpoints: noMarks, permissions: perms() })], { version: 7 }),
+    })
+    await renderEditor(executing([pickupStop({ checkpoints: noMarks, permissions: perms({ can_arrive: true }) }), unloadStop({ checkpoints: noMarks, permissions: perms({ can_arrive: true }) })]))
+    expect(screen.queryByRole('button', { name: 'Finalizar recorrido' })).not.toBeInTheDocument()
+    expect(within(stopRows()[0]!).getByRole('button', { name: 'Marcar recogido' })).toBeDisabled()
+
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Registrar llegada' }))
+    await waitFor(() => expect(arriveStopMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))
+    expect(await screen.findByText('Llegada registrada a las 10:42.')).toBeInTheDocument()
+    expect(within(stopRows()[0]!).getByRole('button', { name: 'Marcar recogido' })).toBeEnabled()
+  })
+
+  test('422 MANIFEST_NOT_SIGNED: número, estado, enlace y "Firmar"', async () => {
+    departStopMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { manifest: ['El manifiesto MAN-2026-000123 está Generado; fírmelo antes de registrar la salida.'] }, {
+        code: 'MANIFEST_NOT_SIGNED',
+        manifest_load: { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'GENERATED', name: 'Generado' } },
+      })
+    )
+    await renderEditor(
+      executing([
+        pickupStop({ execution_status: 'COLLECTED', manifest_load: { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'GENERATED', name: 'Generado' }, signatures_done: 0 }, checkpoints: { ...noMarks, arrival }, permissions: perms({ can_depart: true }) }),
+        unloadStop({ checkpoints: noMarks, permissions: perms() }),
+      ])
+    )
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Registrar salida' }))
+    const block = await screen.findByRole('alert', { name: 'Manifiesto sin firmar' })
+    expect(block).toHaveTextContent('El manifiesto MAN-2026-000123 está Generado; fírmelo antes de registrar la salida.')
+    expect(within(block).getByRole('link', { name: 'MAN-2026-000123 (Generado)' })).toHaveAttribute('href', '/admin/manifest-loads/77')
+    fireEvent.click(within(block).getByRole('button', { name: 'Firmar MAN-2026-000123' }))
+    expect(await screen.findByTestId('manifest-signing-dialog')).toBeInTheDocument()
+  })
+
+  test('422 ALREADY_RECORDED: muestra la hora y recarga el recorrido', async () => {
+    arriveStopMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { stop: ['La llegada ya se registró a las 10:42.'] }, { code: 'ALREADY_RECORDED', recorded_at: '2026-11-12T15:42:00Z' })
+    )
+    await renderEditor(executing([pickupStop({ checkpoints: noMarks, permissions: perms({ can_arrive: true }) }), unloadStop({ checkpoints: noMarks, permissions: perms() })]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Registrar llegada' }))
+    expect(await screen.findByText('La llegada ya se registró a las 10:42.')).toBeInTheDocument()
+    await waitFor(() => expect(fetchRouteMock).toHaveBeenCalledTimes(2))
+  })
+
+  test('la salida del último punto deja el recorrido Finalizado', async () => {
+    departStopMock.mockResolvedValue({
+      collection_route: executing(
+        [
+          pickupStop({ execution_status: 'NOT_COLLECTED', checkpoints: { ...noMarks, arrival, departure: { ...arrival, id: 93 }, dwell_seconds: 60 }, permissions: perms() }),
+          unloadStop({ execution_status: 'SKIPPED', checkpoints: noMarks, permissions: perms() }),
+        ],
+        { version: 8, status: { code: 'FIN', name: 'Finalizado' }, finished_at: '2026-11-12T15:43:00Z' }
+      ),
+    })
+    await renderEditor(
+      executing([
+        pickupStop({ execution_status: 'NOT_COLLECTED', checkpoints: { ...noMarks, arrival }, permissions: perms({ can_depart: true }) }),
+        unloadStop({ execution_status: 'SKIPPED', checkpoints: noMarks, permissions: perms() }),
+      ])
+    )
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Registrar salida' }))
+    await waitFor(() => expect(departStopMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))
+    expect(await screen.findByText('Salida registrada. El recorrido quedó Finalizado.')).toBeInTheDocument()
+    expect(screen.getByText('Finalizado')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Registrar salida' })).not.toBeInTheDocument()
+  })
+
+  test('"Anular llegada" abre el diálogo de anulación (US4)', async () => {
+    await renderEditor(executing([pickupStop({ checkpoints: { ...noMarks, arrival: { ...arrival, can_void: true } }, permissions: perms() }), unloadStop({ checkpoints: noMarks, permissions: perms() })]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Anular llegada' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Anular marca' })
+    expect(dialog).toHaveTextContent('Llegada a la parada 1')
+  })
+
+  test('"Agregar residuo adicional" abre el diálogo y carga los elegibles (US5)', async () => {
+    listAdditionalWastesMock.mockResolvedValue({ eligible: [], unload_stops: [] })
+    await renderEditor(executing([pickupStop({ checkpoints: { ...noMarks, arrival }, permissions: perms({ can_add_additional_waste: true }) }), unloadStop({ checkpoints: noMarks, permissions: perms() })]))
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Agregar residuo adicional' }))
+    expect(await screen.findByRole('dialog', { name: 'Agregar residuo adicional' })).toBeInTheDocument()
+    await waitFor(() => expect(listAdditionalWastesMock).toHaveBeenCalledWith(51, 901))
+  })
+
+  // T056 (US3, FR-022): el Conductor/Auxiliar ejecuta, pero no planifica.
+  test('Conductor/Auxiliar: ejecuta su recorrido sin acciones de planificación', async () => {
+    currentUser = { ...currentUser, permissions: ['transport_routes.execute', 'transport_routes.read_assigned', 'manifest_loads.read', 'manifest_loads.sign'] }
+    await renderEditor(
+      executing([
+        pickupStop({ execution_status: 'COLLECTED', manifest_load: { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'SIGNED', name: 'Firmado' }, signatures_done: 2 }, checkpoints: { ...noMarks, arrival }, permissions: perms({ can_depart: true }) }),
+        unloadStop({ checkpoints: noMarks, permissions: perms({ can_arrive: true }) }),
+      ])
+    )
+    expect(fetchResourcesMock).not.toHaveBeenCalled()
+    expect(fetchUnloadBranchesMock).not.toHaveBeenCalled()
+    for (const name of ['Guardar', 'Guardar cambios', 'Confirmar recorrido', 'Cancelar recorrido', 'Calcular km', 'Sugerir orden', 'Corregir cantidades']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
+    expect(screen.getByRole('link', { name: '← Volver a mis recorridos' })).toHaveAttribute('href', '/admin/my-routes')
+    expect(within(stopRows()[0]!).getByRole('button', { name: 'Registrar salida' })).toBeInTheDocument()
+    expect(within(stopRows()[1]!).getByRole('button', { name: 'Registrar llegada' })).toBeInTheDocument()
+  })
+
+  // T049b (aclaración 27, H6): al Conductor/Auxiliar el backend no le manda el
+  // documento del otro miembro de la tripulación; la pantalla no debe romper.
+  test('Conductor/Auxiliar: sin documento del compañero, muestra los nombres y nunca "undefined"', async () => {
+    currentUser = { ...currentUser, permissions: ['transport_routes.execute', 'transport_routes.read_assigned'] }
+    await renderEditor(
+      detail({
+        status: { code: 'CONF', name: 'Confirmada' },
+        start_departure: null,
+        driver: { id: 8, person: { full_name: 'Luis Pérez' } },
+        assistant: { id: 9, person: { full_name: 'Ana Gómez', document_type: 'CC', document_number: '2' } },
+      })
+    )
+    expect(screen.getAllByText(/Luis Pérez/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Ana Gómez/).length).toBeGreaterThan(0)
+    expect(document.body).not.toHaveTextContent('undefined')
+  })
+
+  test('Conductor/Auxiliar en un Confirmado: "Registrar salida" del inicio, sin planificar', async () => {
+    currentUser = { ...currentUser, permissions: ['transport_routes.execute', 'transport_routes.read_assigned'] }
+    await renderEditor(detail({ status: { code: 'CONF', name: 'Confirmada' }, start_departure: null }))
+    expect(within(screen.getByRole('group', { name: 'Punto de inicio' })).getByRole('button', { name: 'Registrar salida' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Guardar cambios' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancelar recorrido' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agregar recolecciones' })).not.toBeInTheDocument()
   })
 })

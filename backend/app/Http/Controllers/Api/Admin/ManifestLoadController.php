@@ -259,7 +259,7 @@ class ManifestLoadController extends Controller
         $this->logSecurityEvent(
             $request, 'MANIFEST_LOAD_SIGNED', 'SUCCESS',
             "Manifiesto de cargue '{$signed->manifest_number}' firmado ({$request->validated('role')}).", $actor,
-            ['manifest_load_id' => $signed->id, 'signer_role' => $request->validated('role'), 'capture_mode' => $manifestLoad->captureModeFor($actor), 'status' => $signed->statusCode()],
+            ['manifest_load_id' => $signed->id, 'signer_role' => $request->validated('role'), 'capture_mode' => $manifestLoad->captureModeFor($actor, $request->validated('role')), 'status' => $signed->statusCode()],
         );
 
         return response()->json(['manifest_load' => ManifestLoadPresenter::for($signed->fresh(), $actor)]);

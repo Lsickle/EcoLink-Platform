@@ -6,8 +6,10 @@ import type {
   CollectionRouteFlowType,
   CollectionRouteKmStatus,
   CollectionRoutePendingRequest,
+  CollectionRouteStopCheckpoints,
   CollectionRouteStopManifest,
   CollectionRouteStopPayload,
+  CollectionRouteStopPermissions,
   GeoLocation,
   KmSource,
   SuggestOrderProposal,
@@ -39,6 +41,8 @@ export type EditorItem = {
   actual_quantity: number | null
   actual_weight_kg: number | null
   actual_volume_m3: number | null
+  /** Spec 014 (US5): "Incluido en sitio a solicitud del Generador". */
+  added_on_site?: boolean
 }
 
 /**
@@ -60,6 +64,13 @@ type EditorLegFields = {
   leg_km_dirty?: boolean
   /** Spec 012b (FR-018): quedó al final, fuera de la propuesta de "Sugerir orden". */
   proposal_excluded?: boolean
+  /**
+   * Spec 014 (FR-024, contracts §2): marcas de paso y botones que ofrece el
+   * backend. Solo en paradas cargadas del detalle; sin ellas (respuestas
+   * anteriores a la 014) la UI no bloquea el resultado y el servidor decide.
+   */
+  checkpoints?: CollectionRouteStopCheckpoints
+  permissions?: CollectionRouteStopPermissions
 }
 
 export type EditorPickupStop = EditorLegFields & {
@@ -355,6 +366,8 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
       leg_duration_seconds: stop.leg_duration_seconds ?? null,
       leg_geometry: stop.leg_geometry ?? null,
       leg_from_key: index === 0 ? 'START' : stopKey(detail.stops[index - 1]!),
+      ...(stop.checkpoints ? { checkpoints: stop.checkpoints } : {}),
+      ...(stop.permissions ? { permissions: stop.permissions } : {}),
     }
     if (stop.stop_type === 'UNLOAD') {
       return {
@@ -398,6 +411,7 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
         actual_quantity: item.actual_quantity,
         actual_weight_kg: item.actual_weight_kg,
         actual_volume_m3: item.actual_volume_m3,
+        ...(item.added_on_site ? { added_on_site: true } : {}),
       })),
     }
   })

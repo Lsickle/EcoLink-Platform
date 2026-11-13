@@ -105,7 +105,8 @@ test('RN-MAN-016/P10: hora del servidor, quién la registró, su organización, 
 
     $signature = ManifestLoadSignature::query()->sole();
     expect($signature->signed_at->toJSON())->toBe('2026-11-12T15:24:10.000000Z')
-        ->and($signature->recorded_by)->toBe($this->m->s->gestorUser->id)
+        // Spec 014 (T067): la registra el conductor del recorrido desde su cuenta.
+        ->and($signature->recorded_by)->toBe($this->m->s->driverUser->id)
         ->and($signature->recorded_by_organization_id)->toBe($this->m->s->gestor->id)
         ->and($signature->ip_address)->toBe('127.0.0.1')
         ->and($signature->user_agent)->toBe('PestBrowser/1.0');
@@ -135,7 +136,7 @@ test('R3.7: expected_version viejo -> 409 con el manifiesto; content_hash distin
 test('R3.5: fuera de GENERATED o PARTIALLY_SIGNED -> 422', function () {
     $signed = $this->m->signBoth($this->manifest);
 
-    $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/manifest-loads/{$signed->id}/signatures", [
+    $this->actingAs($this->m->s->driverUser)->postJson("/api/admin/manifest-loads/{$signed->id}/signatures", [
         'expected_version' => $signed->version, 'role' => 'DRIVER', 'signature_png' => ManifestLoadScenario::signaturePng(),
     ])->assertUnprocessable()->assertJsonValidationErrors('manifest_status');
 });

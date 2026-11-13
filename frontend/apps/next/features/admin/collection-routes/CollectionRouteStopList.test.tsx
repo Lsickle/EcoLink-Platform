@@ -1,7 +1,7 @@
-import { render, screen, within } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
-import { buildAnnouncements, CollectionRouteStopList, SCREEN_READER_INSTRUCTIONS } from './CollectionRouteStopList'
-import type { EditorStop } from './useCollectionRouteEditor'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
+import { buildAnnouncements, CollectionRouteStopList, SCREEN_READER_INSTRUCTIONS, StartPointRow } from './CollectionRouteStopList'
+import type { EditorPickupStop, EditorStop } from './useCollectionRouteEditor'
 
 // D7 / research R10: los anuncios del arrastre para lector de pantalla van en español.
 describe('anuncios de @dnd-kit en español', () => {
@@ -91,5 +91,202 @@ describe('anuncios de @dnd-kit en español (instrucciones)', () => {
   test('instrucciones de teclado', () => {
     expect(SCREEN_READER_INSTRUCTIONS.draggable).toMatch(/espacio o Enter/)
     expect(SCREEN_READER_INSTRUCTIONS.draggable).toMatch(/Escape para cancelar/)
+  })
+})
+
+// Spec 014 (T051, US1, US4, US5, FR-024, FR-027): marcas de paso por parada.
+describe('marcas de paso por parada (spec 014)', () => {
+  const originalTz = process.env.TZ
+  beforeAll(() => {
+    // FR-027: la hora se muestra en Bogotá aunque el dispositivo esté en otra zona.
+    process.env.TZ = 'Asia/Tokyo'
+  })
+  afterAll(() => {
+    if (originalTz === undefined) delete process.env.TZ
+    else process.env.TZ = originalTz
+  })
+
+  const checkpoint = (overrides: Record<string, unknown> = {}) => ({
+    id: 92,
+    recorded_at: '2026-11-12T15:42:00Z',
+    recorded_by: { id: 7, name: 'Andrea Rojas' },
+    source: 'USER',
+    can_void: false,
+    ...overrides,
+  })
+
+  function pickup(overrides: Partial<EditorPickupStop> = {}): EditorPickupStop {
+    return {
+      key: 'pickup-1',
+      stop_type: 'PICKUP',
+      stop_id: 901,
+      transport_schedule_id: 1,
+      service_request: { id: 1, request_code: 'SOL-1', flow_type: 'DIRECT', is_exclusive_service: false },
+      gestor_organization_id: null,
+      generator: { id: 77, legal_name: 'Clínica Norte' },
+      branch: null,
+      pickup_window_start: '2026-11-12T15:00:00Z',
+      pickup_window_end: '2026-11-12T16:00:00Z',
+      leg_km: null,
+      execution_status: 'PENDING',
+      not_collected_reason: null,
+      items: [
+        { transport_schedule_item_id: 7001, waste_service_request_item_id: 3001, waste: { id: 9, name: 'Biosanitarios', code: null }, scheduled_quantity: 120, container_quantity: null, measurement_unit: { code: 'KG' }, estimated_weight_kg: 120, estimated_volume_m3: null, actual_quantity: null, actual_weight_kg: null, actual_volume_m3: null },
+      ],
+      checkpoints: { arrival: null, departure: null, dwell_seconds: null, voided: [] },
+      permissions: { can_arrive: true, can_depart: false, can_add_additional_waste: false },
+      ...overrides,
+    }
+  }
+
+  function renderList(stops: EditorStop[], props: Partial<React.ComponentProps<typeof CollectionRouteStopList>> = {}) {
+    const handlers = { onArrive: vi.fn(), onDepart: vi.fn(), onCollect: vi.fn(), onNotCollected: vi.fn(), onVoidCheckpoint: vi.fn(), onAddAdditionalWaste: vi.fn(), onWithdrawAdditionalWaste: vi.fn() }
+    render(
+      <CollectionRouteStopList
+        stops={stops}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+        executing
+        {...handlers}
+        {...props}
+      />
+    )
+    return { row: screen.getAllByRole('listitem').find((item) => item.hasAttribute('data-stop-key'))!, handlers }
+  }
+
+  test('sin llegada: "Registrar llegada" y el resultado deshabilitado', () => {
+    const { row, handlers } = renderList([pickup()])
+    expect(within(row).getByRole('button', { name: 'Marcar recogido' })).toBeDisabled()
+    expect(within(row).getByRole('button', { name: 'Marcar no recogido' })).toBeDisabled()
+    expect(within(row).getByText('Registre la llegada para marcar el resultado.')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Registrar salida' })).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Registrar llegada' }))
+    expect(handlers.onArrive).toHaveBeenCalled()
+  })
+
+  test('con llegada: habilita Recogido / No recogido; muestra hora programada, llegada y quién, en hora de Bogotá', () => {
+    const { row } = renderList([
+      pickup({ checkpoints: { arrival: checkpoint(), departure: null, dwell_seconds: null, voided: [] }, permissions: { can_arrive: false, can_depart: false, can_add_additional_waste: false } }),
+    ])
+    expect(within(row).getByRole('button', { name: 'Marcar recogido' })).toBeEnabled()
+    expect(within(row).queryByRole('button', { name: 'Registrar llegada' })).not.toBeInTheDocument()
+    expect(within(row).getByText('Programada: 10:00 – 11:00')).toBeInTheDocument()
+    expect(within(row).getByText('Llegada: 10:42 · Andrea Rojas')).toBeInTheDocument()
+    expect(within(row).getByText('Salida: —')).toBeInTheDocument()
+  })
+
+  test('"Registrar salida" solo con resultado (can_depart) y tiempo en el punto', () => {
+    const { row, handlers } = renderList([
+      pickup({
+        execution_status: 'NOT_COLLECTED',
+        checkpoints: { arrival: checkpoint(), departure: null, dwell_seconds: null, voided: [] },
+        permissions: { can_arrive: false, can_depart: true, can_add_additional_waste: false },
+      }),
+    ])
+    fireEvent.click(within(row).getByRole('button', { name: 'Registrar salida' }))
+    expect(handlers.onDepart).toHaveBeenCalled()
+  })
+
+  test('salida registrada: tiempo en el punto y "completada al desplegar" si source = BACKFILL', () => {
+    const { row } = renderList([
+      pickup({
+        execution_status: 'COLLECTED',
+        checkpoints: {
+          arrival: checkpoint({ source: 'BACKFILL', recorded_by: null }),
+          departure: checkpoint({ id: 93, recorded_at: '2026-11-12T16:03:00Z' }),
+          dwell_seconds: 1260,
+          voided: [],
+        },
+        permissions: { can_arrive: false, can_depart: false, can_add_additional_waste: false },
+      }),
+    ])
+    expect(within(row).getByText('Llegada: 10:42 · completada al desplegar')).toBeInTheDocument()
+    expect(within(row).getByText('Salida: 11:03 · Andrea Rojas')).toBeInTheDocument()
+    expect(within(row).getByText('Tiempo en el punto: 21 min')).toBeInTheDocument()
+  })
+
+  test('historial de anuladas tachado con motivo, y "Anular" solo con can_void (US4)', () => {
+    const { row, handlers } = renderList([
+      pickup({
+        checkpoints: {
+          arrival: checkpoint({ id: 95, can_void: true }),
+          departure: null,
+          dwell_seconds: null,
+          voided: [{ id: 88, checkpoint_type: 'ARRIVAL', recorded_at: '2026-11-12T15:30:00Z', recorded_by: { id: 7, name: 'Andrea Rojas' }, voided_at: '2026-11-12T15:35:00Z', voided_by: { id: 3, name: 'Logística Uno' }, void_reason: 'Pulsé antes de llegar.' }],
+        },
+        permissions: { can_arrive: false, can_depart: false, can_add_additional_waste: false },
+      }),
+    ])
+    const voided = within(row).getByTestId('voided-checkpoint-88')
+    expect(voided.querySelector('del')).toHaveTextContent('Llegada 10:30 · Andrea Rojas')
+    expect(voided).toHaveTextContent('Anulada por Logística Uno el 12/11/2026, 10:35. Motivo: Pulsé antes de llegar.')
+    fireEvent.click(within(row).getByRole('button', { name: 'Anular llegada' }))
+    expect(handlers.onVoidCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ stop_id: 901 }), 'ARRIVAL', expect.objectContaining({ id: 95 }))
+  })
+
+  test('sin can_void no ofrece "Anular"', () => {
+    const { row } = renderList([pickup({ checkpoints: { arrival: checkpoint(), departure: null, dwell_seconds: null, voided: [] } })])
+    expect(within(row).queryByRole('button', { name: /^Anular/ })).not.toBeInTheDocument()
+  })
+
+  test('residuo adicional: botón con can_add_additional_waste, marca en el ítem y "Retirar" (US5)', () => {
+    const base = pickup()
+    const { row, handlers } = renderList([
+      pickup({
+        permissions: { can_arrive: true, can_depart: false, can_add_additional_waste: true },
+        items: [...base.items, { ...base.items[0]!, transport_schedule_item_id: 7002, waste_service_request_item_id: 3005, waste: { id: 11, name: 'Aceites usados', code: null }, added_on_site: true }],
+      }),
+    ])
+    expect(within(row).getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Agregar residuo adicional' }))
+    expect(handlers.onAddAdditionalWaste).toHaveBeenCalled()
+    fireEvent.click(within(row).getByRole('button', { name: 'Retirar Aceites usados' }))
+    expect(handlers.onWithdrawAdditionalWaste).toHaveBeenCalledWith(expect.objectContaining({ stop_id: 901 }), expect.objectContaining({ waste_service_request_item_id: 3005 }))
+  })
+
+  test('sin can_add_additional_waste no se ofrece agregar ni retirar', () => {
+    const base = pickup()
+    const { row } = renderList([pickup({ items: [{ ...base.items[0]!, added_on_site: true }] })])
+    expect(within(row).getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Agregar residuo adicional' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Retirar/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('punto de inicio (spec 014, FR-001)', () => {
+  test('Confirmado: "Registrar salida" con la hora programada', () => {
+    const onDepart = vi.fn()
+    render(<StartPointRow branchName="Base Fontibón" plannedAt="2026-11-12T12:00:00Z" departure={null} canDepart onDepart={onDepart} />)
+    const row = screen.getByRole('group', { name: 'Punto de inicio' })
+    expect(within(row).getByText('Base Fontibón')).toBeInTheDocument()
+    expect(within(row).getByText('Programada: 07:00')).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Registrar salida' }))
+    expect(onDepart).toHaveBeenCalled()
+  })
+
+  test('con la salida registrada muestra hora y quién, y "Anular salida" solo con can_void', () => {
+    const onVoid = vi.fn()
+    render(
+      <StartPointRow
+        branchName="Base Fontibón"
+        plannedAt="2026-11-12T12:00:00Z"
+        departure={{ id: 91, recorded_at: '2026-11-12T12:05:00Z', recorded_by: { id: 7, name: 'Andrea Rojas' }, source: 'USER', can_void: true }}
+        canDepart={false}
+        onVoid={onVoid}
+      />
+    )
+    const row = screen.getByRole('group', { name: 'Punto de inicio' })
+    expect(within(row).getByText('Salida: 07:05 · Andrea Rojas')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Registrar salida' })).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Anular salida' }))
+    expect(onVoid).toHaveBeenCalled()
   })
 })

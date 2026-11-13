@@ -177,6 +177,38 @@ describe('ServiceRequestDetailScreen', () => {
     expect(screen.getByRole('button', { name: 'Cancelar Solicitud' })).toBeInTheDocument()
   })
 
+  // Spec 014 (T058, US5, FR-035, FR-036, contracts §3).
+  test('el residuo agregado en el punto lleva su marca, quién y cuándo; el retirado, su motivo', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: [], tenant_organization_id: 1 }
+    const base = baseServiceRequest()
+    const item = (base.items as Array<Record<string, unknown>>)[0]!
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: baseServiceRequest({
+        items: [
+          { ...item, added_on_site: null, withdrawn: null },
+          { ...item, id: 41, item_sequence: 2, waste_name_snapshot: 'Baterías', added_on_site: { at: '2026-11-12T15:30:00Z', by: { name: 'Logística Uno' } }, withdrawn: null },
+          {
+            ...item,
+            id: 42,
+            item_sequence: 3,
+            waste_name_snapshot: 'Tóner',
+            added_on_site: { at: '2026-11-12T15:31:00Z', by: { name: 'Logística Uno' } },
+            withdrawn: { at: '2026-11-12T15:40:00Z', reason: 'Agregado por error.' },
+          },
+        ],
+      }),
+    })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    const added = (await screen.findByText('Baterías')).closest('tr') as HTMLElement
+    expect(within(added).getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
+    expect(within(added).getByText('Agregado por Logística Uno el 12/11/2026, 10:30')).toBeInTheDocument()
+    const withdrawn = screen.getByText('Tóner').closest('tr') as HTMLElement
+    expect(within(withdrawn).getByText('Retirado')).toBeInTheDocument()
+    expect(within(withdrawn).getByText('Retirado el 12/11/2026, 10:40. Motivo: Agregado por error.')).toBeInTheDocument()
+    const original = screen.getByText('Aceite Lubricante Usado').closest('tr') as HTMLElement
+    expect(within(original).queryByText('Incluido en sitio a solicitud del Generador')).not.toBeInTheDocument()
+  })
+
   test('clicking "Cancelar Solicitud" loads the real motives catalog and confirms with the selected reason', async () => {
     currentUser = { id: 1, is_platform_staff: false, permissions: ['service_requests.update', 'service_requests.cancel'], tenant_organization_id: 1 }
     fetchServiceRequestMock.mockResolvedValue({ service_request: baseServiceRequest() })

@@ -87,4 +87,18 @@ class Person extends Model
     {
         return $this->hasMany(OrganizationContact::class, 'contact_id');
     }
+
+    /**
+     * Vínculo ACTIVO en `organization_contacts` con la organización. Lo
+     * exige `TransportPersonnelController` al registrar una ficha y, desde la
+     * revisión de seguridad US6 (M2), `TransportPersonnelUserLink::invite()`
+     * antes de crear la cuenta de esa persona.
+     */
+    public function hasActiveLinkWith(?int $organizationId): bool
+    {
+        return $organizationId !== null && $this->organizationLinks()
+            ->where('organization_id', $organizationId)
+            ->where('is_active', true)
+            ->exists();
+    }
 }

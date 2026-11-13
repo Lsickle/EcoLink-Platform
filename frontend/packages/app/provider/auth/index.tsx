@@ -107,13 +107,17 @@ export type RequireAuthOptions = {
  * mientras haya sesión (sin importar el flag ni `requiredPermission` --
  * esa pantalla no pide ninguno).
  */
-export function useRequireAuth(requiredPermission?: string, options?: RequireAuthOptions): RequireAuthResult {
+export function useRequireAuth(requiredPermission?: string | string[], options?: RequireAuthOptions): RequireAuthResult {
   const auth = useAuth()
   const router = useRouter()
   const pathname = usePathname()
   const mustChangePassword = Boolean(auth.user?.must_change_password)
   const isChangePasswordScreen = pathname === CHANGE_PASSWORD_PATH
-  const hasPermission = !requiredPermission || Boolean(auth.user?.permissions?.includes(requiredPermission))
+  // Spec 014 (T056, US3): con una lista basta CUALQUIERA de los permisos (el
+  // editor del recorrido abre con `transport_schedules.read` o con
+  // `transport_routes.read_assigned`). El backend decide igual (403).
+  const required = requiredPermission === undefined ? [] : Array.isArray(requiredPermission) ? requiredPermission : [requiredPermission]
+  const hasPermission = required.length === 0 || required.some((permission) => Boolean(auth.user?.permissions?.includes(permission)))
   const hasPlatformStaff = !options?.requirePlatformStaff || Boolean(auth.user?.is_platform_staff)
   const isAllowed = hasPermission && hasPlatformStaff
 

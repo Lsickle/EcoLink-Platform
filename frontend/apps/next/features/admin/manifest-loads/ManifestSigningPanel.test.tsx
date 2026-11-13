@@ -201,6 +201,24 @@ describe('ManifestSigningPanel remoto (T073, FR-020, P9, cuarta y quinta ronda)'
 
   beforeEach(() => vi.clearAllMocks())
 
+  // T072 (aclaración 34): sin recorrido firma el conductor o el auxiliar de la programación.
+  test('sin recorrido: pendiente del transportador "de la programación"', () => {
+    render(
+      <ManifestSigningPanel
+        manifest={{
+          ...remote,
+          transport_route_stop_id: null,
+          status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+          next_signer: 'DRIVER',
+          permissions: { ...remote.permissions, can_sign: false },
+        }}
+        onSigned={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Pendiente de la firma del transportador (conductor o auxiliar)')).toBeInTheDocument()
+    expect(screen.getByText('El conductor o el auxiliar de la programación firma en sitio, desde su cuenta.')).toBeInTheDocument()
+  })
+
   test('solo el paso del encargado, a nombre propio: nombre y documento de solo lectura, sin contacto ni persona nueva', () => {
     render(<ManifestSigningPanel manifest={remote} onSigned={vi.fn()} />)
     expect(screen.getByText('Está firmando de forma remota como encargado del Generador')).toBeInTheDocument()
@@ -249,7 +267,9 @@ describe('ManifestSigningPanel remoto (T073, FR-020, P9, cuarta y quinta ronda)'
     expect(payload).not.toHaveProperty('signer_name')
     expect(payload).not.toHaveProperty('capture_mode')
     // Al terminar: pendiente del conductor, que firma solo en sitio.
-    expect(await screen.findByText('Pendiente de la firma del conductor')).toBeInTheDocument()
+    // T072: el transportador firma con el conductor o el auxiliar (aclaración 31).
+    expect(await screen.findByText('Pendiente de la firma del transportador (conductor o auxiliar)')).toBeInTheDocument()
+    expect(screen.getByText('El conductor o el auxiliar del recorrido firma en sitio, con el transportador.')).toBeInTheDocument()
     expect(screen.queryByText('Lienzo de conductor')).not.toBeInTheDocument()
   })
 
@@ -302,5 +322,89 @@ describe('ManifestSigningPanel remoto (T073, FR-020, P9, cuarta y quinta ronda)'
     render(<ManifestSigningPanel manifest={remote} onSigned={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))
     expect(await screen.findByText(/El manifiesto cambió, recargue/)).toBeInTheDocument()
+  })
+})
+
+// Spec 014 (US6, T067, T068, T069, aclaraciones 31 y 32, contracts §5).
+describe('ManifestSigningPanel: firma del transportador (spec 014, US6)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  test('el Auxiliar firma en sitio con SUS datos de solo lectura (carrier_signer), no los del conductor del manifiesto', async () => {
+    createSignatureMock.mockResolvedValue({ manifest_load: signedManifest() })
+    render(
+      <ManifestSigningPanel
+        manifest={{
+          ...representativeDone,
+          carrier_signer: { capture_mode: 'ON_SITE', signer_capacity: 'AUXILIAR', signer_name: 'Luis Rojas', signer_document_type: 'CC', signer_document_number: '80111222' },
+        }}
+        onSigned={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Paso 2 de 2 · Auxiliar')).toBeInTheDocument()
+    const signer = screen.getByRole('group', { name: 'Auxiliar' })
+    expect(within(signer).getByText('Luis Rojas')).toBeInTheDocument()
+    expect(within(signer).getByText('CC 80111222')).toBeInTheDocument()
+    expect(within(signer).queryByText('Pedro Gómez')).not.toBeInTheDocument()
+    expect(within(signer).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.getByText('Lienzo de auxiliar')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))
+    await waitFor(() => expect(createSignatureMock).toHaveBeenCalledWith(77, expect.objectContaining({ role: 'DRIVER', content_hash: CONTENT_HASH })))
+    const payload = createSignatureMock.mock.calls[0]![1]
+    expect(payload).not.toHaveProperty('signer_name')
+    expect(payload).not.toHaveProperty('capture_mode')
+  })
+
+  const replacementForLogistics = manifestDetail({
+    version: 2,
+    status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+    signatures: [signature()],
+    next_signer: 'DRIVER',
+    signing_mode: 'REMOTE',
+    replaces: { id: 70, manifest_number: 'MAN-2026-000120' } as never,
+    carrier_signer: { capture_mode: 'REMOTE', signer_capacity: null, signer_name: 'Andrea Rojas', signer_document_type: 'CC', signer_document_number: '52999000' },
+    permissions: { can_sign: true, signable_roles: ['DRIVER'], can_resend: false, can_download: false },
+  })
+
+  test('Logística en un reemplazo: firma remota del transportador a su nombre', async () => {
+    createSignatureMock.mockResolvedValue({ manifest_load: signedManifest() })
+    render(<ManifestSigningPanel manifest={replacementForLogistics} onSigned={vi.fn()} />)
+    expect(screen.getByText('Está firmando de forma remota como transportador')).toBeInTheDocument()
+    const signer = screen.getByRole('group', { name: 'Firmante' })
+    expect(within(signer).getByText('Andrea Rojas')).toBeInTheDocument()
+    expect(within(signer).getByText('CC 52999000')).toBeInTheDocument()
+    expect(screen.queryByText(/encargado del Generador/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))
+    await waitFor(() =>
+      expect(createSignatureMock).toHaveBeenCalledWith(77, { role: 'DRIVER', expected_version: 2, content_hash: CONTENT_HASH, signature_png: 'data:image/png;base64,TRAZO' })
+    )
+  })
+
+  test('Logística en un reemplazo, falta el encargado: no ofrece firmar al encargado', () => {
+    render(
+      <ManifestSigningPanel
+        manifest={{ ...replacementForLogistics, version: 1, status: { code: 'GENERATED', name: 'Generado' }, signatures: [], next_signer: 'GENERATOR_REPRESENTATIVE', permissions: { ...replacementForLogistics.permissions, can_sign: false } }}
+        onSigned={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Pendiente de la firma del encargado del Generador')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Guardar firma' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Está firmando de forma remota como encargado del Generador')).not.toBeInTheDocument()
+  })
+
+  test('422 REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED se muestra como aviso general', async () => {
+    const message = 'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección.'
+    createSignatureMock.mockRejectedValue(new ApiValidationError('Datos inválidos.', { role: [message] }, { code: 'REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED', errors: { role: [message] } }))
+    render(<ManifestSigningPanel manifest={replacementForLogistics} onSigned={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
+  test('403 al firmar como transportador', async () => {
+    createSignatureMock.mockRejectedValue(new ForbiddenError('No autorizado.'))
+    render(<ManifestSigningPanel manifest={replacementForLogistics} onSigned={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))
+    expect(await screen.findByText(/No tiene permiso para firmar este manifiesto/)).toBeInTheDocument()
   })
 })

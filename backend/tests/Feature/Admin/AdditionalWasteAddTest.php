@@ -106,6 +106,9 @@ test('FR-032: una Solicitud de Descargue Aprobada sigue Aprobada con su cita y s
     $conductor = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $this->s->gestor->id);
     $otherOrganization = actorWithSeededRoles(['ADMINISTRADOR'], $this->s->subgestor->id);
     $approval = AdditionalWaste::approval($this->s, $this->s->generatorA);
+    // Nombre fijo: el de faker puede traer apóstrofes u otros caracteres que el
+    // correo (Markdown) y `e()` escapan distinto, y el test fallaba al azar.
+    $this->s->generatorA->forceFill(['legal_name' => 'Generador A Pruebas S.A.S.'])->save();
 
     AdditionalWaste::add($this, $this->s->gestorUser, $this->m->pickupA, $approval->id, $this->m->unload->id)->assertCreated();
 
@@ -128,7 +131,7 @@ test('FR-032: una Solicitud de Descargue Aprobada sigue Aprobada con su cita y s
     $html = (string) $notification->toMail($admin)->render();
     expect($html)->toContain($unloadRequest->request_number)
         ->toContain(e($approval->waste->name))
-        ->toContain(e($this->s->generatorA->legal_name))
+        ->toContain('Generador A Pruebas S.A.S.')
         ->toContain('Sede A');
 });
 
@@ -211,8 +214,8 @@ test('presentador: can_add_additional_waste solo para Logística en una recolecc
     expect($route['stops'][0]['permissions']['can_add_additional_waste'])->toBeTrue()
         ->and($route['stops'][2]['permissions']['can_add_additional_waste'])->toBeFalse();
 
-    $conductor = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $this->s->gestor->id);
-    $this->s->driver->forceFill(['user_id' => $conductor->id])->save();
+    // Revisión US6 (M1): la cuenta ligada es de la misma persona que la ficha.
+    $conductor = $this->s->driverUser;
     expect($this->actingAs($conductor)->getJson("/api/admin/collection-routes/{$this->m->route->id}")->assertOk()->json('collection_route.stops.0.permissions.can_add_additional_waste'))->toBeFalse();
 
     $this->m->collect($this->m->pickupA);

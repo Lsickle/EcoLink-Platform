@@ -118,8 +118,8 @@ test('FR-031 (cadena): unload_stops se limita a las plantas de unloadScope', fun
 });
 
 test('Logística solo: Conductor/Auxiliar -> 403; recorrido no En ruta -> 422 ROUTE_NOT_EXECUTING; parada con manifiesto -> 422 MANIFEST_EXISTS', function () {
-    $conductor = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $this->s->gestor->id);
-    $this->s->driver->forceFill(['user_id' => $conductor->id])->save();
+    // Spec 014 (T066): la cuenta del conductor que el escenario ya ligó a su ficha.
+    $conductor = $this->s->driverUser;
 
     AdditionalWaste::eligible($this, $conductor, $this->m->pickupA)->assertForbidden();
     // Otra organización.

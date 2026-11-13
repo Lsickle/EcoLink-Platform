@@ -38,7 +38,7 @@ use Illuminate\Validation\ValidationException;
  */
 class CollectionRouteExecution
 {
-    private const UNAUTHORIZED_MESSAGE = 'Su organización ya no está autorizada para atender esta solicitud (por ejemplo, se revocó la autorización del Gestor como transportador).';
+    public const UNAUTHORIZED_MESSAGE = 'Su organización ya no está autorizada para atender esta solicitud (por ejemplo, se revocó la autorización del Gestor como transportador).';
 
     public static function start(TransportRoute $route, int $expectedVersion, User $actor): TransportRoute
     {
@@ -66,6 +66,9 @@ class CollectionRouteExecution
             if ($errors !== []) {
                 throw ValidationException::withMessages($errors);
             }
+
+            // Spec 014 (US6, T066, aclaración 30): tripulación con cuenta activa ligada.
+            CollectionRouteCrew::assertReady($locked);
 
             foreach ($stops->where('stop_type', TransportRouteStop::TYPE_PICKUP) as $stop) {
                 if ($stop->transportSchedule?->transportStatus?->code === 'CONF') {
@@ -451,7 +454,13 @@ class CollectionRouteExecution
         }
     }
 
-    private static function organizationStillSchedules(TransportRoute $route, TransportRouteStop $stop): bool
+    /**
+     * Spec 014 (T049, revisión de seguridad T048 H2): la organización que
+     * programa el recorrido sigue autorizada para la solicitud del punto (en
+     * la Modalidad 3, su `GestorCarrierAuthorization` sigue vigente). La usan
+     * `assertStillAuthorized()` (Recogido) y el residuo adicional en el punto.
+     */
+    public static function organizationStillSchedules(TransportRoute $route, TransportRouteStop $stop): bool
     {
         $schedule = $stop->transportSchedule;
         $serviceRequest = $schedule === null ? null : ($schedule->relationLoaded('wasteServiceRequest') ? $schedule->wasteServiceRequest : $schedule->wasteServiceRequest()->first());

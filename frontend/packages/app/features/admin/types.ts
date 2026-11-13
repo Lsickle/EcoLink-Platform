@@ -135,6 +135,8 @@ export type AdminUser = {
   email: string
   tenant_organization_id: number | null
   organization_id: number | null
+  /** Columna del modelo (no oculta): persona dueña de la cuenta. Spec 014 T072 filtra "Ligar cuenta" por ella. */
+  person_id?: number | null
   person?: AdminPersonInfo
   status: AdminUserStatus
   roles: AdminUserRole[]
@@ -3084,6 +3086,10 @@ export type AdminServiceRequestItem = {
   item_status?: AdminServiceItemStatus
   measurement_unit?: AdminMeasurementUnit | null
   physical_state?: AdminPhysicalState | null
+  // Spec 014 (US5, FR-035, FR-036, contracts §3): "Incluido en sitio a
+  // solicitud del Generador" y su retiro antes de Recogido.
+  added_on_site?: { at: string; by: { name: string | null } } | null
+  withdrawn?: { at: string; reason: string | null } | null
 }
 
 // Hallazgo Media (especialista-seguridad, revisión de
@@ -3578,6 +3584,14 @@ export type AdminTransportPersonnelDetail = Omit<AdminTransportPersonnel, 'organ
   person: { id: number; first_name: string; last_name: string; full_name: string; document_number: string; email: string | null; phone: string | null }
   created_by: AdminActorRef | null
   updated_by: AdminActorRef | null
+  /**
+   * Spec 014 (US3, FR-022a, contracts §4): cuenta Conductor/Auxiliar ligada a
+   * la ficha (`TransportPersonnelController::withLinkedUser()`), o null.
+   * T071: `status` (código del estado del usuario) e `is_operational` (cuenta
+   * activa que permite confirmar y poner en ruta, misma regla que
+   * `CREW_ACCOUNT_REQUIRED`, aclaraciones 30 y 36).
+   */
+  user?: { id: number; username: string; name: string | null; status?: string | null; is_operational?: boolean } | null
 }
 
 // POST /api/admin/transport-personnel -- ver
@@ -3760,6 +3774,8 @@ export type ManifestLoadLine = {
   unit: string | null
   actual_weight_kg: string | null
   actual_volume_m3: string | null
+  /** Spec 014 (US5, FR-033): "Incluido en sitio a solicitud del Generador". */
+  added_on_site?: boolean
 }
 
 // `content_snapshot` (`ManifestLoadIssuer::buildSnapshot()`), que llega en
@@ -3790,6 +3806,12 @@ export type ManifestLoadSignature = {
   is_registered_contact: boolean
   signed_at: string | null
   capture_mode: ManifestLoadCaptureMode
+  /**
+   * Spec 014 (US6, T067, data-model §7): calidad del firmante del
+   * transportador en sitio. `null` en el encargado, en la firma remota del
+   * transportador y en las firmas anteriores a la spec (se rotulan "Conductor").
+   */
+  signer_capacity?: ManifestLoadSignerCapacity | null
   recorded_by: { id: number; name: string } | null
   // P10: solo para el personal de EcoLink; para el resto la clave no llega.
   ip_address?: string | null
@@ -3817,6 +3839,22 @@ export type ManifestLoadDelivery = {
   requested_at: string | null
   requested_by: { id: number; name: string } | null
   recipients: ManifestLoadDeliveryRecipient[]
+}
+
+export type ManifestLoadSignerCapacity = 'CONDUCTOR' | 'AUXILIAR'
+
+/**
+ * Spec 014 (US6, T067/T068, contracts §5): quién quedaría como firmante del
+ * transportador si firma el usuario actual, con SUS datos (el Conductor/Auxiliar
+ * en sitio, o Logística de forma remota en un reemplazo). Nunca los del otro
+ * miembro de la tripulación.
+ */
+export type ManifestLoadCarrierSigner = {
+  capture_mode: ManifestLoadCaptureMode
+  signer_capacity: ManifestLoadSignerCapacity | null
+  signer_name: string | null
+  signer_document_type: string | null
+  signer_document_number: string | null
 }
 
 export type ManifestLoadSignerDefaults = {
@@ -3868,6 +3906,9 @@ export type ManifestLoadDetail = {
   signer_defaults: ManifestLoadSignerDefaults | null
   // Quinta ronda: modo de firma del usuario actual; null = no puede firmar.
   signing_mode: ManifestLoadCaptureMode | null
+  // Spec 014 (US6): null si el usuario no puede firmar como transportador.
+  // Opcional: los fixtures de la 013 no lo traen.
+  carrier_signer?: ManifestLoadCarrierSigner | null
   permissions: {
     can_sign: boolean
     signable_roles: ManifestLoadSignerRole[]

@@ -19,6 +19,7 @@ use App\Models\TransportStatus;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Models\UserRole;
+use App\Models\UserStatus;
 use App\Models\Vehicle;
 use App\Models\Waste;
 use App\Models\WasteServiceRequest;
@@ -39,6 +40,7 @@ use Database\Seeders\TransportStatusSeeder;
 use Database\Seeders\UnloadRequestStatusSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use Tests\Support\CollectionRouteScenario;
 
 // Módulo Programación Logística, Fase 2a (D-PRG-01 a D-PRG-14) --
 // TransportScheduleController + TransportScheduleWorkflowService. Mismo
@@ -759,6 +761,7 @@ test('confirm() desde PEND encadena PEND->PROG->CONF (2 transiciones en una sola
     $schedule = TransportSchedule::query()->findOrFail($response->json('transport_schedule.id'));
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/submit")->assertOk();
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
@@ -790,6 +793,7 @@ test('confirm() desde PROG solo aplica PROG->CONF (1 WorkflowLog nuevo)', functi
     $progStatusId = TransportStatus::query()->where('code', 'PROG')->value('id');
     $schedule->forceFill(['transport_status_id' => $progStatusId])->save();
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
@@ -872,6 +876,7 @@ test('update() permite editar mientras esté en BOR, rechaza una vez en CONF', f
         ->assertJsonPath('transport_schedule.priority', 'URGENT');
 
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/submit")->assertOk();
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")->assertOk();
 
     $this->actingAs($actor)->putJson("/api/admin/transport-schedules/{$schedule->id}", ['priority' => 'LOW'])
@@ -1493,6 +1498,7 @@ test('confirm() rechaza (422) sin transicionar ni crear la solicitud de descargu
         tsMakePersonnelUnassignable($affected, $reason);
     }
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $response = $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertUnprocessable()
         ->assertJsonValidationErrors($field);
@@ -1510,6 +1516,7 @@ test('confirm() rechaza (422) sin transicionar ni crear la solicitud de descargu
 
     $this->actingAs($actor)->putJson("/api/admin/transport-schedules/{$schedule->id}", [$field => $replacement->id])->assertOk();
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
@@ -1523,6 +1530,7 @@ test('confirm() desde PROG también revalida: con el conductor inactivo responde
     $schedule->forceFill(['transport_status_id' => TransportStatus::query()->where('code', 'PROG')->value('id')])->save();
     tsMakePersonnelUnassignable($personnel, 'inactivo');
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertUnprocessable()
         ->assertJsonValidationErrors('transport_personnel_id');
@@ -1534,10 +1542,59 @@ test('confirm() desde PROG también revalida: con el conductor inactivo responde
 test('confirm() con conductor y auxiliar válidos sigue funcionando y crea la solicitud de descargue', function () {
     [$schedule, $actor, $personnel] = tsSubmittedScheduleWithAssistantFixture();
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'CONF')
         ->assertJsonPath('unload_request.transport_personnel_id', $personnel->id);
+});
+
+// ---- Spec 014 (US6, T070, aclaraciones 30, 34 y 36) ----
+// La programación suelta no se confirma sin la cuenta activa (ligada a su
+// ficha, de la misma persona, con el rol Conductor/Auxiliar) de su conductor
+// y de su auxiliar, si lo tiene. Misma respuesta que el recorrido (T066).
+
+test('T070 (aclaración 34): confirm() sin la cuenta del conductor o del auxiliar -> 422 CREW_ACCOUNT_REQUIRED con quién falta; nada cambia', function (string $missing) {
+    [$schedule, $actor, $personnel, $assistant] = tsSubmittedScheduleWithAssistantFixture();
+    CollectionRouteScenario::crewAccount($missing === 'CONDUCTOR' ? $assistant : $personnel);
+    $affected = $missing === 'CONDUCTOR' ? $personnel : $assistant;
+
+    $response = $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'CREW_ACCOUNT_REQUIRED')
+        ->assertJsonValidationErrors('crew');
+
+    expect($response->json('missing_crew'))->toBe([[
+        'role' => $missing,
+        'transport_personnel_id' => $affected->id,
+        'name' => $affected->person->full_name,
+    ]])
+        ->and($schedule->fresh()->transportStatus->code)->toBe('PEND')
+        ->and(WorkflowLog::query()->where('process_type', 'TRANSPORT_SCHEDULE')->where('process_id', $schedule->id)->whereIn('new_status', ['PROG', 'CONF'])->exists())->toBeFalse()
+        ->and(UnloadRequest::query()->where('transport_schedule_id', $schedule->id)->exists())->toBeFalse();
+
+    CollectionRouteScenario::crewAccount($affected);
+
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
+        ->assertOk()->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
+})->with(['CONDUCTOR', 'AUXILIAR']);
+
+test('T070 (aclaración 36): una cuenta pendiente de activar no cuenta; sin auxiliar solo se exige la del conductor', function () {
+    [$schedule, $actor, $personnel] = tsSubmittedScheduleWithAssistantFixture();
+    $schedule->forceFill(['assistant_personnel_id' => null])->save();
+    $driverUser = CollectionRouteScenario::crewAccount($personnel);
+    $driverUser->forceFill(['user_status_id' => UserStatus::query()->firstOrCreate(['code' => 'PENDING_ACTIVATION'], ['name' => 'Pendiente de activación'])->id])->save();
+
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'CREW_ACCOUNT_REQUIRED')
+        ->assertJsonCount(1, 'missing_crew')
+        ->assertJsonPath('missing_crew.0.role', 'CONDUCTOR');
+
+    $driverUser->forceFill(['user_status_id' => UserStatus::query()->firstOrCreate(['code' => 'ACTIVE'], ['name' => 'Activo'])->id])->save();
+
+    $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
+        ->assertOk()->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
 });
 
 test('submit() NO revalida al personal: una programación en Borrador con conductor inactivo se envía igual', function () {
@@ -1589,6 +1646,7 @@ test('un actor con SOLO el rol LOGÍSTICA real (sembrado por RolePermissionSeede
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'PEND');
 
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")
         ->assertOk()
         ->assertJsonPath('transport_schedule.transport_status.code', 'CONF');
@@ -1881,6 +1939,7 @@ test('spec 012 FR-033: update, submit, confirm, cancel y route sobre una recolec
 
     $this->actingAs($actor)->putJson("/api/admin/transport-schedules/{$schedule->id}", ['observations' => 'x'])->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/submit")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
+    linkScheduleCrewAccounts($schedule); // Spec 014 (T070, aclaración 34)
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/confirm")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/cancel")->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');
     $this->actingAs($actor)->postJson("/api/admin/transport-schedules/{$schedule->id}/route", ['transport_route_id' => $group->id])->assertUnprocessable()->assertJsonValidationErrors('transport_schedule');

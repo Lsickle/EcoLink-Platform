@@ -128,7 +128,10 @@
                     {{ $signature['signer_name'] }}<br>
                     {{ $signature['signer_document_type'] }} {{ $signature['signer_document_number'] }}@if (! $signature['is_registered_contact']) <span class="muted">(no registrado como contacto)</span>@endif<br>
                     Firmó: {{ $signature['signed_at_local'] }}
-                    @if ($signature['capture_mode'] === 'REMOTE')
+                    @if ($signature['capture_mode'] === 'REMOTE' && $signature['role'] === 'DRIVER')
+                        {{-- Spec 014 (T068, aclaración 32): firma remota del transportador en un reemplazo. --}}
+                        <br><span class="remote">Firma remota del transportador por {{ $signature['recorded_by_name'] }}</span>, {{ $signature['signed_at_local'] }}
+                    @elseif ($signature['capture_mode'] === 'REMOTE')
                         <br><span class="remote">Firmado de forma remota por {{ $signature['recorded_by_name'] }}</span>, {{ $signature['signed_at_local'] }}
                     @endif
                 </td>

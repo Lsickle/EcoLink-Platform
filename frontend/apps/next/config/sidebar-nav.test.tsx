@@ -75,6 +75,15 @@ describe('sidebar-nav', () => {
     })
   })
 
+  // Spec 014 (T055, US3): el Conductor/Auxiliar ve sus recorridos asignados.
+  test('"Mis recorridos" está en Logística con transport_routes.read_assigned', () => {
+    const logistics = sidebarModuleGroups.find((group) => group.code === 'LOGISTICA')
+    expect(logistics?.items.find((item) => item.url === '/admin/my-routes')).toMatchObject({
+      title: 'Mis recorridos',
+      permission: 'transport_routes.read_assigned',
+    })
+  })
+
   // Spec 013 (T087, FR-022): los manifiestos con conservación vencida, en
   // Logística y solo para el personal de EcoLink.
   test('"Manifiestos con conservación vencida" está en Logística, solo para el personal de EcoLink', () => {

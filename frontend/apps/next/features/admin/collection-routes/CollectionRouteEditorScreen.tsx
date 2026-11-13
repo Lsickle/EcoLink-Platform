@@ -28,7 +28,9 @@ import {
   type KmCalculation,
   type KmSource,
   type SuggestOrderProposal,
-  finishCollectionRoute,
+  arriveCollectionRouteStop,
+  departCollectionRouteStop,
+  rejectionOf,
   startCollectionRoute,
   issueCollectionRouteStopManifest,
   missingManifestsOf,
@@ -37,13 +39,18 @@ import {
   type MissingManifest,
   type CollectionRouteResourceVehicle,
   type CollectionRouteAny,
+  type CollectionRouteCheckpoint,
   type CollectionRouteDetail,
+  type CollectionRouteRejection,
 } from 'app/features/admin/api'
 import { dateTimeLocalToIso, isoToDateTimeLocal } from 'app/features/admin/dateTimeLocal'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
-import { CollectionRouteStopList } from './CollectionRouteStopList'
+import { CollectionRouteStopList, StartPointRow } from './CollectionRouteStopList'
+import { CrewAccountBlock, MISSING_CREW_NOTICE_ID, MissingCrewNotice } from './CrewAccountBlock'
+import { AdditionalWasteDialog, WithdrawAdditionalWasteDialog } from './AdditionalWasteDialog'
+import { CheckpointVoidDialog } from './CheckpointVoidDialog'
 import { CorrectQuantitiesDialog } from './CorrectQuantitiesDialog'
 import { ManifestSigningDialog } from '../manifest-loads/ManifestSigningDialog'
 import { manifestStatusLabel } from '../manifest-loads/manifestFormat'
@@ -52,14 +59,16 @@ import { RouteMapPanel } from './RouteMapPanel'
 import { SuggestOrderDialog } from './SuggestOrderDialog'
 import { NONE, RouteHeaderFields, useRouteResources, validateHeader, type RouteHeaderValues } from './RouteHeaderFields'
 import { REASON_MAX, REASON_MIN, StopExecutionDialog, TEXTAREA_CLASS } from './StopExecutionDialog'
-import { formatDateTime, formatKm, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
+import { formatDateTime, formatKm, formatTime, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
 import { CONFLICT_MESSAGE, splitRouteErrors, type RouteErrors } from './routeErrors'
 import {
   stopsFromDetail,
   toStopPayloads,
   useCollectionRouteEditor,
   type Capacity,
+  type EditorItem,
   type EditorPickupStop,
+  type EditorStop,
 } from './useCollectionRouteEditor'
 import { usePlantGroups, useUnloadBranches, type PlantOption } from './useUnloadBranches'
 
@@ -87,6 +96,15 @@ function plural(count: number, singular: string, pluralWord: string) {
 }
 
 type ExecutionTarget = { mode: 'collect' | 'not_collected'; stop: EditorPickupStop } | null
+
+/** Spec 014 (US4): marca a anular y cómo se describe en el diálogo. */
+type VoidTarget = { checkpoint: CollectionRouteCheckpoint; description: string } | null
+
+/** Spec 014 (US1): "Parada 2 · Clínica Norte" / "Parada 3 · Planta Mosquera". */
+function stopDescription(stop: EditorStop, position: number): string {
+  const place = stop.stop_type === 'PICKUP' ? stop.generator?.legal_name : stop.unload_branch?.name
+  return place ? `la parada ${position} · ${place}` : `la parada ${position}`
+}
 
 // Spec 012b (research R4, T077): polling del cálculo de km cada 2 s hasta 30 s.
 export const KM_POLL_INTERVAL_MS = 2000
@@ -156,8 +174,13 @@ function suggestOrderReasonLabel(reason: string | null | undefined): string | nu
  * recorrido. Cabecera, paradas en orden (arrastrar, subir/bajar o número de
  * posición), carga a bordo por parada, km, advertencias y acciones según el
  * estado: Borrador (Guardar, Confirmar, Cancelar), Confirmado (Guardar
- * cambios = reprogramar, Poner en ruta, Cancelar), En ruta (Recogido, No
- * recogido, Descargado, Finalizar). Finalizado y Cancelado son solo lectura.
+ * cambios = reprogramar, Registrar salida del inicio, Cancelar), En ruta
+ * (por punto: Registrar llegada -> Recogido / No recogido / Descargado ->
+ * Registrar salida; la salida del último punto lo finaliza, spec 014).
+ * Finalizado y Cancelado son solo lectura.
+ *
+ * Spec 014 (T056, US3): el Conductor/Auxiliar (`transport_routes.execute` +
+ * `read_assigned`) ve sus recorridos y los ejecuta, sin planificar.
  *
  * Toda escritura manda `expected_version`; un 409 (FR-026) muestra el aviso
  * de recarga. Si el backend devuelve la vista del Gestor de la cadena
@@ -166,10 +189,16 @@ function suggestOrderReasonLabel(reason: string | null | undefined): string | nu
 export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const { user } = useAuth()
   const router = useRouter()
-  const { isAuthorized } = useRequireAuth('transport_schedules.read')
+  // Spec 014 (T056, US3, FR-021): Logística (`transport_schedules.read`) o el
+  // Conductor/Auxiliar asignado (`transport_routes.read_assigned`).
+  const { isAuthorized } = useRequireAuth(['transport_schedules.read', 'transport_routes.read_assigned'])
   const permissions = user?.permissions ?? []
+  // Planificar (editar, confirmar, km, recursos, Corregir, residuo adicional) es solo de Logística.
+  const canPlan = permissions.includes('transport_schedules.read')
   const canUpdate = permissions.includes('transport_schedules.update')
   const canCancel = permissions.includes('transport_schedules.cancel')
+  // Spec 014 (research R7, FR-022): ejecutar en el punto -- Logística o el Conductor/Auxiliar.
+  const canExecuteRoutes = canUpdate || permissions.includes('transport_routes.execute')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   // Spec 013 (FR-020, cuarta ronda M1): firma el transportador con
   // `manifest_loads.sign`; el personal de EcoLink no firma.
@@ -216,6 +245,14 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const [correction, setCorrection] = useState<EditorPickupStop | null>(null)
   const [missingManifests, setMissingManifests] = useState<{ message: string; list: MissingManifest[] } | null>(null)
   const [issuedManifest, setIssuedManifest] = useState<{ id: number; manifest_number: string } | null>(null)
+  // Spec 014: salida bloqueada por el manifiesto sin firmar (FR-008), anulación
+  // de marcas (US4) y residuo adicional (US5).
+  const [departBlock, setDepartBlock] = useState<CollectionRouteRejection | null>(null)
+  // Spec 014 (US6, T066, aclaración 30): 422 `CREW_ACCOUNT_REQUIRED` al confirmar o al salir del inicio.
+  const [crewBlock, setCrewBlock] = useState<CollectionRouteRejection | null>(null)
+  const [voidTarget, setVoidTarget] = useState<VoidTarget>(null)
+  const [additionalTarget, setAdditionalTarget] = useState<EditorPickupStop | null>(null)
+  const [withdrawTarget, setWithdrawTarget] = useState<{ stop: EditorPickupStop; item: EditorItem } | null>(null)
 
   // Spec 012b: origen del km de regreso, parada resaltada (mapa <-> lista),
   // polling de km, sede a confirmar y propuesta de "Sugerir orden".
@@ -231,15 +268,19 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
 
   const detail = route && !route.read_only ? route : null
   const statusCode = detail?.status?.code ?? null
+  // Spec 014 (T072, aclaraciones 30 y 36): aviso previo de tripulación sin cuenta activa.
+  const missingCrew = detail?.missing_crew ?? []
+  const crewMissing = missingCrew.length > 0 && (statusCode === 'BOR' || statusCode === 'CONF')
   const editable = canUpdate && (statusCode === 'BOR' || statusCode === 'CONF')
-  const executing = canUpdate && statusCode === 'EJEC'
+  const executing = canExecuteRoutes && statusCode === 'EJEC'
 
   // `organization_id` en las peticiones: SOLO para el personal de EcoLink
   // (con el del recorrido). Los endpoints del planificador (`pending-items`,
   // `unload-branches`, `board`) lo prohíben al tenant y responden 422.
   const staffRouteOrganizationId = isPlatformStaff ? (detail?.organization_id ?? undefined) : undefined
   const organizationId = isPlatformStaff ? (detail?.organization_id ?? null) : tenantOrganizationId
-  const resources = useRouteResources(staffRouteOrganizationId, Boolean(detail))
+  // Spec 014 (US3): `/resources` exige `transport_schedules.read` (403 al Conductor/Auxiliar).
+  const resources = useRouteResources(staffRouteOrganizationId, Boolean(detail) && canPlan)
   const capacity = useMemo<Capacity>(() => {
     if (detail?.vehicle && header.vehicleId === String(detail.vehicle.id)) {
       return { kg: detail.vehicle.capacity_kg, m3: detail.vehicle.capacity_m3 }
@@ -569,6 +610,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   async function runAction(action: () => Promise<{ collection_route: CollectionRouteDetail }>, success?: (route: CollectionRouteDetail) => string[]) {
     setActionError(null)
     setNotices([])
+    setDepartBlock(null)
+    setCrewBlock(null)
     setIsWorking(true)
     try {
       const result = await action()
@@ -576,6 +619,22 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       if (success) setNotices(success(result.collection_route))
       return true
     } catch (error) {
+      // Spec 014 (contracts §1): 422 con `code` del orden estricto.
+      const rejected = rejectionOf(error)
+      if (rejected?.code === 'MANIFEST_NOT_SIGNED') {
+        setDepartBlock(rejected)
+        return false
+      }
+      if (rejected?.code === 'CREW_ACCOUNT_REQUIRED') {
+        setCrewBlock(rejected)
+        return false
+      }
+      if (rejected) {
+        setActionError(rejected.message)
+        // Otra pestaña u otra persona ya la registró: se muestra la vigente.
+        if (rejected.code === 'ALREADY_RECORDED') void load()
+        return false
+      }
       const errors = splitRouteErrors(error)
       if (errors.general.includes(CONFLICT_MESSAGE)) setHasConflict(true)
       else {
@@ -617,10 +676,52 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     }
   }
 
+  // Spec 014 (FR-001, decisión 3): la salida del punto de inicio pone el recorrido En ruta.
+  function departStart() {
+    if (!detail) return
+    void runAction(
+      () => startCollectionRoute(detail.id, { expectedVersion: detail.version }),
+      (updated) => [
+        updated.start_departure
+          ? `Salida del punto de inicio registrada a las ${formatTime(updated.start_departure.recorded_at)}. El recorrido está en ruta.`
+          : 'El recorrido está en ruta.',
+      ]
+    )
+  }
+
+  // Spec 014 (US1, FR-002, FR-009, CU-037.3): "Registrar llegada".
+  function arriveAt(stop: EditorStop) {
+    if (!detail || stop.stop_id === null) return
+    const stopId = stop.stop_id
+    void runAction(
+      () => arriveCollectionRouteStop(detail.id, stopId, { expectedVersion: detail.version }),
+      (updated) => {
+        const at = updated.stops.find((candidate) => candidate.id === stopId)?.checkpoints?.arrival?.recorded_at
+        return [at ? `Llegada registrada a las ${formatTime(at)}.` : 'Llegada registrada.']
+      }
+    )
+  }
+
+  // Spec 014 (US1, FR-007, FR-008, FR-010, CU-035.5): "Registrar salida"; la del
+  // último punto pendiente finaliza el recorrido.
+  function departFrom(stop: EditorStop) {
+    if (!detail || stop.stop_id === null) return
+    const stopId = stop.stop_id
+    void runAction(
+      () => departCollectionRouteStop(detail.id, stopId, { expectedVersion: detail.version }),
+      (updated) => {
+        if (updated.status?.code === 'FIN') return ['Salida registrada. El recorrido quedó Finalizado.']
+        const at = updated.stops.find((candidate) => candidate.id === stopId)?.checkpoints?.departure?.recorded_at
+        return [at ? `Salida registrada a las ${formatTime(at)}.` : 'Salida registrada.']
+      }
+    )
+  }
+
   async function confirm() {
     if (!detail) return
     setConfirmOpen(false)
     setActionError(null)
+    setCrewBlock(null)
     setIsWorking(true)
     try {
       const result = await confirmCollectionRoute(detail.id, { expectedVersion: detail.version })
@@ -630,6 +731,11 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         `Solicitudes de Descargue creadas: ${result.unload_requests.map((ur) => ur.request_number).join(', ') || 'ninguna'}.`,
       ])
     } catch (error) {
+      const rejected = rejectionOf(error)
+      if (rejected?.code === 'CREW_ACCOUNT_REQUIRED') {
+        setCrewBlock(rejected)
+        return
+      }
       const errors = splitRouteErrors(error)
       if (errors.general.includes(CONFLICT_MESSAGE)) setHasConflict(true)
       else {
@@ -691,9 +797,15 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Link href={`/admin/collection-routes${current.route_date ? `?date=${current.route_date}` : ''}`} className="text-sm text-primary underline-offset-4 hover:underline">
-          ← Volver al tablero
-        </Link>
+        {canPlan ? (
+          <Link href={`/admin/collection-routes${current.route_date ? `?date=${current.route_date}` : ''}`} className="text-sm text-primary underline-offset-4 hover:underline">
+            ← Volver al tablero
+          </Link>
+        ) : (
+          <Link href="/admin/my-routes" className="text-sm text-primary underline-offset-4 hover:underline">
+            ← Volver a mis recorridos
+          </Link>
+        )}
       </div>
 
       {hasConflict && (
@@ -716,6 +828,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           {actionError}
         </p>
       )}
+      {crewBlock && <CrewAccountBlock rejection={crewBlock} />}
+      {crewMissing && !crewBlock && <MissingCrewNotice missing={missingCrew} />}
       {issuedManifest && (
         <div role="status" aria-label="Manifiesto generado" className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
           <span>{`Se generó el manifiesto ${issuedManifest.manifest_number}. Falta firmarlo.`}</span>
@@ -769,6 +883,23 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           <span className="text-xs text-muted-foreground">
             Firme cada manifiesto (encargado del Generador y conductor) y vuelva a marcar el descargue.
           </span>
+        </div>
+      )}
+      {departBlock && (
+        <div role="alert" aria-label="Manifiesto sin firmar" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive bg-destructive/5 p-3 text-sm">
+          <span className="font-medium">{departBlock.message}</span>
+          {departBlock.manifest_load && (
+            <>
+              <Link href={`/admin/manifest-loads/${departBlock.manifest_load.id}`} className="font-medium text-blue-700 underline-offset-4 hover:underline dark:text-blue-400">
+                {`${departBlock.manifest_load.manifest_number} (${manifestStatusLabel(departBlock.manifest_load.status)})`}
+              </Link>
+              {canSignManifests && (
+                <Button type="button" size="sm" onClick={() => departBlock.manifest_load && setSigningManifestId(departBlock.manifest_load.id)}>
+                  {`Firmar ${departBlock.manifest_load.manifest_number}`}
+                </Button>
+              )}
+            </>
+          )}
         </div>
       )}
       {missingUnloadMessage && (
@@ -948,6 +1079,24 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             </ul>
           )}
 
+          {/* Spec 014 (FR-001): el punto de inicio, con su única marca ("Registrar salida"). */}
+          {(statusCode === 'CONF' || statusCode === 'EJEC' || statusCode === 'FIN' || current.start_departure) && (
+            <StartPointRow
+              branchName={current.start_branch?.name ?? null}
+              plannedAt={current.departure_at}
+              departure={current.start_departure ?? null}
+              canDepart={canExecuteRoutes && statusCode === 'CONF' && !current.start_departure}
+              onDepart={departStart}
+              disabledReason={isDirty ? 'Guarde los cambios antes de registrar la salida.' : null}
+              isBusy={isWorking}
+              onVoid={
+                current.start_departure?.can_void
+                  ? () => current.start_departure && setVoidTarget({ checkpoint: current.start_departure, description: 'Salida del punto de inicio' })
+                  : undefined
+              }
+            />
+          )}
+
           <CollectionRouteStopList
             stops={editor.stops}
             loads={editor.loads}
@@ -993,6 +1142,14 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             onSignManifest={(stop) => stop.manifest_load && setSigningManifestId(stop.manifest_load.id)}
             onCorrectQuantities={canUpdate ? (stop) => setCorrection(stop) : undefined}
             onGenerateManifest={canUpdate ? (stop) => void issueManifest(stop.stop_id) : undefined}
+            onArrive={executing ? arriveAt : undefined}
+            onDepart={executing ? departFrom : undefined}
+            onVoidCheckpoint={(stop, type, checkpoint) => {
+              const position = editor.stops.findIndex((candidate) => candidate.key === stop.key) + 1
+              setVoidTarget({ checkpoint, description: `${type === 'ARRIVAL' ? 'Llegada a' : 'Salida de'} ${stopDescription(stop, position)}` })
+            }}
+            onAddAdditionalWaste={canUpdate && executing ? setAdditionalTarget : undefined}
+            onWithdrawAdditionalWaste={canUpdate && executing ? (stop, item) => setWithdrawTarget({ stop, item }) : undefined}
           />
 
           <div className="flex flex-wrap items-end gap-3">
@@ -1118,44 +1275,26 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           </Button>
         )}
         {canUpdate && statusCode === 'BOR' && (
-          <Button type="button" variant="outline" disabled={isDirty || isWorking} onClick={requestConfirm}>
-            Confirmar recorrido
-          </Button>
-        )}
-        {canUpdate && statusCode === 'CONF' && (
           <Button
             type="button"
             variant="outline"
-            disabled={isDirty || isWorking}
-            onClick={() =>
-              void runAction(() => startCollectionRoute(current.id, { expectedVersion: current.version }), () => [
-                'El recorrido está en ruta.',
-              ])
-            }
+            disabled={isDirty || isWorking || crewMissing}
+            aria-describedby={crewMissing ? MISSING_CREW_NOTICE_ID : undefined}
+            onClick={requestConfirm}
           >
-            Poner en ruta
+            Confirmar recorrido
           </Button>
         )}
-        {executing && (
-          <Button
-            type="button"
-            disabled={isWorking}
-            onClick={() =>
-              void runAction(() => finishCollectionRoute(current.id, { expectedVersion: current.version }), () => [
-                'Recorrido finalizado.',
-              ])
-            }
-          >
-            Finalizar recorrido
-          </Button>
-        )}
+        {/* Spec 014 (FR-001, FR-010): "Poner en ruta" pasó a "Registrar salida" del
+            punto de inicio y "Finalizar recorrido" se retiró (la salida del
+            último punto finaliza el recorrido). */}
         {canCancel && (statusCode === 'BOR' || statusCode === 'CONF') && (
           <Button type="button" variant="destructive" disabled={isWorking} onClick={() => setCancelOpen(true)}>
             Cancelar recorrido
           </Button>
         )}
         {isDirty && canUpdate && (statusCode === 'BOR' || statusCode === 'CONF') && (
-          <span className="self-center text-xs text-muted-foreground">Guarde los cambios antes de confirmar o poner en ruta.</span>
+          <span className="self-center text-xs text-muted-foreground">Guarde los cambios antes de confirmar o registrar la salida.</span>
         )}
       </div>
 
@@ -1295,6 +1434,67 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         />
       )}
 
+      {voidTarget && (
+        <CheckpointVoidDialog
+          routeId={current.id}
+          version={current.version}
+          checkpoint={voidTarget.checkpoint}
+          description={voidTarget.description}
+          onClose={() => setVoidTarget(null)}
+          onConflict={() => {
+            setVoidTarget(null)
+            setHasConflict(true)
+          }}
+          onDone={(updated) => {
+            setVoidTarget(null)
+            applyRoute(updated)
+            setNotices(['Marca anulada. Puede volver a registrarla.'])
+          }}
+        />
+      )}
+
+      {additionalTarget && additionalTarget.stop_id !== null && (
+        <AdditionalWasteDialog
+          routeId={current.id}
+          version={current.version}
+          stopId={additionalTarget.stop_id}
+          stopLabel={[additionalTarget.service_request.request_code, additionalTarget.generator?.legal_name].filter(Boolean).join(' · ')}
+          onClose={() => setAdditionalTarget(null)}
+          onConflict={() => {
+            setAdditionalTarget(null)
+            setHasConflict(true)
+          }}
+          onDone={(result) => {
+            setAdditionalTarget(null)
+            applyRoute(result.collection_route)
+            setNotices([
+              'Residuo adicional agregado al punto. Regístrelo con su peso real al marcar Recogido.',
+              ...result.warnings.map((warning) => warning.message),
+            ])
+          }}
+        />
+      )}
+
+      {withdrawTarget && withdrawTarget.stop.stop_id !== null && (
+        <WithdrawAdditionalWasteDialog
+          routeId={current.id}
+          version={current.version}
+          stopId={withdrawTarget.stop.stop_id}
+          itemId={withdrawTarget.item.waste_service_request_item_id}
+          wasteName={withdrawTarget.item.waste?.name ?? 'Residuo'}
+          onClose={() => setWithdrawTarget(null)}
+          onConflict={() => {
+            setWithdrawTarget(null)
+            setHasConflict(true)
+          }}
+          onDone={(updated) => {
+            setWithdrawTarget(null)
+            applyRoute(updated)
+            setNotices(['Residuo adicional retirado del punto.'])
+          }}
+        />
+      )}
+
       {correction && (
         <CorrectQuantitiesDialog
           routeId={current.id}
@@ -1344,3 +1544,4 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     </div>
   )
 }
+

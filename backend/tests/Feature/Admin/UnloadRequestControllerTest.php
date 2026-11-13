@@ -166,6 +166,8 @@ function urConfirmedScheduleFixture(Organization $generator, Organization $gesto
 
     test()->actingAs($actor)->postJson("/api/admin/transport-schedules/{$scheduleId}/submit")->assertOk();
 
+    // Spec 014 (T070, aclaración 34): la programación suelta no se confirma sin las cuentas de su tripulación.
+    linkScheduleCrewAccounts(TransportSchedule::query()->findOrFail($scheduleId));
     $confirmResponse = test()->actingAs($actor)->postJson("/api/admin/transport-schedules/{$scheduleId}/confirm")->assertOk();
 
     return [$confirmResponse, TransportSchedule::query()->findOrFail($scheduleId), $destinationBranch, $actor];

@@ -109,4 +109,12 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Marcar no recogido' }))
     expect(await screen.findByText('El motivo es demasiado corto.')).toBeInTheDocument()
   })
+
+  // Spec 014 (US5, FR-033).
+  test('el residuo agregado en el punto lleva su marca y pide su cantidad real', () => {
+    const withAdded = { ...stop, items: [{ ...stop.items[0]!, added_on_site: true }] }
+    render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={withAdded} onClose={vi.fn()} onDone={vi.fn()} />)
+    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toBeInTheDocument()
+    expect(screen.getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
+  })
 })

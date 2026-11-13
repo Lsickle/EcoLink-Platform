@@ -2,10 +2,13 @@
 
 namespace App\Services;
 
+use App\Exceptions\CodedUnprocessable;
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadSignature;
 use App\Models\Person;
 use App\Models\User;
+use App\Policies\CollectionRoutePolicy;
+use App\Policies\ManifestLoadActorContext;
 use App\Policies\ManifestLoadPolicy;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
@@ -21,7 +24,10 @@ use Throwable;
  * RN-MAN-016, RN-MAN-017, P9, P10). Registra una firma con trazo:
  *
  *   1. autoriza con `ManifestLoadPolicy::recordSignature()` (en sitio o
- *      remota; el conductor solo en sitio) -> 403;
+ *      remota) -> 403. Spec 014 (T067/T068): en un recorrido, en sitio solo
+ *      el Conductor/Auxiliar asignado; la remota del transportador solo
+ *      Logística/ADMINISTRADOR en un reemplazo (en un original -> 422
+ *      `REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED`);
  *   2. valida y recodifica el PNG (`SignatureImageValidator`) -> 422;
  *   3. en una transacción, con `lockForUpdate` sobre el manifiesto:
  *      `expected_version` (y el `content_hash` que vio el firmante, si lo
@@ -44,6 +50,9 @@ final class ManifestLoadSignatureService
 
     private const USER_AGENT_MAX = 500;
 
+    /** Spec 014 (US6, T068): firma remota del transportador en un original. */
+    public const REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED = 'REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED';
+
     /**
      * @param  array{role: string, expected_version: int, signature_png: string, person_id?: int|null, signer_name?: string|null, signer_document_type?: string|null, signer_document_number?: string|null, content_hash?: string|null}  $data
      */
@@ -51,14 +60,23 @@ final class ManifestLoadSignatureService
     {
         $role = $data['role'];
 
+        // Spec 014 (US6, T068, aclaración 32): el original siempre se firma en sitio.
+        if (ManifestLoadPolicy::remoteCarrierSignatureOnOriginal($actor, $manifest, $role)) {
+            throw CodedUnprocessable::because(
+                self::REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED,
+                'role',
+                'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección. Este manifiesto lo firma en el punto el conductor o el auxiliar del recorrido.',
+            );
+        }
+
         abort_unless((new ManifestLoadPolicy)->recordSignature($actor, $manifest, $role), 403, $role === ManifestLoadSignature::ROLE_DRIVER
-            ? 'La firma del conductor solo la registra en sitio el transportador.'
+            ? 'La firma del transportador la registra en el punto el conductor o el auxiliar del recorrido.'
             : 'No tiene permiso para firmar este manifiesto.');
 
         // Cuarta ronda (M1): defensa en profundidad, además de la política.
         abort_if($actor->isPlatformStaff(), 403, 'El personal de EcoLink no firma manifiestos.');
 
-        $captureMode = $manifest->captureModeFor($actor);
+        $captureMode = $manifest->captureModeFor($actor, $role);
 
         if ($captureMode === ManifestLoadSignature::CAPTURE_REMOTE) {
             self::assertRemoteRequest($actor, $data);
@@ -117,6 +135,8 @@ final class ManifestLoadSignatureService
                     'recorded_by' => $actor->id,
                     'recorded_by_organization_id' => $actor->tenant_organization_id ?? $locked->carrier_organization_id,
                     'capture_mode' => $captureMode,
+                    // Spec 014 (T067): CONDUCTOR | AUXILIAR en la firma del transportador en sitio.
+                    'signer_capacity' => $signer['capacity'],
                     'ip_address' => $ipAddress === null ? null : Str::limit($ipAddress, 45, ''),
                     'user_agent' => $userAgent === null ? null : Str::limit($userAgent, self::USER_AGENT_MAX, ''),
                 ])->save();
@@ -239,6 +259,7 @@ final class ManifestLoadSignatureService
                 'is_registered_contact' => $signature->is_registered_contact,
                 'signed_at' => ManifestLoadCanonical::utc($signature->signed_at),
                 'capture_mode' => $signature->capture_mode,
+                'signer_capacity' => $signature->signer_capacity,
                 'recorded_by_name' => ManifestLoadCanonical::userName($signature->recordedBy),
                 'image_data_uri' => 'data:image/png;base64,'.base64_encode((string) $bytes),
             ];
@@ -248,23 +269,23 @@ final class ManifestLoadSignatureService
     }
 
     /**
-     * FR-006 / R3.3–R3.4, R3.6. Conductor: siempre su ficha (lo que mande el
-     * cliente se ignora). Encargado: un contacto activo del Generador (o, en la
-     * remota, la persona del propio usuario), o nombre y documento libres sin
-     * crear contacto ("no registrado como contacto").
+     * FR-006 / R3.3–R3.4, R3.6. Encargado: un contacto activo del Generador
+     * (o, en la remota, la persona del propio usuario), o nombre y documento
+     * libres sin crear contacto ("no registrado como contacto").
+     *
+     * Transportador (`DRIVER`), spec 014 (T067, T068); lo que mande el
+     * cliente se ignora:
+     *   - en sitio en un recorrido: la persona de la ficha del PROPIO
+     *     Conductor/Auxiliar, con su calidad (CONDUCTOR | AUXILIAR);
+     *   - remota (reemplazo): la persona del usuario de Logística, sin calidad;
+     *   - flujo sin recorrido (T070, aclaración 34): la ficha del PROPIO
+     *     conductor o auxiliar de la programación, con su calidad.
      *
      * @param  array<string, mixed>  $data
-     * @return array{person_id: int|null, name: string, document_type: string, document_number: string}
+     * @return array{person_id: int|null, name: string, document_type: string, document_number: string, capacity: string|null}
      */
     private static function signer(ManifestLoad $manifest, User $actor, string $role, array $data, string $captureMode): array
     {
-        if ($role === ManifestLoadSignature::ROLE_DRIVER) {
-            $person = $manifest->transportPersonnel()->with('person')->first()?->person
-                ?? throw ValidationException::withMessages(['role' => ['El conductor del manifiesto no tiene ficha de persona.']]);
-
-            return self::fromPerson($person);
-        }
-
         // Quinta ronda: en la remota firma siempre la persona del propio usuario.
         if ($captureMode === ManifestLoadSignature::CAPTURE_REMOTE) {
             $person = Person::query()->find((int) $actor->person_id);
@@ -273,22 +294,25 @@ final class ManifestLoadSignatureService
                 throw ValidationException::withMessages(['person_id' => ['Su usuario no tiene una persona activa asociada para firmar de forma remota.']]);
             }
 
-            return self::fromPerson($person);
+            return [...self::fromPerson($person), 'capacity' => null];
+        }
+
+        if ($role === ManifestLoadSignature::ROLE_DRIVER) {
+            return self::onSiteCarrierSigner($manifest, $actor);
         }
 
         if (! empty($data['person_id'])) {
             $person = Person::query()->find((int) $data['person_id']);
-            $isOwnPerson = $captureMode === ManifestLoadSignature::CAPTURE_REMOTE && $person !== null && (int) $actor->person_id === $person->id;
             $isContact = $person !== null && $person->organizationLinks()
                 ->where('organization_id', $manifest->generatorOrganizationId())
                 ->where('is_active', true)
                 ->exists();
 
-            if ($person === null || ! $person->is_active || (! $isContact && ! $isOwnPerson)) {
+            if ($person === null || ! $person->is_active || ! $isContact) {
                 throw ValidationException::withMessages(['person_id' => ['La persona indicada no es un contacto activo del Generador.']]);
             }
 
-            return self::fromPerson($person);
+            return [...self::fromPerson($person), 'capacity' => null];
         }
 
         return [
@@ -296,6 +320,81 @@ final class ManifestLoadSignatureService
             'name' => trim((string) $data['signer_name']),
             'document_type' => (string) $data['signer_document_type'],
             'document_number' => (string) $data['signer_document_number'],
+            'capacity' => null,
+        ];
+    }
+
+    /**
+     * T067 (aclaración 31): firmante del transportador en sitio. En un
+     * recorrido, el Conductor/Auxiliar asignado firma a su propio nombre
+     * (persona de su ficha ligada) y en su calidad; la política ya garantizó
+     * que está asignado. T070 (aclaración 34): sin recorrido, igual con el
+     * conductor o el auxiliar de la programación suelta.
+     *
+     * @return array{person_id: int, name: string, document_type: string, document_number: string, capacity: string}
+     */
+    private static function onSiteCarrierSigner(ManifestLoad $manifest, User $actor): array
+    {
+        // T070 (aclaración 34): sin recorrido, la tripulación es la de la
+        // programación suelta (conductor y auxiliar, si lo tiene).
+        $crew = $manifest->collectionRoute() ?? $manifest->transportSchedule()->first();
+
+        // Revisión de seguridad US6, M1 (aclaración 29), defensa en
+        // profundidad además de `assignablePersonnel()`: la ficha ligada debe
+        // ser de la misma persona que la cuenta.
+        $linked = $actor->transportPersonnel()->first();
+
+        if ($linked !== null && TransportPersonnelUserLink::personMismatch($linked, $actor)) {
+            throw CodedUnprocessable::because(
+                TransportPersonnelUserLink::PERSON_MISMATCH,
+                'role',
+                'Su cuenta está ligada a la ficha de otra persona: no puede firmar a nombre de esa ficha. Pida al administrador que corrija el vínculo.',
+            );
+        }
+
+        $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
+        $capacity = $personnel === null || $crew === null ? null : CollectionRouteCrew::capacityOf($crew, $personnel);
+        $person = $personnel?->person()->first();
+
+        if ($capacity === null || $person === null) {
+            throw ValidationException::withMessages(['role' => [$manifest->transport_route_stop_id === null
+                ? 'Su ficha no es la del conductor ni la del auxiliar de esta programación.'
+                : 'Su ficha no es la del conductor ni la del auxiliar de este recorrido.']]);
+        }
+
+        return [...self::fromPerson($person), 'capacity' => $capacity];
+    }
+
+    /**
+     * Spec 014 (US6, T067/T068): quién quedaría como firmante del
+     * transportador si el actor firma ahora (para la vista de firma), o null
+     * si no puede firmar ese rol. Nombre y documento son del propio actor
+     * (su ficha o su persona), nunca de otro miembro de la tripulación.
+     *
+     * @return array{capture_mode: string, signer_capacity: string|null, signer_name: string, signer_document_type: string, signer_document_number: string}|null
+     */
+    public static function carrierSignerPreview(ManifestLoad $manifest, User $actor, ?ManifestLoadActorContext $context = null): ?array
+    {
+        $context = ManifestLoadActorContext::for($actor, $manifest, $context);
+
+        if (! (new ManifestLoadPolicy)->recordSignature($actor, $manifest, ManifestLoadSignature::ROLE_DRIVER, $context)) {
+            return null;
+        }
+
+        $captureMode = $manifest->captureModeFor($actor, ManifestLoadSignature::ROLE_DRIVER, $context);
+
+        try {
+            $signer = self::signer($manifest, $actor, ManifestLoadSignature::ROLE_DRIVER, [], $captureMode);
+        } catch (ValidationException) {
+            return null;
+        }
+
+        return [
+            'capture_mode' => $captureMode,
+            'signer_capacity' => $signer['capacity'],
+            'signer_name' => $signer['name'],
+            'signer_document_type' => $signer['document_type'],
+            'signer_document_number' => $signer['document_number'],
         ];
     }
 

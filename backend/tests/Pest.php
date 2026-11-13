@@ -11,12 +11,14 @@ use App\Models\Role;
 use App\Models\ServiceStatus;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\TransportPersonnel;
+use App\Models\TransportSchedule;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Vehicle;
 use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteTreatmentApproval;
+use App\Services\CollectionRouteCrew;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CancellationReasonSeeder;
 use Database\Seeders\CarteraStatusSeeder;
@@ -30,6 +32,7 @@ use Database\Seeders\ServiceItemStatusSeeder;
 use Database\Seeders\ServiceRequestWorkflowSeeder;
 use Database\Seeders\ServiceStatusSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\CollectionRouteScenario;
 use Tests\TestCase;
 
 /*
@@ -384,4 +387,24 @@ function scrExtraChainItem(array $scenario, bool $delegated): array
 function mailText(string $html): string
 {
     return html_entity_decode($html, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+}
+
+/**
+ * Spec 014 (US6, T070, aclaraciones 30 y 34): la programación suelta no se
+ * confirma sin la cuenta activa de su conductor y de su auxiliar (si lo
+ * tiene). Para los tests anteriores a T070 que confirman programaciones:
+ * liga a cada ficha que no la tenga una cuenta Conductor/Auxiliar de la
+ * misma persona (`CollectionRouteScenario::crewAccount`).
+ */
+function linkScheduleCrewAccounts(TransportSchedule $schedule): void
+{
+    $schedule = $schedule->fresh();
+
+    foreach (array_filter([$schedule->transport_personnel_id, $schedule->assistant_personnel_id]) as $personnelId) {
+        $personnel = TransportPersonnel::query()->find($personnelId);
+
+        if ($personnel !== null && ! CollectionRouteCrew::accountReady($personnel)) {
+            CollectionRouteScenario::crewAccount($personnel);
+        }
+    }
 }

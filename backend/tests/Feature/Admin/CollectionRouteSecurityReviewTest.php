@@ -197,6 +197,8 @@ test('BAJO 4: revocar la Modalidad 3 corta la ejecución (En ruta y Recogido)', 
     $carrier = CollectionRouteScenario::organization('TRANSPORTER');
     $vehicle = Vehicle::factory()->create(['organization_id' => $carrier->id]);
     $driver = TransportPersonnel::factory()->create(['organization_id' => $carrier->id]);
+    // Spec 014 (T066, aclaración 30): la ficha necesita su cuenta activa para confirmar.
+    CollectionRouteScenario::crewAccount($driver);
     $base = Branch::factory()->create(['organization_id' => $carrier->id]);
     $actor = actorWithSeededRoles(['LOGÍSTICA'], $carrier->id);
     $authorization = GestorCarrierAuthorization::factory()->create(['gestor_organization_id' => $this->s->gestor->id, 'carrier_organization_id' => $carrier->id, 'is_active' => true]);

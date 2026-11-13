@@ -10,6 +10,8 @@ use App\Models\Person;
 use App\Models\Role;
 use App\Models\ServiceItemStatus;
 use App\Models\TransportPersonnel;
+use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
 use App\Models\TransportStatus;
@@ -21,6 +23,7 @@ use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
 use App\Models\WorkflowLog;
+use App\Policies\CollectionRoutePolicy;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\ManifestLoadWorkflowSeeder;
 use Database\Seeders\ManifestStatusSeeder;
@@ -36,6 +39,7 @@ use Database\Seeders\TransportScheduleWorkflowSeeder;
 use Database\Seeders\TransportStatusSeeder;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Tests\Support\CollectionRouteScenario;
 
 // Módulo Manifiesto de Cargue, Fase 3 -- ManifestLoadController +
 // ManifestLoadWorkflowService + ManifestLoadSignatureService. Mismo patrón de
@@ -304,14 +308,19 @@ test('generate() rechaza generar un manifiesto que ya está Generado', function 
 // ---- firmas (spec 013) ----
 
 /**
- * @return array{0: ManifestLoad, 1: Organization, 2: Organization}
+ * Spec 014 (T070, aclaración 34): la programación queda Confirmada y el
+ * conductor con su cuenta Conductor/Auxiliar ligada (4.º elemento): es quien
+ * firma en sitio (Logística ya no).
+ *
+ * @return array{0: ManifestLoad, 1: Organization, 2: Organization, 3: User}
  */
 function mlGeneratedManifestFixture(): array
 {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
+    [$schedule, , $personnel] = mlScheduleFixture($generator, $gestor, $branch);
+    $schedule->forceFill(['transport_status_id' => TransportStatus::query()->where('code', 'CONF')->value('id')])->save();
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.update'], $gestor->id);
 
     $response = test()->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
@@ -319,18 +328,18 @@ function mlGeneratedManifestFixture(): array
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
     test()->actingAs($actor)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertOk();
 
-    return [$manifest->fresh(), $generator, $gestor];
+    return [$manifest->fresh(), $generator, $gestor, CollectionRouteScenario::crewAccount($personnel)];
 }
 
 test('FR-003: firma con trazo del encargado y del conductor deja SIGNED con PDF (encargado primero)', function () {
     Storage::fake('manifests');
     Notification::fake();
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign'], $gestor->id);
 
-    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)
+    mlSignRepresentative($manifest, $driverUser, mlPersonInOrganization($generator->id)->id)
         ->assertOk()->assertJsonPath('manifest_load.status.code', 'PARTIALLY_SIGNED');
-    mlSignDriver($manifest, $carrierActor)
+    mlSignDriver($manifest, $driverUser)
         ->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED')->assertJsonPath('manifest_load.document.pdf_available', true);
 
     $logs = WorkflowLog::query()->where('process_type', 'MANIFEST_LOAD')->where('process_id', $manifest->id)->orderBy('id')->get();
@@ -343,12 +352,12 @@ test('FR-003: firma con trazo del encargado y del conductor deja SIGNED con PDF 
 
 test('firmas: un rol repetido -> 422', function () {
     Storage::fake('manifests');
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign'], $gestor->id);
     $contact = mlPersonInOrganization($generator->id);
 
-    mlSignRepresentative($manifest, $carrierActor, $contact->id)->assertOk();
-    mlSignRepresentative($manifest, $carrierActor, $contact->id)->assertUnprocessable()->assertJsonValidationErrors('role');
+    mlSignRepresentative($manifest, $driverUser, $contact->id)->assertOk();
+    mlSignRepresentative($manifest, $driverUser, $contact->id)->assertUnprocessable()->assertJsonValidationErrors('role');
 });
 
 test('firmas: otra organización (Generador o Gestor ajeno) -> 403', function () {
@@ -365,13 +374,15 @@ test('firmas: un manifiesto todavía en DRAFT no se firma', function () {
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
+    [$schedule, , $personnel] = mlScheduleFixture($generator, $gestor, $branch);
+    $schedule->forceFill(['transport_status_id' => TransportStatus::query()->where('code', 'CONF')->value('id')])->save();
     $actor = mlActor(['manifest_loads.create', 'manifest_loads.sign'], $gestor->id);
 
     $response = $this->actingAs($actor)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
     $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
 
-    mlSignRepresentative($manifest, $actor, mlPersonInOrganization($generator->id)->id)
+    // Spec 014 (T070, aclaración 34): en sitio firma el conductor de la programación.
+    mlSignRepresentative($manifest, CollectionRouteScenario::crewAccount($personnel), mlPersonInOrganization($generator->id)->id)
         ->assertUnprocessable()->assertJsonValidationErrors('manifest_status');
 });
 
@@ -379,10 +390,10 @@ test('firmas: un manifiesto todavía en DRAFT no se firma', function () {
 
 test('startTransit() rechaza (422) mientras falte cualquiera de las 2 firmas (RN-193)', function () {
     Storage::fake('manifests');
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.update'], $gestor->id);
 
-    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignRepresentative($manifest, $driverUser, mlPersonInOrganization($generator->id)->id)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
         ->assertUnprocessable()
@@ -392,11 +403,11 @@ test('startTransit() rechaza (422) mientras falte cualquiera de las 2 firmas (RN
 test('startTransit() transiciona Signed->InTransit una vez completadas AMBAS firmas', function () {
     Storage::fake('manifests');
     Notification::fake();
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.update'], $gestor->id);
 
-    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
-    mlSignDriver($manifest, $carrierActor)->assertOk();
+    mlSignRepresentative($manifest, $driverUser, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignDriver($manifest, $driverUser)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
         ->assertOk()
@@ -420,10 +431,10 @@ test('cancel() alcanzable desde Generated y escribe WorkflowLog', function () {
 
 test('cancel() alcanzable desde PartiallySigned', function () {
     Storage::fake('manifests');
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.cancel'], $gestor->id);
 
-    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignRepresentative($manifest, $driverUser, mlPersonInOrganization($generator->id)->id)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
         ->assertOk()
@@ -433,11 +444,11 @@ test('cancel() alcanzable desde PartiallySigned', function () {
 test('cancel() RECHAZA (422) desde Signed (transición inexistente)', function () {
     Storage::fake('manifests');
     Notification::fake();
-    [$manifest, $generator, $gestor] = mlGeneratedManifestFixture();
+    [$manifest, $generator, $gestor, $driverUser] = mlGeneratedManifestFixture();
     $carrierActor = mlActor(['manifest_loads.sign', 'manifest_loads.cancel'], $gestor->id);
 
-    mlSignRepresentative($manifest, $carrierActor, mlPersonInOrganization($generator->id)->id)->assertOk();
-    mlSignDriver($manifest, $carrierActor)->assertOk();
+    mlSignRepresentative($manifest, $driverUser, mlPersonInOrganization($generator->id)->id)->assertOk();
+    mlSignDriver($manifest, $driverUser)->assertOk();
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/cancel")
         ->assertUnprocessable()
@@ -521,16 +532,19 @@ test('show(): el Generador (solo lectura) SÍ puede ver el manifiesto pero NO ge
 
 // ---- LOGÍSTICA real (RolePermissionSeeder de producción) ----
 
-test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->firma encargado->firma conductor->startTransit', function () {
+test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->(firma encargado remota, firma del conductor desde su cuenta, T070)->startTransit', function () {
     Storage::fake('manifests');
     Notification::fake();
     $generator = mlGeneratorOrganization();
     $gestor = mlGestorOrganization();
     $branch = Branch::factory()->create(['organization_id' => $generator->id]);
-    [$schedule] = mlScheduleFixture($generator, $gestor, $branch);
+    [$schedule, , $personnel] = mlScheduleFixture($generator, $gestor, $branch);
+    $schedule->forceFill(['transport_status_id' => TransportStatus::query()->where('code', 'CONF')->value('id')])->save();
 
     $carrierActor = mlActor(['manifest_loads.create'], $gestor->id);
     $generatorActor = mlActor(['manifest_loads.sign'], $generator->id);
+    // Spec 014 (T070, aclaración 34): la firma del transportador la registra el conductor.
+    $driverUser = CollectionRouteScenario::crewAccount($personnel);
 
     expect($carrierActor->hasRole('LOGÍSTICA'))->toBeTrue()
         ->and($carrierActor->hasRole('ADMINISTRADOR'))->toBeFalse();
@@ -549,8 +563,235 @@ test('un actor con SOLO el rol LOGÍSTICA real completa store->generate->firma e
         ->assertOk()->assertJsonPath('manifest_load.status.code', 'PARTIALLY_SIGNED')
         ->assertJsonPath('manifest_load.signatures.0.capture_mode', 'REMOTE');
 
-    mlSignDriver($manifest, $carrierActor)->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
+    mlSignDriver($manifest, $carrierActor)->assertForbidden();
+    mlSignDriver($manifest, $driverUser)->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
 
     $this->actingAs($carrierActor)->postJson("/api/admin/manifest-loads/{$manifest->id}/start-transit")
         ->assertOk()->assertJsonPath('manifest_load.status.code', 'IN_TRANSIT');
+});
+
+// ---- Spec 014 (US6, T070, aclaración 34): manifiestos sin recorrido ----
+//
+// En la programación suelta (flujo de la 013) también aplican las
+// aclaraciones 29–31: la firma del transportador en sitio la registra el
+// conductor (o el auxiliar) de la programación desde su propia cuenta ligada
+// a su ficha, y él captura también la del encargado en sitio. Logística ya no
+// firma en sitio. El conductor ve el manifiesto de su programación
+// Confirmada/En ejecución/Finalizada; firmado, solo 30 días (aclaración 27).
+
+/**
+ * Manifiesto Generado de una programación suelta CONFIRMADA, con conductor y
+ * auxiliar, cada uno con su cuenta Conductor/Auxiliar ligada a su ficha.
+ *
+ * @return array{manifest: ManifestLoad, schedule: TransportSchedule, generator: Organization, gestor: Organization, driver: TransportPersonnel, assistant: TransportPersonnel, driverUser: User, assistantUser: User, logistica: User}
+ */
+function mlCrewManifestFixture(): array
+{
+    $generator = mlGeneratorOrganization();
+    $gestor = mlGestorOrganization();
+    $branch = Branch::factory()->create(['organization_id' => $generator->id]);
+    [$schedule, , $driver] = mlScheduleFixture($generator, $gestor, $branch);
+    $assistant = TransportPersonnel::factory()->create(['organization_id' => $gestor->id]);
+    $schedule->forceFill([
+        'assistant_personnel_id' => $assistant->id,
+        'transport_status_id' => TransportStatus::query()->where('code', 'CONF')->value('id'),
+    ])->save();
+
+    $logistica = mlActor(['manifest_loads.create'], $gestor->id);
+    $response = test()->actingAs($logistica)->postJson('/api/admin/manifest-loads', ['transport_schedule_id' => $schedule->id])->assertCreated();
+    $manifest = ManifestLoad::query()->findOrFail($response->json('manifest_load.id'));
+    test()->actingAs($logistica)->postJson("/api/admin/manifest-loads/{$manifest->id}/generate")->assertOk();
+
+    return [
+        'manifest' => $manifest->fresh(),
+        'schedule' => $schedule->fresh(),
+        'generator' => $generator,
+        'gestor' => $gestor,
+        'driver' => $driver->fresh(),
+        'assistant' => $assistant->fresh(),
+        'driverUser' => CollectionRouteScenario::crewAccount($driver),
+        'assistantUser' => CollectionRouteScenario::crewAccount($assistant),
+        'logistica' => $logistica,
+    ];
+}
+
+test('T070 (aclaración 34): el conductor de la programación captura la firma del encargado y firma como CONDUCTOR a su nombre', function () {
+    Storage::fake('manifests');
+    Notification::fake();
+    $f = mlCrewManifestFixture();
+
+    mlSignRepresentative($f['manifest'], $f['driverUser'], mlPersonInOrganization($f['generator']->id)->id)
+        ->assertOk()->assertJsonPath('manifest_load.status.code', 'PARTIALLY_SIGNED')
+        ->assertJsonPath('manifest_load.signatures.0.capture_mode', 'ON_SITE');
+
+    mlSignDriver($f['manifest'], $f['driverUser'])->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
+
+    $signature = $f['manifest']->signatures()->where('signer_role', 'DRIVER')->sole();
+    expect($signature->signer_capacity)->toBe('CONDUCTOR')
+        ->and($signature->capture_mode)->toBe('ON_SITE')
+        ->and($signature->person_id)->toBe($f['driver']->person_id)
+        ->and($signature->recorded_by)->toBe($f['driverUser']->id);
+});
+
+test('T070 (aclaración 34): el auxiliar de la programación firma como AUXILIAR con su propia persona', function () {
+    Storage::fake('manifests');
+    Notification::fake();
+    $f = mlCrewManifestFixture();
+
+    mlSignRepresentative($f['manifest'], $f['assistantUser'], mlPersonInOrganization($f['generator']->id)->id)->assertOk();
+    mlSignDriver($f['manifest'], $f['assistantUser'])->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
+
+    $signature = $f['manifest']->signatures()->where('signer_role', 'DRIVER')->sole();
+    expect($signature->signer_capacity)->toBe('AUXILIAR')
+        ->and($signature->person_id)->toBe($f['assistant']->person_id)
+        ->and($signature->signer_document_number)->toBe($f['assistant']->person->document_number);
+});
+
+test('T070 (aclaración 34): Logística ya no firma en sitio en un manifiesto sin recorrido (ninguno de los dos roles) -> 403', function () {
+    Storage::fake('manifests');
+    $f = mlCrewManifestFixture();
+    $logistica = mlActor(['manifest_loads.sign'], $f['gestor']->id);
+    $administrador = actorWithSeededRoles(['ADMINISTRADOR'], $f['gestor']->id);
+
+    foreach ([$logistica, $administrador] as $actor) {
+        mlSignRepresentative($f['manifest'], $actor, mlPersonInOrganization($f['generator']->id)->id)->assertForbidden();
+    }
+
+    mlSignRepresentative($f['manifest'], $f['driverUser'], mlPersonInOrganization($f['generator']->id)->id)->assertOk();
+
+    foreach ([$logistica, $administrador] as $actor) {
+        mlSignDriver($f['manifest'], $actor)->assertForbidden();
+    }
+
+    expect($f['manifest']->fresh()->statusCode())->toBe('PARTIALLY_SIGNED');
+
+    $this->actingAs($logistica)->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk()
+        ->assertJsonPath('manifest_load.permissions.signable_roles', [])
+        ->assertJsonPath('manifest_load.carrier_signer', null);
+});
+
+test('T070 (aclaración 34): un conductor que no es de la programación no ve ni firma su manifiesto', function () {
+    Storage::fake('manifests');
+    $f = mlCrewManifestFixture();
+    $stranger = CollectionRouteScenario::crewAccount(TransportPersonnel::factory()->create(['organization_id' => $f['gestor']->id]));
+
+    $this->actingAs($stranger)->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertForbidden();
+    expect($this->actingAs($stranger)->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(0);
+    mlSignRepresentative($f['manifest'], $stranger, mlPersonInOrganization($f['generator']->id)->id)->assertForbidden();
+});
+
+test('T070 (aclaración 34): el conductor ve el manifiesto de su programación y la vista le ofrece firmar como CONDUCTOR', function () {
+    $f = mlCrewManifestFixture();
+
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk()
+        ->assertJsonPath('manifest_load.permissions.signable_roles', ['GENERATOR_REPRESENTATIVE', 'DRIVER'])
+        ->assertJsonPath('manifest_load.carrier_signer.signer_capacity', 'CONDUCTOR')
+        ->assertJsonPath('manifest_load.carrier_signer.signer_name', $f['driver']->person->full_name);
+
+    expect($this->actingAs($f['driverUser'])->getJson('/api/admin/manifest-loads')->assertOk()->json('data.*.id'))->toBe([$f['manifest']->id])
+        ->and($this->actingAs($f['assistantUser'])->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(1);
+});
+
+test('T070 (aclaraciones 22 y 34): con la programación sin confirmar o cancelada el conductor no ve su manifiesto', function (string $code) {
+    $f = mlCrewManifestFixture();
+    $f['schedule']->forceFill(['transport_status_id' => TransportStatus::query()->where('code', $code)->value('id')])->save();
+
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertForbidden();
+    expect($this->actingAs($f['driverUser'])->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(0);
+})->with(['BOR', 'PEND', 'PROG', 'CANC']);
+
+test('T070 (aclaraciones 27 y 34): firmado, el conductor lo ve 30 días desde la firma; después no', function () {
+    Storage::fake('manifests');
+    Notification::fake();
+    $f = mlCrewManifestFixture();
+    mlSignRepresentative($f['manifest'], $f['driverUser'], mlPersonInOrganization($f['generator']->id)->id)->assertOk();
+    mlSignDriver($f['manifest'], $f['driverUser'])->assertOk();
+
+    $this->travel(29)->days();
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk();
+    $this->actingAs($f['driverUser'])->get("/api/admin/manifest-loads/{$f['manifest']->id}/pdf")->assertOk();
+
+    $this->travel(2)->days();
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertForbidden();
+    expect($this->actingAs($f['driverUser'])->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(0);
+
+    // Logística sigue viéndolo (sin ventana).
+    $this->actingAs($f['logistica'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk();
+});
+
+// Revisión de código, hallazgo 9: la rama "suelta" (aclaración 34) es solo
+// para programaciones SIN recorrido. Una programación con parada en un
+// recorrido no da alcance por esa rama, aunque el manifiesto no cuelgue de
+// la parada y la ficha sea la de la programación.
+test('hallazgo 9: una programación con parada en un recorrido no da alcance por la rama suelta (show, listado, firma y policy)', function () {
+    Storage::fake('manifests');
+    $f = mlCrewManifestFixture();
+
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk();
+
+    // Recorrido de otra tripulación (el conductor de la programación no está asignado a él).
+    $route = TransportRoute::factory()->trip('CONF')->create(['organization_id' => $f['gestor']->id]);
+    TransportRouteStop::factory()->pickup()->create(['transport_route_id' => $route->id, 'transport_schedule_id' => $f['schedule']->id]);
+
+    expect(CollectionRoutePolicy::isAssignedToSchedule($f['driverUser'], $f['schedule']->fresh()))->toBeFalse()
+        ->and(CollectionRoutePolicy::assignedLooseSchedules(CollectionRoutePolicy::assignablePersonnel($f['driverUser']))->whereKey($f['schedule']->id)->exists())->toBeFalse();
+
+    $this->actingAs($f['driverUser'])->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertForbidden();
+    expect($this->actingAs($f['driverUser'])->getJson('/api/admin/manifest-loads')->assertOk()->json('total'))->toBe(0);
+    mlSignRepresentative($f['manifest'], $f['driverUser'], mlPersonInOrganization($f['generator']->id)->id)->assertForbidden();
+});
+
+// ---- Spec 014 (US6, T073, aclaraciones 39 y 40): usuario con dos roles en la programación suelta ----
+
+function mlWithManagerRole(User $crew, string $roleCode = 'LOGÍSTICA'): User
+{
+    App\Models\UserRole::query()->create([
+        'user_id' => $crew->id,
+        'role_id' => App\Models\Role::query()->where('code', $roleCode)->firstOrFail()->id,
+        'is_active' => true,
+    ]);
+
+    return $crew->fresh();
+}
+
+test('T073 (aclaraciones 39 y 40): con LOGÍSTICA + CONDUCTOR_AUXILIAR, el conductor de la programación suelta firma en sitio los dos roles como CONDUCTOR', function () {
+    Storage::fake('manifests');
+    Notification::fake();
+    $f = mlCrewManifestFixture();
+    $dual = mlWithManagerRole($f['driverUser']);
+
+    $this->actingAs($dual)->getJson("/api/admin/manifest-loads/{$f['manifest']->id}")->assertOk()
+        ->assertJsonPath('manifest_load.permissions.signable_roles', ['GENERATOR_REPRESENTATIVE', 'DRIVER'])
+        ->assertJsonPath('manifest_load.signing_mode', 'ON_SITE');
+
+    mlSignRepresentative($f['manifest'], $dual, mlPersonInOrganization($f['generator']->id)->id)
+        ->assertOk()->assertJsonPath('manifest_load.signatures.0.capture_mode', 'ON_SITE');
+    mlSignDriver($f['manifest'], $dual)->assertOk()->assertJsonPath('manifest_load.status.code', 'SIGNED');
+
+    $signature = $f['manifest']->signatures()->where('signer_role', 'DRIVER')->sole();
+    expect($signature->signer_capacity)->toBe('CONDUCTOR')
+        ->and($signature->capture_mode)->toBe('ON_SITE')
+        ->and($signature->person_id)->toBe($f['driver']->person_id);
+});
+
+test('T073 (aclaraciones 39 y 40): con ADMINISTRADOR + CONDUCTOR_AUXILIAR, el auxiliar de la programación suelta firma como AUXILIAR', function () {
+    Storage::fake('manifests');
+    Notification::fake();
+    $f = mlCrewManifestFixture();
+    $dual = mlWithManagerRole($f['assistantUser'], 'ADMINISTRADOR');
+
+    mlSignRepresentative($f['manifest'], $dual, mlPersonInOrganization($f['generator']->id)->id)->assertOk();
+    mlSignDriver($f['manifest'], $dual)->assertOk();
+
+    expect($f['manifest']->signatures()->where('signer_role', 'DRIVER')->sole()->signer_capacity)->toBe('AUXILIAR');
+});
+
+test('T073 (aclaración 39): con dos roles pero sin ser de la programación suelta -> 403 en sitio', function () {
+    Storage::fake('manifests');
+    $f = mlCrewManifestFixture();
+    $dual = mlWithManagerRole(CollectionRouteScenario::crewAccount(TransportPersonnel::factory()->create(['organization_id' => $f['gestor']->id])));
+
+    mlSignRepresentative($f['manifest'], $dual, mlPersonInOrganization($f['generator']->id)->id)->assertForbidden();
+    mlSignRepresentative($f['manifest'], $f['driverUser'], mlPersonInOrganization($f['generator']->id)->id)->assertOk();
+    mlSignDriver($f['manifest'], $dual)->assertForbidden();
 });

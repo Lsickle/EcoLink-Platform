@@ -101,7 +101,12 @@ test('RN-MAN-017: manifest_load_signatures es solo inserción y tiene sus CHECKs
         ['signer_role' => 'DRIVER'],                                        // DRIVER exige person_id
         ['person_id' => $person->id, 'is_registered_contact' => false],     // is_registered_contact = (person_id IS NOT NULL)
         ['capture_mode' => 'PHONE'],
-        ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true, 'capture_mode' => 'REMOTE'],
+        // Spec 014 (T067, data-model §7): la firma del transportador en sitio lleva su calidad, de la lista cerrada,
+        // y solo ella la lleva (T068: la remota del transportador ya es válida, sin calidad).
+        ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true],
+        ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true, 'signer_capacity' => 'COPILOTO'],
+        ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true, 'capture_mode' => 'REMOTE', 'signer_capacity' => 'CONDUCTOR'],
+        ['signer_capacity' => 'AUXILIAR'],
     ];
 
     foreach ($invalid as $overrides) {
@@ -109,7 +114,7 @@ test('RN-MAN-017: manifest_load_signatures es solo inserción y tiene sus CHECKs
             ->toThrow(QueryException::class);
     }
 
-    DB::table('manifest_load_signatures')->insert(schemaSignatureRow($other, ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true]));
+    DB::table('manifest_load_signatures')->insert(schemaSignatureRow($other, ['signer_role' => 'DRIVER', 'person_id' => $person->id, 'is_registered_contact' => true, 'signer_capacity' => 'AUXILIAR']));
 
     expect(fn () => DB::transaction(fn () => DB::table('manifest_load_signatures')->where('manifest_load_id', $manifest->id)->update(['signer_name' => 'Otra'])))
         ->toThrow(QueryException::class, 'RN-MAN-017');

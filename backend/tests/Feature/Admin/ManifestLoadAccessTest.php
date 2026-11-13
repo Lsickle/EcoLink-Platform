@@ -80,7 +80,10 @@ test('FR-020/P9: recordSignature en sitio y remota', function () {
     $carrierWithoutSign = accessUser('OPERACIONES', $this->s->gestor->id);
 
     foreach (['GENERATOR_REPRESENTATIVE', 'DRIVER'] as $role) {
-        expect($this->policy->recordSignature($this->s->gestorUser, $this->manifestA, $role))->toBeTrue()
+        // Spec 014 (T067, aclaración 31): en sitio firma el conductor o el auxiliar del recorrido, no Logística.
+        expect($this->policy->recordSignature($this->s->driverUser, $this->manifestA, $role))->toBeTrue()
+            ->and($this->policy->recordSignature($this->s->assistantUser, $this->manifestA, $role))->toBeTrue()
+            ->and($this->policy->recordSignature($this->s->gestorUser, $this->manifestA, $role))->toBeFalse()
             // Cuarta ronda (M1): el personal de EcoLink no firma en ningún rol.
             ->and($this->policy->recordSignature($this->s->staffUser(), $this->manifestA, $role))->toBeFalse()
             ->and($this->policy->recordSignature($carrierWithoutSign, $this->manifestA, $role))->toBeFalse()
@@ -101,7 +104,9 @@ test('FR-020/P9: la planta y el Gestor de la cadena no registran firmas', functi
 
     expect($this->policy->recordSignature($this->s->gestorUser, $chain, 'GENERATOR_REPRESENTATIVE'))->toBeFalse()
         ->and($this->policy->recordSignature($this->s->gestorUser, $chain, 'DRIVER'))->toBeFalse()
-        ->and($this->policy->recordSignature($this->s->subgestorUser, $chain, 'DRIVER'))->toBeTrue();
+        ->and($this->policy->recordSignature($this->s->subgestorDriverUser, $chain, 'DRIVER'))->toBeTrue()
+        // Spec 014 (T068): Logística del Subgestor solo firmaría remoto en un reemplazo.
+        ->and($this->policy->recordSignature($this->s->subgestorUser, $chain, 'DRIVER'))->toBeFalse();
 });
 
 test('P7: reenvían el transportador con manifest_loads.update y el personal de EcoLink; el Generador no', function () {

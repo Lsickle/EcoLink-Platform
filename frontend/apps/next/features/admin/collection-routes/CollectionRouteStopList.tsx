@@ -23,9 +23,138 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { LoadBar } from './LoadBar'
-import { executionStatusLabel, formatKm, formatQuantity } from './collectionRouteFormat'
+import type { CollectionRouteCheckpoint, CollectionRouteCheckpointType, CollectionRouteVoidedCheckpoint } from 'app/features/admin/api'
+import { executionStatusLabel, formatDateTime, formatKm, formatQuantity, formatTime, formatWindow } from './collectionRouteFormat'
 import { stopLocation, stopPoint } from './stopGeo'
-import { legMatchesOrder, type Capacity, type EditorPickupStop, type EditorStop, type EditorUnloadStop, type StopLoad } from './useCollectionRouteEditor'
+import {
+  legMatchesOrder,
+  type Capacity,
+  type EditorItem,
+  type EditorPickupStop,
+  type EditorStop,
+  type EditorUnloadStop,
+  type StopLoad,
+} from './useCollectionRouteEditor'
+
+/** Spec 014 (US5, FR-033): marca del residuo agregado en el punto. */
+export const ADDED_ON_SITE_LABEL = 'Incluido en sitio a solicitud del Generador'
+
+/** Spec 014 (FR-026): las marcas BACKFILL no tienen usuario. */
+export function checkpointAuthor(checkpoint: Pick<CollectionRouteCheckpoint, 'source' | 'recorded_by'>): string {
+  if (checkpoint.source === 'BACKFILL') return 'completada al desplegar'
+  return checkpoint.recorded_by?.name ?? '—'
+}
+
+/** Spec 014 (FR-024, FR-027): "Llegada: 10:42 · Andrea Rojas", en hora de Bogotá. */
+export function checkpointText(label: string, checkpoint: CollectionRouteCheckpoint | null | undefined): string {
+  return checkpoint ? `${label}: ${formatTime(checkpoint.recorded_at)} · ${checkpointAuthor(checkpoint)}` : `${label}: —`
+}
+
+/** Tiempo en el punto (FR-024): "21 min" o "1 h 05 min". */
+export function formatDwell(seconds: number): string {
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+}
+
+const CHECKPOINT_TYPE_LABEL: Record<string, string> = { ARRIVAL: 'Llegada', DEPARTURE: 'Salida' }
+
+function CheckpointLine({
+  label,
+  checkpoint,
+  onVoid,
+  voidLabel,
+  isBusy,
+}: {
+  label: string
+  checkpoint: CollectionRouteCheckpoint | null | undefined
+  onVoid?: () => void
+  voidLabel: string
+  isBusy?: boolean
+}) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2">
+      <span>{checkpointText(label, checkpoint)}</span>
+      {checkpoint?.can_void && onVoid && (
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          className="h-auto p-0 text-xs text-blue-700 dark:text-blue-400"
+          aria-label={voidLabel}
+          disabled={isBusy}
+          onClick={onVoid}
+        >
+          Anular
+        </Button>
+      )}
+    </span>
+  )
+}
+
+/** Spec 014 (US4, FR-015): marca anulada, tachada, con motivo, quién y cuándo. */
+function VoidedCheckpointLine({ checkpoint }: { checkpoint: CollectionRouteVoidedCheckpoint }) {
+  const label = CHECKPOINT_TYPE_LABEL[checkpoint.checkpoint_type] ?? 'Marca'
+  return (
+    <li data-testid={`voided-checkpoint-${checkpoint.id}`} className="text-xs text-muted-foreground">
+      <del>{`${label} ${formatTime(checkpoint.recorded_at)} · ${checkpointAuthor({ source: 'USER', recorded_by: checkpoint.recorded_by })}`}</del>{' '}
+      <span>
+        {`Anulada${checkpoint.voided_by?.name ? ` por ${checkpoint.voided_by.name}` : ''} el ${formatDateTime(checkpoint.voided_at)}. Motivo: ${checkpoint.void_reason ?? '—'}`}
+      </span>
+    </li>
+  )
+}
+
+/**
+ * Spec 014 (FR-001, decisión 3): el punto de inicio tiene un solo botón,
+ * "Registrar salida", que pone el recorrido En ruta. Sin llegada de regreso.
+ */
+export function StartPointRow({
+  branchName,
+  plannedAt,
+  departure,
+  canDepart,
+  onDepart,
+  onVoid,
+  isBusy = false,
+  disabledReason,
+}: {
+  branchName: string | null
+  plannedAt: string | null
+  departure: CollectionRouteCheckpoint | null | undefined
+  canDepart: boolean
+  onDepart?: () => void
+  onVoid?: () => void
+  isBusy?: boolean
+  /** p. ej. cambios sin guardar: el botón se ve deshabilitado con el motivo. */
+  disabledReason?: string | null
+}) {
+  return (
+    <div role="group" aria-label="Punto de inicio" className="flex flex-wrap items-center gap-3 rounded-lg border border-l-4 border-border border-l-slate-500 bg-background p-3">
+      <span className="flex size-7 items-center justify-center rounded-full bg-muted text-xs font-medium" aria-hidden="true">
+        0
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline">Punto de inicio</Badge>
+          <span className="font-medium">{branchName ?? 'Sin base asignada'}</span>
+        </div>
+        <div className="flex flex-col gap-0.5 text-xs">
+          {plannedAt && <span className="text-muted-foreground">{`Programada: ${formatTime(plannedAt)}`}</span>}
+          {(departure || !canDepart) && <CheckpointLine label="Salida" checkpoint={departure} onVoid={onVoid} voidLabel="Anular salida" isBusy={isBusy} />}
+        </div>
+      </div>
+      {canDepart && onDepart && (
+        <div className="ml-auto flex flex-col items-end gap-1">
+          <Button type="button" size="sm" disabled={isBusy || Boolean(disabledReason)} onClick={onDepart}>
+            Registrar salida
+          </Button>
+          {disabledReason && <span className="text-xs text-muted-foreground">{disabledReason}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
 
 // Spec 013: estados del manifiesto que aún admiten firma.
 const SIGNABLE_MANIFEST_STATUSES = ['GENERATED', 'PARTIALLY_SIGNED']
@@ -118,6 +247,14 @@ export interface CollectionRouteStopListProps {
   onCorrectQuantities?: (stop: EditorPickupStop) => void
   /** Quinta ronda: generar el manifiesto de una recolección que no lo tiene. */
   onGenerateManifest?: (stop: EditorPickupStop) => void
+  /** Spec 014 (US1): "Registrar llegada" / "Registrar salida" (según `permissions`). */
+  onArrive?: (stop: EditorStop) => void
+  onDepart?: (stop: EditorStop) => void
+  /** Spec 014 (US4): anular una marca (solo si trae `can_void`). */
+  onVoidCheckpoint?: (stop: EditorStop, type: CollectionRouteCheckpointType, checkpoint: CollectionRouteCheckpoint) => void
+  /** Spec 014 (US5): agregar o retirar un residuo en el punto (`can_add_additional_waste`). */
+  onAddAdditionalWaste?: (stop: EditorPickupStop) => void
+  onWithdrawAdditionalWaste?: (stop: EditorPickupStop, item: EditorItem) => void
   isBusy?: boolean
   /** Spec 012b (US2, FR-010): escribir un km (lo vuelve MANUAL). Sin esto, `onUpdate`. */
   onLegKmChange?: (key: string, km: number | null) => void
@@ -205,6 +342,11 @@ function SortableStopRow({
   canSignManifests = false,
   onCorrectQuantities,
   onGenerateManifest,
+  onArrive,
+  onDepart,
+  onVoidCheckpoint,
+  onAddAdditionalWaste,
+  onWithdrawAdditionalWaste,
   isBusy = false,
   onLegKmChange,
   onRecalculateLeg,
@@ -264,6 +406,23 @@ function SortableStopRow({
   const manifestSignable = manifest !== null && SIGNABLE_MANIFEST_STATUSES.includes(manifest.status?.code ?? '')
   const canCorrect =
     executing && stop.stop_type === 'PICKUP' && stop.execution_status === 'COLLECTED' && assignedUnload?.execution_status === 'PENDING'
+  // Spec 014 (FR-006, decisión 4): el resultado exige la llegada vigente. Sin
+  // `checkpoints` (respuesta anterior a la 014) no se bloquea: decide el servidor.
+  const checkpoints = stop.checkpoints
+  const stopPermissions = stop.permissions
+  const hasArrival = !checkpoints || checkpoints.arrival !== null
+  const pendingOutcome = executing && stop.execution_status === 'PENDING'
+  const canAddWaste = stop.stop_type === 'PICKUP' && Boolean(stopPermissions?.can_add_additional_waste) && Boolean(onAddAdditionalWaste)
+  const showTimes =
+    checkpoints !== undefined && (executing || checkpoints.arrival !== null || checkpoints.departure !== null || checkpoints.voided.length > 0)
+  const plannedText =
+    stop.stop_type === 'PICKUP'
+      ? stop.pickup_window_start || stop.pickup_window_end
+        ? `Programada: ${formatWindow(stop.pickup_window_start, stop.pickup_window_end)}`
+        : null
+      : stop.planned_arrival_at
+        ? `Programada: ${formatTime(stop.planned_arrival_at)}`
+        : null
 
   return (
     <li
@@ -386,9 +545,30 @@ function SortableStopRow({
               </span>
               <ul className="text-xs text-muted-foreground">
                 {stop.items.map((item) => (
-                  <li key={item.waste_service_request_item_id}>
-                    {item.waste?.name ?? 'Residuo'} · {formatQuantity(item.scheduled_quantity)} {item.measurement_unit?.code ?? ''}
-                    {item.actual_quantity !== null && ` · real: ${formatQuantity(item.actual_quantity)}`}
+                  <li key={item.waste_service_request_item_id} className="flex flex-wrap items-center gap-x-2">
+                    <span>
+                      {item.waste?.name ?? 'Residuo'} · {formatQuantity(item.scheduled_quantity)} {item.measurement_unit?.code ?? ''}
+                      {item.actual_quantity !== null && ` · real: ${formatQuantity(item.actual_quantity)}`}
+                    </span>
+                    {/* Spec 014 (US5, FR-030): marca del residuo agregado en el punto. */}
+                    {item.added_on_site && (
+                      <Badge variant="outline" className="border-sky-600 text-sky-800 dark:text-sky-300">
+                        {ADDED_ON_SITE_LABEL}
+                      </Badge>
+                    )}
+                    {item.added_on_site && canAddWaste && onWithdrawAdditionalWaste && stop.stop_type === 'PICKUP' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="link"
+                        className="h-auto p-0 text-xs text-blue-700 dark:text-blue-400"
+                        aria-label={`Retirar ${item.waste?.name ?? 'residuo'}`}
+                        disabled={isBusy}
+                        onClick={() => onWithdrawAdditionalWaste(stop, item)}
+                      >
+                        Retirar
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -518,16 +698,6 @@ function SortableStopRow({
             : `Acumulado: ${formatKm(cumulativeKm[stop.key])}`}
         </span>
 
-        {executing && stop.execution_status === 'PENDING' && stop.stop_type === 'PICKUP' && (
-          <div className="ml-auto flex gap-2">
-            <Button type="button" size="sm" disabled={isBusy} onClick={() => onCollect?.(stop)}>
-              Marcar recogido
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onNotCollected?.(stop)}>
-              Marcar no recogido
-            </Button>
-          </div>
-        )}
         {stop.stop_type === 'PICKUP' && stop.execution_status === 'COLLECTED' && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {manifest ? (
@@ -563,12 +733,75 @@ function SortableStopRow({
             )}
           </div>
         )}
-        {executing && stop.execution_status === 'PENDING' && stop.stop_type === 'UNLOAD' && (
-          <Button type="button" size="sm" className="ml-auto" disabled={isBusy} onClick={() => onUnload?.(stop)}>
-            Marcar descargado
-          </Button>
-        )}
       </div>
+
+      {/* Spec 014 (US1, FR-002, FR-024): horas y acciones del punto, en orden estricto. */}
+      {(showTimes || pendingOutcome || stopPermissions?.can_arrive || stopPermissions?.can_depart || canAddWaste) && (
+        <div className="flex flex-wrap items-start gap-3 border-t border-border pt-2 pl-1">
+          {showTimes && checkpoints && (
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs" aria-label={`Horas de la parada ${position}`}>
+              {plannedText && <span className="text-muted-foreground">{plannedText}</span>}
+              <CheckpointLine
+                label="Llegada"
+                checkpoint={checkpoints.arrival}
+                voidLabel="Anular llegada"
+                isBusy={isBusy}
+                onVoid={checkpoints.arrival && onVoidCheckpoint ? () => onVoidCheckpoint(stop, 'ARRIVAL', checkpoints.arrival!) : undefined}
+              />
+              <CheckpointLine
+                label="Salida"
+                checkpoint={checkpoints.departure}
+                voidLabel="Anular salida"
+                isBusy={isBusy}
+                onVoid={checkpoints.departure && onVoidCheckpoint ? () => onVoidCheckpoint(stop, 'DEPARTURE', checkpoints.departure!) : undefined}
+              />
+              {checkpoints.dwell_seconds !== null && <span>{`Tiempo en el punto: ${formatDwell(checkpoints.dwell_seconds)}`}</span>}
+              {checkpoints.voided.length > 0 && (
+                <ul aria-label={`Marcas anuladas de la parada ${position}`} className="mt-1 flex flex-col gap-0.5">
+                  {checkpoints.voided.map((voided) => (
+                    <VoidedCheckpointLine key={voided.id} checkpoint={voided} />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="ml-auto flex flex-col items-end gap-1">
+            <div className="flex flex-wrap justify-end gap-2">
+              {stopPermissions?.can_arrive && onArrive && (
+                <Button type="button" size="sm" disabled={isBusy} onClick={() => onArrive(stop)}>
+                  Registrar llegada
+                </Button>
+              )}
+              {pendingOutcome && stop.stop_type === 'PICKUP' && (
+                <>
+                  <Button type="button" size="sm" variant={hasArrival ? 'default' : 'outline'} disabled={isBusy || !hasArrival} onClick={() => onCollect?.(stop)}>
+                    Marcar recogido
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={isBusy || !hasArrival} onClick={() => onNotCollected?.(stop)}>
+                    Marcar no recogido
+                  </Button>
+                </>
+              )}
+              {pendingOutcome && stop.stop_type === 'UNLOAD' && (
+                <Button type="button" size="sm" variant={hasArrival ? 'default' : 'outline'} disabled={isBusy || !hasArrival} onClick={() => onUnload?.(stop)}>
+                  Marcar descargado
+                </Button>
+              )}
+              {stopPermissions?.can_depart && onDepart && (
+                <Button type="button" size="sm" disabled={isBusy} onClick={() => onDepart(stop)}>
+                  Registrar salida
+                </Button>
+              )}
+              {canAddWaste && stop.stop_type === 'PICKUP' && (
+                <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onAddAdditionalWaste?.(stop)}>
+                  Agregar residuo adicional
+                </Button>
+              )}
+            </div>
+            {pendingOutcome && !hasArrival && <span className="text-xs text-muted-foreground">Registre la llegada para marcar el resultado.</span>}
+          </div>
+        </div>
+      )}
 
       {errors.length > 0 && (
         <ul className="flex flex-col gap-0.5 text-sm text-destructive" role="alert">

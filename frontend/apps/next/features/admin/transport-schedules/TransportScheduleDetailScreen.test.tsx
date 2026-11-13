@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
@@ -204,6 +204,60 @@ describe('TransportScheduleDetailScreen', () => {
     expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument()
   })
 
+  // Spec 014 (T072, T070, aclaraciones 34 y 36): la programación suelta no se
+  // confirma sin la cuenta activa de su tripulación; misma presentación que el recorrido.
+  test('confirmar: 422 CREW_ACCOUNT_REQUIRED muestra quién falta con enlace a su ficha', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['transport_schedules.read', 'transport_schedules.update'],
+      tenant_organization_id: 1,
+    }
+    const message =
+      'No se puede confirmar la programación: el conductor (Juan Pérez) no tiene una cuenta activa de EcoLink ligada a su ficha. Créela desde la ficha de personal.'
+    confirmTransportScheduleMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { crew: [message] }, {
+        code: 'CREW_ACCOUNT_REQUIRED',
+        errors: { crew: [message] },
+        missing_crew: [{ role: 'CONDUCTOR', transport_personnel_id: 31, name: 'Juan Pérez' }],
+      })
+    )
+    fetchTransportScheduleMock.mockResolvedValue({
+      transport_schedule: baseSchedule({ transport_status: { id: 2, code: 'PEND', name: 'Pend. Asignación', is_final: false } }),
+    })
+    render(<TransportScheduleDetailScreen scheduleId={9} />)
+    await screen.findByText('PRG-1-ABCDEFGH')
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }))
+
+    await waitFor(() => expect(confirmTransportScheduleMock).toHaveBeenCalledWith(9))
+    const block = await screen.findByRole('alert', { name: 'Tripulación sin cuenta activa' })
+    expect(within(block).getByText(message)).toBeInTheDocument()
+    expect(within(block).getByText('Conductor:')).toBeInTheDocument()
+    expect(within(block).getByRole('link', { name: 'Juan Pérez' })).toHaveAttribute('href', '/admin/transport-personnel/31')
+    // Sigue en el mismo estado: no se recarga como si hubiera confirmado.
+    expect(screen.getByText('Pend. Asignación')).toBeInTheDocument()
+  })
+
+  test('confirmar: otros 422 siguen mostrándose como error de la transición', async () => {
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['transport_schedules.read', 'transport_schedules.update'],
+      tenant_organization_id: 1,
+    }
+    confirmTransportScheduleMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { transport_personnel_id: ['El conductor ya no está disponible.'] })
+    )
+    fetchTransportScheduleMock.mockResolvedValue({
+      transport_schedule: baseSchedule({ transport_status: { id: 2, code: 'PEND', name: 'Pend. Asignación', is_final: false } }),
+    })
+    render(<TransportScheduleDetailScreen scheduleId={9} />)
+    await screen.findByText('PRG-1-ABCDEFGH')
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('El conductor ya no está disponible.')
+    expect(screen.queryByRole('alert', { name: 'Tripulación sin cuenta activa' })).not.toBeInTheDocument()
+  })
+
   test('cancels the schedule and reloads', async () => {
     currentUser = {
       id: 1,
@@ -311,7 +365,7 @@ describe('TransportScheduleDetailScreen -- Generar Manifiesto de Cargue', () => 
     expect(screen.queryByLabelText('Firmante del Generador')).not.toBeInTheDocument()
     expect(screen.getByText('Fecha de Cargue', { selector: 'label' })).not.toHaveAttribute('data-required')
     expect(screen.getByText('Observaciones', { selector: 'label' })).not.toHaveAttribute('data-required')
-    expect(screen.getByText(/se firma en pantalla/)).toBeInTheDocument()
+    expect(screen.getByText(/se firma en sitio, en pantalla/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Generar Manifiesto' }))
 

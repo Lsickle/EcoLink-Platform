@@ -18,6 +18,7 @@ use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Policies\TransportSchedulePolicy;
 use App\Services\SchedulingAuthorization;
+use App\Services\CollectionRouteCrew;
 use App\Services\TransportScheduleWorkflowService;
 use App\Services\UnloadRequestAutomationService;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -557,6 +558,14 @@ class TransportScheduleController extends Controller
         if ($schedule->assistant_personnel_id !== null) {
             $this->assertAssignedTransportPersonnelIsStillAssignable((int) $schedule->assistant_personnel_id, $schedule->organization_id, 'assistant_personnel_id');
         }
+
+        // Spec 014 (US6, T070, aclaraciones 30, 34 y 36): tampoco se confirma
+        // sin la cuenta activa ligada a la ficha del conductor y del auxiliar
+        // (si lo hay). Misma respuesta que el recorrido: 422
+        // `CREW_ACCOUNT_REQUIRED` con `missing_crew`. Esta es la única
+        // transición humana de la programación suelta hacia CONF/EJEC: CONF->EJEC
+        // no tiene endpoint (ver el docblock de la clase).
+        CollectionRouteCrew::assertReady($schedule);
 
         if ($currentCode === 'PEND') {
             $schedule = TransportScheduleWorkflowService::transition($schedule, $actor, 'PROG');

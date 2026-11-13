@@ -2,15 +2,19 @@
 
 namespace App\Services;
 
-use Illuminate\Validation\ValidationException;
+use App\Exceptions\CodedUnprocessable;
 
 /**
  * Spec 014 (contracts §1, research R4): una marca de paso o una acción del
  * punto rechazada por el orden estricto (aclaración 4). Es un 422 normal
  * (`errors`) más `code` y, según el caso, datos para enlazar (`recorded_at`,
- * `manifest_load`). El controlador lo serializa en `execute()`.
+ * `manifest_load`).
+ *
+ * Revisión de código (hallazgo 10): la forma y la serialización viven en
+ * `CodedUnprocessable` (se renderiza sola); esta clase solo agrupa los
+ * códigos de la ejecución del recorrido y del residuo adicional.
  */
-class CollectionRouteCheckpointRejected extends ValidationException
+class CollectionRouteCheckpointRejected extends CodedUnprocessable
 {
     public const ROUTE_NOT_EXECUTING = 'ROUTE_NOT_EXECUTING';
 
@@ -46,26 +50,10 @@ class CollectionRouteCheckpointRejected extends ValidationException
 
     public const ALREADY_WITHDRAWN = 'ALREADY_WITHDRAWN';
 
-    public string $apiCode = '';
-
-    /** @var array<string, mixed> */
-    public array $extra = [];
-
     /**
-     * @param  array<string, mixed>  $extra
+     * Spec 014 (T049, revisión de seguridad T048 H2): la organización que
+     * programa ya no está autorizada para la solicitud del punto (p. ej. el
+     * Gestor revocó la Modalidad 3).
      */
-    public static function because(string $code, string $field, string $message, array $extra = []): self
-    {
-        $exception = self::withMessages([$field => [$message]]);
-        $exception->apiCode = $code;
-        $exception->extra = $extra;
-
-        return $exception;
-    }
-
-    /** @return array<string, mixed> */
-    public function body(): array
-    {
-        return ['message' => $this->getMessage(), 'errors' => $this->errors(), 'code' => $this->apiCode, ...$this->extra];
-    }
+    public const CARRIER_NOT_AUTHORIZED = 'CARRIER_NOT_AUTHORIZED';
 }

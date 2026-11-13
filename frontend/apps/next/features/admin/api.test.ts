@@ -1382,7 +1382,16 @@ describe('collection routes api client (spec 012)', () => {
       ],
       [() => api.notCollectedCollectionRouteStop(51, 901, { expectedVersion: 6, reason: 'No estaba.' }), '/51/stops/901/not-collected', { expected_version: 6, reason: 'No estaba.' }],
       [() => api.unloadCollectionRouteStop(51, 905, { expectedVersion: 7 }), '/51/stops/905/unload', { expected_version: 7 }],
-      [() => api.finishCollectionRoute(51, { expectedVersion: 8 }), '/51/finish', { expected_version: 8 }],
+      // Spec 014 (T050): marcas de paso, anulación y residuo adicional.
+      [() => api.arriveCollectionRouteStop(51, 901, { expectedVersion: 8 }), '/51/stops/901/arrive', { expected_version: 8 }],
+      [() => api.departCollectionRouteStop(51, 901, { expectedVersion: 9 }), '/51/stops/901/depart', { expected_version: 9 }],
+      [() => api.voidCollectionRouteCheckpoint(51, 92, { expectedVersion: 9, reason: 'Pulsé por error.' }), '/51/checkpoints/92/void', { expected_version: 9, reason: 'Pulsé por error.' }],
+      [
+        () => api.addAdditionalWaste(51, 901, { expectedVersion: 10, wasteTreatmentApprovalId: 55, unloadStopId: 905 }),
+        '/51/stops/901/additional-wastes',
+        { expected_version: 10, waste_treatment_approval_id: 55, unload_stop_id: 905 },
+      ],
+      [() => api.withdrawAdditionalWaste(51, 901, 3005, { expectedVersion: 11, reason: 'Agregado por error.' }), '/51/stops/901/additional-wastes/3005/withdraw', { expected_version: 11, reason: 'Agregado por error.' }],
     ]
 
     for (let index = 0; index < cases.length; index += 1) {
@@ -1394,6 +1403,42 @@ describe('collection routes api client (spec 012)', () => {
       expect(options.method).toBe('POST')
       expect(JSON.parse(options.body)).toEqual(body)
     }
+  })
+
+  // Spec 014 (T050, contracts §3, §4).
+  test('residuos adicionales elegibles y cuenta de la ficha de personal', async () => {
+    const api = await import('app/features/admin/api')
+    ok({ eligible: [], unload_stops: [] })
+    await api.listAdditionalWastes(51, 901)
+    expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost/api/admin/collection-routes/51/stops/901/additional-wastes')
+
+    ok({ transport_personnel: { id: 8 } })
+    await api.linkTransportPersonnelUser(8, 70)
+    const [linkUrl, linkOptions] = fetchMock.mock.calls[3]!
+    expect(linkUrl).toBe('http://localhost/api/admin/transport-personnel/8/user')
+    expect(linkOptions.method).toBe('POST')
+    expect(JSON.parse(linkOptions.body)).toEqual({ user_id: 70 })
+
+    ok({ transport_personnel: { id: 8 } })
+    await api.unlinkTransportPersonnelUser(8)
+    const [unlinkUrl, unlinkOptions] = fetchMock.mock.calls[5]!
+    expect(unlinkUrl).toBe('http://localhost/api/admin/transport-personnel/8/user')
+    expect(unlinkOptions.method).toBe('DELETE')
+  })
+
+  test('rejectionOf: code, mensaje y datos para enlazar del 422 (spec 014)', async () => {
+    const api = await import('app/features/admin/api')
+    const error = new api.ApiValidationError('Datos inválidos.', { manifest: ['El manifiesto MAN-1 está Generado; fírmelo antes de registrar la salida.'] }, {
+      code: 'MANIFEST_NOT_SIGNED',
+      manifest_load: { id: 77, manifest_number: 'MAN-1', status: { code: 'GENERATED', name: 'Generado' } },
+    })
+    expect(api.rejectionOf(error)).toMatchObject({
+      code: 'MANIFEST_NOT_SIGNED',
+      message: 'El manifiesto MAN-1 está Generado; fírmelo antes de registrar la salida.',
+      manifest_load: { id: 77, manifest_number: 'MAN-1' },
+    })
+    expect(api.rejectionOf(new api.ApiValidationError('x', { a: ['b'] }))).toBeNull()
+    expect(api.rejectionOf(new Error('x'))).toBeNull()
   })
 
   test('un 409 de versión se convierte en ConflictError (FR-026)', async () => {

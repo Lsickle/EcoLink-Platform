@@ -45,7 +45,7 @@ class StoreManifestLoadSignatureRequest extends FormRequest
         // llegue a mano se IGNORA (`exclude`) y `person_id` es opcional (si
         // llega, debe ser la persona del usuario: lo valida el servicio).
         if ($isRepresentative && $manifest instanceof ManifestLoad && $this->user() !== null
-            && $manifest->captureModeFor($this->user()) === ManifestLoadSignature::CAPTURE_REMOTE) {
+            && $manifest->captureModeFor($this->user(), ManifestLoadSignature::ROLE_REPRESENTATIVE) === ManifestLoadSignature::CAPTURE_REMOTE) {
             return [
                 'role' => ['required', 'string', Rule::in(ManifestLoadSignature::ROLES)],
                 'expected_version' => ['required', 'integer', 'min:1'],

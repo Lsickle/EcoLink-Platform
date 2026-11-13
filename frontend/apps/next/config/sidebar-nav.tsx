@@ -282,6 +282,14 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <RouteIcon />,
         permission: "transport_schedules.read",
       },
+      // Spec 014 (US3, FR-021): recorridos donde la ficha del usuario es el
+      // conductor o el auxiliar (rol Conductor/Auxiliar).
+      {
+        title: "Mis recorridos",
+        url: "/admin/my-routes",
+        icon: <RouteIcon />,
+        permission: "transport_routes.read_assigned",
+      },
       // "Dispatch board" (CU-059).
       {
         title: "Rutas de Transporte",

@@ -17,13 +17,16 @@ import {
   confirmTransportSchedule,
   createManifestLoad,
   fetchTransportSchedule,
+  rejectionOf,
   submitTransportSchedule,
   type AdminTransportScheduleDetail,
+  type CollectionRouteRejection,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { createManifestLoadSchema } from 'app/features/admin/schemas'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { CrewAccountBlock } from '../collection-routes/CrewAccountBlock'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -93,6 +96,8 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [transitionError, setTransitionError] = useState<string | null>(null)
+  // Spec 014 (T072, T070, aclaraciones 34 y 36): 422 `CREW_ACCOUNT_REQUIRED` al confirmar.
+  const [crewBlock, setCrewBlock] = useState<CollectionRouteRejection | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isConfirming, setIsConfirming] = useState(false)
   const [isCancelling, setIsCancelling] = useState(false)
@@ -142,12 +147,23 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
 
   async function handleConfirm() {
     setTransitionError(null)
+    setCrewBlock(null)
     setIsConfirming(true)
     try {
       await confirmTransportSchedule(scheduleId)
       await reload()
     } catch (error) {
-      setTransitionError(errorMessage(error, 'transport_status'))
+      const rejected = rejectionOf(error)
+      if (rejected?.code === 'CREW_ACCOUNT_REQUIRED') {
+        setCrewBlock(rejected)
+        return
+      }
+      // 422 de revalidación del conductor/auxiliar (`transport_personnel_id`/`assistant_personnel_id`).
+      const personnelError =
+        error instanceof ApiValidationError
+          ? (error.firstError('transport_personnel_id') ?? error.firstError('assistant_personnel_id'))
+          : undefined
+      setTransitionError(personnelError ?? errorMessage(error, 'transport_status'))
     } finally {
       setIsConfirming(false)
     }
@@ -283,9 +299,11 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
                     <DialogTitle>Generar Manifiesto de Cargue</DialogTitle>
                   </DialogHeader>
                   <form onSubmit={handleCreateManifest} className="flex flex-col gap-4" noValidate>
+                    {/* Spec 014 (T072, aclaración 34): sin recorrido firma en sitio la tripulación de la programación. */}
                     <p className="text-sm text-muted-foreground">
-                      El manifiesto se genera con las cantidades programadas. Después, el encargado del Generador y el
-                      conductor lo firman: se firma en pantalla desde el detalle del manifiesto.
+                      El manifiesto se genera con las cantidades programadas. Después se firma en sitio, en pantalla:
+                      el conductor o el auxiliar de la programación, desde su cuenta, registra la firma del encargado
+                      del Generador y la suya.
                     </p>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="manifestLoadDate">
@@ -346,6 +364,7 @@ export function TransportScheduleDetailScreen({ scheduleId }: { scheduleId: numb
               {transitionError}
             </p>
           )}
+          {crewBlock && <CrewAccountBlock rejection={crewBlock} />}
         </CardContent>
       </Card>
 

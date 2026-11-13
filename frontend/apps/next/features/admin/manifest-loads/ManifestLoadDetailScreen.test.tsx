@@ -81,6 +81,29 @@ describe('ManifestLoadDetailScreen (T080)', () => {
     expect(screen.getByText('Planta Mosquera · Km 3 vía Mosquera')).toBeInTheDocument()
   })
 
+  // Spec 014 (T058, FR-012, FR-013, FR-027): las dos horas, en hora de Bogotá.
+  test('"Hora de llegada al punto" y "Hora de generación del manifiesto"; "—" sin llegada (anteriores a la v3)', async () => {
+    await renderDetail(signedManifest({ arrived_at: '2026-11-12T15:02:00Z' }))
+    expect(screen.getByText('Hora de llegada al punto').nextElementSibling).toHaveTextContent('12/11/2026, 10:02')
+    expect(screen.getByText('Hora de generación del manifiesto').nextElementSibling).toHaveTextContent('12/11/2026, 10:20')
+    expect(screen.queryByText('Fecha de la recolección')).not.toBeInTheDocument()
+  })
+
+  test('sin llegada en el contenido la fila muestra "—"', async () => {
+    await renderDetail(signedManifest({ arrived_at: null }))
+    expect(screen.getByText('Hora de llegada al punto').nextElementSibling).toHaveTextContent('—')
+  })
+
+  // Spec 014 (US5, FR-033).
+  test('la línea agregada en el punto lleva "Incluido en sitio a solicitud del Generador"', async () => {
+    const base = signedManifest()
+    await renderDetail(signedManifest({ items: [...base.items, { ...base.items[0]!, line_number: 2, waste: { name: 'Aceites usados', code: null }, added_on_site: true }] }))
+    const row = screen.getByText('Aceites usados').closest('tr') as HTMLElement
+    expect(within(row).getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
+    const other = screen.getByText('Biosanitarios').closest('tr') as HTMLElement
+    expect(within(other).queryByText('Incluido en sitio a solicitud del Generador')).not.toBeInTheDocument()
+  })
+
   test('fuera del flujo directo muestra lo que entrega el presenter, sin reconstruir la planta (D9/D10)', async () => {
     currentUser = generatorUser()
     await renderDetail(signedManifest({ destination_plant: null, flow: { plant_masked: true } }))
@@ -151,7 +174,7 @@ describe('ManifestLoadDetailScreen (T080)', () => {
     )
     expect(screen.queryByRole('button', { name: 'Firmar como encargado' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Firmar manifiesto' })).not.toBeInTheDocument()
-    expect(screen.getByText('Pendiente de la firma del conductor')).toBeInTheDocument()
+    expect(screen.getByText('Pendiente de la firma del transportador (conductor o auxiliar)')).toBeInTheDocument()
   })
 
   test('transportador con can_sign: "Firmar manifiesto" abre el panel en sitio; sin can_sign, no', async () => {
@@ -298,5 +321,138 @@ describe('ManifestLoadDetailScreen (T080)', () => {
     fetchManifestLoadMock.mockRejectedValue(new Error('boom'))
     render(<ManifestLoadDetailScreen manifestLoadId={77} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('boom')
+  })
+})
+
+// Spec 014 (US6, T067, T068, T069): calidad del firmante y firma remota del transportador.
+describe('ManifestLoadDetailScreen: firmas del transportador (spec 014, US6)', () => {
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  test('las firmas se rotulan "Auxiliar" o "Conductor" según signer_capacity (sin calidad, "Conductor")', async () => {
+    currentUser = carrierUser()
+    await renderDetail(
+      signedManifest({
+        signatures: [signature(), signature({ role: 'DRIVER', signer_name: 'Luis Rojas', signer_capacity: 'AUXILIAR' })],
+      })
+    )
+    const card = screen.getByRole('region', { name: 'Firmas' })
+    expect(within(card).getByText('Auxiliar')).toBeInTheDocument()
+    expect(within(card).queryByText('Conductor')).not.toBeInTheDocument()
+  })
+
+  test('firma anterior sin calidad: "Conductor"', async () => {
+    currentUser = carrierUser()
+    await renderDetail(signedManifest())
+    const card = screen.getByRole('region', { name: 'Firmas' })
+    expect(within(card).getByText('Conductor')).toBeInTheDocument()
+  })
+
+  test('firma remota del transportador: "Transportador" y "Firma remota del transportador por {nombre}"', async () => {
+    currentUser = carrierUser()
+    await renderDetail(
+      signedManifest({
+        signatures: [
+          signature(),
+          signature({ role: 'DRIVER', signer_name: 'Andrea Rojas', capture_mode: 'REMOTE', signer_capacity: null, recorded_by: { id: 5, name: 'Andrea Rojas' } }),
+        ],
+      })
+    )
+    const card = screen.getByRole('region', { name: 'Firmas' })
+    expect(within(card).getByText('Transportador')).toBeInTheDocument()
+    expect(within(card).getByText('Firma remota del transportador por Andrea Rojas')).toBeInTheDocument()
+  })
+
+  test('Logística en un reemplazo con el encargado firmado: "Firmar de forma remota como transportador"', async () => {
+    currentUser = carrierUser(['manifest_loads.sign'])
+    await renderDetail(
+      manifestDetail({
+        version: 2,
+        status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+        signatures: [signature()],
+        next_signer: 'DRIVER',
+        signing_mode: 'REMOTE',
+        carrier_signer: { capture_mode: 'REMOTE', signer_capacity: null, signer_name: 'Andrea Rojas', signer_document_type: 'CC', signer_document_number: '52999000' },
+        permissions: { can_sign: true, signable_roles: ['DRIVER'], can_resend: false, can_download: false },
+      })
+    )
+    expect(screen.queryByRole('button', { name: 'Firmar como encargado' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Firmar de forma remota como transportador' }))
+    const dialog = await screen.findByTestId('manifest-signing-dialog')
+    expect(within(dialog).getByRole('heading', { name: 'Firmar de forma remota como transportador' })).toBeInTheDocument()
+    expect(within(dialog).getByText('Está firmando de forma remota como transportador')).toBeInTheDocument()
+  })
+
+  test('Logística en un reemplazo sin la firma del encargado: no hay botón y se explica cuándo podrá firmar', async () => {
+    currentUser = carrierUser(['manifest_loads.sign'])
+    await renderDetail(
+      manifestDetail({
+        signing_mode: 'REMOTE',
+        carrier_signer: { capture_mode: 'REMOTE', signer_capacity: null, signer_name: 'Andrea Rojas', signer_document_type: 'CC', signer_document_number: '52999000' },
+        permissions: { can_sign: false, signable_roles: ['DRIVER'], can_resend: false, can_download: false },
+      })
+    )
+    expect(screen.queryByRole('button', { name: /Firmar/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Podrá firmar de forma remota como transportador cuando firme el encargado del Generador.')).toBeInTheDocument()
+  })
+
+  // T072 (T070, aclaración 34): en un manifiesto sin recorrido (programación
+  // suelta) solo el conductor o el auxiliar de la programación firma en sitio.
+  test('sin recorrido, Logística: sin acciones de firma y se explica quién firma en sitio', async () => {
+    currentUser = carrierUser(['manifest_loads.sign', 'manifest_loads.update'])
+    await renderDetail(
+      manifestDetail({
+        transport_route_stop_id: null,
+        signing_mode: null,
+        carrier_signer: null,
+        permissions: { can_sign: false, signable_roles: [], can_resend: false, can_download: false },
+      })
+    )
+    expect(screen.queryByRole('button', { name: /Firmar/ })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Las firmas en sitio las registra el conductor o el auxiliar de la programación desde su cuenta de EcoLink.')
+    ).toBeInTheDocument()
+  })
+
+  test('sin recorrido, el conductor de la programación: "Firmar manifiesto" en sitio, a su nombre', async () => {
+    currentUser = carrierUser(['manifest_loads.sign'])
+    await renderDetail(
+      manifestDetail({
+        transport_route_stop_id: null,
+        status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+        signatures: [signature()],
+        next_signer: 'DRIVER',
+        signing_mode: 'ON_SITE',
+        carrier_signer: { capture_mode: 'ON_SITE', signer_capacity: 'CONDUCTOR', signer_name: 'Pedro Gómez', signer_document_type: 'CC', signer_document_number: '1012345' },
+        permissions: { can_sign: true, signable_roles: ['GENERATOR_REPRESENTATIVE', 'DRIVER'], can_resend: false, can_download: false },
+      })
+    )
+    expect(screen.queryByText(/Las firmas en sitio las registra/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Firmar manifiesto' }))
+    const dialog = await screen.findByTestId('manifest-signing-dialog')
+    expect(within(dialog).getByText('Pedro Gómez')).toBeInTheDocument()
+  })
+
+  test('sin recorrido, pendiente del transportador visto por quien no firma: "de la programación"', async () => {
+    currentUser = generatorUser()
+    await renderDetail(
+      manifestDetail({
+        transport_route_stop_id: null,
+        status: { code: 'PARTIALLY_SIGNED', name: 'Parcialmente firmado' },
+        signatures: [signature()],
+        next_signer: 'DRIVER',
+        signing_mode: 'REMOTE',
+        permissions: { can_sign: false, signable_roles: ['GENERATOR_REPRESENTATIVE'], can_resend: false, can_download: false },
+      })
+    )
+    expect(screen.getByText('Pendiente de la firma del transportador (conductor o auxiliar)')).toBeInTheDocument()
+  })
+
+  test('Logística en un original (sin carrier_signer ni rol que firmar): no ve acciones de firma', async () => {
+    currentUser = carrierUser(['manifest_loads.sign'])
+    await renderDetail(manifestDetail({ signing_mode: null, carrier_signer: null, permissions: { can_sign: false, signable_roles: [], can_resend: false, can_download: false } }))
+    expect(screen.queryByRole('button', { name: /Firmar/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/firmar de forma remota/i)).not.toBeInTheDocument()
   })
 })

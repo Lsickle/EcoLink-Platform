@@ -21,7 +21,7 @@ import {
 import { ContactSearchSelect } from '../ContactSearchSelect'
 import { ManifestPreview } from './ManifestPreview'
 import { SignaturePad } from './SignaturePad'
-import { SIGNER_ROLE_LABEL, formatHash } from './manifestFormat'
+import { SIGNER_ROLE_LABEL, formatHash, signatureRoleLabel } from './manifestFormat'
 
 export const MANIFEST_CONFLICT_MESSAGE = 'El manifiesto cambió, recargue para ver la versión vigente antes de firmar.'
 const FORBIDDEN_MESSAGE = 'No tiene permiso para firmar este manifiesto'
@@ -144,6 +144,13 @@ export interface ManifestSigningPanelProps {
  *   está viendo (B2, obligatoria en la remota; si cambió, 409). Nunca manda
  *   `capture_mode`: lo fija el servidor.
  *
+ * - **Spec 014 (US6, T067, T068, aclaraciones 31 y 32)**: en un recorrido, la
+ *   firma del transportador en sitio la registra el conductor o el auxiliar
+ *   con SUS datos (`carrier_signer`, de solo lectura; "Conductor" o "Auxiliar"
+ *   según `signer_capacity`). Logística firma como transportador solo de forma
+ *   remota y solo en un reemplazo (`carrier_signer.capture_mode = REMOTE`); en
+ *   un original, 422 `REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED` (aviso general).
+ *
  * La autorización la decide el backend (403); aquí solo se ofrece lo que
  * `permissions.signable_roles` permite.
  */
@@ -152,6 +159,9 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
   // Quinta ronda: el modo lo fija el servidor (`signing_mode`).
   const remote = manifest.signing_mode === 'REMOTE'
   const defaults = manifest.signer_defaults
+  // Spec 014 (US6): quién firmaría como transportador (null/ausente en la 013).
+  const carrierSigner = manifest.carrier_signer ?? null
+  const remoteCarrier = carrierSigner?.capture_mode === 'REMOTE'
 
   const [contact, setContact] = useState<{ id: number; label: string } | null>(null)
   const [notRegistered, setNotRegistered] = useState(false)
@@ -298,15 +308,36 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
     )
   }
 
-  // Remota terminada: el conductor firma solo en sitio (P9).
-  if (remote && step !== 'GENERATOR_REPRESENTATIVE') {
+  // El paso siguiente no lo firma este usuario: la remota del encargado ya
+  // terminó (el conductor firma solo en sitio, P9) o, spec 014 (T068), Logística
+  // espera la firma del encargado antes de la remota del transportador.
+  const waitsForOther =
+    step !== null &&
+    (!manifest.permissions.signable_roles.includes(step) || (step === 'DRIVER' && remote && !remoteCarrier))
+  if (manifest.signing_mode !== null && waitsForOther) {
     return (
       <section aria-label={`Firma del manifiesto ${manifest.manifest_number}`} className="flex flex-col gap-2">
         <Badge variant="outline" className="w-fit">
           {manifest.status?.name ?? 'Parcialmente firmado'}
         </Badge>
-        <p className="text-sm">Pendiente de la firma del conductor</p>
-        <p className="text-xs text-muted-foreground">El conductor firma en sitio, con el transportador.</p>
+        {step === 'DRIVER' ? (
+          <>
+            {/* Spec 014 (T072, aclaraciones 31 y 34): conductor o auxiliar, del recorrido o de la programación suelta. */}
+            <p className="text-sm">Pendiente de la firma del transportador (conductor o auxiliar)</p>
+            <p className="text-xs text-muted-foreground">
+              {manifest.transport_route_stop_id === null
+                ? 'El conductor o el auxiliar de la programación firma en sitio, desde su cuenta.'
+                : 'El conductor o el auxiliar del recorrido firma en sitio, con el transportador.'}
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="text-sm">Pendiente de la firma del encargado del Generador</p>
+            {remoteCarrier && (
+              <p className="text-xs text-muted-foreground">Cuando firme el encargado, podrá firmar de forma remota como transportador.</p>
+            )}
+          </>
+        )}
         {alerts}
       </section>
     )
@@ -323,6 +354,13 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
       </p>
     )
   }
+
+  // Sin `carrier_signer` (flujo 013), el conductor del manifiesto.
+  const carrierLabel = signatureRoleLabel('DRIVER', carrierSigner?.signer_capacity, carrierSigner?.capture_mode)
+  const carrierName = carrierSigner ? carrierSigner.signer_name : manifest.driver.full_name
+  const carrierDocument = carrierSigner
+    ? [carrierSigner.signer_document_type, carrierSigner.signer_document_number].filter(Boolean).join(' ')
+    : [manifest.driver.document_type, manifest.driver.document_number].filter(Boolean).join(' ')
 
   return (
     <section aria-label={`Firma del manifiesto ${manifest.manifest_number}`} className="flex max-w-full min-w-0 flex-col gap-4">
@@ -398,15 +436,22 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
         </fieldset>
       ) : (
         <fieldset className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">
-          <legend className="px-1 text-sm font-semibold">{`Paso 2 de 2 · ${SIGNER_ROLE_LABEL.DRIVER}`}</legend>
-          <div role="group" aria-label="Conductor" className="flex flex-col gap-0.5 text-sm">
-            <span className="font-medium">{manifest.driver.full_name ?? '—'}</span>
-            <span className="text-muted-foreground">
-              {[manifest.driver.document_type, manifest.driver.document_number].filter(Boolean).join(' ') || '—'}
-            </span>
+          <legend className="px-1 text-sm font-semibold">{`Paso 2 de 2 · ${carrierLabel}`}</legend>
+          {remoteCarrier && (
+            <p className="rounded-md border border-primary/40 bg-primary/5 p-2 text-sm">Está firmando de forma remota como transportador</p>
+          )}
+          {/* Spec 014 (T067): los datos del firmante los da el servidor (los suyos); de solo lectura. */}
+          <div role="group" aria-label={remoteCarrier ? 'Firmante' : carrierLabel} className="flex flex-col gap-0.5 text-sm">
+            <span className="font-medium">{carrierName ?? '—'}</span>
+            <span className="text-muted-foreground">{carrierDocument || '—'}</span>
+            {(remoteCarrier || carrierSigner) && (
+              <span className="text-xs text-muted-foreground">
+                {remoteCarrier ? 'La firma queda a su nombre y marcada como remota.' : 'La firma queda a su nombre.'}
+              </span>
+            )}
           </div>
           {alerts}
-          <SignaturePad roleLabel="conductor" onSave={(dataUrl) => void save(dataUrl)} isSaving={isSaving} error={padError} />
+          <SignaturePad roleLabel={carrierLabel.toLowerCase()} onSave={(dataUrl) => void save(dataUrl)} isSaving={isSaving} error={padError} />
         </fieldset>
       )}
     </section>

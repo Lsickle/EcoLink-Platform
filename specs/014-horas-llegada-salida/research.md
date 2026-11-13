@@ -117,3 +117,40 @@ Hechos: no hay forma de agregar ítems a una solicitud APPROVED (`update` solo e
 - **Rol nuevo**: ítem de menú "Mis recorridos" (`transport_routes.read_assigned`), con un listado de los recorridos asignados que abre el editor en modo ejecución (sin acciones de planificación).
 - **Fichas de personal**: sección "Cuenta de usuario" en el detalle de la ficha para ligar o desligar un usuario con el rol (ADMINISTRADOR).
 - **Formato de horas**: `formatDateTime`/`formatTime` existentes (`America/Bogota`).
+
+## Revisión de seguridad (T048, 2026-11-13, `especialista-seguridad`)
+
+Sin hallazgos críticos ni fugas entre organizaciones. Bien resueltos: `scopeBindings` más la revalidación de `{stop}`, `{checkpoint}` e `{item}` en los servicios; el alcance del Conductor/Auxiliar (ficha activa, misma organización, estados CONF/EJEC/FIN, revalidado en cada petición); los 403 del rol en la planificación; manifiestos y archivos por la policy; el vínculo 1 a 1 con bloqueo y captura del único; la lista cerrada de elegibles; el correo escapado; el trigger solo-inserción.
+
+**Técnicos (se corrigen, T049):**
+- **H2 (Medio):** `CollectionStopAdditionalWaste::add`/`eligible` no revalidan la autorización del transportador (Modalidad 3), como sí hace `collect` (`assertStillAuthorized`). Un transportador al que el Gestor revocó la autorización puede ver los aprobados y escribir ítems en la solicitud del Generador.
+- **H3 parte técnica (Medio):** al ligar, si `users.person_id` ≠ `transport_personnel.person_id`, avisar y registrar `person_mismatch` en el evento.
+- **H7 (Bajo):** 500 posible por `$status['name']` nulo en `CollectionRouteCheckpoints`.
+- **H8 (Informativo):** falta el evento `COLLECTION_ROUTE_FINISHED` cuando la salida del último punto finaliza el recorrido.
+
+**Aceptados o documentados:**
+- **H5 (Bajo):** el INSERT de marcas no se restringe en la base; el único camino que escribe es `CollectionRouteCheckpoints::record()`. Mismo modelo que la 013. Se revisa al llegar la captura sin conexión.
+- **H8 (riesgo latente):** `seesOnlyAssigned` depende de que el rol no tenga `transport_schedules.read`. Un rol personalizado mal armado podría ver todos los manifiestos. Gobernanza de permisos.
+
+**Decisiones de negocio (al usuario):**
+- **H1:** quién puede registrar la firma del conductor (hoy, cualquiera del transportador, incluido el Auxiliar).
+- **N2:** si el personal de EcoLink puede registrar horas, anular marcas y agregar residuos en recorridos ajenos (la 013 decidió que EcoLink no firma).
+- **H6:** cuánto tiempo ve el Conductor/Auxiliar sus recorridos finalizados, y si ve el documento de su compañero.
+- **H3:** si al reasignar una ficha a otra cuenta, la cuenta nueva ve el historial anterior de la ficha.
+- **N3/N4 y H4:** qué protege el enmascarado de planta en cadena o delegada frente al transportador; hoy `plant_in_route` y la advertencia de planta pueden revelarla.
+
+**Decisiones del usuario sobre la revisión (2026-11-13):** H1 → aclaración 25 (T049a); N2 → el staff de EcoLink puede actuar (aclaración 26, sin cambio); H6 → 30 días y sin documento del compañero (aclaración 27, T049b); H3 → hereda todo el historial (aclaración 28, sin cambio más allá del aviso ya implementado). H4/N3 (enmascarado de planta frente al transportador) quedan aceptados como riesgo bajo, pendientes de revisar con D9/D10 en la spec 015.
+
+**Revisión US6 (2026-11-13, `especialista-seguridad`):**
+- **M1 (corregido):** el alcance por asignación (`CollectionRoutePolicy::assignablePersonnel`) solo considera la ficha ligada si `users.person_id = transport_personnel.person_id`; la firma del transportador en sitio rechaza el desajuste con 422 `PERSON_MISMATCH` (defensa en profundidad), y la migración de datos `2026_11_13_000006` desliga los vínculos heredados de otra persona o de cuentas sin persona.
+- **M2 (corregido):** "Crear cuenta desde la ficha" exige que la persona siga con vínculo activo en `organization_contacts` con la organización de la ficha (422 si no); la respuesta 201 trae `invited_email_masked` y el evento `TRANSPORT_PERSONNEL_USER_INVITED` guarda `invited_email` y `person_email_set`.
+- **Aceptados como bajos/postergables:** B1, B2, B3, M3 e I1 (resumen de una línea pendiente: el detalle de estos hallazgos no se entregó al implementador; completarlo desde el informe de la revisión).
+
+**Revisión US6, hallazgos bajos aceptados (resumen):**
+- **B1:** los mensajes de error al invitar distinguen "correo de otra persona", "correo en uso" y "usuario en uso" en toda la plataforma (necesita `transport_personnel.update`). Se unificará con el alta normal de usuarios más adelante.
+- **B2:** los manifiestos sueltos sin firmar no tienen ventana de 30 días (se cuenta desde `signed_at`); siguen visibles y firmables para su conductor.
+- **B3:** la regla "firma remota del transportador solo en reemplazos" la impone la aplicación, no la base (se quitó `remote_role_check`).
+- **M3:** al invitar a una persona sin correo se fija `people.email`, compartido entre organizaciones; mitigado por el vínculo activo de M2.
+- **I1:** `captureModeFor` y la policy difieren en un reemplazo sin recorrido, que hoy no existe; falla de forma segura.
+- **Pendiente menor:** `invited_email` completo en `security_logs` (dato personal en bitácora).
+- **Decisiones del usuario:** aclaraciones 37–40 de la spec.

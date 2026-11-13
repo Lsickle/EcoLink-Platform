@@ -1,7 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import type { ManifestLoadSignature, ManifestLoadSignerRole } from 'app/features/admin/api'
-import { SIGNER_ROLE_LABEL, formatDateTime } from './manifestFormat'
+import { SIGNER_ROLE_LABEL, formatDateTime, signatureRoleLabel } from './manifestFormat'
 
 const ROLES: ManifestLoadSignerRole[] = ['GENERATOR_REPRESENTATIVE', 'DRIVER']
 
@@ -9,10 +9,11 @@ function SignatureEntry({ signature }: { signature: ManifestLoadSignature }) {
   const document = [signature.signer_document_type, signature.signer_document_number].filter(Boolean).join(' ')
   const remote = signature.capture_mode === 'REMOTE'
   const recordedBy = signature.recorded_by?.name ?? 'usuario no disponible'
+  const remoteCarrier = remote && signature.role === 'DRIVER'
   return (
     <li className="flex flex-col gap-1 rounded-lg border border-border p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-muted-foreground uppercase">{SIGNER_ROLE_LABEL[signature.role] ?? '—'}</span>
+        <span className="text-xs font-semibold text-muted-foreground uppercase">{signatureRoleLabel(signature.role, signature.signer_capacity, signature.capture_mode)}</span>
         <Badge>Firmado</Badge>
         {remote && <Badge variant="outline">Firma remota</Badge>}
       </div>
@@ -21,7 +22,12 @@ function SignatureEntry({ signature }: { signature: ManifestLoadSignature }) {
       {!signature.is_registered_contact && <span className="text-xs text-muted-foreground">No registrado como contacto</span>}
       <span className="text-xs text-muted-foreground">{`Firmado el ${formatDateTime(signature.signed_at)} (hora del servidor)`}</span>
       <span className="text-xs text-muted-foreground">
-        {remote ? `Firmado de forma remota por ${recordedBy}` : `Registrada en sitio por ${recordedBy}`}
+        {/* Spec 014 (T068, aclaración 32): la remota del transportador, a nombre de quien firmó (como el PDF). */}
+        {remoteCarrier
+          ? `Firma remota del transportador por ${signature.signer_name}`
+          : remote
+            ? `Firmado de forma remota por ${recordedBy}`
+            : `Registrada en sitio por ${recordedBy}`}
       </span>
       {/* P10: la API solo los entrega al personal de EcoLink. */}
       {signature.ip_address && <span className="text-xs text-muted-foreground">{`Dirección IP: ${signature.ip_address}`}</span>}
@@ -57,7 +63,7 @@ export function ManifestSignaturesCard({
                   <span className="text-muted-foreground">
                     {nextSigner === role
                       ? role === 'DRIVER'
-                        ? 'Pendiente de la firma del conductor'
+                        ? 'Pendiente de la firma del transportador (conductor o auxiliar)'
                         : 'Pendiente de la firma del encargado'
                       : 'Sin firma'}
                   </span>

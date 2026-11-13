@@ -9,6 +9,7 @@ use App\Models\ManifestLoadDeliveryRecipient;
 use App\Models\ManifestLoadSignature;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
 use App\Models\User;
+use App\Policies\ManifestLoadActorContext;
 use App\Policies\ManifestLoadPolicy;
 
 /**
@@ -70,13 +71,16 @@ final class ManifestLoadPresenter
     {
         $manifest->loadMissing(self::DETAIL_RELATIONS);
         $policy = new ManifestLoadPolicy;
+        // Hallazgo 6 (revisión de código): permisos, asignación, tripulación
+        // y reemplazo del actor, una sola vez por respuesta.
+        $context = new ManifestLoadActorContext($actor, $manifest);
         $isStaff = $actor->isPlatformStaff();
         $generatorSide = self::isGeneratorSide($manifest, $actor);
         $plantVisible = ! $generatorSide || ManifestLoadIssuer::flowIsDirect($manifest->transportSchedule?->wasteServiceRequest);
         $statusCode = $manifest->manifestStatus?->code;
         $signatures = $manifest->signatures->sortBy(fn (ManifestLoadSignature $signature) => array_search($signature->signer_role, ManifestLoadSignature::ROLES, true))->values();
         $nextSigner = self::nextSigner($statusCode, $signatures->pluck('signer_role')->all());
-        $signableRoles = $policy->signableRoles($actor, $manifest);
+        $signableRoles = $policy->signableRoles($actor, $manifest, $context);
         $canSign = $nextSigner !== null && in_array($nextSigner, $signableRoles, true);
         $pdfAvailable = $manifest->pdf_file_id !== null;
         $snapshot = $manifest->content_snapshot ?? ManifestLoadIssuer::buildSnapshot($manifest);
@@ -144,13 +148,16 @@ final class ManifestLoadPresenter
             'replaces' => self::link($manifest->replaces),
             'deliveries' => $manifest->deliveries->sortBy('requested_at')->values()->map(fn (ManifestLoadDelivery $delivery) => self::delivery($delivery, $isStaff || $generatorSide || self::isGeneratorOrganization($manifest, $actor)))->all(),
             // Quinta ronda: cómo firmaría el usuario actual (null si no firma ningún rol).
-            'signing_mode' => $signableRoles === [] ? null : $manifest->captureModeFor($actor),
+            // Spec 014 (T067/T068): el modo depende del rol (el del siguiente firmante si puede firmarlo).
+            'signing_mode' => $signableRoles === [] ? null : $manifest->captureModeFor($actor, in_array($nextSigner, $signableRoles, true) ? $nextSigner : $signableRoles[0], $context),
+            // Spec 014 (T067/T068): quién quedaría como firmante del transportador si firma el actor.
+            'carrier_signer' => in_array(ManifestLoadSignature::ROLE_DRIVER, $signableRoles, true) ? ManifestLoadSignatureService::carrierSignerPreview($manifest, $actor, $context) : null,
             'signer_defaults' => $generatorSide && in_array(ManifestLoadSignature::ROLE_REPRESENTATIVE, $signableRoles, true) ? self::signerDefaults($actor) : null,
             'permissions' => [
                 'can_sign' => $canSign,
                 'signable_roles' => $signableRoles,
-                'can_resend' => $pdfAvailable && $policy->resend($actor, $manifest),
-                'can_download' => $pdfAvailable && $policy->view($actor, $manifest),
+                'can_resend' => $pdfAvailable && $policy->resend($actor, $manifest, $context),
+                'can_download' => $pdfAvailable && $policy->view($actor, $manifest, $context),
             ],
         ];
     }
@@ -237,6 +244,8 @@ final class ManifestLoadPresenter
             'is_registered_contact' => $signature->is_registered_contact,
             'signed_at' => $signature->signed_at?->toJSON(),
             'capture_mode' => $signature->capture_mode,
+            // Spec 014 (T067): CONDUCTOR | AUXILIAR en la firma del transportador en sitio; si no, null.
+            'signer_capacity' => $signature->signer_capacity,
             'recorded_by' => $signature->recordedBy === null ? null : ['id' => $signature->recordedBy->id, 'name' => ManifestLoadCanonical::userName($signature->recordedBy)],
         ];
 

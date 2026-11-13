@@ -64,7 +64,7 @@ final class ManifestLoadPdfRenderer
 
             return [
                 ...$signature,
-                'label' => self::ROLE_LABELS[$signature['role']] ?? $signature['role'],
+                'label' => self::label($signature),
                 'signed_at_local' => self::local($signature['signed_at'] ?? null),
                 'is_registered_contact' => (bool) ($signature['is_registered_contact'] ?? false),
             ];
@@ -80,6 +80,26 @@ final class ManifestLoadPdfRenderer
             'templateVersion' => ManifestLoad::TEMPLATE_VERSION,
             'totals' => self::totals($snapshot['lines'] ?? []),
         ])->render();
+    }
+
+    /**
+     * Spec 014 (T067/T068): rótulo del bloque de firma. Transportador en
+     * sitio: "Conductor" o "Auxiliar" según su calidad (sin calidad, firmas
+     * anteriores: "Conductor"); remoto: "Transportador".
+     *
+     * @param  array<string, mixed>  $signature
+     */
+    private static function label(array $signature): string
+    {
+        if ($signature['role'] !== ManifestLoadSignature::ROLE_DRIVER) {
+            return self::ROLE_LABELS[$signature['role']] ?? $signature['role'];
+        }
+
+        if (($signature['capture_mode'] ?? null) === ManifestLoadSignature::CAPTURE_REMOTE) {
+            return 'Transportador';
+        }
+
+        return ($signature['signer_capacity'] ?? null) === CollectionRouteCrew::CAPACITY_ASSISTANT ? 'Auxiliar' : 'Conductor';
     }
 
     /**

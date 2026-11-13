@@ -20,7 +20,6 @@ use App\Models\Vehicle;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Policies\CollectionRoutePolicy;
-use App\Services\CollectionRouteCheckpointRejected;
 use App\Services\CollectionRouteCheckpoints;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
@@ -75,6 +74,9 @@ class CollectionRouteController extends Controller
     use DetectsConcurrencyErrors;
     use LogsSecurityEvents;
 
+    /** Hallazgo 3: valor de `scope` para "Mis recorridos". */
+    public const SCOPE_ASSIGNED = 'assigned';
+
     public function __construct(private readonly CollectionRoutePolicy $policy) {}
 
     /**
@@ -85,9 +87,14 @@ class CollectionRouteController extends Controller
     {
         $actor = $request->user();
         $assignedOnly = CollectionRoutePolicy::seesOnlyAssigned($actor);
-        abort_unless($assignedOnly || $this->policy->viewAny($actor), 403, 'No tiene permiso para consultar recorridos.');
+        // Spec 014 (revisión de código, hallazgo 3): `scope=assigned` ("Mis
+        // recorridos") exige `transport_routes.read_assigned`, también al
+        // usuario que además es LOGÍSTICA o ADMINISTRADOR.
+        $explicitScope = $request->query('scope') === self::SCOPE_ASSIGNED;
+        abort_unless($explicitScope ? $actor->hasPermission('transport_routes.read_assigned') : ($assignedOnly || $this->policy->viewAny($actor)), 403, 'No tiene permiso para consultar recorridos.');
 
         $filters = $request->validate([
+            'scope' => ['sometimes', 'nullable', Rule::in([self::SCOPE_ASSIGNED])],
             'date_from' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'date_to' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'status' => ['sometimes', 'nullable', Rule::in(['BOR', 'CONF', 'EJEC', 'FIN', 'CANC'])],
@@ -96,8 +103,8 @@ class CollectionRouteController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
         ]);
 
-        if ($assignedOnly) {
-            return $this->assignedIndex($actor, $filters);
+        if ($explicitScope || $assignedOnly) {
+            return $this->assignedIndex($actor, $filters, executionOrder: $explicitScope);
         }
 
         $tenantId = $actor->tenant_organization_id;
@@ -140,9 +147,15 @@ class CollectionRouteController extends Controller
      * ve solo los recorridos donde su ficha es conductor o auxiliar. Sin
      * ficha ligada (o inactiva) -> vacío con `meta.unlinked: true`.
      *
+     * Hallazgo 5 (revisión de código): con `scope=assigned`
+     * (`$executionOrder`) se ordena en el servidor para ejecutar -- En ruta
+     * primero, luego Confirmados por salida ascendente, luego Finalizados
+     * del más reciente al más viejo. Sin `scope`, el orden de siempre
+     * (salida descendente).
+     *
      * @param  array<string, mixed>  $filters
      */
-    private function assignedIndex(User $actor, array $filters): JsonResponse
+    private function assignedIndex(User $actor, array $filters, bool $executionOrder = false): JsonResponse
     {
         $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
 
@@ -157,7 +170,7 @@ class CollectionRouteController extends Controller
             ->when($filters['vehicle_id'] ?? null, fn (Builder $query, $vehicleId) => $query->where('vehicle_id', $vehicleId))
             ->with(['transportStatus:id,code,name', 'vehicle:id,plate_number'])
             ->withExists(['stops as has_exclusive_pickup' => fn (Builder $query) => $query->whereHas('transportSchedule.wasteServiceRequest', fn ($query) => $query->where('is_exclusive_service', true))])
-            ->orderByDesc('departure_at')
+            ->when($executionOrder, fn (Builder $query) => self::orderForExecution($query), fn (Builder $query) => $query->orderByDesc('departure_at'))
             ->paginate($filters['per_page'] ?? 15);
 
         $data = $routes->getCollection()->map(fn (TransportRoute $route) => [
@@ -168,6 +181,24 @@ class CollectionRouteController extends Controller
             'data' => $data,
             'meta' => ['current_page' => $routes->currentPage(), 'last_page' => $routes->lastPage(), 'total' => $routes->total(), 'unlinked' => false],
         ]);
+    }
+
+    /**
+     * Hallazgo 5: EJEC -> CONF (salida ascendente) -> FIN (finalización
+     * descendente); el id desempata para que la paginación sea estable.
+     *
+     * @param  Builder<TransportRoute>  $query
+     * @return Builder<TransportRoute>
+     */
+    private static function orderForExecution(Builder $query): Builder
+    {
+        $status = '(SELECT code FROM transport_statuses WHERE transport_statuses.id = transport_routes.transport_status_id)';
+
+        return $query
+            ->orderByRaw("CASE {$status} WHEN 'EJEC' THEN 0 WHEN 'CONF' THEN 1 ELSE 2 END")
+            ->orderByRaw("CASE WHEN {$status} = 'FIN' THEN NULL ELSE transport_routes.departure_at END ASC NULLS LAST")
+            ->orderByRaw("CASE WHEN {$status} = 'FIN' THEN transport_routes.finished_at END DESC NULLS LAST")
+            ->orderBy('transport_routes.id');
     }
 
     public function show(Request $request, TransportRoute $route): JsonResponse
@@ -671,7 +702,10 @@ class CollectionRouteController extends Controller
         $data = $request->validate(['expected_version' => ['required', 'integer']]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data) {
+            // Spec 014 (T066, aclaración 30): 422 `CREW_ACCOUNT_REQUIRED` con
+            // `missing_crew` (`CodedUnprocessable`, se renderiza sola).
             $result = CollectionRouteLifecycle::confirm($route, (int) $data['expected_version'], $actor);
+
             $confirmed = $result['route'];
 
             $this->logSecurityEvent($request, 'COLLECTION_ROUTE_CONFIRMED', 'SUCCESS', "Recorrido '{$confirmed->route_code}' confirmado.", $actor, [
@@ -1034,11 +1068,7 @@ class CollectionRouteController extends Controller
     {
         abort_unless($this->policy->manage($request->user(), $route), 403, 'No tiene acceso a este recorrido.');
 
-        try {
-            return response()->json(CollectionStopAdditionalWaste::eligible($route, $stop));
-        } catch (CollectionRouteCheckpointRejected $rejected) {
-            return response()->json($rejected->body(), 422);
-        }
+        return response()->json(CollectionStopAdditionalWaste::eligible($route, $stop));
     }
 
     /**
@@ -1057,11 +1087,7 @@ class CollectionRouteController extends Controller
         ]);
 
         return $this->withVersionConflict(function () use ($request, $route, $stop, $actor, $data) {
-            try {
-                $result = CollectionStopAdditionalWaste::add($route, $stop, $data['expected_version'], $data['waste_treatment_approval_id'], $data['unload_stop_id'], $actor);
-            } catch (CollectionRouteCheckpointRejected $rejected) {
-                return response()->json($rejected->body(), 422);
-            }
+            $result = CollectionStopAdditionalWaste::add($route, $stop, $data['expected_version'], $data['waste_treatment_approval_id'], $data['unload_stop_id'], $actor);
 
             $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ADDITIONAL_WASTE_ADDED', 'SUCCESS', "Recorrido '{$result['route']->route_code}': residuo adicional agregado en el punto.", $actor, [
                 'transport_route_id' => $result['route']->id, 'organization_id' => $result['route']->organization_id, 'stop_id' => $stop->id,
@@ -1091,11 +1117,7 @@ class CollectionRouteController extends Controller
         ]);
 
         return $this->withVersionConflict(function () use ($request, $route, $stop, $item, $actor, $data) {
-            try {
-                $result = CollectionStopAdditionalWaste::withdraw($route, $stop, $data['expected_version'], $item, $data['reason'], $actor);
-            } catch (CollectionRouteCheckpointRejected $rejected) {
-                return response()->json($rejected->body(), 422);
-            }
+            $result = CollectionStopAdditionalWaste::withdraw($route, $stop, $data['expected_version'], $item, $data['reason'], $actor);
 
             $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ADDITIONAL_WASTE_WITHDRAWN', 'SUCCESS', "Recorrido '{$result['route']->route_code}': residuo adicional retirado del punto.", $actor, [
                 'transport_route_id' => $result['route']->id, 'organization_id' => $result['route']->organization_id, 'stop_id' => $stop->id,
@@ -1120,11 +1142,10 @@ class CollectionRouteController extends Controller
         $data = $request->validate(['expected_version' => ['required', 'integer'], ...$rules]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data, $event, $action) {
+            // Spec 014 (contracts §1): el 422 con `code` por causa del orden
+            // estricto (`CollectionRouteCheckpointRejected`) se renderiza solo.
             try {
                 $updated = $action($route, $actor, $data);
-            } catch (CollectionRouteCheckpointRejected $rejected) {
-                // Spec 014 (contracts §1): 422 con `code` por causa del orden estricto.
-                return response()->json($rejected->body(), 422);
             } catch (CollectionRouteMissingManifests $missing) {
                 // Spec 013 (RN-193, contracts "unload"): 422 con la lista para enlazar.
                 return response()->json([
@@ -1139,6 +1160,17 @@ class CollectionRouteController extends Controller
                 'stop_id' => $request->route('stop')?->id,
                 'checkpoint_id' => $request->route('checkpoint')?->id,
             ]);
+
+            // T049 (revisión de seguridad T048, H8): la salida del último
+            // punto finaliza el recorrido (spec 014, FR-010); queda además
+            // el evento de la finalización.
+            if ($event === 'depart' && $updated->statusCode() === 'FIN') {
+                $this->logSecurityEvent($request, 'COLLECTION_ROUTE_FINISHED', 'SUCCESS', "Recorrido '{$updated->route_code}' finalizado.", $actor, [
+                    'transport_route_id' => $updated->id, 'organization_id' => $updated->organization_id,
+                    'stop_id' => $request->route('stop')?->id,
+                    'finished_at' => $updated->finished_at?->toIso8601ZuluString(),
+                ]);
+            }
 
             return response()->json(['collection_route' => CollectionRouteResource::present($updated, self::exposesOrganization())]);
         });

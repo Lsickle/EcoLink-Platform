@@ -120,6 +120,15 @@ final class CollectionRouteScenario
 
     public User $gestorUser;
 
+    /** Spec 014 (T066): cuentas Conductor/Auxiliar ligadas a cada ficha (ver `make()`). */
+    public ?User $driverUser = null;
+
+    public ?User $otherDriverUser = null;
+
+    public ?User $assistantUser = null;
+
+    public ?User $subgestorDriverUser = null;
+
     public User $subgestorUser;
 
     public User $generatorAUser;
@@ -147,7 +156,14 @@ final class CollectionRouteScenario
         }
     }
 
-    public static function make(TestCase $test): self
+    /**
+     * Spec 014 (T066, aclaración 30): con `$crewAccounts` (por defecto) cada
+     * ficha de personal tiene su cuenta Conductor/Auxiliar activa, de la
+     * misma persona (aclaración 29) y ligada (`driverUser`, `otherDriverUser`,
+     * `assistantUser`, `subgestorDriverUser`), para que confirmar y poner en
+     * ruta sigan funcionando. Los tests del vínculo la desactivan.
+     */
+    public static function make(TestCase $test, bool $crewAccounts = true): self
     {
         self::seedCatalogs($test);
 
@@ -200,6 +216,13 @@ final class CollectionRouteScenario
         $scenario->requestC = $scenario->approvedRequest($scenario->generatorC, $scenario->branchC, 'CHAIN', [['TON', 0.5]]);
         $scenario->requestCDelegated = $scenario->approvedRequest($scenario->generatorC, $scenario->branchC, 'DELEGATED', [['LT', 400]]);
 
+        if ($crewAccounts) {
+            $scenario->driverUser = self::crewAccount($scenario->driver);
+            $scenario->otherDriverUser = self::crewAccount($scenario->otherDriver);
+            $scenario->assistantUser = self::crewAccount($scenario->assistant);
+            $scenario->subgestorDriverUser = self::crewAccount($scenario->subgestorDriver);
+        }
+
         $scenario->gestorUser = actorWithSeededRoles(['LOGÍSTICA'], $scenario->gestor->id);
         $scenario->subgestorUser = actorWithSeededRoles(['LOGÍSTICA'], $scenario->subgestor->id);
         $scenario->generatorAUser = actorWithSeededRoles(['ADMINISTRADOR'], $scenario->generatorA->id);
@@ -207,6 +230,19 @@ final class CollectionRouteScenario
         $scenario->generatorCUser = actorWithSeededRoles(['ADMINISTRADOR'], $scenario->generatorC->id);
 
         return $scenario;
+    }
+
+    /**
+     * Spec 014 (T066, aclaraciones 29 y 30): cuenta activa con el rol
+     * CONDUCTOR_AUXILIAR de la MISMA persona de la ficha, ligada a ella.
+     */
+    public static function crewAccount(TransportPersonnel $personnel): User
+    {
+        $user = actorWithSeededRoles(['CONDUCTOR_AUXILIAR'], $personnel->organization_id);
+        $user->forceFill(['person_id' => $personnel->person_id])->save();
+        $personnel->forceFill(['user_id' => $user->id])->save();
+
+        return $user->fresh();
     }
 
     public static function organization(string $businessRoleCode): Organization

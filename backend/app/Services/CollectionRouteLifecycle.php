@@ -70,6 +70,9 @@ class CollectionRouteLifecycle
                 throw ValidationException::withMessages($errors);
             }
 
+            // Spec 014 (US6, T066, aclaración 30): tripulación con cuenta activa ligada.
+            CollectionRouteCrew::assertReady($locked);
+
             TransportRouteWorkflowService::transition($locked, $actor, 'CONF', [
                 'confirmed_at' => now(),
                 'confirmed_by' => $actor->id,
