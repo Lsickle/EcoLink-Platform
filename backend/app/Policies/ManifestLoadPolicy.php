@@ -25,9 +25,32 @@ class ManifestLoadPolicy
         return $actor->hasPermission('manifest_loads.read');
     }
 
+    /**
+     * Spec 014 (US3, T037, FR-022, FR-023, research R7): el Conductor/Auxiliar
+     * (`CollectionRoutePolicy::seesOnlyAssigned()`) solo ve -- y descarga --
+     * los manifiestos de un recorrido donde está asignado.
+     */
     public function view(User $actor, ManifestLoad $manifestLoad): bool
     {
-        return $actor->hasPermission('manifest_loads.read') && $manifestLoad->isAccessibleBy($actor);
+        return $actor->hasPermission('manifest_loads.read')
+            && $manifestLoad->isAccessibleBy($actor)
+            && self::withinAssignment($actor, $manifestLoad);
+    }
+
+    /**
+     * Spec 014 (US3, R7): sin alcance por asignación, true. Con él, el
+     * manifiesto debe colgar de una parada (`transport_route_stop_id`) de un
+     * recorrido asignado al actor; los del flujo viejo (sin parada), nunca.
+     */
+    public static function withinAssignment(User $actor, ManifestLoad $manifestLoad): bool
+    {
+        if (! CollectionRoutePolicy::seesOnlyAssigned($actor)) {
+            return true;
+        }
+
+        $route = $manifestLoad->transportRouteStop()->first()?->transportRoute()->first();
+
+        return $route !== null && CollectionRoutePolicy::isAssignedTo($actor, $route);
     }
 
     /**
@@ -86,6 +109,12 @@ class ManifestLoadPolicy
         // Cuarta ronda (M1, decisión del usuario 2026-11-10): el personal de
         // EcoLink ve, descarga y reenvía, pero no firma en ningún rol.
         if ($actor->isPlatformStaff()) {
+            return false;
+        }
+
+        // Spec 014 (US3, T037, R7): el Conductor/Auxiliar firma (encargado en
+        // sitio o conductor) solo en los manifiestos de sus recorridos.
+        if (! self::withinAssignment($actor, $manifestLoad)) {
             return false;
         }
 

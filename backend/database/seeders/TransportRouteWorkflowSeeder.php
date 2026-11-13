@@ -18,7 +18,8 @@ use Illuminate\Database\Seeder;
  *   BOR --confirm--> CONF --start--> EJEC --finish--> FIN
  *   BOR --cancel--> CANC,  CONF --cancel--> CANC
  *
- * Roles ADMINISTRADOR y LOGÍSTICA en todas las aristas (FR-013). Comparte
+ * Roles ADMINISTRADOR y LOGÍSTICA en todas las aristas (FR-013). Spec 014
+ * (research R7): CONDUCTOR_AUXILIAR además en CONF->EJEC y EJEC->FIN. Comparte
  * `entity_type = SCHEDULING` con `TRANSPORT_SCHEDULE` (no hay un tipo de
  * entidad propio en `Workflow::ENTITY_TYPES`, D-WF-08): los llamadores lo
  * desambiguan por `workflow_entity_bindings.entity_table`, igual que
@@ -34,9 +35,20 @@ class TransportRouteWorkflowSeeder extends Seeder
         ['CONF', 'CANC'],
     ];
 
+    /**
+     * Spec 014 (research R7): aristas de EJECUCIÓN, que también autorizan al
+     * rol `CONDUCTOR_AUXILIAR` (salida del inicio -> En ruta; salida del
+     * último punto -> Finalizado). Nunca las de planificación.
+     */
+    private const EXECUTION_TRANSITIONS = [
+        ['CONF', 'EJEC'],
+        ['EJEC', 'FIN'],
+    ];
+
     public function run(): void
     {
         $roleIds = Role::query()->whereIn('code', ['ADMINISTRADOR', 'LOGÍSTICA'])->pluck('id');
+        $conductorAuxiliarId = Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail()->id;
 
         $workflow = Workflow::query()->updateOrCreate(
             ['tenant_organization_id' => null, 'code' => 'TRANSPORT_ROUTE'],
@@ -68,7 +80,11 @@ class TransportRouteWorkflowSeeder extends Seeder
                 ['is_automatic' => false, 'requires_approval' => false],
             );
 
-            foreach ($roleIds as $roleId) {
+            $transitionRoleIds = in_array([$from, $to], self::EXECUTION_TRANSITIONS, true)
+                ? $roleIds->concat([$conductorAuxiliarId])
+                : $roleIds;
+
+            foreach ($transitionRoleIds as $roleId) {
                 WorkflowTransitionRole::query()->firstOrCreate([
                     'workflow_transition_id' => $transition->id,
                     'role_id' => $roleId,

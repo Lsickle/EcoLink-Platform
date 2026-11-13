@@ -92,6 +92,8 @@ test('P4: parada PENDING o NOT_COLLECTED, o descargue ya UNLOADED -> 422', funct
     // Los ítems se arman ANTES de "No recogido" (después quedan inactivos): así
     // el 422 sale del guard de la parada y no de `items` vacío.
     $itemsB = $this->m->items($this->m->pickupB, [1, 1]);
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->pickupB, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupB->id}/not-collected", ['expected_version' => $route->version, 'reason' => 'Cerrado.'])->assertOk();
     $route = $this->m->route->fresh();
@@ -100,6 +102,8 @@ test('P4: parada PENDING o NOT_COLLECTED, o descargue ya UNLOADED -> 422', funct
     ])->assertUnprocessable()->assertJsonValidationErrors('stop')->assertJsonMissingValidationErrors('items');
 
     $this->m->signBoth($this->m->collect($this->m->pickupA));
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertOk();
 
@@ -117,12 +121,16 @@ test('R8: expected_version viejo -> 409', function () {
 
 test('US4-3: después de corregir, "Descargado" vuelve a bloquearse; el anulado no se reenvía', function () {
     $this->m->signBoth($this->m->collect($this->m->pickupA, [120]));
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->pickupB, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupB->id}/not-collected", ['expected_version' => $route->version, 'reason' => 'Cerrado.'])->assertOk();
     $deliveries = ManifestLoadDelivery::query()->count();
 
     correctStop($this, $this->m->pickupA, [115], ['confirm_void' => true])->assertOk();
 
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])
         ->assertUnprocessable()->assertJsonValidationErrors('manifests');

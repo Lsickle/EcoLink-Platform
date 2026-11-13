@@ -60,6 +60,8 @@ class RolePermissionSeeder extends Seeder
         'transport_schedules.read', 'transport_schedules.create', 'transport_schedules.update', 'transport_schedules.cancel',
         'transport_personnel.read', 'transport_personnel.create', 'transport_personnel.update',
         'transport_routes.read', 'transport_routes.create',
+        // Spec 014 (data-model §5): ejecutar recorridos y anular marcas.
+        'transport_routes.execute', 'transport_routes.void_checkpoint',
         'manifest_loads.read', 'manifest_loads.create', 'manifest_loads.update', 'manifest_loads.sign', 'manifest_loads.cancel',
         'branch_locations.read', 'branch_locations.create', 'branch_locations.update',
         'unload_requests.read', 'unload_requests.create', 'unload_requests.update', 'unload_requests.decide',
@@ -168,6 +170,8 @@ class RolePermissionSeeder extends Seeder
         'transport_schedules.read', 'transport_schedules.create', 'transport_schedules.update', 'transport_schedules.cancel',
         'transport_personnel.read',
         'transport_routes.read', 'transport_routes.create',
+        // Spec 014 (data-model §5): ejecutar recorridos y anular marcas.
+        'transport_routes.execute', 'transport_routes.void_checkpoint',
         'manifest_loads.read', 'manifest_loads.create', 'manifest_loads.update', 'manifest_loads.sign', 'manifest_loads.cancel',
         'unload_requests.read', 'unload_requests.create', 'unload_requests.update',
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
@@ -338,6 +342,19 @@ class RolePermissionSeeder extends Seeder
         'wastes.reject',
     ];
 
+    /**
+     * Spec 014 (data-model §5, research R6/R7): `CONDUCTOR_AUXILIAR` ejecuta
+     * y ve solo los recorridos donde su ficha ligada es conductor o auxiliar
+     * (`CollectionRoutePolicy::execute()`/`view()`), y firma o lee los
+     * manifiestos de esos recorridos (`ManifestLoadPolicy`). Sin ningún
+     * permiso de planificación (`transport_schedules.*`): editar, confirmar,
+     * cancelar, km, tablero y pendientes le responden 403.
+     */
+    private const CONDUCTOR_AUXILIAR_PERMISSION_CODES = [
+        'transport_routes.execute', 'transport_routes.read_assigned',
+        'manifest_loads.sign', 'manifest_loads.read',
+    ];
+
     public function run(): void
     {
         $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
@@ -353,6 +370,9 @@ class RolePermissionSeeder extends Seeder
 
         $tecnicoAmbiental = Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail();
         $this->assignPermissions($tecnicoAmbiental, self::TECNICO_AMBIENTAL_PERMISSION_CODES);
+
+        $conductorAuxiliar = Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail();
+        $this->assignPermissions($conductorAuxiliar, self::CONDUCTOR_AUXILIAR_PERMISSION_CODES);
     }
 
     /**

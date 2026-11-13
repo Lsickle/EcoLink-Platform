@@ -7,6 +7,7 @@ use App\Models\ManifestLoad;
 use App\Models\ManifestLoadItem;
 use App\Models\ManifestStatus;
 use App\Models\Organization;
+use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
 use App\Models\TransportPersonnel;
@@ -39,6 +40,9 @@ final class ManifestLoadIssuer
 
     /** FR-012 (research R2.6). */
     public const CANCELLED_REASON = 'Recolección cancelada';
+
+    /** Spec 014 (FR-027): zona de la instantánea desde la plantilla v3. */
+    public const SNAPSHOT_TIMEZONE = 'America/Bogota';
 
     private const VOIDABLE_STATUSES = [ManifestLoad::STATUS_DRAFT, ManifestLoad::STATUS_GENERATED, ManifestLoad::STATUS_PARTIALLY_SIGNED, ManifestLoad::STATUS_SIGNED, ManifestLoad::STATUS_IN_TRANSIT];
 
@@ -131,6 +135,8 @@ final class ManifestLoadIssuer
             'transportPersonnel.person', 'transportSchedule.wasteServiceRequest', 'transportSchedule.destinationBranch.municipality',
             'items' => fn ($query) => $query->where('is_active', true)->orderBy('line_number'),
             'items.waste.wasteStreams', 'items.waste.hazardCharacteristics',
+            // Spec 014 (US5, FR-033, data-model §4): la marca del residuo agregado en el punto.
+            'items.transportScheduleItem.wasteServiceRequestItem:id,added_on_site_at',
         ]);
 
         $plantVisible = self::flowIsDirect($manifest->transportSchedule?->wasteServiceRequest);
@@ -157,7 +163,7 @@ final class ManifestLoadIssuer
             ],
             'destination_plant' => $plantVisible && $plant !== null ? ['name' => $plant->name, 'address' => self::branchPayload($plant)['address_line']] : null,
             'plant_masked' => ! $plantVisible,
-            'lines' => $manifest->items->values()->map(fn (ManifestLoadItem $item) => [
+            'lines' => $manifest->items->values()->map(fn (ManifestLoadItem $item) => self::withAddedOnSite($item, [
                 'line_number' => $item->line_number,
                 'waste' => ['name' => $item->waste?->name, 'code' => $item->waste?->code],
                 'classification' => [
@@ -168,10 +174,45 @@ final class ManifestLoadIssuer
                 'unit' => $item->unit_of_measure,
                 'actual_weight_kg' => ManifestLoadCanonical::quantity($item->actual_weight_kg),
                 'actual_volume_m3' => ManifestLoadCanonical::quantity($item->actual_volume_m3),
-            ])->all(),
+            ]))->all(),
+            // Spec 014 (FR-011, research R8, plantilla v3): la llegada vigente al
+            // punto, congelada. Null fuera de un recorrido (flujo viejo).
+            'arrived_at' => ManifestLoadCanonical::utc(self::activeArrivalAt($manifest)),
             'collected_at' => ManifestLoadCanonical::utc($manifest->collected_at ?? $manifest->load_date),
-            'timezone' => self::carrierTimezone($manifest),
+            // Spec 014 (FR-027, aclaración 11): siempre Bogotá, no la de la organización.
+            'timezone' => self::SNAPSHOT_TIMEZONE,
         ];
+    }
+
+    /**
+     * Spec 014 (US5, FR-033, data-model §4): `added_on_site: true` SOLO en la
+     * línea de un residuo agregado en el punto; en las demás la clave no
+     * aparece, así su forma canónica (y su huella) no cambia.
+     *
+     * @param  array<string, mixed>  $line
+     * @return array<string, mixed>
+     */
+    private static function withAddedOnSite(ManifestLoadItem $item, array $line): array
+    {
+        return $item->transportScheduleItem?->wasteServiceRequestItem?->added_on_site_at === null ? $line : [...$line, 'added_on_site' => true];
+    }
+
+    /**
+     * Spec 014 (FR-011): `recorded_at` de la llegada vigente a la parada del
+     * manifiesto. "Corregir" (`voidAndReplace`) reconstruye la instantánea
+     * desde la misma parada, así que el reemplazo hereda la misma llegada.
+     */
+    private static function activeArrivalAt(ManifestLoad $manifest): ?Carbon
+    {
+        if ($manifest->transport_route_stop_id === null) {
+            return null;
+        }
+
+        return TransportRouteCheckpoint::query()
+            ->where('transport_route_stop_id', $manifest->transport_route_stop_id)
+            ->where('checkpoint_type', TransportRouteCheckpoint::TYPE_ARRIVAL)
+            ->active()
+            ->first(['id', 'recorded_at'])?->recorded_at;
     }
 
     /**

@@ -62,6 +62,7 @@ class TransportScheduleWorkflowSeeder extends Seeder
     {
         $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
         $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
+        $conductorAuxiliar = Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail();
 
         $workflow = Workflow::query()->updateOrCreate(
             ['tenant_organization_id' => null, 'code' => 'TRANSPORT_SCHEDULE'],
@@ -105,6 +106,14 @@ class TransportScheduleWorkflowSeeder extends Seeder
         foreach ([['BOR', 'CONF'], ['CONF', 'EJEC'], ['EJEC', 'FIN'], ['EJEC', 'CANC']] as [$from, $to]) {
             $this->createTransition($version->id, $from, $to, roleId: $logistica->id);
             $this->createTransition($version->id, $from, $to, roleId: $administrador->id);
+        }
+
+        // Spec 014 (research R7): el Conductor/Auxiliar ejecuta su recorrido
+        // -- En ruta (CONF->EJEC), Recogido (EJEC->FIN) y No recogido
+        // (EJEC->CANC). Nunca en las aristas de planificación (BOR->CONF ni
+        // las cancelaciones desde BOR/PEND/PROG/CONF).
+        foreach ([['CONF', 'EJEC'], ['EJEC', 'FIN'], ['EJEC', 'CANC']] as [$from, $to]) {
+            $this->createTransition($version->id, $from, $to, roleId: $conductorAuxiliar->id);
         }
 
         // Cancelación (CU-028) -- desde cualquier estado no-operativo.

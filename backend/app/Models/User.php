@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
@@ -91,6 +92,18 @@ class User extends Authenticatable
     public function status(): BelongsTo
     {
         return $this->belongsTo(UserStatus::class, 'user_status_id');
+    }
+
+    /**
+     * Spec 014 (US3, T038, FR-020, research R6): ficha de personal de
+     * transporte ligada a la cuenta Conductor/Auxiliar (1 a 1 por
+     * `transport_personnel.user_id`). La alcance por asignación la decide
+     * `CollectionRoutePolicy::isAssignedTo()`, que además exige ficha activa
+     * de la organización del usuario.
+     */
+    public function transportPersonnel(): HasOne
+    {
+        return $this->hasOne(TransportPersonnel::class);
     }
 
     /**

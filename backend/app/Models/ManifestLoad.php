@@ -6,6 +6,7 @@ use App\Models\Concerns\HasUuid;
 use Database\Factories\ManifestLoadFactory;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use App\Policies\CollectionRoutePolicy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -59,8 +60,11 @@ class ManifestLoad extends Model
     /** Spec 013 (P2, RN-195). */
     public const STATUS_VOIDED = 'VOIDED';
 
-    /** Spec 013 (FR-010): versión de la plantilla del PDF. */
-    public const TEMPLATE_VERSION = 'v2';
+    /**
+     * Spec 013 (FR-010): versión de la plantilla del PDF. Spec 014 (FR-012):
+     * v3 -- hora de llegada al punto y hora de generación, en hora de Bogotá.
+     */
+    public const TEMPLATE_VERSION = 'v3';
 
     /** Spec 013 (FR-021, R6): años de conservación desde la firma. */
     public const RETENTION_YEARS = 5;
@@ -247,6 +251,33 @@ class ManifestLoad extends Model
         return $schedule?->destinationBranch?->organization_id === $tenantId
             || ($schedule?->wasteServiceRequest?->flow_type === WasteServiceRequest::FLOW_CHAIN
                 && $schedule->wasteServiceRequest->gestor_organization_id === $tenantId);
+    }
+
+    /**
+     * Spec 014 (US3, T037, R7): misma regla que
+     * `ManifestLoadPolicy::withinAssignment()`, en SQL. Sin alcance por
+     * asignación no filtra; con él, solo los manifiestos de paradas de los
+     * recorridos donde la ficha del actor es conductor o auxiliar.
+     *
+     * @param  Builder<ManifestLoad>  $query
+     */
+    public function scopeWithinAssignment(Builder $query, User $actor): void
+    {
+        if (! CollectionRoutePolicy::seesOnlyAssigned($actor)) {
+            return;
+        }
+
+        $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
+
+        if ($personnel === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereIn('manifest_loads.transport_route_stop_id', TransportRouteStop::query()
+            ->whereIn('transport_route_id', CollectionRoutePolicy::assignedRoutes($personnel)->select('transport_routes.id'))
+            ->select('transport_route_stops.id'));
     }
 
     /**

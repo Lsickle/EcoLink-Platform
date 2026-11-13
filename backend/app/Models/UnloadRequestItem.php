@@ -64,6 +64,32 @@ class UnloadRequestItem extends Model
         return $this->belongsTo(TransportScheduleItem::class);
     }
 
+    /**
+     * Spec 014 (US5, FR-032, contracts §3): ids de las líneas cuyo residuo se
+     * agregó en el punto ("Incluido en sitio a solicitud del Generador"), en
+     * una sola consulta.
+     *
+     * @param  iterable<UnloadRequestItem>  $lines
+     * @return list<int>
+     */
+    public static function addedOnSiteLineIds(iterable $lines): array
+    {
+        $scheduleItemIds = collect($lines)->pluck('transport_schedule_item_id', 'id')->filter();
+
+        if ($scheduleItemIds->isEmpty()) {
+            return [];
+        }
+
+        $addedScheduleItemIds = TransportScheduleItem::withTrashed()
+            ->whereIn('id', $scheduleItemIds->unique()->values()->all())
+            ->whereHas('wasteServiceRequestItem', fn (Builder $query) => $query->withTrashed()->whereNotNull('added_on_site_at'))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return $scheduleItemIds->filter(fn ($scheduleItemId) => in_array((int) $scheduleItemId, $addedScheduleItemIds, true))->keys()->map(fn ($id) => (int) $id)->values()->all();
+    }
+
     public function originBranch(): BelongsTo
     {
         return $this->belongsTo(Branch::class, 'origin_branch_id');

@@ -114,8 +114,13 @@ dataset('aristas del planificador de recorridos (spec 012)', [
     ['BOR', 'CONF'], ['CONF', 'EJEC'], ['EJEC', 'FIN'], ['EJEC', 'CANC'], ['BOR', 'CANC'], ['CONF', 'CANC'],
 ]);
 
-test('las aristas del planificador quedan autorizadas para LOGÍSTICA y ADMINISTRADOR (spec 012, FR-013)', function (string $from, string $to) {
-    $roleIds = Role::query()->whereIn('code', ['LOGÍSTICA', 'ADMINISTRADOR'])->pluck('id')->sort()->values()->all();
+// Spec 014 (research R7): CONDUCTOR_AUXILIAR además en las de ejecución
+// (CONF->EJEC, EJEC->FIN, EJEC->CANC), nunca en BOR->CONF ni en las cancelaciones de planificación.
+test('las aristas del planificador quedan autorizadas para LOGÍSTICA y ADMINISTRADOR (spec 012, FR-013; spec 014 R7)', function (string $from, string $to) {
+    $codes = in_array("{$from}->{$to}", ['CONF->EJEC', 'EJEC->FIN', 'EJEC->CANC'], true)
+        ? ['LOGÍSTICA', 'ADMINISTRADOR', 'CONDUCTOR_AUXILIAR']
+        : ['LOGÍSTICA', 'ADMINISTRADOR'];
+    $roleIds = Role::query()->whereIn('code', $codes)->pluck('id')->sort()->values()->all();
     $version = Workflow::query()->where('code', 'TRANSPORT_SCHEDULE')->firstOrFail()->currentVersion;
 
     $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', $to)->firstOrFail();

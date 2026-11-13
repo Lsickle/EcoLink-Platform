@@ -13,18 +13,22 @@ use App\Models\Municipality;
 use App\Models\Organization;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
+use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Policies\CollectionRoutePolicy;
+use App\Services\CollectionRouteCheckpointRejected;
+use App\Services\CollectionRouteCheckpoints;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLifecycle;
 use App\Services\CollectionRouteMissingManifests;
 use App\Services\ManifestLoadVersionConflict;
 use App\Services\CollectionRouteVersionConflict;
+use App\Services\CollectionStopAdditionalWaste;
 use App\Services\Geo\Contracts\RouteOptimizer;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\Exceptions\GeoException;
@@ -42,6 +46,7 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -79,7 +84,8 @@ class CollectionRouteController extends Controller
     public function index(Request $request): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->viewAny($actor), 403, 'No tiene permiso para consultar recorridos.');
+        $assignedOnly = CollectionRoutePolicy::seesOnlyAssigned($actor);
+        abort_unless($assignedOnly || $this->policy->viewAny($actor), 403, 'No tiene permiso para consultar recorridos.');
 
         $filters = $request->validate([
             'date_from' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
@@ -89,6 +95,10 @@ class CollectionRouteController extends Controller
             'organization_id' => ['sometimes', 'nullable', 'integer'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
         ]);
+
+        if ($assignedOnly) {
+            return $this->assignedIndex($actor, $filters);
+        }
 
         $tenantId = $actor->tenant_organization_id;
 
@@ -122,6 +132,41 @@ class CollectionRouteController extends Controller
         return response()->json([
             'data' => $data,
             'meta' => ['current_page' => $routes->currentPage(), 'last_page' => $routes->lastPage(), 'total' => $routes->total()],
+        ]);
+    }
+
+    /**
+     * Spec 014 (US3, T036, FR-020, FR-021, contracts §4): el Conductor/Auxiliar
+     * ve solo los recorridos donde su ficha es conductor o auxiliar. Sin
+     * ficha ligada (o inactiva) -> vacío con `meta.unlinked: true`.
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    private function assignedIndex(User $actor, array $filters): JsonResponse
+    {
+        $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
+
+        if ($personnel === null) {
+            return response()->json(['data' => [], 'meta' => ['current_page' => 1, 'last_page' => 1, 'total' => 0, 'unlinked' => true]]);
+        }
+
+        $routes = CollectionRoutePolicy::assignedRoutes($personnel)
+            ->when($filters['date_from'] ?? null, fn (Builder $query, $date) => $query->whereDate('route_date', '>=', $date))
+            ->when($filters['date_to'] ?? null, fn (Builder $query, $date) => $query->whereDate('route_date', '<=', $date))
+            ->when($filters['status'] ?? null, fn (Builder $query, $code) => $query->whereHas('transportStatus', fn ($query) => $query->where('code', $code)))
+            ->when($filters['vehicle_id'] ?? null, fn (Builder $query, $vehicleId) => $query->where('vehicle_id', $vehicleId))
+            ->with(['transportStatus:id,code,name', 'vehicle:id,plate_number'])
+            ->withExists(['stops as has_exclusive_pickup' => fn (Builder $query) => $query->whereHas('transportSchedule.wasteServiceRequest', fn ($query) => $query->where('is_exclusive_service', true))])
+            ->orderByDesc('departure_at')
+            ->paginate($filters['per_page'] ?? 15);
+
+        $data = $routes->getCollection()->map(fn (TransportRoute $route) => [
+            ...self::summary($route), 'vehicle' => $route->vehicle?->only(['id', 'plate_number']), 'route_date' => $route->route_date?->toDateString(), 'read_only' => false,
+        ])->values();
+
+        return response()->json([
+            'data' => $data,
+            'meta' => ['current_page' => $routes->currentPage(), 'last_page' => $routes->lastPage(), 'total' => $routes->total(), 'unlinked' => false],
         ]);
     }
 
@@ -265,6 +310,8 @@ class CollectionRouteController extends Controller
 
         $pendingItems = fn ($query) => $query
             ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+            // Spec 014 (FR-035): el residuo adicional retirado no se vuelve a programar.
+            ->whereNull('withdrawn_at')
             ->whereDoesntHave('activeTransportScheduleItem');
 
         $page = $this->filteredPendingQuery($organizationId, $filters)
@@ -364,6 +411,7 @@ class CollectionRouteController extends Controller
         $rows = $this->filteredPendingQuery($organizationId, $filters)
             ->withCount(['items as unscheduled_items_count' => fn ($query) => $query
                 ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+                ->whereNull('withdrawn_at')
                 ->whereDoesntHave('activeTransportScheduleItem')])
             ->with([
                 'organization:id,legal_name',
@@ -936,24 +984,147 @@ class CollectionRouteController extends Controller
         });
     }
 
+    /**
+     * Spec 014 (FR-010, aclaración 8, research R3): "Finalizar" se retiró; el
+     * recorrido se finaliza con la salida del último punto. Quien no ejecuta
+     * el recorrido sigue recibiendo 403 (no se revela nada nuevo).
+     */
     public function finish(Request $request, TransportRoute $route): JsonResponse
     {
-        return $this->execute($request, $route, 'finish', [], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteExecution::finish($route, $data['expected_version'], $actor));
+        abort_unless($this->policy->execute($request->user(), $route), 403, 'No tiene acceso a este recorrido.');
+
+        return response()->json(['message' => 'El recorrido se finaliza al registrar la salida del último punto.'], 410);
+    }
+
+    /** Spec 014 (FR-002, FR-009, CU-037.3, RN-186): "Registrar llegada". */
+    public function arrive(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        return $this->execute($request, $route, 'arrive', [], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteCheckpoints::arrive($route, $stop, $data['expected_version'], $actor));
+    }
+
+    /** Spec 014 (FR-002, FR-007, FR-008, FR-010, CU-035.5): "Registrar salida" de un punto. */
+    public function depart(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        return $this->execute($request, $route, 'depart', [], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteCheckpoints::depart($route, $stop, $data['expected_version'], $actor));
+    }
+
+    /**
+     * Spec 014 (US4, FR-014 a FR-018, research R5): anular una marca de paso
+     * con motivo. Solo con `transport_routes.void_checkpoint`; evento de
+     * seguridad `COLLECTION_ROUTE_CHECKPOINT_VOIDED`.
+     */
+    public function voidCheckpoint(Request $request, TransportRoute $route, TransportRouteCheckpoint $checkpoint): JsonResponse
+    {
+        return $this->execute(
+            $request,
+            $route,
+            'checkpoint_voided',
+            ['reason' => ['required', 'string', 'min:3', 'max:1000']],
+            fn (TransportRoute $route, User $actor, array $data) => CollectionRouteCheckpoints::void($route, $checkpoint, $actor, $data['reason'], $data['expected_version']),
+            'voidCheckpoint',
+        );
+    }
+
+    /**
+     * Spec 014 (US5, FR-028, FR-029, contracts §3): residuos que Logística
+     * puede agregar en el punto y descargues donde pueden ir. Solo
+     * `manage()` (`transport_schedules.update`): el Conductor/Auxiliar no.
+     */
+    public function additionalWastes(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        abort_unless($this->policy->manage($request->user(), $route), 403, 'No tiene acceso a este recorrido.');
+
+        try {
+            return response()->json(CollectionStopAdditionalWaste::eligible($route, $stop));
+        } catch (CollectionRouteCheckpointRejected $rejected) {
+            return response()->json($rejected->body(), 422);
+        }
+    }
+
+    /**
+     * Spec 014 (US5, FR-030 a FR-032, contracts §3): agrega el residuo al
+     * servicio, a la carga del punto y a la Solicitud de Descargue elegida.
+     * Evento de seguridad `COLLECTION_ROUTE_ADDITIONAL_WASTE_ADDED`.
+     */
+    public function addAdditionalWaste(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer'],
+            'waste_treatment_approval_id' => ['required', 'integer'],
+            'unload_stop_id' => ['required', 'integer'],
+        ]);
+
+        return $this->withVersionConflict(function () use ($request, $route, $stop, $actor, $data) {
+            try {
+                $result = CollectionStopAdditionalWaste::add($route, $stop, $data['expected_version'], $data['waste_treatment_approval_id'], $data['unload_stop_id'], $actor);
+            } catch (CollectionRouteCheckpointRejected $rejected) {
+                return response()->json($rejected->body(), 422);
+            }
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ADDITIONAL_WASTE_ADDED', 'SUCCESS', "Recorrido '{$result['route']->route_code}': residuo adicional agregado en el punto.", $actor, [
+                'transport_route_id' => $result['route']->id, 'organization_id' => $result['route']->organization_id, 'stop_id' => $stop->id,
+                'waste_service_request_item_id' => $result['item']->id, 'waste_treatment_approval_id' => $data['waste_treatment_approval_id'],
+                'unload_stop_id' => $data['unload_stop_id'],
+            ]);
+
+            return response()->json([
+                'collection_route' => CollectionRouteResource::present($result['route'], self::exposesOrganization()),
+                'warnings' => $result['warnings'],
+            ], 201);
+        });
+    }
+
+    /**
+     * Spec 014 (US5, FR-035, contracts §3): retira con motivo un residuo
+     * agregado en el punto, antes de Recogido. Evento
+     * `COLLECTION_ROUTE_ADDITIONAL_WASTE_WITHDRAWN`.
+     */
+    public function withdrawAdditionalWaste(Request $request, TransportRoute $route, TransportRouteStop $stop, int $item): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $data = $request->validate([
+            'expected_version' => ['required', 'integer'],
+            'reason' => ['required', 'string', 'min:3', 'max:2000'],
+        ]);
+
+        return $this->withVersionConflict(function () use ($request, $route, $stop, $item, $actor, $data) {
+            try {
+                $result = CollectionStopAdditionalWaste::withdraw($route, $stop, $data['expected_version'], $item, $data['reason'], $actor);
+            } catch (CollectionRouteCheckpointRejected $rejected) {
+                return response()->json($rejected->body(), 422);
+            }
+
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_ADDITIONAL_WASTE_WITHDRAWN', 'SUCCESS', "Recorrido '{$result['route']->route_code}': residuo adicional retirado del punto.", $actor, [
+                'transport_route_id' => $result['route']->id, 'organization_id' => $result['route']->organization_id, 'stop_id' => $stop->id,
+                'waste_service_request_item_id' => $result['item']->id,
+            ]);
+
+            return response()->json(['collection_route' => CollectionRouteResource::present($result['route'], self::exposesOrganization())]);
+        });
     }
 
     /**
      * @param  array<string, mixed>  $rules
      * @param  callable(TransportRoute, User, array<string, mixed>): TransportRoute  $action
+     * @param  'execute'|'voidCheckpoint'  $ability
      */
-    private function execute(Request $request, TransportRoute $route, string $event, array $rules, callable $action): JsonResponse
+    private function execute(Request $request, TransportRoute $route, string $event, array $rules, callable $action, string $ability = 'execute'): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        // Spec 014 (research R7): las acciones de ejecución usan `execute()`;
+        // la anulación de marcas, `voidCheckpoint()` (R5).
+        abort_unless($this->policy->{$ability}($actor, $route), 403, 'No tiene acceso a este recorrido.');
         $data = $request->validate(['expected_version' => ['required', 'integer'], ...$rules]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data, $event, $action) {
             try {
                 $updated = $action($route, $actor, $data);
+            } catch (CollectionRouteCheckpointRejected $rejected) {
+                // Spec 014 (contracts §1): 422 con `code` por causa del orden estricto.
+                return response()->json($rejected->body(), 422);
             } catch (CollectionRouteMissingManifests $missing) {
                 // Spec 013 (RN-193, contracts "unload"): 422 con la lista para enlazar.
                 return response()->json([
@@ -966,6 +1137,7 @@ class CollectionRouteController extends Controller
             $this->logSecurityEvent($request, 'COLLECTION_ROUTE_'.strtoupper($event), 'SUCCESS', "Recorrido '{$updated->route_code}': {$event}.", $actor, [
                 'transport_route_id' => $updated->id, 'organization_id' => $updated->organization_id,
                 'stop_id' => $request->route('stop')?->id,
+                'checkpoint_id' => $request->route('checkpoint')?->id,
             ]);
 
             return response()->json(['collection_route' => CollectionRouteResource::present($updated, self::exposesOrganization())]);
@@ -990,12 +1162,23 @@ class CollectionRouteController extends Controller
         } catch (QueryException|DeadlockException $exception) {
             // `DeadlockException` ya es, por definición, un error de concurrencia
             // (Laravel la lanza en transacciones anidadas, con código 0).
-            if (! $exception instanceof DeadlockException && ! $this->causedByConcurrencyError($exception)) {
+            if (! $exception instanceof DeadlockException && ! $this->causedByConcurrencyError($exception) && ! self::isDuplicateCheckpoint($exception)) {
                 throw $exception;
             }
 
             return response()->json(['message' => 'Otra operación modificó el recorrido o sus solicitudes al mismo tiempo. Recárguelo e intente de nuevo.'], 409);
         }
+    }
+
+    /**
+     * Spec 014 (FR-005, T015): dos marcas iguales a la vez que pasaron las
+     * dos la validación; el índice único parcial rechaza la segunda. Con el
+     * `lockForUpdate()` del recorrido no debería ocurrir, pero nunca es 500.
+     */
+    private static function isDuplicateCheckpoint(QueryException|DeadlockException $exception): bool
+    {
+        return $exception instanceof UniqueConstraintViolationException
+            && str_contains($exception->getMessage(), 'transport_route_checkpoints_active_unique');
     }
 
     /**

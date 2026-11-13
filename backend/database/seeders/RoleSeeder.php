@@ -31,6 +31,13 @@ use Illuminate\Database\Seeder;
  * los permisos de `wastes.*`/`treatment_approvals.*`/`preapproved_wastes.*`
  * -- ver RolePermissionSeeder para el reparto exacto (declaración universal
  * vs. evaluación exclusiva de Gestor).
+ *
+ * `CONDUCTOR_AUXILIAR` (spec 014, data-model §5, research R6/R7): rol de
+ * sistema "Conductor/Auxiliar" para la cuenta ligada a una ficha de
+ * personal (`transport_personnel.user_id`). Solo ejecuta los recorridos
+ * donde su ficha es conductor o auxiliar y firma/lee sus manifiestos; nada
+ * de planificación. `priority_level=5`: debajo de OPERACIONES (4), criterio
+ * de este lote (no hay escala confirmada por el negocio).
  */
 class RoleSeeder extends Seeder
 {
@@ -97,6 +104,19 @@ class RoleSeeder extends Seeder
                 'is_system' => true,
                 'is_editable' => false,
                 'priority_level' => 4,
+                'is_active' => true,
+            ],
+        );
+
+        Role::query()->updateOrCreate(
+            ['code' => 'CONDUCTOR_AUXILIAR'],
+            [
+                'tenant_organization_id' => null,
+                'name' => 'Conductor/Auxiliar',
+                'description' => 'Ejecuta los recorridos asignados: horas de llegada y salida, Recogido, No recogido, Descargado y firmas en sitio.',
+                'is_system' => true,
+                'is_editable' => false,
+                'priority_level' => 5,
                 'is_active' => true,
             ],
         );

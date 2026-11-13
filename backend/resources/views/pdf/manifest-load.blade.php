@@ -2,6 +2,9 @@
     Spec 013 -- plantilla del manifiesto de cargue (FR-009, FR-010, research R1.4).
     v2 (2026-11-11): marca de agua en mosaico, "Página X de Y", totales de Kg y m³
     y bloque de firmas sin partir entre páginas.
+    v3 (spec 014, FR-012, FR-027): "Hora de llegada al punto" y "Hora de
+    generación del manifiesto" en vez de "Fecha y hora de la recolección";
+    todas las horas en hora de Bogotá (no la zona de la instantánea).
     Propuesta estándar, ajustable cuando haya un formato oficial (decisión 7).
     Todo texto pasa por {{ }}. Las únicas salidas sin escapar son los data-URI
     de las firmas, que arma el servidor desde PNG recodificados con GD.
@@ -24,7 +27,7 @@
         h2 { font-size: 10pt; color: #15803d; margin: 10px 0 4px 0; border-bottom: 1px solid #d1d5db; }
         table { width: 100%; border-collapse: collapse; }
         table.data td { padding: 2px 4px; vertical-align: top; }
-        table.data td.label { width: 28%; color: #4b5563; }
+        table.data td.label { width: 34%; color: #4b5563; }
         table.lines th { background: #ecfdf5; text-align: left; padding: 3px; border: 1px solid #d1d5db; font-size: 8pt; }
         table.lines td { padding: 3px; border: 1px solid #d1d5db; }
         table.lines td.number { text-align: right; }
@@ -63,7 +66,8 @@
         <tr><td class="label">NIT</td><td>{{ $snapshot['generator']['tax_id'] ?? '' }}</td></tr>
         <tr><td class="label">Sede de recolección</td><td>{{ $snapshot['branch']['name'] ?? '' }}</td></tr>
         <tr><td class="label">Dirección</td><td>{{ collect([$snapshot['branch']['address'] ?? null, $snapshot['branch']['municipality'] ?? null])->filter()->implode(', ') }}</td></tr>
-        <tr><td class="label">Fecha y hora de la recolección</td><td>{{ $collectedAt }} (hora local, {{ $timezone }})</td></tr>
+        <tr><td class="label">Hora de llegada al punto</td><td>{{ $arrivedAt }}</td></tr>
+        <tr><td class="label">Hora de generación del manifiesto</td><td>{{ $collectedAt }}</td></tr>
     </table>
 
     <h2>Transporte</h2>
@@ -87,7 +91,16 @@
             @foreach ($snapshot['lines'] ?? [] as $line)
                 <tr>
                     <td>{{ $line['line_number'] ?? '' }}</td>
-                    <td>{{ $line['waste']['name'] ?? '' }}@if (! empty($line['waste']['code']))<br><span class="muted">{{ $line['waste']['code'] }}</span>@endif</td>
+                    <td>
+                        {{ $line['waste']['name'] ?? '' }}
+                        @if (! empty($line['waste']['code']))
+                            <br><span class="muted">{{ $line['waste']['code'] }}</span>
+                        @endif
+                        {{-- Spec 014 (US5, FR-033): residuo agregado en el punto. --}}
+                        @if (! empty($line['added_on_site']))
+                            <br><span class="muted">Incluido en sitio a solicitud del Generador</span>
+                        @endif
+                    </td>
                     <td>{{ $line['classification']['stream'] ?? '—' }}</td>
                     <td>{{ empty($line['classification']['hazard']) ? '—' : implode(', ', $line['classification']['hazard']) }}</td>
                     <td class="number">{{ \App\Services\ColombianNumber::format($line['quantity'] ?? null) ?? '' }}</td>

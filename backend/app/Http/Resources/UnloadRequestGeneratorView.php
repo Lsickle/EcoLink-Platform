@@ -51,6 +51,8 @@ class UnloadRequestGeneratorView
             ->orderBy('line_number')
             ->get();
 
+        // Spec 014 (US5, contracts §3): residuo agregado en el punto.
+        $addedOnSite = UnloadRequestItem::addedOnSiteLineIds($lines);
         $ownBranch = $lines->first()?->originBranch;
         $ownOrganization = $lines->first()?->generatorOrganization;
         $isChain = $unloadRequest->isChainForGenerator($generatorOrganizationId);
@@ -74,6 +76,7 @@ class UnloadRequestGeneratorView
             'origin_organization' => $ownOrganization?->only(['id', 'legal_name']),
             'items' => $lines->map(fn (UnloadRequestItem $line) => [
                 'id' => $line->id,
+                'added_on_site' => in_array($line->id, $addedOnSite, true),
                 'line_number' => $line->line_number,
                 'waste' => $line->waste?->only(['id', 'name', 'code']),
                 'requested_quantity' => CollectionRouteResource::number($line->requested_quantity),

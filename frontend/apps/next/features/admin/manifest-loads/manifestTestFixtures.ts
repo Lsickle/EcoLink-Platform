@@ -64,6 +64,7 @@ export function manifestDetail(overrides: Partial<ManifestLoadDetail> = {}): Man
     vehicle: { plate_number: 'TSX123' },
     driver: { full_name: 'Pedro Gómez', document_type: 'CC', document_number: '1012345' },
     destination_plant: { name: 'Planta Mosquera', address: 'Km 3 vía Mosquera' },
+    arrived_at: null,
     collected_at: '2026-11-12T15:20:00Z',
     load_date: '2026-11-12',
     items: preview.lines,

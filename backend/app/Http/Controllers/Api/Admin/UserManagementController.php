@@ -10,6 +10,7 @@ use App\Models\SecurityLog;
 use App\Models\User;
 use App\Models\UserInvitation;
 use App\Models\UserRole;
+use App\Services\TransportPersonnelUserLink;
 use App\Models\UserStatus;
 use App\Services\PasswordResetOtpService;
 use App\Services\LinkedGeneratorOrganizationPresenter;
@@ -466,7 +467,7 @@ class UserManagementController extends Controller
         // la segunda revocación concurrente espera a que la primera
         // confirme (o revierta) antes de poder contar, viendo siempre el
         // estado ya actualizado.
-        DB::transaction(function () use ($user, $role) {
+        $unlinkedPersonnel = DB::transaction(function () use ($request, $user, $role) {
             $activeUserRoles = UserRole::query()
                 ->where('user_id', $user->id)
                 ->where('is_active', true)
@@ -492,6 +493,12 @@ class UserManagementController extends Controller
             }
 
             $pivot->forceFill(['is_active' => false])->save();
+
+            // Spec 014 (US3, T034, data-model §2): sin el rol Conductor/Auxiliar
+            // la cuenta deja de estar ligada a su ficha, en esta transacción.
+            return $role->code === TransportPersonnelUserLink::ROLE_CODE
+                ? TransportPersonnelUserLink::unlinkUser($user, $request->user())
+                : null;
         });
 
         $this->logSecurityEvent(
@@ -499,6 +506,14 @@ class UserManagementController extends Controller
             "Rol '{$role->code}' revocado al usuario '{$user->username}'.", $request->user(),
             ['role_id' => $role->id, 'target_user_id' => $user->id],
         );
+
+        if ($unlinkedPersonnel !== null) {
+            $this->logSecurityEvent(
+                $request, 'TRANSPORT_PERSONNEL_USER_UNLINKED', 'SUCCESS',
+                "Cuenta '{$user->username}' desligada del conductor #{$unlinkedPersonnel->id} al revocar el rol.", $request->user(),
+                ['transport_personnel_id' => $unlinkedPersonnel->id, 'organization_id' => $unlinkedPersonnel->organization_id, 'target_user_id' => $user->id],
+            );
+        }
 
         return response()->json(['message' => 'Rol revocado.']);
     }

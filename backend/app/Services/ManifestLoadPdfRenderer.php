@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Models\File;
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadSignature;
-use App\Models\Organization;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File as Filesystem;
@@ -29,12 +28,21 @@ use Throwable;
  * emisión guardada en la instantánea. Las firmas entran como
  * data-URI de PNG recodificados (`SignatureImageValidator`); cualquier otro
  * valor se rechaza antes de llegar a la plantilla.
+ *
+ * Plantilla v3 (spec 014, FR-012, FR-027, research R8): "Hora de llegada al
+ * punto" (`arrived_at`, "—" en los anteriores) y "Hora de generación del
+ * manifiesto" (`collected_at`) en lugar de "Fecha y hora de la recolección".
+ * Todas las horas, firmas incluidas, en hora de Bogotá: se ignora el
+ * `timezone` de la instantánea (aclaración 11).
  */
 final class ManifestLoadPdfRenderer
 {
     public const CATEGORY_PDF = 'MANIFEST_PDF';
 
     public const CATEGORY_SIGNATURE = 'SIGNATURE';
+
+    /** Spec 014 (FR-027, aclaración 11). */
+    public const DISPLAY_TIMEZONE = 'America/Bogota';
 
     private const ROLE_LABELS = [
         ManifestLoadSignature::ROLE_REPRESENTATIVE => 'Encargado del Generador',
@@ -47,11 +55,9 @@ final class ManifestLoadPdfRenderer
      */
     public static function renderHtml(array $snapshot, array $signatures, string $documentHash): string
     {
-        $timezone = $snapshot['timezone'] ?? Organization::DEFAULT_TIMEZONE;
-
         usort($signatures, fn (array $a, array $b) => array_search($a['role'], ManifestLoadSignature::ROLES, true) <=> array_search($b['role'], ManifestLoadSignature::ROLES, true));
 
-        $prepared = array_map(function (array $signature) use ($timezone) {
+        $prepared = array_map(function (array $signature) {
             if (! preg_match('#^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$#', (string) ($signature['image_data_uri'] ?? ''))) {
                 throw new InvalidArgumentException('La imagen de la firma debe ser un data-URI PNG generado por el servidor.');
             }
@@ -59,7 +65,7 @@ final class ManifestLoadPdfRenderer
             return [
                 ...$signature,
                 'label' => self::ROLE_LABELS[$signature['role']] ?? $signature['role'],
-                'signed_at_local' => self::local($signature['signed_at'] ?? null, $timezone),
+                'signed_at_local' => self::local($signature['signed_at'] ?? null),
                 'is_registered_contact' => (bool) ($signature['is_registered_contact'] ?? false),
             ];
         }, $signatures);
@@ -68,8 +74,8 @@ final class ManifestLoadPdfRenderer
             'snapshot' => $snapshot,
             'signatures' => $prepared,
             'groupedHash' => trim(chunk_split($documentHash, 8, ' ')),
-            'collectedAt' => self::local($snapshot['collected_at'] ?? null, $timezone),
-            'timezone' => $timezone,
+            'arrivedAt' => self::local($snapshot['arrived_at'] ?? null),
+            'collectedAt' => self::local($snapshot['collected_at'] ?? null),
             'logoPath' => 'file://'.resource_path('pdf/ecolink-360-logo.png'),
             'templateVersion' => ManifestLoad::TEMPLATE_VERSION,
             'totals' => self::totals($snapshot['lines'] ?? []),
@@ -224,12 +230,13 @@ final class ManifestLoadPdfRenderer
         return ['count' => count($lines), 'weight_kg' => $sum('actual_weight_kg'), 'volume_m3' => $sum('actual_volume_m3')];
     }
 
-    private static function local(mixed $value, string $timezone): string
+    /** Spec 014 (FR-027): siempre en hora de Bogotá; "—" sin valor. */
+    private static function local(mixed $value): string
     {
         if ($value === null || $value === '') {
             return '—';
         }
 
-        return Carbon::parse($value)->setTimezone($timezone)->format('d/m/Y H:i');
+        return Carbon::parse($value)->setTimezone(self::DISPLAY_TIMEZONE)->format('d/m/Y H:i');
     }
 }

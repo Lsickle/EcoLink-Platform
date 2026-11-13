@@ -50,6 +50,17 @@ class TransportPersonnel extends Model
         return $this->belongsTo(Person::class);
     }
 
+    /**
+     * Spec 014 (data-model §2, research R6, FR-022a): cuenta Conductor/Auxiliar
+     * ligada a la ficha, 1 a 1. La liga el servicio (forceFill), con sus
+     * validaciones; `user_id` no va en $fillable para que el CRUD de fichas
+     * no pueda ligar una cuenta sin pasar por ellas.
+     */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
     public function createdBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

@@ -47,6 +47,11 @@ class WasteServiceRequestItem extends Model
             'calculated_volume' => 'decimal:3',
             'is_active' => 'boolean',
             'metadata' => 'array',
+            // Spec 014 (data-model §3): las escribe el servicio del residuo
+            // adicional con forceFill; no van en $fillable.
+            'added_on_site_at' => 'datetime',
+            'on_site_plant_warning' => 'boolean',
+            'withdrawn_at' => 'datetime',
         ];
     }
 
@@ -99,5 +104,29 @@ class WasteServiceRequestItem extends Model
     public function activeTransportScheduleItem(): HasOne
     {
         return $this->hasOne(TransportScheduleItem::class)->where('is_active', true);
+    }
+
+    /** Spec 014 (FR-030): quién incluyó el residuo en el punto. */
+    public function addedOnSiteBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'added_on_site_by');
+    }
+
+    /** Spec 014 (FR-030): parada donde se agregó. */
+    public function addedOnSiteStop(): BelongsTo
+    {
+        return $this->belongsTo(TransportRouteStop::class, 'added_on_site_stop_id');
+    }
+
+    /** Spec 014 (FR-035): quién lo retiró antes de Recogido. */
+    public function withdrawnBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'withdrawn_by');
+    }
+
+    /** Spec 014 (FR-030): "Incluido en sitio a solicitud del Generador". */
+    public function isAddedOnSite(): bool
+    {
+        return $this->added_on_site_at !== null;
     }
 }

@@ -19,6 +19,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\ManifestLoadScenario;
 
 // Spec 012: correcciones de la revisión de seguridad (2026-11-09) y de los
 // cambios pedidos después (MEDIO 3, organization_id para EcoLink).
@@ -57,6 +58,9 @@ function srfChainRoute($test): array
 
 function srfRouteAction($test, TransportRoute $route, string $path, array $body = [], $actor = null)
 {
+    // Spec 014 (FR-006, T023): las acciones del punto exigen la llegada.
+    ManifestLoadScenario::arriveBeforeOutcome($test, $route, $path, $actor ?? $test->s->subgestorUser);
+
     return $test->actingAs($actor ?? $test->s->subgestorUser)->postJson("/api/admin/collection-routes/{$route->id}/{$path}", [
         'expected_version' => $route->fresh()->version, ...$body,
     ]);

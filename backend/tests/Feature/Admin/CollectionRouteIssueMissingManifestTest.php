@@ -51,12 +51,18 @@ test('genera el manifiesto GENERATED con las cantidades reales que ya tenía la 
         ->and($response->json('collection_route.stops.0.can_generate_manifest'))->toBeFalse();
 
     // RN-193 sigue aplicando hasta que se firme.
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->pickupB, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupB->id}/not-collected", ['expected_version' => $route->version, 'reason' => 'Cerrado.'])->assertOk();
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertUnprocessable();
 
     $this->m->signBoth($manifest);
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertOk();
 });

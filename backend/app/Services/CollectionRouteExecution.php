@@ -10,6 +10,7 @@ use App\Models\TransportScheduleItem;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Notifications\CollectionScheduleNotification;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -27,6 +28,12 @@ use Illuminate\Validation\ValidationException;
  *     de la planta toma lo real) o SKIPPED si nada se recogió para ella;
  *   --finish--> Finalizado: todas las paradas resueltas; ya no se edita.
  *
+ * Spec 014 (US1, research R3/R4): `start` es la salida del punto de inicio
+ * (crea la marca y `started_at` toma su hora); Recogido, No recogido y
+ * Descargado exigen la llegada vigente (FR-006); el recorrido ya no se
+ * finaliza a mano: lo hace la salida del último punto
+ * ({@see CollectionRouteCheckpoints::depart()} -> `completeRoute`, FR-010).
+ *
  * Cada acción: transacción, `lockForUpdate()` y `expected_version` (409).
  */
 class CollectionRouteExecution
@@ -37,6 +44,13 @@ class CollectionRouteExecution
     {
         return DB::transaction(function () use ($route, $expectedVersion, $actor) {
             $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+
+            // Spec 014 (FR-018, US4): ya En ruta con la salida del inicio anulada,
+            // solo se vuelve a registrar la marca (422 ALREADY_RECORDED si sigue vigente).
+            if ($locked->statusCode() === 'EJEC') {
+                return CollectionRouteCheckpoints::reRecordStartDeparture($locked, $actor);
+            }
+
             self::assertStatus($locked, 'CONF', 'Solo se puede poner En ruta un recorrido Confirmado.');
 
             // /code-review 2026-11-09 (rendimiento): las paradas se cargan una
@@ -59,8 +73,11 @@ class CollectionRouteExecution
                 }
             }
 
+            // Spec 014 (FR-001, CU-035.5): la salida del inicio, en la misma transacción.
+            $departure = CollectionRouteCheckpoints::recordStartDeparture($locked, $actor);
+
             TransportRouteWorkflowService::transition($locked, $actor, 'EJEC', [
-                'started_at' => now(), 'started_by' => $actor->id, 'version' => $locked->version + 1,
+                'started_at' => $departure->recorded_at, 'started_by' => $actor->id, 'version' => $locked->version + 1,
             ]);
 
             return $locked->fresh();
@@ -75,6 +92,8 @@ class CollectionRouteExecution
         return DB::transaction(function () use ($route, $stop, $expectedVersion, $items, $actor) {
             $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
             $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_PICKUP);
+            // Spec 014 (FR-006): primero la llegada.
+            CollectionRouteCheckpoints::assertArrived($stop);
             self::assertStillAuthorized($locked, $stop);
             $schedule = $stop->transportSchedule;
 
@@ -230,6 +249,8 @@ class CollectionRouteExecution
         [$updated, $schedule] = DB::transaction(function () use ($route, $stop, $expectedVersion, $reason, $actor) {
             $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
             $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_PICKUP);
+            // Spec 014 (FR-006): primero la llegada.
+            CollectionRouteCheckpoints::assertArrived($stop);
             // Revisión de seguridad 2026-11-09, segunda pasada (BAJO 6): "No
             // recogido" no exige la autorización vigente; si no, con la
             // Modalidad 3 revocada el recorrido quedaría En ruta para siempre.
@@ -256,6 +277,8 @@ class CollectionRouteExecution
         return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
             $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
             $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_UNLOAD);
+            // Spec 014 (FR-006): primero la llegada.
+            CollectionRouteCheckpoints::assertArrived($stop);
 
             $unresolved = TransportRouteStop::query()
                 ->where('unload_stop_id', $stop->id)
@@ -279,30 +302,31 @@ class CollectionRouteExecution
         });
     }
 
-    public static function finish(TransportRoute $route, int $expectedVersion, User $actor): TransportRoute
+    /**
+     * Spec 012 (FR-030) con spec 014 (FR-010, research R3): paso a Finalizado,
+     * ya sin endpoint propio -- lo llama la salida del último punto, en su
+     * misma transacción y con el recorrido bloqueado. Conserva la validación
+     * de la 012: todas las paradas resueltas. `finished_at` = hora de esa salida.
+     */
+    public static function completeRoute(TransportRoute $locked, User $actor, CarbonInterface $finishedAt): void
     {
-        return DB::transaction(function () use ($route, $expectedVersion, $actor) {
-            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
-            self::assertStatus($locked, 'EJEC', 'Solo se puede finalizar un recorrido En ruta.');
+        self::assertStatus($locked, 'EJEC', 'Solo se puede finalizar un recorrido En ruta.');
 
-            $unresolved = TransportRouteStop::query()
-                ->where('transport_route_id', $locked->id)
-                ->orderBy('stop_sequence')
-                ->get()
-                ->reject(fn (TransportRouteStop $stop) => $stop->isResolved());
+        $unresolved = TransportRouteStop::query()
+            ->where('transport_route_id', $locked->id)
+            ->orderBy('stop_sequence')
+            ->get()
+            ->reject(fn (TransportRouteStop $stop) => $stop->isResolved());
 
-            if ($unresolved->isNotEmpty()) {
-                throw ValidationException::withMessages([
-                    'stops' => ['Faltan por resolver las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').'.'],
-                ]);
-            }
-
-            TransportRouteWorkflowService::transition($locked, $actor, 'FIN', [
-                'finished_at' => now(), 'finished_by' => $actor->id, 'version' => $locked->version + 1,
+        if ($unresolved->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'stops' => ['Faltan por resolver las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').'.'],
             ]);
+        }
 
-            return $locked->fresh();
-        });
+        TransportRouteWorkflowService::transition($locked, $actor, 'FIN', [
+            'finished_at' => $finishedAt, 'finished_by' => $actor->id, 'version' => $locked->version + 1,
+        ]);
     }
 
     /**

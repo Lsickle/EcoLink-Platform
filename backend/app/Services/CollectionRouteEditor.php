@@ -453,6 +453,9 @@ class CollectionRouteEditor
                 $errors[$field] = ['El residuo indicado no pertenece a su organización.'];
             } elseif ($requestItem->itemStatus?->code !== 'ACCEPTED') {
                 $errors[$field] = ['El residuo debe estar Aceptado antes de poder programarse.'];
+            } elseif ($requestItem->withdrawn_at !== null) {
+                // Spec 014 (FR-035): retirado en el punto; queda solo en el historial.
+                $errors[$field] = ['Este residuo se retiró del servicio en el punto de recolección.'];
             } elseif (isset($scheduledElsewhere[(int) $requestItem->id])) {
                 $errors[$field] = ['Este residuo ya está en otro recorrido o programación activa.'];
             }
@@ -1024,6 +1027,8 @@ class CollectionRouteEditor
             }
 
             $treatmentBranches = $stop->transportSchedule?->items
+                // Spec 014 (FR-035): el residuo adicional retirado ya no baja.
+                ->reject(fn (TransportScheduleItem $item) => ! $item->is_active && $item->wasteServiceRequestItem?->withdrawn_at !== null)
                 ->map(fn (TransportScheduleItem $item) => $item->wasteServiceRequestItem?->wasteTreatmentApproval?->branchTreatment?->branch_id)
                 ->filter()
                 ->unique();

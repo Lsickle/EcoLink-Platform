@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\TransportRouteStop;
 use App\Models\PlantReceptionSchedule;
 use App\Models\TransportSchedule;
 use App\Models\TransportStatus;
@@ -7,6 +8,7 @@ use App\Models\UnloadRequest;
 use App\Models\UnloadRequestStatus;
 use Illuminate\Support\Facades\Notification;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\ManifestLoadScenario;
 
 // Spec 012 (FR-018, D9, research R3, T056): el Generador ve en su Solicitud
 // de Cargue sus recolecciones, sin el resto del recorrido. Aislamiento:
@@ -90,6 +92,8 @@ test('FR-018: estados de ejecución (No recogido con motivo) y programaciones vi
     $route = $this->s->confirmRoute($this, $this->s->gestorUser, $route);
     $this->actingAs($this->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/start", ['expected_version' => $route->version])->assertOk();
     $stopId = $route->stops()->where('stop_type', 'PICKUP')->value('id');
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, TransportRouteStop::query()->findOrFail($stopId), $this->s->gestorUser);
     $this->actingAs($this->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stopId}/not-collected", ['expected_version' => $route->fresh()->version, 'reason' => 'No había nadie.'])->assertOk();
 
     $collection = scvCollections($this, $this->s->generatorAUser, $this->s->requestA)[0];

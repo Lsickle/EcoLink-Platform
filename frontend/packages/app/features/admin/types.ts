@@ -3776,6 +3776,8 @@ export type ManifestLoadSnapshot = {
   destination_plant: { name: string; address: string | null } | null
   plant_masked: boolean
   lines: ManifestLoadLine[]
+  // Spec 014 (FR-011, plantilla v3): llegada vigente al punto; no existe en v1/v2.
+  arrived_at?: string | null
   collected_at: string | null
   timezone?: string
 }
@@ -3839,6 +3841,8 @@ export type ManifestLoadDetail = {
   vehicle: { plate_number: string | null }
   driver: { full_name: string | null; document_type: string | null; document_number: string | null }
   destination_plant: { name: string; address: string | null } | null
+  // Spec 014 (FR-013): de la instantánea; null en los anteriores a la v3.
+  arrived_at: string | null
   collected_at: string | null
   load_date?: string | null
   items: ManifestLoadLine[]

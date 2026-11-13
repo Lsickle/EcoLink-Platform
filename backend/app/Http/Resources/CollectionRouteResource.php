@@ -5,15 +5,20 @@ namespace App\Http\Resources;
 use App\Models\Person;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
+use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
+use App\Models\User;
+use App\Policies\CollectionRoutePolicy;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLoadCalculator;
+use App\Services\CollectionStopAdditionalWaste;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\GeoCapabilities;
 use App\Services\LoadMeasurementService;
 use App\Services\RouteKmService;
+use Illuminate\Support\Collection;
 
 /**
  * Spec 012 (contracts/api.md "GET /collection-routes/{id}", T032): vista
@@ -55,7 +60,8 @@ class CollectionRouteResource
         'transportSchedule.sourceBranch.locality:id,name',
         'transportSchedule.items.waste:id,name,code',
         'transportSchedule.items.measurementUnit:id,code',
-        'transportSchedule.items.wasteServiceRequestItem:id,waste_treatment_approval_id',
+        // Spec 014 (US5): la marca del residuo agregado en el punto y su retiro.
+        'transportSchedule.items.wasteServiceRequestItem:id,waste_treatment_approval_id,added_on_site_at,withdrawn_at',
         'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval:id,branch_treatment_id',
         'transportSchedule.items.wasteServiceRequestItem.wasteTreatmentApproval.branchTreatment:id,branch_id',
         'unloadBranch:id,name,'.self::BRANCH_LOCATION_COLUMNS,
@@ -75,6 +81,25 @@ class CollectionRouteResource
         $route->loadMissing(self::RELATIONS);
         // Spec 013 (contracts "collect"): el manifiesto vigente de cada recolección.
         $stops = $route->stops()->with([...self::STOP_RELATIONS, 'transportSchedule.activeManifestLoad' => fn ($query) => $query->select(['id', 'transport_schedule_id', 'manifest_number', 'manifest_status_id', 'is_active'])->with('manifestStatus:id,code,name')->withCount('signatures')])->get();
+
+        // Spec 014 (FR-024, contracts §2): todas las marcas en una consulta, con autor y anulador.
+        $checkpoints = $route->checkpoints()
+            ->with(['recordedBy:id,username,person_id', 'recordedBy.person:id,full_name', 'voidedBy:id,username,person_id', 'voidedBy.person:id,full_name'])
+            ->orderBy('recorded_at')->orderBy('id')
+            ->get();
+        $actor = request()->user();
+        $context = [
+            'checkpoints' => $checkpoints->groupBy(fn (TransportRouteCheckpoint $checkpoint) => (int) $checkpoint->transport_route_stop_id),
+            'executing' => $route->transportStatus?->code === 'EJEC' && $checkpoints->contains(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->transport_route_stop_id === null && $checkpoint->checkpoint_type === TransportRouteCheckpoint::TYPE_DEPARTURE && ! $checkpoint->isVoided()),
+            'can_execute' => $actor !== null && app(CollectionRoutePolicy::class)->execute($actor, $route),
+            // Spec 014 (US5, FR-028): agregar un residuo en el punto es solo de Logística.
+            'can_manage' => $actor !== null && app(CollectionRoutePolicy::class)->manage($actor, $route),
+            // Spec 014 (US4, contracts §2, research R5): solo la última marca
+            // vigente del recorrido puede anularse, y nunca en FIN o CANC.
+            'can_void' => $actor !== null && ! in_array($route->transportStatus?->code, ['FIN', 'CANC'], true) && app(CollectionRoutePolicy::class)->voidCheckpoint($actor, $route),
+            'last_active_id' => $checkpoints->reject(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->isVoided())->last()?->id,
+        ];
+        $startDeparture = self::activeOf($context['checkpoints']->get(0, collect()), TransportRouteCheckpoint::TYPE_DEPARTURE);
 
         $capacityKg = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle);
         $capacityM3 = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle);
@@ -127,9 +152,10 @@ class CollectionRouteResource
             'cancellation_reason' => $route->cancellation_reason,
             'confirmed_at' => $route->confirmed_at?->toJSON(),
             'started_at' => $route->started_at?->toJSON(),
+            'start_departure' => self::checkpoint($startDeparture, self::canVoid($startDeparture, null, $context)),
             'finished_at' => $route->finished_at?->toJSON(),
             'cancelled_at' => $route->cancelled_at?->toJSON(),
-            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null, $route))->values()->all(),
+            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null, $route, $context))->values()->all(),
             'warnings' => [...CollectionRouteEditor::warnings($route, $stops, $totals), ...self::locationChangedWarnings($route)],
         ];
 
@@ -220,10 +246,15 @@ class CollectionRouteResource
 
     /**
      * @param  array<string, mixed>|null  $computed
+     * @param  array{checkpoints: Collection<int, Collection<int, TransportRouteCheckpoint>>, executing: bool, can_execute: bool, can_manage: bool, can_void: bool, last_active_id: int|null}  $context
      * @return array<string, mixed>
      */
-    private static function stop(TransportRouteStop $stop, ?array $computed, TransportRoute $route): array
+    private static function stop(TransportRouteStop $stop, ?array $computed, TransportRoute $route, array $context): array
     {
+        $stopCheckpoints = $context['checkpoints']->get($stop->id, collect());
+        $arrival = self::activeOf($stopCheckpoints, TransportRouteCheckpoint::TYPE_ARRIVAL);
+        $departure = self::activeOf($stopCheckpoints, TransportRouteCheckpoint::TYPE_DEPARTURE);
+
         $base = [
             'id' => $stop->id,
             'stop_sequence' => $stop->stop_sequence,
@@ -236,6 +267,22 @@ class CollectionRouteResource
             'cumulative_km' => $computed['cumulative_km'] ?? null,
             'load_after' => $computed['load_after'] ?? null,
             'executed_at' => $stop->executed_at?->toJSON(),
+            // Spec 014 (FR-024, FR-015, contracts §2).
+            'checkpoints' => [
+                'arrival' => self::checkpoint($arrival, self::canVoid($arrival, $stop, $context)),
+                'departure' => self::checkpoint($departure, self::canVoid($departure, $stop, $context)),
+                'dwell_seconds' => $arrival === null || $departure === null ? null : (int) $arrival->recorded_at->diffInSeconds($departure->recorded_at),
+                'voided' => $stopCheckpoints->filter(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->isVoided())->map(fn (TransportRouteCheckpoint $checkpoint) => [
+                    'id' => $checkpoint->id,
+                    'checkpoint_type' => $checkpoint->checkpoint_type,
+                    'recorded_at' => $checkpoint->recorded_at->toJSON(),
+                    'recorded_by' => self::checkpointUser($checkpoint->recordedBy),
+                    'voided_at' => $checkpoint->voided_at->toJSON(),
+                    'voided_by' => self::checkpointUser($checkpoint->voidedBy),
+                    'void_reason' => $checkpoint->void_reason,
+                ])->values()->all(),
+            ],
+            'permissions' => self::stopPermissions($stop, $arrival, $departure, $context),
         ];
 
         if (! $stop->isPickup()) {
@@ -276,7 +323,9 @@ class CollectionRouteResource
             'pickup_window_start' => $schedule?->pickup_window_start?->toJSON(),
             'pickup_window_end' => $schedule?->pickup_window_end?->toJSON(),
             'unload_stop_id' => $stop->unload_stop_id,
-            'items' => ($schedule?->items ?? collect())->map(fn (TransportScheduleItem $item) => [
+            // Spec 014 (FR-035): el residuo retirado sale de la carga del punto
+            // (sigue visible como retirado en la solicitud de servicio).
+            'items' => ($schedule?->items ?? collect())->reject(fn (TransportScheduleItem $item) => ! $item->is_active && $item->wasteServiceRequestItem?->withdrawn_at !== null)->map(fn (TransportScheduleItem $item) => [
                 'id' => $item->id,
                 'waste_service_request_item_id' => $item->waste_service_request_item_id,
                 'waste' => $item->waste === null ? null : ['id' => $item->waste->id, 'name' => $item->waste->name, 'code' => $item->waste->code],
@@ -288,6 +337,8 @@ class CollectionRouteResource
                 'actual_quantity' => self::number($item->actual_quantity),
                 'actual_weight_kg' => self::number($item->actual_weight_kg),
                 'actual_volume_m3' => self::number($item->actual_volume_m3),
+                // Spec 014 (US5, contracts §3): "Incluido en sitio a solicitud del Generador".
+                'added_on_site' => $item->wasteServiceRequestItem?->added_on_site_at !== null,
             ])->values()->all(),
             'missing_weight' => $computed['stop_missing_weight'] ?? false,
             'missing_volume' => $computed['stop_missing_volume'] ?? false,
@@ -296,6 +347,89 @@ class CollectionRouteResource
             // Spec 013, quinta ronda: Recogida antes de la 013 y sin manifiesto -> botón "Generar manifiesto".
             'can_generate_manifest' => CollectionRouteExecution::canGenerateManifest($route, $stop),
         ];
+    }
+
+    /**
+     * Spec 014 (contracts §2, research R4): qué botón de marca se ofrece. Es
+     * guía de interfaz; el servidor revalida todo. `can_depart` no mira la
+     * firma del manifiesto: el 422 `MANIFEST_NOT_SIGNED` enlaza a la firma
+     * (US1-5). `can_void` va en cada marca (`canVoid()`, US4).
+     * `can_add_additional_waste` (US5, FR-028): Logística, recolección
+     * pendiente y sin manifiesto (`CollectionStopAdditionalWaste` revalida).
+     *
+     * @param  array{executing: bool, can_execute: bool, can_manage: bool}  $context
+     * @return array{can_arrive: bool, can_depart: bool, can_add_additional_waste: bool}
+     */
+    private static function stopPermissions(TransportRouteStop $stop, ?TransportRouteCheckpoint $arrival, ?TransportRouteCheckpoint $departure, array $context): array
+    {
+        $canMark = $context['executing'] && $context['can_execute'];
+
+        return [
+            'can_arrive' => $canMark && $arrival === null && $stop->execution_status === TransportRouteStop::STATUS_PENDING,
+            // Aclaración 21 (T023a): un punto SKIPPED con llegada vigente también sale.
+            'can_depart' => $canMark && $arrival !== null && $departure === null
+                && in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED, TransportRouteStop::STATUS_SKIPPED], true),
+            'can_add_additional_waste' => $context['can_manage'] && CollectionStopAdditionalWaste::isAddableStop($stop, $context['executing']),
+        ];
+    }
+
+    /**
+     * Spec 014 (US4, contracts §2, research R5, FR-016/FR-017): `can_void` de
+     * una marca vigente -- el actor tiene el permiso, el recorrido no está
+     * cerrado, es la última marca vigente del recorrido y, si es una llegada,
+     * el punto no tiene manifiesto vigente ni resultado. Guía de interfaz:
+     * `CollectionRouteCheckpoints::void()` revalida todo.
+     *
+     * @param  array{can_void: bool, last_active_id: int|null}  $context
+     */
+    private static function canVoid(?TransportRouteCheckpoint $checkpoint, ?TransportRouteStop $stop, array $context): bool
+    {
+        if ($checkpoint === null || ! $context['can_void'] || $checkpoint->id !== $context['last_active_id']) {
+            return false;
+        }
+
+        if ($checkpoint->checkpoint_type !== TransportRouteCheckpoint::TYPE_ARRIVAL || $stop === null) {
+            return true;
+        }
+
+        $schedule = $stop->transportSchedule;
+        $hasManifest = $stop->isPickup() && $schedule?->relationLoaded('activeManifestLoad') && $schedule->activeManifestLoad !== null;
+
+        return ! $hasManifest && ! in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED], true);
+    }
+
+    /** @param  Collection<int, TransportRouteCheckpoint>  $checkpoints */
+    private static function activeOf(Collection $checkpoints, string $type): ?TransportRouteCheckpoint
+    {
+        return $checkpoints->first(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->checkpoint_type === $type && ! $checkpoint->isVoided());
+    }
+
+    /**
+     * Spec 014 (contracts §2): `recorded_by` es null en las BACKFILL.
+     *
+     * Spec 014 (US4): `can_void` por marca (contracts §2).
+     *
+     * @return array{id: int, recorded_at: string, recorded_by: array{id: int, name: string|null}|null, source: string, can_void: bool}|null
+     */
+    private static function checkpoint(?TransportRouteCheckpoint $checkpoint, bool $canVoid = false): ?array
+    {
+        if ($checkpoint === null) {
+            return null;
+        }
+
+        return [
+            'id' => $checkpoint->id,
+            'recorded_at' => $checkpoint->recorded_at->toJSON(),
+            'recorded_by' => self::checkpointUser($checkpoint->recordedBy),
+            'source' => $checkpoint->source,
+            'can_void' => $canVoid,
+        ];
+    }
+
+    /** @return array{id: int, name: string|null}|null */
+    private static function checkpointUser(?User $user): ?array
+    {
+        return $user === null ? null : ['id' => $user->id, 'name' => $user->person?->full_name ?? $user->username];
     }
 
     /**

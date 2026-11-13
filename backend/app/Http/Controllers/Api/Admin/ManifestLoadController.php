@@ -65,7 +65,7 @@ class ManifestLoadController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1'],
         ]);
 
-        $manifests = $this->filtered(ManifestLoad::query()->accessibleBy($actor), $data, $actor->isPlatformStaff())
+        $manifests = $this->filtered(ManifestLoad::query()->accessibleBy($actor)->withinAssignment($actor), $data, $actor->isPlatformStaff())
             ->with(ManifestLoadPresenter::ROW_RELATIONS)
             ->orderByDesc('created_at')
             ->orderByDesc('id')

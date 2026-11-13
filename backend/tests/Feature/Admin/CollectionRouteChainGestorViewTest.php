@@ -110,6 +110,9 @@ test('el Gestor de la cadena no tiene ninguna acción sobre el recorrido (403)',
     $this->actingAs($this->gestorReader)->postJson("/api/admin/collection-routes/{$route->id}/start", $body)->assertForbidden();
     $this->actingAs($this->gestorReader)->postJson("/api/admin/collection-routes/{$route->id}/finish", $body)->assertForbidden();
     $this->actingAs($this->gestorReader)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stopId}/not-collected", [...$body, 'reason' => 'x x x'])->assertForbidden();
+    // Spec 014 (FR-002): tampoco marca llegada ni salida.
+    $this->actingAs($this->gestorReader)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stopId}/arrive", $body)->assertForbidden();
+    $this->actingAs($this->gestorReader)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stopId}/depart", $body)->assertForbidden();
 });
 
 test('un Generador no ve el recorrido (403) ni lo lista', function () {

@@ -8,8 +8,8 @@ use Database\Seeders\PlatformOrganizationSeeder;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\PdfText;
 
-// Spec 013 (research R1, FR-009, FR-010, P1, P9, T026): plantilla v1 del PDF
-// y su guardado en el disco `manifests`.
+// Spec 013 (research R1, FR-009, FR-010, P1, P9, T026): plantilla del PDF
+// y su guardado en el disco `manifests`. Spec 014 (T025): plantilla v3.
 
 beforeEach(function () {
     $this->seed(OrganizationStatusSeeder::class);
@@ -209,13 +209,42 @@ function rendererLines(int $count): array
     ], range(1, $count));
 }
 
-test('plantilla v2 (2026-11-11): el pie dice la versión con la que se dibujó, no la de la emisión', function () {
-    expect(ManifestLoad::TEMPLATE_VERSION)->toBe('v2');
+test('plantilla v3 (spec 014): el pie dice la versión con la que se dibujó, no la de la emisión', function () {
+    expect(ManifestLoad::TEMPLATE_VERSION)->toBe('v3');
 
-    // Un manifiesto emitido con v1 y firmado después se dibuja con v2.
-    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['template_version' => 'v1']), rendererSignatures(), str_repeat('a', 64));
+    // Un manifiesto emitido con v1 o v2 y firmado después se dibuja con v3.
+    foreach (['v1', 'v2'] as $issuedWith) {
+        $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['template_version' => $issuedWith]), rendererSignatures(), str_repeat('a', 64));
 
-    expect($html)->toContain('Plantilla v2')->not->toContain('Plantilla v1');
+        expect($html)->toContain('Plantilla v3')->not->toContain("Plantilla {$issuedWith}");
+    }
+});
+
+test('spec 014 FR-012 / FR-027: filas "Hora de llegada al punto" y "Hora de generación del manifiesto" en hora de Bogotá', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['template_version' => 'v3', 'arrived_at' => '2026-11-12T15:05:00Z']), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toMatch('#Hora de llegada al punto</td><td>12/11/2026 10:05#')
+        ->toMatch('#Hora de generación del manifiesto</td><td>12/11/2026 10:20#')
+        ->not->toContain('Fecha y hora de la recolección')
+        ->not->toContain('hora local')
+        ->not->toContain('Hora de salida');
+});
+
+test('spec 014 FR-027: las horas salen en Bogotá aunque la instantánea traiga otra timezone', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(['timezone' => 'Asia/Tokyo', 'arrived_at' => '2026-11-12T15:05:00Z']), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toMatch('#Hora de llegada al punto</td><td>12/11/2026 10:05#')
+        ->toMatch('#Hora de generación del manifiesto</td><td>12/11/2026 10:20#')
+        ->toContain('12/11/2026 10:24')          // firma: 15:24:10 UTC en Bogotá
+        ->not->toContain('Asia/Tokyo')
+        ->not->toContain('13/11/2026 00:20');    // lo que daría Tokio
+});
+
+test('spec 014 FR-012: sin arrived_at (manifiestos anteriores) la llegada es "—"', function () {
+    $html = ManifestLoadPdfRenderer::renderHtml(rendererSnapshot(), rendererSignatures(), str_repeat('a', 64));
+
+    expect($html)->toMatch('#Hora de llegada al punto</td><td>—#')
+        ->toMatch('#Hora de generación del manifiesto</td><td>12/11/2026 10:20#');
 });
 
 test('v2: el pie numera "Página X de Y"', function () {

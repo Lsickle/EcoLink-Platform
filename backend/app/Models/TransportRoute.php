@@ -91,6 +91,12 @@ class TransportRoute extends Model
         return $this->hasMany(TransportRouteStop::class)->orderBy('stop_sequence');
     }
 
+    /** Spec 014 (FR-003): marcas de paso del recorrido, vigentes y anuladas. */
+    public function checkpoints(): HasMany
+    {
+        return $this->hasMany(TransportRouteCheckpoint::class);
+    }
+
     public function transportStatus(): BelongsTo
     {
         return $this->belongsTo(TransportStatus::class);

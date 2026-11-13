@@ -369,6 +369,7 @@ class ServiceRequestController extends Controller
         $payload['items'] = collect($payload['items'] ?? [])
             ->map(fn (array $item) => [...$item, 'is_scheduled' => $scheduledItemIds->has($item['id'])])
             ->all();
+        $payload['items'] = $this->withOnSiteMarks($payload['items'], $serviceRequest);
 
         if ($this->isGeneratorView($serviceRequest, $actor)) {
             $payload = $this->generatorChainView($payload, $serviceRequest, $decision['requires_intermediary_approval']);
@@ -404,6 +405,42 @@ class ServiceRequestController extends Controller
         $payload['other_items_count'] = $otherItemsCount;
 
         return $payload;
+    }
+
+    /**
+     * Spec 014 (US5, FR-036, contracts §3): "Incluido en sitio a solicitud
+     * del Generador" (`added_on_site: {at, by: {name}}`) y el retiro antes de
+     * Recogido (`withdrawn: {at, reason}`), o null. Las columnas crudas con
+     * ids de usuario y de parada del transportador no se exponen.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return list<array<string, mixed>>
+     */
+    private function withOnSiteMarks(array $items, WasteServiceRequest $serviceRequest): array
+    {
+        $models = $serviceRequest->items->keyBy('id');
+        $names = User::query()
+            ->whereIn('id', $models->pluck('added_on_site_by')->filter()->unique()->all())
+            ->with('person:id,full_name')
+            ->get(['id', 'username', 'person_id'])
+            ->mapWithKeys(fn (User $user) => [$user->id => $user->person?->full_name ?? $user->username]);
+
+        return array_map(function (array $item) use ($models, $names) {
+            $model = $models->get($item['id']);
+            unset($item['added_on_site_at'], $item['added_on_site_by'], $item['added_on_site_stop_id'], $item['withdrawn_at'], $item['withdrawn_by'], $item['withdrawal_reason']);
+
+            return [
+                ...$item,
+                'added_on_site' => $model?->added_on_site_at === null ? null : [
+                    'at' => $model->added_on_site_at->toJSON(),
+                    'by' => ['name' => $names->get($model->added_on_site_by)],
+                ],
+                'withdrawn' => $model?->withdrawn_at === null ? null : [
+                    'at' => $model->withdrawn_at->toJSON(),
+                    'reason' => $model->withdrawal_reason,
+                ],
+            ];
+        }, $items);
     }
 
     /**

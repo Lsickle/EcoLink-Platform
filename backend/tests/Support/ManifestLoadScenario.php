@@ -6,6 +6,7 @@ use App\Models\ManifestLoad;
 use App\Models\OrganizationContact;
 use App\Models\Person;
 use App\Models\TransportRoute;
+use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
 use App\Models\User;
@@ -24,6 +25,8 @@ use Illuminate\Testing\TestResponse;
  *   - `collect()` marca "Recogido" por API y devuelve el manifiesto generado.
  *   - `signAsRepresentative()` / `signAsDriver()` firman por API.
  *   - `contactA` es un contacto activo de A (con correo).
+ *   - Spec 014 (T011): `depart()`, `arrive()` y `voidCheckpoint()` llaman a
+ *     los endpoints de marcas de paso (contracts §1).
  */
 final class ManifestLoadScenario
 {
@@ -93,6 +96,8 @@ final class ManifestLoadScenario
     /** @param  list<float|int>|float  $quantities */
     public function collectResponse(TransportRouteStop $stop, array|float $quantities = 1.0, ?User $actor = null): TestResponse
     {
+        // Spec 014 (FR-006, T023): "Recogido" exige la llegada; se registra si falta.
+        self::ensureArrived($this->test, $stop, $actor ?? $this->carrierUserFor($stop->transportRoute()->first()));
         $route = $stop->transportRoute()->first();
 
         return $this->test->actingAs($actor ?? $this->carrierUserFor($route))->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/collect", [
@@ -113,6 +118,32 @@ final class ManifestLoadScenario
             'transport_schedule_item_id' => $item->id,
             'actual_quantity' => is_array($quantities) ? (float) $quantities[$index] : (float) $item->scheduled_quantity * $quantities,
         ])->all();
+    }
+
+    /**
+     * Spec 014 (T011): marcas de paso sobre el recorrido de la parada, con el
+     * usuario del transportador por defecto. `depart(null, $route)` es la
+     * salida del punto de inicio. Ver `CollectionRouteScenario::depart()`.
+     */
+    public function depart(?TransportRouteStop $stop, ?TransportRoute $route = null, ?User $actor = null): TestResponse
+    {
+        $route ??= $stop?->transportRoute()->first() ?? $this->route;
+
+        return $this->s->depart($this->test, $actor ?? $this->carrierUserFor($route), $route, $stop);
+    }
+
+    public function arrive(TransportRouteStop $stop, ?User $actor = null): TestResponse
+    {
+        $route = $stop->transportRoute()->first();
+
+        return $this->s->arrive($this->test, $actor ?? $this->carrierUserFor($route), $route, $stop);
+    }
+
+    public function voidCheckpoint(int $checkpointId, ?TransportRoute $route = null, string $reason = 'Marca registrada por error.', ?User $actor = null): TestResponse
+    {
+        $route ??= $this->route;
+
+        return $this->s->voidCheckpoint($this->test, $actor ?? $this->carrierUserFor($route), $route, $checkpointId, $reason);
     }
 
     public function manifestFor(TransportRouteStop $stop): ManifestLoad
@@ -194,6 +225,60 @@ final class ManifestLoadScenario
         ])->assertOk();
 
         return $manifest->fresh();
+    }
+
+    /**
+     * Spec 014 (FR-006, T023): registra la llegada vigente de la parada si
+     * todavía no la tiene, para los tests anteriores a la 014 que marcan
+     * Recogido, No recogido o Descargado.
+     */
+    public static function ensureArrived(TestCase $test, TransportRouteStop $stop, User $actor): void
+    {
+        $hasArrival = TransportRouteCheckpoint::query()->where('transport_route_stop_id', $stop->id)
+            ->where('checkpoint_type', TransportRouteCheckpoint::TYPE_ARRIVAL)->active()->exists();
+
+        if ($hasArrival) {
+            return;
+        }
+
+        $route = $stop->transportRoute()->firstOrFail();
+        $test->actingAs($actor)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/arrive", ['expected_version' => $route->version])->assertOk();
+    }
+
+    /**
+     * Spec 014 (FR-006, T023): para los ayudantes `…RouteAction($path)` de los
+     * tests anteriores a la 014: si `$path` es `stops/{id}/collect`,
+     * `not-collected` o `unload` sobre una parada pendiente de un recorrido En
+     * ruta, registra antes su llegada. Los demás caminos no cambian.
+     */
+    public static function arriveBeforeOutcome(TestCase $test, TransportRoute $route, string $path, User $actor): void
+    {
+        if (preg_match('#^stops/(\d+)/(collect|not-collected|unload)$#', $path, $match) !== 1) {
+            return;
+        }
+
+        $stop = TransportRouteStop::query()->whereKey((int) $match[1])->where('transport_route_id', $route->id)->first();
+
+        if ($stop !== null && $stop->execution_status === TransportRouteStop::STATUS_PENDING && $route->fresh()->statusCode() === 'EJEC') {
+            self::ensureArrived($test, $stop, $actor);
+        }
+    }
+
+    /**
+     * Spec 014 (FR-010, T023): registra la salida de las paradas indicadas
+     * (llegada incluida si falta), en orden; la del último punto finaliza.
+     */
+    public static function departAll(TestCase $test, User $actor, TransportRouteStop ...$stops): ?TestResponse
+    {
+        $response = null;
+
+        foreach ($stops as $stop) {
+            self::ensureArrived($test, $stop, $actor);
+            $route = $stop->transportRoute()->firstOrFail();
+            $response = $test->actingAs($actor)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/depart", ['expected_version' => $route->version])->assertOk();
+        }
+
+        return $response;
     }
 
     /** Contacto activo registrado de la organización Generadora del manifiesto. */

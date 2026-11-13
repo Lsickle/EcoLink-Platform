@@ -617,6 +617,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('collection-routes/{route}/confirm', [CollectionRouteController::class, 'confirm'])->name('collection-routes.confirm');
         Route::post('collection-routes/{route}/cancel', [CollectionRouteController::class, 'cancel'])->name('collection-routes.cancel');
         Route::post('collection-routes/{route}/start', [CollectionRouteController::class, 'start'])->name('collection-routes.start');
+        // Spec 014 (FR-010): retirado, responde 410.
         Route::post('collection-routes/{route}/finish', [CollectionRouteController::class, 'finish'])->name('collection-routes.finish');
         // Spec 012b (US2, US4): km reales y "Sugerir orden".
         Route::get('collection-routes/{route}/km', [CollectionRouteController::class, 'kmStatus'])->name('collection-routes.km.show');
@@ -630,6 +631,15 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             Route::post('collection-routes/{route}/stops/{stop}/issue-manifest', [CollectionRouteController::class, 'issueManifest'])->name('collection-routes.stops.issue-manifest');
             Route::post('collection-routes/{route}/stops/{stop}/not-collected', [CollectionRouteController::class, 'notCollected'])->name('collection-routes.stops.not-collected');
             Route::post('collection-routes/{route}/stops/{stop}/unload', [CollectionRouteController::class, 'unload'])->name('collection-routes.stops.unload');
+            // Spec 014 (US1, FR-002): marcas de llegada y salida por punto.
+            Route::post('collection-routes/{route}/stops/{stop}/arrive', [CollectionRouteController::class, 'arrive'])->name('collection-routes.stops.arrive');
+            Route::post('collection-routes/{route}/stops/{stop}/depart', [CollectionRouteController::class, 'depart'])->name('collection-routes.stops.depart');
+            // Spec 014 (US5, FR-028 a FR-035): residuo adicional del Generador en el punto (solo Logística).
+            Route::get('collection-routes/{route}/stops/{stop}/additional-wastes', [CollectionRouteController::class, 'additionalWastes'])->name('collection-routes.stops.additional-wastes.index');
+            Route::post('collection-routes/{route}/stops/{stop}/additional-wastes', [CollectionRouteController::class, 'addAdditionalWaste'])->name('collection-routes.stops.additional-wastes.store');
+            Route::post('collection-routes/{route}/stops/{stop}/additional-wastes/{item}/withdraw', [CollectionRouteController::class, 'withdrawAdditionalWaste'])->whereNumber('item')->name('collection-routes.stops.additional-wastes.withdraw');
+            // Spec 014 (US4, FR-014 a FR-018): anular una marca; debe ser del recorrido (404 si no).
+            Route::post('collection-routes/{route}/checkpoints/{checkpoint}/void', [CollectionRouteController::class, 'voidCheckpoint'])->name('collection-routes.checkpoints.void');
         });
 
         // "Modalidad 3" (revisión especialista-seguridad, Fase 4) --
@@ -687,6 +697,9 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('transport-personnel', [TransportPersonnelController::class, 'store'])->name('transport-personnel.store');
         Route::get('transport-personnel/{transportPersonnel}', [TransportPersonnelController::class, 'show'])->name('transport-personnel.show');
         Route::put('transport-personnel/{transportPersonnel}', [TransportPersonnelController::class, 'update'])->name('transport-personnel.update');
+        // Spec 014 (US3, FR-022a): cuenta Conductor/Auxiliar ligada a la ficha.
+        Route::post('transport-personnel/{transportPersonnel}/user', [TransportPersonnelController::class, 'linkUser'])->name('transport-personnel.user.link');
+        Route::delete('transport-personnel/{transportPersonnel}/user', [TransportPersonnelController::class, 'unlinkUser'])->name('transport-personnel.user.unlink');
 
         // CRUD MÍNIMO de Rutas (`transport_routes`, CU-059) -- gap real:
         // `TransportScheduleController::assignToRoute()` ya exigía

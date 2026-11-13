@@ -40,7 +40,12 @@ function geoFullCycle($test): TransportRoute
         $s->unloadPayload($s->plant1, ['id' => $unload->id]),
     ], ['expected_version' => $route->fresh()->version]))->assertOk();
 
-    $act = fn (string $path, array $body = []) => $test->actingAs($s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/{$path}", ['expected_version' => $route->fresh()->version, ...$body]);
+    $act = function (string $path, array $body = []) use ($test, $s, $route) {
+        // Spec 014 (FR-006, T023): las acciones del punto exigen la llegada.
+        ManifestLoadScenario::arriveBeforeOutcome($test, $route, $path, $s->gestorUser);
+
+        return $test->actingAs($s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/{$path}", ['expected_version' => $route->fresh()->version, ...$body]);
+    };
 
     $act('confirm')->assertOk();
     $act('start')->assertOk();
@@ -51,7 +56,8 @@ function geoFullCycle($test): TransportRoute
     // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
     ManifestLoadScenario::signCollected($test, $a, $s->gestorUser);
     $act("stops/{$unload->id}/unload")->assertOk();
-    $act('finish')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
+    // Spec 014 (FR-010): la salida del último punto finaliza.
+    ManifestLoadScenario::departAll($test, $s->gestorUser, $a, $b, $unload)->assertJsonPath('collection_route.status.code', 'FIN');
 
     return $route->fresh();
 }

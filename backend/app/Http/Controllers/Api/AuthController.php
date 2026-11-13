@@ -209,6 +209,10 @@ class AuthController extends Controller
             'user' => $user->toArray() + [
                 'permissions' => $user->effectivePermissionCodes(),
                 'is_platform_staff' => $user->isPlatformStaff(),
+                // Spec 014 (US3, T038, FR-020): ficha de transporte ligada a la
+                // cuenta (Conductor/Auxiliar), o null. Solo el id: el alcance
+                // real lo decide `CollectionRoutePolicy::isAssignedTo()`.
+                'transport_personnel_id' => $user->transportPersonnel()->value('id'),
                 // Roles de negocio de la organización del actor (2026-08-14):
                 // el frontend los necesita para decidir qué campos aplican en
                 // los formularios -- p. ej. licencia ambiental solo si la

@@ -28,6 +28,9 @@ beforeEach(function () {
 
 function ceAct($test, string $path, array $body = [], $actor = null)
 {
+    // Spec 014 (FR-006, T023): Recogido / No recogido / Descargado exigen la llegada.
+    ManifestLoadScenario::arriveBeforeOutcome($test, $test->route, $path, $actor ?? $test->s->gestorUser);
+
     return $test->actingAs($actor ?? $test->s->gestorUser)->postJson("/api/admin/collection-routes/{$test->route->id}/{$path}", [
         'expected_version' => $test->route->fresh()->version, ...$body,
     ]);
@@ -47,7 +50,9 @@ test('FR-027: En ruta solo desde Confirmado con recursos válidos; recolecciones
     ceAct($this, 'start')->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
     expect(TransportSchedule::query()->find($this->pickupA->transport_schedule_id)->transportStatus->code)->toBe('EJEC');
 
-    ceAct($this, 'start')->assertUnprocessable()->assertJsonValidationErrors('status');
+    // Spec 014 (FR-018, US4): ya En ruta, start solo registra de nuevo la salida
+    // del inicio si se anuló; con la salida vigente -> 422 ALREADY_RECORDED.
+    ceAct($this, 'start')->assertUnprocessable()->assertJsonPath('code', 'ALREADY_RECORDED');
 });
 
 test('FR-028: Recogido exige todos los residuos con cantidad >= 0, guarda lo real convertido y la carga usa lo real', function () {
@@ -95,7 +100,9 @@ test('R6: si nada se recoge para un descargue, queda SKIPPED y su UR se cancela'
     expect($this->unload->fresh()->execution_status)->toBe('SKIPPED')
         ->and(UnloadRequest::query()->where('transport_route_id', $this->route->id)->sole()->unloadRequestStatus->code)->toBe('CANCELLED');
 
-    ceAct($this, 'finish')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
+    // Spec 014 (FR-010): el descargue SKIPPED no cuenta; la salida del último punto finaliza.
+    ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->pickupA, $this->pickupB)
+        ->assertJsonPath('collection_route.status.code', 'FIN');
 });
 
 test('FR-029: Descargado solo con sus recolecciones resueltas; la UR toma las cantidades reales', function () {
@@ -115,10 +122,11 @@ test('FR-029: Descargado solo con sus recolecciones resueltas; la UR toma las ca
         ->and((float) $lines[0]->requested_quantity)->toBe(60.0);
 });
 
-test('FR-030: Finalizar exige todo resuelto (422 con la lista) y después no se edita', function () {
+test('FR-030 / spec 014 FR-010: no finaliza mientras falte la salida de algún punto (finish -> 410) y después no se edita', function () {
     ceAct($this, 'start')->assertOk();
 
-    expect(ceAct($this, 'finish')->assertUnprocessable()->json('errors.stops.0'))->toContain('1, 2, 3');
+    // Spec 014 (FR-010): "Finalizar" ya no existe.
+    ceAct($this, 'finish')->assertStatus(410);
 
     ceAct($this, "stops/{$this->pickupA->id}/collect", ['items' => ceItems($this->pickupA)])->assertOk();
     ceAct($this, "stops/{$this->pickupB->id}/collect", ['items' => ceItems($this->pickupB)])->assertOk();
@@ -126,7 +134,10 @@ test('FR-030: Finalizar exige todo resuelto (422 con la lista) y después no se 
     ManifestLoadScenario::signCollected($this, $this->pickupA, $this->s->gestorUser);
     ManifestLoadScenario::signCollected($this, $this->pickupB, $this->s->gestorUser);
     ceAct($this, "stops/{$this->unload->id}/unload")->assertOk();
-    ceAct($this, 'finish')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
+    // Todas resueltas pero sin salidas: sigue En ruta.
+    expect($this->route->fresh()->statusCode())->toBe('EJEC');
+    ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->pickupA, $this->pickupB)->assertJsonPath('collection_route.status.code', 'EJEC');
+    ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->unload)->assertJsonPath('collection_route.status.code', 'FIN');
 
     $this->actingAs($this->s->gestorUser)->putJson("/api/admin/collection-routes/{$this->route->id}", [...$this->s->routePayload(), 'expected_version' => $this->route->fresh()->version])
         ->assertUnprocessable()->assertJsonValidationErrors('status');

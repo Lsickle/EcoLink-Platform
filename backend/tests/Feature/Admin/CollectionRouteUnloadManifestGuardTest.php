@@ -18,6 +18,8 @@ beforeEach(function () {
 
 function guardUnload($test)
 {
+    // Spec 014 (FR-006, T023): "Descargado" exige la llegada.
+    ManifestLoadScenario::ensureArrived($test, $test->m->unload, $test->m->s->gestorUser);
     $route = $test->m->route->fresh();
 
     return $test->actingAs($test->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$test->m->unload->id}/unload", ['expected_version' => $route->version]);
@@ -26,6 +28,8 @@ function guardUnload($test)
 test('RN-193: con una recolección SIGNED y otra GENERATED -> 422 que nombra la que falta', function () {
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     $pending = $this->m->collect($this->m->pickupB);
+    // Spec 014 (FR-006): la llegada al descargue va antes de medir la versión.
+    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $versionBefore = $this->m->route->fresh()->version;
 
     $response = guardUnload($this)->assertUnprocessable()->assertJsonValidationErrors('manifests');
@@ -71,6 +75,8 @@ test('P11: con todas SIGNED o IN_TRANSIT -> 200', function () {
 });
 
 test('US2-3: las NOT_COLLECTED no se exigen; Recogido sigue siendo posible sin firma (FR-015)', function () {
+    // Spec 014 (FR-006, T023): primero la llegada.
+    ManifestLoadScenario::ensureArrived($this, $this->m->pickupB, $this->m->s->gestorUser);
     $route = $this->m->route->fresh();
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupB->id}/not-collected", [
         'expected_version' => $route->version, 'reason' => 'Cerrado.',

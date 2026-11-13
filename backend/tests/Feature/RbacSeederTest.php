@@ -97,8 +97,9 @@ beforeEach(function () {
     $this->seed(RolePermissionSeeder::class);
 });
 
-test('siembra exactamente 133 permisos con los códigos exactos del catálogo', function () {
-    expect(Permission::query()->count())->toBe(133);
+test('siembra exactamente 136 permisos con los códigos exactos del catálogo', function () {
+    // 136 desde la spec 014: + transport_routes.execute/.read_assigned/.void_checkpoint.
+    expect(Permission::query()->count())->toBe(136);
 
     $expectedCodes = [
         'users.create', 'users.read', 'users.update', 'users.delete', 'users.activate', 'users.deactivate', 'users.reset-password',
@@ -134,6 +135,8 @@ test('siembra exactamente 133 permisos con los códigos exactos del catálogo', 
         'transport_schedules.read', 'transport_schedules.create', 'transport_schedules.update', 'transport_schedules.cancel',
         'transport_personnel.read', 'transport_personnel.create', 'transport_personnel.update',
         'transport_routes.read', 'transport_routes.create',
+        // Spec 014 (data-model §5).
+        'transport_routes.execute', 'transport_routes.read_assigned', 'transport_routes.void_checkpoint',
         'manifest_loads.read', 'manifest_loads.create', 'manifest_loads.update', 'manifest_loads.sign', 'manifest_loads.cancel',
         'branch_locations.read', 'branch_locations.create', 'branch_locations.update',
         'unload_requests.read', 'unload_requests.create', 'unload_requests.update', 'unload_requests.decide',
@@ -161,8 +164,8 @@ test('governance.view y security.view NUNCA se siembran (D-U12)', function () {
     expect(Permission::query()->whereIn('code', ['governance.view', 'security.view'])->exists())->toBeFalse();
 });
 
-test('siembra ADMINISTRADOR, LOGÍSTICA, TECNICO_AMBIENTAL y OPERACIONES (los otros 5 roles del catálogo canónico quedan fuera de este lote)', function () {
-    expect(Role::query()->count())->toBe(4);
+test('siembra ADMINISTRADOR, LOGÍSTICA, TECNICO_AMBIENTAL, OPERACIONES y CONDUCTOR_AUXILIAR (spec 014)', function () {
+    expect(Role::query()->count())->toBe(5);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->first();
     expect($administrador)->not->toBeNull()
@@ -289,6 +292,8 @@ test('ADMINISTRADOR queda con todos los permisos de Usuarios, Roles, Permisos, A
         'transport_schedules.read', 'transport_schedules.create', 'transport_schedules.update', 'transport_schedules.cancel',
         'transport_personnel.read', 'transport_personnel.create', 'transport_personnel.update',
         'transport_routes.read', 'transport_routes.create',
+        // Spec 014 (data-model §5): ejecutar y anular marcas; `.read_assigned` es solo del Conductor/Auxiliar.
+        'transport_routes.execute', 'transport_routes.void_checkpoint',
         'manifest_loads.read', 'manifest_loads.create', 'manifest_loads.update', 'manifest_loads.sign', 'manifest_loads.cancel',
         'branch_locations.read', 'branch_locations.create', 'branch_locations.update',
         'unload_requests.read', 'unload_requests.create', 'unload_requests.update', 'unload_requests.decide',
@@ -329,6 +334,8 @@ test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read 
         'transport_schedules.read', 'transport_schedules.create', 'transport_schedules.update', 'transport_schedules.cancel',
         'transport_personnel.read',
         'transport_routes.read', 'transport_routes.create',
+        // Spec 014 (data-model §5): ejecutar y anular marcas; `.read_assigned` es solo del Conductor/Auxiliar.
+        'transport_routes.execute', 'transport_routes.void_checkpoint',
         'manifest_loads.read', 'manifest_loads.create', 'manifest_loads.update', 'manifest_loads.sign', 'manifest_loads.cancel',
         // Reparto por lado (2026-10-12, decisión del usuario): SIN
         // `unload_requests.decide` ni `manifest_unloads.create/update/cancel`
@@ -386,17 +393,18 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     // Lo que LOGÍSTICA conserva sigue activo, y ADMINISTRADOR no pierde nada.
     expect($actor->hasPermission('unload_requests.create'))->toBeTrue()
         ->and($actor->hasPermission('manifest_unloads.sign'))->toBeTrue()
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(27);
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(29);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
 
-    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(133);
+    // 135 desde la spec 014: todo el catálogo menos transport_routes.read_assigned.
+    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(135);
 
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(31)
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(27);
+    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(33)
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(29);
 });
 
 /**
@@ -451,7 +459,7 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
 
-    expect($administradorCodes)->toHaveCount(133)
+    expect($administradorCodes)->toHaveCount(135)
         ->and($administradorCodes)->toContain('generator_subgestor_relationships.create')
         ->and($administradorCodes)->toContain('generator_gestor_relationships.create');
 
@@ -484,7 +492,7 @@ test('marca is_critical=true solo en los 5 permisos confirmados por el usuario (
     expect(Permission::query()->where('is_critical', true)->pluck('code')->sort()->values()->all())
         ->toBe(collect($expectedCritical)->sort()->values()->all());
 
-    expect(Permission::query()->where('is_critical', false)->count())->toBe(133 - count($expectedCritical));
+    expect(Permission::query()->where('is_critical', false)->count())->toBe(136 - count($expectedCritical));
 });
 
 test('los seeders son idempotentes (correr dos veces no duplica filas)', function () {
@@ -492,11 +500,13 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
     $this->seed(RoleSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    expect(Permission::query()->count())->toBe(133)
-        ->and(Role::query()->count())->toBe(4)
-        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(133)
+    expect(Permission::query()->count())->toBe(136)
+        ->and(Role::query()->count())->toBe(5)
+        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(135)
         // 27 desde 2026-11-09: + `service_requests.read`/`branches.read`/`geography.read` (Calendario viejo).
-        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(27)
+        // 29 desde la spec 014: + `transport_routes.execute`/`.void_checkpoint`.
+        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(29)
+        ->and(Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail()->permissions()->count())->toBe(4)
         // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`.
         ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(30)
         ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(8);

@@ -141,6 +141,8 @@ class WasteServiceRequest extends Model
     {
         return $query->whereHas('items', fn ($query) => $query
             ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+            // Spec 014 (FR-035): un residuo adicional retirado no vuelve a pendientes.
+            ->whereNull('withdrawn_at')
             ->whereDoesntHave('activeTransportScheduleItem'));
     }
 
@@ -189,9 +191,11 @@ class WasteServiceRequest extends Model
     public function scopeWithSchedulingCounts(Builder $query): Builder
     {
         return $query->withCount([
-            'items as accepted_items_count' => fn (Builder $query) => $query->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED')),
+            // Spec 014 (FR-035): sin los residuos adicionales retirados.
+            'items as accepted_items_count' => fn (Builder $query) => $query->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))->whereNull('withdrawn_at'),
             'items as unscheduled_items_count' => fn (Builder $query) => $query
                 ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+                ->whereNull('withdrawn_at')
                 ->whereDoesntHave('activeTransportScheduleItem'),
         ]);
     }
@@ -226,7 +230,7 @@ class WasteServiceRequest extends Model
             return [(int) $this->attributes['accepted_items_count'], (int) $this->attributes['unscheduled_items_count']];
         }
 
-        $accepted = $this->items()->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'));
+        $accepted = $this->items()->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))->whereNull('withdrawn_at');
 
         return [(clone $accepted)->count(), $accepted->whereDoesntHave('activeTransportScheduleItem')->count()];
     }

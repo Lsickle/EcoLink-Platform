@@ -81,6 +81,12 @@ class TransportRouteStop extends Model
         return $this->hasMany(self::class, 'unload_stop_id');
     }
 
+    /** Spec 014 (FR-003): llegada y salida de la parada, vigentes y anuladas. */
+    public function checkpoints(): HasMany
+    {
+        return $this->hasMany(TransportRouteCheckpoint::class);
+    }
+
     public function unloadBranch(): BelongsTo
     {
         return $this->belongsTo(Branch::class, 'unload_branch_id');

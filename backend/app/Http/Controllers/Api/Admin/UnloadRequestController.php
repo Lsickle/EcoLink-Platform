@@ -258,6 +258,10 @@ class UnloadRequestController extends Controller
 
         $unloadRequest->append('pending_decider_organization_id');
 
+        // Spec 014 (US5, FR-032, contracts §3): la línea del residuo agregado en el punto.
+        $addedOnSite = UnloadRequestItem::addedOnSiteLineIds($unloadRequest->items);
+        $unloadRequest->items->each(fn (UnloadRequestItem $item) => $item->setAttribute('added_on_site', in_array($item->id, $addedOnSite, true)));
+
         // Spec 012 (contracts/api.md): de qué recorrido sale, solo para el
         // transportador, la receptora y EcoLink.
         $tenantId = $request->user()->tenant_organization_id;

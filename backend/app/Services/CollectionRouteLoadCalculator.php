@@ -62,6 +62,12 @@ class CollectionRouteLoadCalculator
 
                 foreach ($stop->transportSchedule?->items ?? [] as $item) {
                     /** @var TransportScheduleItem $item */
+                    // Spec 014 (FR-035): en una recolección que cuenta, un ítem
+                    // inactivo es un residuo adicional retirado; no va a bordo.
+                    if ($counts && ! $item->is_active) {
+                        continue;
+                    }
+
                     $kg = $useActual ? $item->actual_weight_kg : $item->estimated_weight_kg;
                     $m3 = $useActual ? $item->actual_volume_m3 : $item->estimated_volume_m3;
 

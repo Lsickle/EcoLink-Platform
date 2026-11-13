@@ -106,6 +106,8 @@ final class ManifestLoadPresenter
                 'document_number' => $person?->document_number,
             ],
             'destination_plant' => $plantVisible && $plant !== null ? self::plant($plant) : null,
+            // Spec 014 (FR-013, research R8): de la instantánea; null antes de la v3.
+            'arrived_at' => $snapshot['arrived_at'] ?? null,
             'collected_at' => $manifest->collected_at?->toJSON(),
             'load_date' => $manifest->load_date?->toDateString(),
             'items' => array_map(fn (array $line) => [
@@ -116,6 +118,8 @@ final class ManifestLoadPresenter
                 'unit' => $line['unit'] ?? null,
                 'actual_weight_kg' => $line['actual_weight_kg'] ?? null,
                 'actual_volume_m3' => $line['actual_volume_m3'] ?? null,
+                // Spec 014 (US5, FR-033, contracts §3): de la instantánea.
+                'added_on_site' => (bool) ($line['added_on_site'] ?? false),
             ], $snapshot['lines'] ?? []),
             'signatures' => $signatures->map(fn (ManifestLoadSignature $signature) => self::signature($signature, $isStaff))->all(),
             'next_signer' => $nextSigner,

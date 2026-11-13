@@ -10,10 +10,12 @@ use App\Models\UnloadRequest;
 use App\Models\UnloadRequestItem;
 use App\Models\UnloadRequestStatus;
 use App\Models\User;
+use App\Models\Waste;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
  * D-PRG-13 -- automatización DIRECTA en código de aplicación (NO un motor
@@ -301,6 +303,21 @@ class UnloadRequestAutomationService
             ->whereIn('transport_schedule_item_id', $pickups->flatMap(fn (TransportRouteStop $pickup) => $pickup->transportSchedule?->items->pluck('id') ?? [])->all())
             ->get()
             ->keyBy('transport_schedule_item_id');
+
+        // Spec 014 (T047, decisión del usuario): un residuo ACTIVO de las
+        // recolecciones de este descargue sin línea en su UR ya no se salta en
+        // silencio (su peso real se perdería, FR-034): 422 y no se descarga.
+        $missing = $pickups->flatMap(fn (TransportRouteStop $pickup) => ($pickup->transportSchedule?->items ?? collect())
+            ->filter(fn ($scheduleItem) => $scheduleItem->is_active && ! $lines->has($scheduleItem->id)))
+            ->values();
+
+        if ($missing->isNotEmpty()) {
+            $names = Waste::withTrashed()->whereIn('id', $missing->pluck('waste_id')->unique()->all())->pluck('name')->implode(', ');
+
+            throw ValidationException::withMessages([
+                'stop' => ["La Solicitud de Descargue de esta planta no tiene la línea de: {$names}. Recargue el recorrido; si persiste, comuníquese con soporte antes de marcar Descargado."],
+            ]);
+        }
 
         foreach ($pickups as $pickup) {
             foreach ($pickup->transportSchedule?->items ?? [] as $scheduleItem) {

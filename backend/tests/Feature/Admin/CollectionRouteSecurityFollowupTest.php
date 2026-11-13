@@ -72,6 +72,9 @@ function sfuConcurrencyError(string $sqlState): PDOException
 
 function sfuRouteAction($test, TransportRoute $route, string $path, array $body = [], $actor = null)
 {
+    // Spec 014 (FR-006, T023): las acciones del punto exigen la llegada.
+    ManifestLoadScenario::arriveBeforeOutcome($test, $route, $path, $actor ?? $test->s->gestorUser);
+
     return $test->actingAs($actor ?? $test->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/{$path}", [
         'expected_version' => $route->fresh()->version, ...$body,
     ]);
@@ -358,7 +361,8 @@ test('BAJO 6: con la Modalidad 3 revocada se puede marcar No recogido, descargar
     Storage::fake('manifests');
     ManifestLoadScenario::signCollected($this, $pickupA, $actor);
     sfuRouteAction($this, $route, "stops/{$unload->id}/unload", [], $actor)->assertOk();
-    sfuRouteAction($this, $route, 'finish', [], $actor)->assertOk();
+    // Spec 014 (FR-010): la salida del último punto finaliza (ya no hay "Finalizar").
+    ManifestLoadScenario::departAll($this, $actor, $pickupA, $pickupB, $unload);
 
     expect($pickupB->fresh()->execution_status)->toBe('NOT_COLLECTED')
         ->and($route->fresh()->statusCode())->toBe('FIN');

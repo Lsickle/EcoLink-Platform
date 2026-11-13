@@ -15,6 +15,7 @@ use App\Models\ServiceStatus;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\Waste;
@@ -42,6 +43,7 @@ use Database\Seeders\TransportStatusSeeder;
 use Database\Seeders\UnloadRequestStatusSeeder;
 use Database\Seeders\UnloadRequestWorkflowSeeder;
 use Illuminate\Foundation\Testing\TestCase;
+use Illuminate\Testing\TestResponse;
 
 /**
  * Spec 012 (quickstart "Preparación", T003): escenario compartido de los
@@ -416,5 +418,36 @@ final class CollectionRouteScenario
             ->assertOk();
 
         return $route->fresh();
+    }
+
+    /**
+     * Spec 014 (T011, contracts §1): "Registrar salida". Sin parada es la
+     * salida del punto de inicio (`POST …/start`, FR-001); con parada,
+     * `POST …/stops/{stop}/depart` (FR-002, FR-010). Usa la versión vigente.
+     */
+    public function depart(TestCase $test, User $actor, TransportRoute $route, ?TransportRouteStop $stop = null): TestResponse
+    {
+        $uri = $stop === null
+            ? "/api/admin/collection-routes/{$route->id}/start"
+            : "/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/depart";
+
+        return $test->actingAs($actor)->postJson($uri, ['expected_version' => $route->fresh()->version]);
+    }
+
+    /** Spec 014 (T011, contracts §1): "Registrar llegada" (FR-002, FR-009). */
+    public function arrive(TestCase $test, User $actor, TransportRoute $route, TransportRouteStop $stop): TestResponse
+    {
+        return $test->actingAs($actor)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$stop->id}/arrive", [
+            'expected_version' => $route->fresh()->version,
+        ]);
+    }
+
+    /** Spec 014 (T011, contracts §1): anular una marca (FR-014 a FR-018). */
+    public function voidCheckpoint(TestCase $test, User $actor, TransportRoute $route, int $checkpointId, string $reason = 'Marca registrada por error.'): TestResponse
+    {
+        return $test->actingAs($actor)->postJson("/api/admin/collection-routes/{$route->id}/checkpoints/{$checkpointId}/void", [
+            'expected_version' => $route->fresh()->version,
+            'reason' => $reason,
+        ]);
     }
 }

@@ -42,8 +42,11 @@ test('workflow TRANSPORT_ROUTE: BOR->CONF->EJEC->FIN y BOR|CONF->CANC, con ADMIN
 
     expect(array_keys($transitions))->toEqualCanonicalizing(['BOR->CONF', 'CONF->EJEC', 'EJEC->FIN', 'BOR->CANC', 'CONF->CANC']);
 
-    foreach ($transitions as $roles) {
-        expect($roles)->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA']);
+    // Spec 014 (research R7): CONDUCTOR_AUXILIAR solo en las de ejecución.
+    foreach ($transitions as $edge => $roles) {
+        expect($roles)->toEqualCanonicalizing(in_array($edge, ['CONF->EJEC', 'EJEC->FIN'], true)
+            ? ['ADMINISTRADOR', 'LOGÍSTICA', 'CONDUCTOR_AUXILIAR']
+            : ['ADMINISTRADOR', 'LOGÍSTICA']);
     }
 
     $binding = WorkflowEntityBinding::query()->where('entity_table', 'transport_routes')->firstOrFail();
@@ -56,9 +59,10 @@ test('workflow TRANSPORT_SCHEDULE: BOR->CONF y EJEC->CANC nuevas; CONF->EJEC y E
 
     expect($transitions)->toHaveKeys(['BOR->CONF', 'EJEC->CANC', 'CONF->EJEC', 'EJEC->FIN'])
         ->and($transitions['BOR->CONF'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA'])
-        ->and($transitions['EJEC->CANC'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA'])
-        ->and($transitions['CONF->EJEC'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA'])
-        ->and($transitions['EJEC->FIN'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA']);
+        // Spec 014 (research R7): + CONDUCTOR_AUXILIAR en las de ejecución.
+        ->and($transitions['EJEC->CANC'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA', 'CONDUCTOR_AUXILIAR'])
+        ->and($transitions['CONF->EJEC'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA', 'CONDUCTOR_AUXILIAR'])
+        ->and($transitions['EJEC->FIN'])->toEqualCanonicalizing(['ADMINISTRADOR', 'LOGÍSTICA', 'CONDUCTOR_AUXILIAR']);
 });
 
 test('Solicitud de Descargue: estado CANCELLED final y aristas de vuelta a Enviada y de cancelación (D5, R17)', function () {

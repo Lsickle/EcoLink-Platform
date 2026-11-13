@@ -6,7 +6,9 @@ use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\Person;
 use App\Models\TransportPersonnel;
+use App\Models\User;
 use App\Policies\TransportPersonnelPolicy;
+use App\Services\TransportPersonnelUserLink;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -82,7 +84,72 @@ class TransportPersonnelController extends Controller
             'updatedBy:id,username',
         ]);
 
-        return response()->json(['transport_personnel' => $transportPersonnel]);
+        return response()->json(['transport_personnel' => self::withLinkedUser($transportPersonnel)]);
+    }
+
+    /**
+     * Spec 014 (US3, T034, FR-022a, contracts §4): liga la cuenta
+     * Conductor/Auxiliar `user_id` a la ficha. Mismo permiso que editar la
+     * ficha (`transport_personnel.update`, hoy solo ADMINISTRADOR) y misma
+     * organización; las reglas de negocio (422) en `TransportPersonnelUserLink`.
+     */
+    public function linkUser(Request $request, TransportPersonnel $transportPersonnel)
+    {
+        $actor = $request->user();
+        abort_unless((new TransportPersonnelPolicy)->update($actor, $transportPersonnel), 403, 'No tiene acceso a este conductor.');
+
+        $data = $request->validate(['user_id' => ['required', 'integer']]);
+        $user = User::query()->find($data['user_id']);
+
+        if ($user === null) {
+            throw ValidationException::withMessages(['user_id' => ['El usuario no pertenece a la organización de la ficha.']]);
+        }
+
+        $linked = TransportPersonnelUserLink::link($transportPersonnel, $user, $actor);
+
+        $this->logSecurityEvent(
+            $request, 'TRANSPORT_PERSONNEL_USER_LINKED', 'SUCCESS',
+            "Cuenta '{$user->username}' ligada al conductor #{$linked->id}.", $actor,
+            ['transport_personnel_id' => $linked->id, 'organization_id' => $linked->organization_id, 'target_user_id' => $user->id],
+        );
+
+        return response()->json(['transport_personnel' => self::withLinkedUser($linked->fresh(['organization:id,legal_name', 'person']))]);
+    }
+
+    /** Spec 014 (US3, T034, contracts §4): desliga la cuenta de la ficha. */
+    public function unlinkUser(Request $request, TransportPersonnel $transportPersonnel)
+    {
+        $actor = $request->user();
+        abort_unless((new TransportPersonnelPolicy)->update($actor, $transportPersonnel), 403, 'No tiene acceso a este conductor.');
+
+        $previousUserId = $transportPersonnel->user_id;
+        $unlinked = TransportPersonnelUserLink::unlink($transportPersonnel, $actor);
+
+        if ($previousUserId !== null) {
+            $this->logSecurityEvent(
+                $request, 'TRANSPORT_PERSONNEL_USER_UNLINKED', 'SUCCESS',
+                "Cuenta desligada del conductor #{$unlinked->id}.", $actor,
+                ['transport_personnel_id' => $unlinked->id, 'organization_id' => $unlinked->organization_id, 'target_user_id' => $previousUserId],
+            );
+        }
+
+        return response()->json(['transport_personnel' => self::withLinkedUser($unlinked->fresh(['organization:id,legal_name', 'person']))]);
+    }
+
+    /**
+     * Spec 014 (US3, FR-022a): la ficha con su cuenta ligada como
+     * `user: {id, username, name} | null`, sin el resto del usuario.
+     *
+     * @return array<string, mixed>
+     */
+    private static function withLinkedUser(TransportPersonnel $personnel): array
+    {
+        $user = $personnel->user_id === null ? null : User::query()->with('person:id,full_name')->find($personnel->user_id);
+
+        return [
+            ...$personnel->toArray(),
+            'user' => $user === null ? null : ['id' => $user->id, 'username' => $user->username, 'name' => $user->person?->full_name],
+        ];
     }
 
     public function store(Request $request)
@@ -158,7 +225,7 @@ class TransportPersonnelController extends Controller
             ['transport_personnel_id' => $transportPersonnel->id, 'organization_id' => $transportPersonnel->organization_id],
         );
 
-        return response()->json(['transport_personnel' => $transportPersonnel->fresh(['organization:id,legal_name', 'person'])]);
+        return response()->json(['transport_personnel' => self::withLinkedUser($transportPersonnel->fresh(['organization:id,legal_name', 'person']))]);
     }
 
     private function validationRules(bool $sometimes = false): array
