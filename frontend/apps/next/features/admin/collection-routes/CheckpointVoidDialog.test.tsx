@@ -36,7 +36,8 @@ describe('CheckpointVoidDialog', () => {
     const dialog = screen.getByRole('dialog', { name: 'Anular marca' })
     expect(dialog).toHaveTextContent('Llegada a la parada 1 · Clínica Norte')
     expect(dialog).toHaveTextContent('Registrada a las 10:42 · Andrea Rojas')
-    expect(screen.getByText('Motivo')).toBeInTheDocument()
+    // T061b (M7): obligatorio con * rojo (`<Label required>`).
+    expect(screen.getByText('Motivo', { selector: 'label' })).toHaveAttribute('data-required')
   })
 
   test('el motivo es obligatorio (mínimo 3 caracteres)', async () => {

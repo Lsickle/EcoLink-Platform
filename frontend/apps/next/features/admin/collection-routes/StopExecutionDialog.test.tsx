@@ -117,4 +117,32 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
     expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toBeInTheDocument()
     expect(screen.getByText('Incluido en sitio a solicitud del Generador')).toBeInTheDocument()
   })
+
+  // T061b (M1): el residuo agregado en el punto no trae cantidad programada;
+  // llega vacío y exige el peso real (0 solo si se escribe).
+  test('el residuo adicional llega sin cantidad y no deja confirmar con el campo vacío', async () => {
+    const added = { ...stop.items[1]!, scheduled_quantity: 0, added_on_site: true }
+    const withAdded = { ...stop, items: [stop.items[0]!, added] }
+    collectMock.mockResolvedValue({ collection_route: { id: 51 } })
+    render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={withAdded} onClose={vi.fn()} onDone={vi.fn()} />)
+
+    const field = screen.getByLabelText('Cantidad real de Cortopunzantes (LT)')
+    expect(field).toHaveValue(null)
+    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toHaveValue(120)
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
+    expect(await screen.findByText('Indique una cantidad igual o mayor que cero para cada residuo.')).toBeInTheDocument()
+    expect(collectMock).not.toHaveBeenCalled()
+
+    fireEvent.change(field, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
+    await waitFor(() =>
+      expect(collectMock).toHaveBeenCalledWith(51, 901, {
+        expectedVersion: 6,
+        items: [
+          { transport_schedule_item_id: 7001, actual_quantity: 120 },
+          { transport_schedule_item_id: 7002, actual_quantity: 0 },
+        ],
+      })
+    )
+  })
 })

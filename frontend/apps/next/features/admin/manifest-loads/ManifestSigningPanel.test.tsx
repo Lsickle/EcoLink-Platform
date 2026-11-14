@@ -393,6 +393,23 @@ describe('ManifestSigningPanel: firma del transportador (spec 014, US6)', () => 
     expect(screen.queryByText('Está firmando de forma remota como encargado del Generador')).not.toBeInTheDocument()
   })
 
+  // T061b (M7, aclaraciones 32 y 35): tras la firma remota del encargado en un
+  // reemplazo, el texto no dice solo "firma en sitio": también puede firmar
+  // Logística de forma remota.
+  test('reemplazo: el Generador que ya firmó ve que el transportador firma en sitio o Logística de forma remota', () => {
+    render(
+      <ManifestSigningPanel
+        manifest={{ ...replacementForLogistics, carrier_signer: null, permissions: { can_sign: false, signable_roles: [], can_resend: false, can_download: false } }}
+        onSigned={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Pendiente de la firma del transportador (conductor o auxiliar)')).toBeInTheDocument()
+    expect(
+      screen.getByText('Es un manifiesto de reemplazo: lo firma en sitio el conductor o el auxiliar, o Logística del transportador de forma remota.')
+    ).toBeInTheDocument()
+    expect(screen.queryByText('El conductor o el auxiliar del recorrido firma en sitio, con el transportador.')).not.toBeInTheDocument()
+  })
+
   test('422 REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED se muestra como aviso general', async () => {
     const message = 'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección.'
     createSignatureMock.mockRejectedValue(new ApiValidationError('Datos inválidos.', { role: [message] }, { code: 'REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED', errors: { role: [message] } }))

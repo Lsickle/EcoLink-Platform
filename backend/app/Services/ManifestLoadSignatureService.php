@@ -204,7 +204,7 @@ final class ManifestLoadSignatureService
             $signatures->map(fn (ManifestLoadSignature $signature) => ManifestLoadCanonical::signaturePayload($signature))->all(),
         );
 
-        $bytes = ManifestLoadPdfRenderer::renderPdf($manifest->content_snapshot, self::pdfSignatures($signatures), $documentHash);
+        $bytes = ManifestLoadPdfRenderer::renderPdf($manifest->content_snapshot, self::pdfSignatures($signatures), $documentHash, $manifest->isReplacement());
         $pdf = ManifestLoadPdfRenderer::store($manifest, $bytes, [
             // Versión con la que se dibujó este PDF (puede ser más nueva que la de la emisión).
             'template_version' => ManifestLoad::TEMPLATE_VERSION,

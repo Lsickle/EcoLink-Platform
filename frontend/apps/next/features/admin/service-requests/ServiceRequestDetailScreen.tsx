@@ -580,6 +580,7 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           wasteNames={Object.fromEntries(
             detail.items.filter(isFullServiceRequestItem).map((item) => [item.id, item.waste_name_snapshot ?? 'Residuo'])
           )}
+          withdrawnItemIds={detail.items.filter(isFullServiceRequestItem).filter((item) => Boolean(item.withdrawn)).map((item) => item.id)}
         />
       )}
 

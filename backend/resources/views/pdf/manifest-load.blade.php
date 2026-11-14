@@ -5,6 +5,8 @@
     v3 (spec 014, FR-012, FR-027): "Hora de llegada al punto" y "Hora de
     generación del manifiesto" en vez de "Fecha y hora de la recolección";
     todas las horas en hora de Bogotá (no la zona de la instantánea).
+    Aclaración 41 (T061a, M5): en un reemplazo la misma hora (`collected_at`,
+    la de la recolección original) se rotula "Hora de recolección".
     Propuesta estándar, ajustable cuando haya un formato oficial (decisión 7).
     Todo texto pasa por {{ }}. Las únicas salidas sin escapar son los data-URI
     de las firmas, que arma el servidor desde PNG recodificados con GD.
@@ -67,7 +69,7 @@
         <tr><td class="label">Sede de recolección</td><td>{{ $snapshot['branch']['name'] ?? '' }}</td></tr>
         <tr><td class="label">Dirección</td><td>{{ collect([$snapshot['branch']['address'] ?? null, $snapshot['branch']['municipality'] ?? null])->filter()->implode(', ') }}</td></tr>
         <tr><td class="label">Hora de llegada al punto</td><td>{{ $arrivedAt }}</td></tr>
-        <tr><td class="label">Hora de generación del manifiesto</td><td>{{ $collectedAt }}</td></tr>
+        <tr><td class="label">{{ $isReplacement ? 'Hora de recolección' : 'Hora de generación del manifiesto' }}</td><td>{{ $collectedAt }}</td></tr>
     </table>
 
     <h2>Transporte</h2>

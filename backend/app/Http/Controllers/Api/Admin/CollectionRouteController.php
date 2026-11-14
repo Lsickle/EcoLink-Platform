@@ -242,7 +242,7 @@ class CollectionRouteController extends Controller
     public function update(Request $request, TransportRoute $route): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
 
         return $this->withVersionConflict(function () use ($request, $route, $actor) {
             $result = CollectionRouteLifecycle::reschedule($route, $request->all(), $actor);
@@ -698,7 +698,7 @@ class CollectionRouteController extends Controller
     public function confirm(Request $request, TransportRoute $route): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
         $data = $request->validate(['expected_version' => ['required', 'integer']]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data) {
@@ -732,7 +732,7 @@ class CollectionRouteController extends Controller
     public function calculateKm(Request $request, TransportRoute $route): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
 
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
@@ -812,7 +812,7 @@ class CollectionRouteController extends Controller
     public function suggestOrder(Request $request, TransportRoute $route): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
 
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
@@ -895,7 +895,7 @@ class CollectionRouteController extends Controller
     public function cancel(Request $request, TransportRoute $route): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route, 'transport_schedules.cancel'), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route, 'transport_schedules.cancel'));
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
             'reason' => ['required', 'string', 'min:3', 'max:2000'],
@@ -950,7 +950,7 @@ class CollectionRouteController extends Controller
     public function correctQuantities(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
             'reason' => ['required', 'string', 'min:3', 'max:2000'],
@@ -992,7 +992,7 @@ class CollectionRouteController extends Controller
     public function issueManifest(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
         $data = $request->validate(['expected_version' => ['required', 'integer']]);
 
         return $this->withVersionConflict(function () use ($request, $route, $stop, $actor, $data) {
@@ -1025,7 +1025,7 @@ class CollectionRouteController extends Controller
      */
     public function finish(Request $request, TransportRoute $route): JsonResponse
     {
-        abort_unless($this->policy->execute($request->user(), $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($request->user(), $route, $this->policy->execute($request->user(), $route));
 
         return response()->json(['message' => 'El recorrido se finaliza al registrar la salida del último punto.'], 410);
     }
@@ -1066,7 +1066,7 @@ class CollectionRouteController extends Controller
      */
     public function additionalWastes(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
     {
-        abort_unless($this->policy->manage($request->user(), $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($request->user(), $route, $this->policy->manage($request->user(), $route));
 
         return response()->json(CollectionStopAdditionalWaste::eligible($route, $stop));
     }
@@ -1079,7 +1079,7 @@ class CollectionRouteController extends Controller
     public function addAdditionalWaste(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
             'waste_treatment_approval_id' => ['required', 'integer'],
@@ -1110,7 +1110,7 @@ class CollectionRouteController extends Controller
     public function withdrawAdditionalWaste(Request $request, TransportRoute $route, TransportRouteStop $stop, int $item): JsonResponse
     {
         $actor = $request->user();
-        abort_unless($this->policy->manage($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
         $data = $request->validate([
             'expected_version' => ['required', 'integer'],
             'reason' => ['required', 'string', 'min:3', 'max:2000'],
@@ -1138,7 +1138,7 @@ class CollectionRouteController extends Controller
         $actor = $request->user();
         // Spec 014 (research R7): las acciones de ejecución usan `execute()`;
         // la anulación de marcas, `voidCheckpoint()` (R5).
-        abort_unless($this->policy->{$ability}($actor, $route), 403, 'No tiene acceso a este recorrido.');
+        $this->authorizeRouteAction($actor, $route, $this->policy->{$ability}($actor, $route));
         $data = $request->validate(['expected_version' => ['required', 'integer'], ...$rules]);
 
         return $this->withVersionConflict(function () use ($request, $route, $actor, $data, $event, $action) {
@@ -1174,6 +1174,24 @@ class CollectionRouteController extends Controller
 
             return response()->json(['collection_route' => CollectionRouteResource::present($updated, self::exposesOrganization())]);
         });
+    }
+
+    /**
+     * Spec 014 (T061a, M7): 403 de una acción sobre el recorrido. Si el actor
+     * lo ve (`view()` o `viewAsChainGestor()`) pero su rol no tiene la acción
+     * -- p. ej. el Conductor/Auxiliar al anular una marca --, "No tiene
+     * permiso para esta acción."; si no lo ve, se mantiene "No tiene acceso a
+     * este recorrido." (no revela que existe).
+     */
+    private function authorizeRouteAction(User $actor, TransportRoute $route, bool $allowed): void
+    {
+        if ($allowed) {
+            return;
+        }
+
+        $visible = $this->policy->view($actor, $route) || $this->policy->viewAsChainGestor($actor, $route);
+
+        abort(403, $visible ? 'No tiene permiso para esta acción.' : 'No tiene acceso a este recorrido.');
     }
 
     /**

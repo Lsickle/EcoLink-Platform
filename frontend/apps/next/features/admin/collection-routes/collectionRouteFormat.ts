@@ -40,6 +40,53 @@ export function formatDateTime(value: string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? '—' : DATE_TIME_FORMATTER.format(date)
 }
 
+// Spec 014 (T061b, M4, FR-027): los campos `datetime-local`/`time` del
+// recorrido se leen y escriben en hora de Bogotá, no en la del navegador.
+// Colombia no tiene horario de verano: UTC-5 fijo todo el año.
+const BOGOTA_OFFSET = '-05:00'
+const BOGOTA_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'America/Bogota',
+})
+
+/** ISO del servidor -> "2026-11-13T19:00" (valor de `datetime-local`) en Bogotá. */
+export function isoToBogotaLocal(value: string | null | undefined): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = Object.fromEntries(BOGOTA_PARTS_FORMATTER.formatToParts(date).map((part) => [part.type, part.value]))
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
+}
+
+/** "2026-11-13T19:00" (hora de Bogotá) -> ISO en UTC; null si no es válido. */
+export function bogotaLocalToIso(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null
+  const date = new Date(`${value.slice(0, 16)}:00${BOGOTA_OFFSET}`)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+/** ISO -> "10:00" (valor de `<input type="time">`) en Bogotá. */
+export function isoToBogotaTime(value: string | null | undefined): string {
+  return isoToBogotaLocal(value).slice(11, 16)
+}
+
+/** Fecha del recorrido ("YYYY-MM-DD") + "10:00" en Bogotá -> ISO en UTC. */
+export function bogotaTimeToIso(datePart: string, time: string): string | null {
+  if (!datePart || !time) return null
+  return bogotaLocalToIso(`${datePart}T${time}`)
+}
+
+/** "2026-11-13T19:00" -> "13/11/2026, 19:00" (mismo formato que `formatDateTime`). */
+export function formatBogotaLocal(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(value)
+  return match ? `${match[3]}/${match[2]}/${match[1]}, ${match[4]}` : '—'
+}
+
 export function formatWindow(start: string | null | undefined, end: string | null | undefined): string {
   if (!start && !end) return 'Sin franja'
   return `${formatTime(start)} – ${formatTime(end)}`

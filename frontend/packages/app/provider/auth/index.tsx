@@ -19,7 +19,8 @@ const CHANGE_PASSWORD_PATH = '/change-password'
 type AuthContextValue = {
   user: AuthUser | null
   isLoading: boolean
-  refresh: () => Promise<void>
+  /** Devuelve el usuario cargado (null sin sesión), p. ej. para decidir a dónde ir tras el login. */
+  refresh: () => Promise<AuthUser | null>
   logout: () => Promise<void>
 }
 
@@ -29,14 +30,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<AuthUser | null> => {
     try {
       const { user } = await me()
       setUser(user)
+      return user
     } catch {
       // Sin sesión activa (401) u otro error de red -- se trata igual como
       // "no logueado", no se distingue el motivo aquí.
       setUser(null)
+      return null
     } finally {
       setIsLoading(false)
     }

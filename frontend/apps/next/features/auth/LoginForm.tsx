@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PasswordInput } from '@/components/ui/password-input'
 import { ApiValidationError, RateLimitError, login } from 'app/features/auth/api'
+import { homePathFor } from 'app/features/auth/homePath'
 import { loginSchema } from 'app/features/auth/schemas'
 import { useRateLimitCountdown } from 'app/features/auth/useRateLimitCountdown'
 import { useAuth } from 'app/provider/auth'
@@ -60,8 +61,9 @@ export function LoginForm() {
     setIsSubmitting(true)
     try {
       await login(parsed.data)
-      await refresh()
-      router.push('/')
+      // Spec 014 (T061b, M9): el Conductor/Auxiliar entra a "Mis recorridos".
+      const user = await refresh()
+      router.push(homePathFor(user))
     } catch (err) {
       if (err instanceof RateLimitError) {
         startRateLimitCountdown(err.retryAfterSeconds)

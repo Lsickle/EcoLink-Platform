@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { createCollectionRoute, type CollectionRouteDetail } from 'app/features/admin/api'
-import { dateTimeLocalToIso } from 'app/features/admin/dateTimeLocal'
+import { bogotaLocalToIso } from './collectionRouteFormat'
 import { NONE, RouteHeaderFields, useRouteResources, validateHeader, type RouteHeaderValues } from './RouteHeaderFields'
 import { splitRouteErrors, type RouteErrors } from './routeErrors'
 import { toStopPayloads, type EditorStop } from './useCollectionRouteEditor'
@@ -62,8 +62,9 @@ export function NewCollectionRouteDialog({
         transport_personnel_id: Number(values.driverId),
         assistant_personnel_id: values.assistantId === NONE ? null : Number(values.assistantId),
         start_branch_id: values.startBranchId === NONE ? null : Number(values.startBranchId),
-        departure_at: dateTimeLocalToIso(values.departureLocal) ?? values.departureLocal,
-        planned_end_at: dateTimeLocalToIso(values.plannedEndLocal),
+        // Spec 014 (T061b, M4): el valor del campo es hora de Bogotá.
+        departure_at: bogotaLocalToIso(values.departureLocal) ?? values.departureLocal,
+        planned_end_at: bogotaLocalToIso(values.plannedEndLocal),
         stops: toStopPayloads(initialStops),
       })
       onCreated(created)

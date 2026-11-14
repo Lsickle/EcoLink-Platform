@@ -146,6 +146,8 @@ final class ManifestLoadPresenter
             ],
             'replaced_by' => self::link($manifest->replacedBy),
             'replaces' => self::link($manifest->replaces),
+            // T061a (M5, aclaración 41): la web rotula la hora como "Hora de recolección".
+            'is_replacement' => $manifest->replaces !== null,
             'deliveries' => $manifest->deliveries->sortBy('requested_at')->values()->map(fn (ManifestLoadDelivery $delivery) => self::delivery($delivery, $isStaff || $generatorSide || self::isGeneratorOrganization($manifest, $actor)))->all(),
             // Quinta ronda: cómo firmaría el usuario actual (null si no firma ningún rol).
             // Spec 014 (T067/T068): el modo depende del rol (el del siguiente firmante si puede firmarlo).

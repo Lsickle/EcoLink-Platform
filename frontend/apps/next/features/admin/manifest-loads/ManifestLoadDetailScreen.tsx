@@ -22,7 +22,7 @@ import { ManifestLinesTable } from './ManifestPreview'
 import { ManifestRetentionBadge } from './ManifestRetentionBadge'
 import { ManifestSignaturesCard } from './ManifestSignaturesCard'
 import { ManifestSigningDialog } from './ManifestSigningDialog'
-import { formatDateTime, formatHash, manifestStatusBadge, manifestStatusLabel } from './manifestFormat'
+import { collectedAtLabel, formatDateTime, formatHash, isReplacementManifest, manifestStatusBadge, manifestStatusLabel } from './manifestFormat'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -282,7 +282,7 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
           </InfoField>
           {/* Spec 014 (FR-012, FR-013): mismas filas que el PDF v3; "—" en los anteriores a la v3. */}
           <InfoField label="Hora de llegada al punto">{formatDateTime(detail.arrived_at)}</InfoField>
-          <InfoField label="Hora de generación del manifiesto">{formatDateTime(detail.collected_at)}</InfoField>
+          <InfoField label={collectedAtLabel(isReplacementManifest(detail))}>{formatDateTime(detail.collected_at)}</InfoField>
           <InfoField label="Planta de destino">
             {detail.destination_plant ? (
               `${detail.destination_plant.name}${detail.destination_plant.address ? ` · ${detail.destination_plant.address}` : ''}`

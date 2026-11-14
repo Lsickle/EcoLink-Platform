@@ -56,6 +56,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 7. **Conductor como extensión 1:1 de `people`** (decisión de modelado 2026-07-03, al catalogar CU-052; no proviene de un RN — el RN-091 "todo conductor deberá estar registrado" ya existe, esto es su implementación):
    - La tabla `transport_personnel` está **referenciada** (`manifest_loads.transport_personnel_id`, `manifest_unloads.transport_personnel_id`, `transport_schedules.transport_personnel_id`) pero **no está definida** en el diccionario — otro hueco (como `locations`).
    - Decisión: modelar al conductor como **extensión 1:1 de `people`** (mismo patrón que `users.person_id → people`), no como entidad separada con identidad duplicada. La tabla de conductor (que define/unifica `transport_personnel`) debe tener **FK `person_id → people.id` con constraint UNIQUE (1:1)** y contener solo los atributos propios del rol: número/categoría/vencimiento de licencia, permisos de mercancías peligrosas, organización transportadora asociada (RN-090).
+   - **Spec 014 (migración `2026_11_13_000002`, aclaraciones 29–30)**: la tabla real `transport_personnel` (ya implementada: `organization_id` NOT NULL = transportador dueño de la ficha, `person_id` UNIQUE, licencia, `has_hazmat_permit`, `is_active`, soft-delete) gana `user_id BIGINT NULL UNIQUE FK users.id ON DELETE SET NULL`: la cuenta de EcoLink del conductor o auxiliar. Solo la escriben los servicios (fuera de `$fillable`). Reglas de aplicación: la cuenta es de la **misma persona** que la ficha (`users.person_id = transport_personnel.person_id`; si no, 422 `PERSON_MISMATCH`), de la misma organización y con el rol de sistema `CONDUCTOR_AUXILIAR`. La migración `2026_11_13_000006` desliga vínculos de otra persona.
    - `arquitecto-datos` debe: (a) definir esta tabla, (b) decidir su nombre final (`drivers` o mantener `transport_personnel`), (c) reapuntar los FK `transport_personnel_id` a ella, y (d) corregir de paso el typo `driver_signer_person_id -> persons.id` → `people.id` (ver gap #1 de la sección de arriba).
    - Beneficio: cero duplicación de datos personales; una persona que es contacto y conductor = un único registro en `people`.
 
@@ -322,7 +323,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -1093,14 +1094,18 @@ CREATE TABLE manifest_load_signatures (
   signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),   -- hora del servidor (RN-MAN-016)
   recorded_by BIGINT NOT NULL,
   recorded_by_organization_id BIGINT NOT NULL,
-  capture_mode VARCHAR(10) NOT NULL,              -- ON_SITE (transportador) | REMOTE (usuario del Generador: solo encargado, a nombre propio); lo fija el servidor. El personal de EcoLink no firma
+  capture_mode VARCHAR(10) NOT NULL,              -- ON_SITE | REMOTE; lo fija el servidor. Spec 014: en sitio firman el conductor o el auxiliar asignados (a su nombre); REMOTE = encargado del Generador a nombre propio, o el transportador por Logística solo en manifiestos de reemplazo (aclaración 32). El personal de EcoLink no firma
+  signer_capacity VARCHAR(20) NULL,               -- spec 014 (migración 2026_11_13_000005, aclaración 31): CONDUCTOR | AUXILIAR en la firma DRIVER en sitio; NULL en las demás y en firmas anteriores (se leen como Conductor). Fuera del snapshot; entra en document_hash solo si tiene valor
   ip_address VARCHAR(45) NULL,                    -- P10: solo lo ve el personal de EcoLink
   user_agent VARCHAR(500) NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at ni deleted_at
 );
   -- UNIQUE (manifest_load_id, signer_role)
   -- CHECK signer_role IN ('GENERATOR_REPRESENTATIVE','DRIVER'); CHECK signer_role <> 'DRIVER' OR (person_id IS NOT NULL AND is_registered_contact)
-  -- CHECK is_registered_contact = (person_id IS NOT NULL); CHECK capture_mode IN ('ON_SITE','REMOTE'); CHECK capture_mode <> 'REMOTE' OR signer_role = 'GENERATOR_REPRESENTATIVE'
+  -- CHECK is_registered_contact = (person_id IS NOT NULL); CHECK capture_mode IN ('ON_SITE','REMOTE')
+  -- (spec 014: se eliminó manifest_load_signatures_remote_role_check — la firma DRIVER remota de Logística en reemplazos es válida; la restricción la impone la aplicación)
+  -- CHECK manifest_load_signatures_capacity_check: signer_capacity IS NULL OR (signer_capacity IN ('CONDUCTOR','AUXILIAR') AND signer_role = 'DRIVER' AND capture_mode = 'ON_SITE')
+  -- CHECK manifest_load_signatures_on_site_capacity_check NOT VALID: signer_role <> 'DRIVER' OR capture_mode <> 'ON_SITE' OR signer_capacity IS NOT NULL  -- solo filas nuevas
   -- TRIGGER manifest_load_signatures_append_only: BEFORE UPDATE OR DELETE -> excepción (RN-MAN-017)
   -- FK tenant_organization_id, recorded_by_organization_id -> organizations.id  ON DELETE RESTRICT
   -- FK manifest_load_id -> manifest_loads.id  ON DELETE RESTRICT
@@ -1777,6 +1782,45 @@ CREATE TABLE transport_route_stops (
   -- FK unload_request_id -> unload_requests.id  ON DELETE SET NULL
   -- FK executed_by -> users.id  ON DELETE SET NULL
 
+-- transport_route_checkpoints: Marcas de paso del recorrido (NUEVO spec 014, migraciones 2026_11_13_000001 y backfill 000004;
+-- CU-035.5, CU-037.3, RN-184 a RN-187, RN-TRA-004 a RN-TRA-008). Llena el gap "no existe entidad de ejecución de transporte".
+-- Llegada (ARRIVAL) y salida (DEPARTURE) de cada parada; la salida del punto de inicio es la fila con transport_route_stop_id NULL
+-- y pone el recorrido En ruta (transport_routes.started_at = su recorded_at); la salida del último punto lo finaliza (finished_at).
+-- Orden estricto (aplicación): llegada -> resultado (COLLECTED/NOT_COLLECTED/UNLOADED) -> salida; la salida de un PICKUP COLLECTED exige manifiesto firmado.
+-- Solo inserción; la única modificación permitida es anular una vez (motivo obligatorio). Las columnas offline quedan para la app móvil.
+CREATE TABLE transport_route_checkpoints (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NOT NULL,         -- = transport_routes.organization_id (transportador)
+  transport_route_id BIGINT NOT NULL,
+  transport_route_stop_id BIGINT NULL,            -- NULL = punto de inicio (solo DEPARTURE)
+  checkpoint_type VARCHAR(20) NOT NULL,           -- ARRIVAL | DEPARTURE
+  recorded_at TIMESTAMPTZ NOT NULL,               -- hora del servidor (RN-186); se muestra siempre en America/Bogota
+  recorded_by BIGINT NULL,                        -- NULL solo con source = BACKFILL
+  source VARCHAR(20) NOT NULL DEFAULT 'USER',     -- USER | BACKFILL ("completada al desplegar")
+  sync_status VARCHAR(30) NOT NULL DEFAULT 'SYNCED', -- reservado para la app móvil (RN-184), patrón vehicle_checkins
+  device_captured_at TIMESTAMPTZ NULL,            -- reservado para la app móvil
+  offline_integrity_hash VARCHAR(128) NULL,       -- reservado para la app móvil (RN-185)
+  voided_at TIMESTAMPTZ NULL,
+  voided_by BIGINT NULL,
+  void_reason TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at ni deleted_at
+);
+  -- CHECK transport_route_checkpoints_type_check: checkpoint_type IN ('ARRIVAL','DEPARTURE')
+  -- CHECK transport_route_checkpoints_source_check: source IN ('USER','BACKFILL')
+  -- CHECK transport_route_checkpoints_start_departure_check: transport_route_stop_id IS NOT NULL OR checkpoint_type = 'DEPARTURE'
+  -- CHECK transport_route_checkpoints_recorded_by_check: source = 'BACKFILL' OR recorded_by IS NOT NULL
+  -- CHECK transport_route_checkpoints_void_check: voided_at, voided_by y void_reason todos o ninguno
+  -- UNIQUE INDEX transport_route_checkpoints_active_unique (transport_route_id, COALESCE(transport_route_stop_id, 0), checkpoint_type) WHERE voided_at IS NULL
+  -- INDEX (transport_route_id, recorded_at)
+  -- TRIGGER transport_route_checkpoints_append_only: BEFORE UPDATE OR DELETE -> excepción salvo fijar voided_* una sola vez (RN-187)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK transport_route_id -> transport_routes.id  ON DELETE RESTRICT
+  -- FK transport_route_stop_id -> transport_route_stops.id  ON DELETE RESTRICT
+  -- FK recorded_by, voided_by -> users.id  ON DELETE RESTRICT
+  -- Spec 014 además: rol de sistema CONDUCTOR_AUXILIAR (roles, tenant NULL) y permisos transport_routes.execute,
+  -- transport_routes.read_assigned y transport_routes.void_checkpoint (datos sembrados, no DDL).
+
 -- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
 -- Migraciones 2026_07_20_000016 (base), 2026_11_10_000001 (spec 012, R1) y 2026_11_11_000004/000005 (spec 012b). Filas anteriores: GROUP.
 -- Workflow TRANSPORT_ROUTE (binding transport_status_id -> transport_statuses), solo para TRIP.
@@ -2097,12 +2141,24 @@ CREATE TABLE waste_service_request_items (
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at TIMESTAMPTZ NULL
+  deleted_at TIMESTAMPTZ NULL,
+  -- spec 014 (migración 2026_11_13_000003, US5, aclaraciones 16–20): residuo adicional agregado en el punto por Logística
+  added_on_site_at TIMESTAMPTZ NULL,              -- marca "Incluido en sitio a solicitud del Generador"
+  added_on_site_by BIGINT NULL,
+  added_on_site_stop_id BIGINT NULL,              -- parada de recolección donde se agregó
+  on_site_plant_warning BOOLEAN NOT NULL DEFAULT false, -- la planta del tratamiento no era la del descargue
+  withdrawn_at TIMESTAMPTZ NULL,                  -- retiro antes de Recogido (FR-035)
+  withdrawn_by BIGINT NULL,
+  withdrawal_reason TEXT NULL
 );
   -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK service_request_id -> waste_service_requests.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK waste_id -> wastes.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK waste_treatment_approval_id -> waste_treatment_approvals.id  ON DELETE RESTRICT  ON UPDATE CASCADE
+  -- FK added_on_site_by, withdrawn_by -> users.id  ON DELETE RESTRICT  (spec 014; SET NULL rompería los CHECK de todo o nada)
+  -- FK added_on_site_stop_id -> transport_route_stops.id  ON DELETE RESTRICT  (spec 014)
+  -- CHECK waste_service_request_items_added_on_site_check: added_on_site_at, added_on_site_by y added_on_site_stop_id todos o ninguno  (spec 014)
+  -- CHECK waste_service_request_items_withdrawn_check: withdrawn_at, withdrawn_by y withdrawal_reason todos o ninguno, y solo si added_on_site_at IS NOT NULL  (spec 014)
 
 -- waste_service_requests: Solicitudes operativas de recolección/disposición ("Solicitudes de Cargue")
 -- NOTA (2026-11-09): el DDL de abajo es el canon original y está desfasado;

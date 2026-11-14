@@ -81,6 +81,7 @@ Estado verificado en el código el 2026-11-11:
 38. **Autotransporte**: la firma del encargado del Generador se registra solo en sitio, en el dispositivo del conductor.
 39. **Usuario con dos roles**: un usuario puede tener a la vez Logística (o Administrador) y Conductor/Auxiliar. Si es el conductor o el auxiliar asignado del manifiesto, firma en sitio como tal; en lo demás actúa como Logística.
 40. **Programación suelta**: firman en sitio el conductor o el auxiliar, igual que en los recorridos.
+41. **Hora en el manifiesto de reemplazo** (2026-11-13, prueba en navegador): el reemplazo conserva la hora de la recolección original (no la de su generación). Para no inducir a error, en los reemplazos esa fila se rotula "Hora de recolección" en lugar de "Hora de generación del manifiesto".
 
 ## User Scenarios & Testing *(mandatory)*
 

@@ -8,7 +8,9 @@ use Tests\Support\ManifestLoadScenario;
 
 // Spec 014 (US1, T015, FR-005, edge case "doble pulsación"): dos llegadas a
 // la vez sobre la misma parada dejan una sola marca y el segundo intento
-// recibe 422 ALREADY_RECORDED o 409, nunca 500.
+// recibe 422 ALREADY_RECORDED o 409, nunca 500. T061a (I1): la versión
+// desactualizada ya no da 409 en llegada/salida; el 409 queda para la carrera
+// que resuelve el índice único.
 
 beforeEach(function () {
     Notification::fake();
@@ -21,11 +23,11 @@ function ccArrive($test, int $version)
     return $test->actingAs($test->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$test->m->route->id}/stops/{$test->m->pickupA->id}/arrive", ['expected_version' => $version]);
 }
 
-test('FR-005: dos pestañas con la misma versión -> la primera 200, la segunda 409; una sola marca', function () {
+test('FR-005 / T061a (I1): dos pestañas con la misma versión -> la primera 200, la segunda 422 ALREADY_RECORDED (no 409); una sola marca', function () {
     $version = $this->m->route->fresh()->version;
 
     ccArrive($this, $version)->assertOk();
-    ccArrive($this, $version)->assertStatus(409);
+    ccArrive($this, $version)->assertUnprocessable()->assertJsonPath('code', 'ALREADY_RECORDED');
 
     expect(TransportRouteCheckpoint::query()->where('transport_route_stop_id', $this->m->pickupA->id)->count())->toBe(1);
 });

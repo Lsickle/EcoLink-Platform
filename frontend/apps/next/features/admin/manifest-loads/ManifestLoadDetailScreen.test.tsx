@@ -89,6 +89,18 @@ describe('ManifestLoadDetailScreen (T080)', () => {
     expect(screen.queryByText('Fecha de la recolección')).not.toBeInTheDocument()
   })
 
+  // T061b (M5, aclaración 41): en un reemplazo la hora es la de la recolección original.
+  test('reemplazo (is_replacement): rotula "Hora de recolección"', async () => {
+    await renderDetail(signedManifest({ is_replacement: true } as never))
+    expect(screen.getByText('Hora de recolección').nextElementSibling).toHaveTextContent('12/11/2026, 10:20')
+    expect(screen.queryByText('Hora de generación del manifiesto')).not.toBeInTheDocument()
+  })
+
+  test('sin is_replacement (backend anterior): un manifiesto con `replaces` también se rotula "Hora de recolección"', async () => {
+    await renderDetail(signedManifest({ replaces: { id: 70, manifest_number: 'MAN-2026-000120' } } as never))
+    expect(screen.getByText('Hora de recolección')).toBeInTheDocument()
+  })
+
   test('sin llegada en el contenido la fila muestra "—"', async () => {
     await renderDetail(signedManifest({ arrived_at: null }))
     expect(screen.getByText('Hora de llegada al punto').nextElementSibling).toHaveTextContent('—')

@@ -36,6 +36,16 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
 }
 
 /**
+ * T061b (M9): el backend puede mandar la fecha con hora ("2027-03-15T00:00:00Z");
+ * `<input type="date">` solo acepta "YYYY-MM-DD" (si no, queda vacío y al
+ * guardar se borraba el vencimiento). Es una fecha de calendario: se toma tal cual.
+ */
+export function toDateInputValue(value: string | null | undefined): string {
+  const match = value ? /^(\d{4}-\d{2}-\d{2})/.exec(value) : null
+  return match ? match[1]! : ''
+}
+
+/**
  * Detalle + edición de Conductor (GET/PUT /api/admin/transport-personnel/{id})
  * -- cierre del GAP DE CONTRATO señalado en el lote anterior (2026-07-19).
  * `person_id`/`organization_id` NO editables aquí (inmutables tras crear,
@@ -75,7 +85,7 @@ export function TransportPersonnelDetailScreen({ transportPersonnelId }: { trans
         setDriver(d)
         setLicenseNumber(d.license_number ?? '')
         setLicenseCategory(d.license_category ?? '')
-        setLicenseExpirationDate(d.license_expiration_date ?? '')
+        setLicenseExpirationDate(toDateInputValue(d.license_expiration_date))
         setHasHazmatPermit(d.has_hazmat_permit)
         setIsActive(d.is_active)
       })

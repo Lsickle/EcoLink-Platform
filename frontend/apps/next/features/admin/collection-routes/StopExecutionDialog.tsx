@@ -31,13 +31,24 @@ export interface StopExecutionDialogProps {
 }
 
 /**
+ * Propuesta de la cantidad real: la ya registrada o la programada. T061b (M1):
+ * el residuo agregado en el punto (spec 014, US5) no tiene cantidad programada
+ * real (llega en 0): va vacío para exigir su peso; 0 solo si se escribe.
+ */
+function initialQuantity(item: EditorPickupStop['items'][number]): string {
+  if (item.actual_quantity !== null && item.actual_quantity !== undefined) return String(item.actual_quantity)
+  if (item.added_on_site) return ''
+  return String(item.scheduled_quantity)
+}
+
+/**
  * Spec 012 (US6, FR-028): marcar una recolección Recogido, con la cantidad
  * real de cada residuo (propuesta: la programada), o No recogido con motivo
  * obligatorio (sus residuos vuelven a pendientes y se avisa al Generador).
  */
 export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onDone, onConflict }: StopExecutionDialogProps) {
   const [quantities, setQuantities] = useState<Record<number, string>>(() =>
-    Object.fromEntries(stop.items.map((item) => [item.transport_schedule_item_id ?? 0, String(item.actual_quantity ?? item.scheduled_quantity)]))
+    Object.fromEntries(stop.items.map((item) => [item.transport_schedule_item_id ?? 0, initialQuantity(item)]))
   )
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -56,7 +67,7 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
       transport_schedule_item_id: item.transport_schedule_item_id ?? 0,
       actual_quantity: Number(quantities[item.transport_schedule_item_id ?? 0]),
     }))
-    if (mode === 'collect' && items.some((item) => !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0 || quantities[item.transport_schedule_item_id] === '')) {
+    if (mode === 'collect' && items.some((item) => !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0 || (quantities[item.transport_schedule_item_id] ?? '').trim() === '')) {
       setError('Indique una cantidad igual o mayor que cero para cada residuo.')
       return
     }

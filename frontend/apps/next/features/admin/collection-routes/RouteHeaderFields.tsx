@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { formatBogotaLocal } from './collectionRouteFormat'
 import {
   fetchCollectionRouteResources,
   type CollectionRouteResourcePersonnel,
@@ -92,6 +93,12 @@ export interface RouteHeaderFieldsProps {
   resources: RouteResources
   errors?: Record<string, string | undefined>
   disabled?: boolean
+  /**
+   * Spec 014 (T061b, M4): la cabecera no se puede editar; salida y fin
+   * estimado se muestran como texto en hora de Bogotá ("13/11/2026, 19:00"),
+   * no con el formato del `datetime-local` del navegador.
+   */
+  readOnly?: boolean
   /** En ruta no se cambia fecha ni vehículo (US5-5). */
   lockScheduleAndVehicle?: boolean
   /** Muestra la opción actual aunque ya no esté en el listado (p. ej. vehículo fuera de servicio). */
@@ -114,6 +121,7 @@ export function RouteHeaderFields({
   resources,
   errors = {},
   disabled = false,
+  readOnly = false,
   lockScheduleAndVehicle = false,
   currentVehicle,
   currentDriver,
@@ -271,28 +279,42 @@ export function RouteHeaderFields({
         <Label htmlFor={`${idPrefix}-departure`} required>
           Salida
         </Label>
-        <Input
-          id={`${idPrefix}-departure`}
-          type="datetime-local"
-          aria-required="true"
-          aria-invalid={Boolean(errors.departure_at)}
-          value={values.departureLocal}
-          disabled={disabled || lockScheduleAndVehicle}
-          onChange={(event) => onChange({ departureLocal: event.target.value })}
-        />
+        {readOnly ? (
+          <Input id={`${idPrefix}-departure`} type="text" readOnly disabled value={formatBogotaLocal(values.departureLocal)} />
+        ) : (
+          <Input
+            id={`${idPrefix}-departure`}
+            type="datetime-local"
+            aria-required="true"
+            aria-invalid={Boolean(errors.departure_at)}
+            value={values.departureLocal}
+            disabled={disabled || lockScheduleAndVehicle}
+            onChange={(event) => onChange({ departureLocal: event.target.value })}
+          />
+        )}
         {fieldError('departure_at')}
       </div>
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`${idPrefix}-planned-end`}>Fin estimado</Label>
-        <Input
-          id={`${idPrefix}-planned-end`}
-          type="datetime-local"
-          aria-invalid={Boolean(errors.planned_end_at)}
-          value={values.plannedEndLocal}
-          disabled={disabled}
-          onChange={(event) => onChange({ plannedEndLocal: event.target.value })}
-        />
+        {readOnly ? (
+          <Input
+            id={`${idPrefix}-planned-end`}
+            type="text"
+            readOnly
+            disabled
+            value={values.plannedEndLocal ? formatBogotaLocal(values.plannedEndLocal) : '—'}
+          />
+        ) : (
+          <Input
+            id={`${idPrefix}-planned-end`}
+            type="datetime-local"
+            aria-invalid={Boolean(errors.planned_end_at)}
+            value={values.plannedEndLocal}
+            disabled={disabled}
+            onChange={(event) => onChange({ plannedEndLocal: event.target.value })}
+          />
+        )}
         {fieldError('planned_end_at')}
       </div>
     </div>

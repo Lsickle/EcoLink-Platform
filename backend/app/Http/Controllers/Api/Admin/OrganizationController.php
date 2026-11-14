@@ -15,6 +15,7 @@ use App\Models\Person;
 use App\Models\SecurityLog;
 use App\Models\TransportSchedule;
 use App\Models\User;
+use App\Policies\CollectionRoutePolicy;
 use App\Policies\TransportSchedulePolicy;
 use App\Services\LinkedGeneratorOrganizationPresenter;
 use App\Services\TaxIdNormalizer;
@@ -846,7 +847,11 @@ class OrganizationController extends Controller
     public function searchContacts(Request $request)
     {
         $actor = $request->user();
-        abort_unless($actor->hasPermission('contacts.read'), 403, 'No tiene permiso para buscar contactos.');
+        // Spec 014 (T061a, B1, aclaraciones 31 y 34): el Conductor/Auxiliar no
+        // tiene `contacts.read`; solo entra con `transport_schedule_id` de una
+        // programación a la que está asignado (ver `crewCanSearchContactsFor()`).
+        $readsContacts = $actor->hasPermission('contacts.read');
+        abort_unless($readsContacts || $actor->hasPermission('transport_routes.read_assigned'), 403, 'No tiene permiso para buscar contactos.');
         // Sin organización propia no hay con qué acotar: `$scopedOrganizationId`
         // quedaría en null y la búsqueda devolvería a TODAS las personas del
         // sistema, igual que para platform staff.
@@ -857,6 +862,9 @@ class OrganizationController extends Controller
             'per_page' => ['nullable', 'integer', 'min:1', 'max:20'],
             'transport_schedule_id' => ['nullable', 'integer'],
         ]);
+
+        // B1: sin `contacts.read`, solo el modo acotado a una programación.
+        abort_unless($readsContacts || ($data['transport_schedule_id'] ?? null), 403, 'No tiene permiso para buscar contactos.');
 
         $scopedOrganizationId = $actor->isPlatformStaff() ? null : $actor->tenant_organization_id;
         $requireActiveLink = false;
@@ -869,8 +877,15 @@ class OrganizationController extends Controller
             }
 
             $transportSchedule = TransportSchedule::query()->find($data['transport_schedule_id']);
+            // B1: sin `contacts.read` la inexistencia también es 403 (no revela qué ids existen).
+            abort_if($transportSchedule === null && ! $readsContacts, 403, 'No tiene acceso a esta programación de transporte.');
             abort_if($transportSchedule === null, 404, 'La programación de transporte indicada no existe.');
-            abort_unless((new TransportSchedulePolicy)->view($actor, $transportSchedule), 403, 'No tiene acceso a esta programación de transporte.');
+            abort_unless(
+                ($readsContacts && (new TransportSchedulePolicy)->view($actor, $transportSchedule))
+                    || self::crewCanSearchContactsFor($actor, $transportSchedule),
+                403,
+                'No tiene acceso a esta programación de transporte.',
+            );
 
             $scopedOrganizationId = $transportSchedule->sourceBranch()->withTrashed()->value('organization_id');
             $requireActiveLink = true;
@@ -911,6 +926,27 @@ class OrganizationController extends Controller
             ->paginate($data['per_page'] ?? 20);
 
         return response()->json($people);
+    }
+
+    /**
+     * Spec 014 (T061a, B1, aclaraciones 31 y 34): la tripulación
+     * (`transport_routes.read_assigned`) registra en sitio la firma del
+     * encargado del Generador, así que busca sus contactos -- solo para una
+     * programación a la que su ficha (misma persona) está asignada: por el
+     * recorrido que la incluye (`CollectionRoutePolicy::isAssignedTo()`) o,
+     * si es suelta, por la programación misma (`isAssignedToSchedule()`).
+     */
+    private static function crewCanSearchContactsFor(User $actor, TransportSchedule $transportSchedule): bool
+    {
+        if (! $actor->hasPermission('transport_routes.read_assigned')) {
+            return false;
+        }
+
+        $route = $transportSchedule->routeStop()->first()?->transportRoute()->first();
+
+        return $route !== null
+            ? CollectionRoutePolicy::isAssignedTo($actor, $route)
+            : CollectionRoutePolicy::isAssignedToSchedule($actor, $transportSchedule);
     }
 
     /**

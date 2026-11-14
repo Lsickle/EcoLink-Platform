@@ -21,7 +21,10 @@ use Illuminate\Support\Facades\DB;
  * La salida del último punto que cuenta finaliza el recorrido (FR-010).
  *
  * Cada acción: transacción, `lockForUpdate()` del recorrido (versión, 409)
- * y de la parada.
+ * y de la parada. T061a (I1): la llegada y la salida de un punto no miran
+ * `expected_version` -- se validan contra el estado real bajo el lock, y una
+ * marca ya existente responde 422 `ALREADY_RECORDED` con su hora, también
+ * desde una pestaña desactualizada. La anulación sí conserva el 409.
  */
 class CollectionRouteCheckpoints
 {
@@ -50,8 +53,8 @@ class CollectionRouteCheckpoints
     /** FR-002, FR-005, FR-009 / CU-037.3: "Registrar llegada". */
     public static function arrive(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, User $actor): TransportRoute
     {
-        return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
-            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+        return DB::transaction(function () use ($route, $stop, $actor) {
+            $locked = self::lockIgnoringVersion($route);
             self::assertExecuting($locked);
             $stop = self::lockStop($locked, $stop);
 
@@ -75,8 +78,8 @@ class CollectionRouteCheckpoints
     /** FR-002, FR-005, FR-007, FR-008, FR-010 / CU-035.5: "Registrar salida" de un punto. */
     public static function depart(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, User $actor): TransportRoute
     {
-        return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
-            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
+        return DB::transaction(function () use ($route, $stop, $actor) {
+            $locked = self::lockIgnoringVersion($route);
             self::assertExecuting($locked);
             $stop = self::lockStop($locked, $stop);
 
@@ -354,6 +357,16 @@ class CollectionRouteCheckpoints
             "{$what} ya se registró a las {$time}.",
             ['recorded_at' => $existing->recorded_at->toJSON()],
         );
+    }
+
+    /**
+     * T061a (I1, contracts §1): bloquea el recorrido sin comparar la versión.
+     * Solo para marcas de paso, cuya validez depende del estado bajo el lock
+     * y no de lo que vio la pestaña.
+     */
+    public static function lockIgnoringVersion(TransportRoute $route): TransportRoute
+    {
+        return TransportRoute::query()->whereKey($route->id)->lockForUpdate()->firstOrFail();
     }
 
     private static function bumpVersion(TransportRoute $route, User $actor): void

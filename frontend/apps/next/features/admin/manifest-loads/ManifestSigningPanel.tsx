@@ -21,7 +21,7 @@ import {
 import { ContactSearchSelect } from '../ContactSearchSelect'
 import { ManifestPreview } from './ManifestPreview'
 import { SignaturePad } from './SignaturePad'
-import { SIGNER_ROLE_LABEL, formatHash, signatureRoleLabel } from './manifestFormat'
+import { SIGNER_ROLE_LABEL, formatHash, isReplacementManifest, signatureRoleLabel } from './manifestFormat'
 
 export const MANIFEST_CONFLICT_MESSAGE = 'El manifiesto cambió, recargue para ver la versión vigente antes de firmar.'
 const FORBIDDEN_MESSAGE = 'No tiene permiso para firmar este manifiesto'
@@ -325,9 +325,12 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
             {/* Spec 014 (T072, aclaraciones 31 y 34): conductor o auxiliar, del recorrido o de la programación suelta. */}
             <p className="text-sm">Pendiente de la firma del transportador (conductor o auxiliar)</p>
             <p className="text-xs text-muted-foreground">
-              {manifest.transport_route_stop_id === null
-                ? 'El conductor o el auxiliar de la programación firma en sitio, desde su cuenta.'
-                : 'El conductor o el auxiliar del recorrido firma en sitio, con el transportador.'}
+              {/* T061b (M7, aclaraciones 32 y 35): en un reemplazo también firma Logística de forma remota. */}
+              {isReplacementManifest(manifest)
+                ? 'Es un manifiesto de reemplazo: lo firma en sitio el conductor o el auxiliar, o Logística del transportador de forma remota.'
+                : manifest.transport_route_stop_id === null
+                  ? 'El conductor o el auxiliar de la programación firma en sitio, desde su cuenta.'
+                  : 'El conductor o el auxiliar del recorrido firma en sitio, con el transportador.'}
             </p>
           </>
         ) : (
@@ -364,7 +367,7 @@ export function ManifestSigningPanel({ manifest: initialManifest, onSigned, onRe
 
   return (
     <section aria-label={`Firma del manifiesto ${manifest.manifest_number}`} className="flex max-w-full min-w-0 flex-col gap-4">
-      {manifest.preview && <ManifestPreview snapshot={manifest.preview} />}
+      {manifest.preview && <ManifestPreview snapshot={manifest.preview} isReplacement={isReplacementManifest(manifest)} />}
 
       {step === 'GENERATOR_REPRESENTATIVE' ? (
         <fieldset className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">

@@ -83,3 +83,17 @@ export function formatLocalDate(value: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   return match ? `${match[3]}/${match[2]}/${match[1]}` : value
 }
+
+/**
+ * Spec 014 (aclaración 41, T061b M5/M7): el manifiesto es un reemplazo por
+ * corrección. `is_replacement` lo manda el backend (T061a); mientras no
+ * llegue, se deduce de `replaces`.
+ */
+export function isReplacementManifest(manifest: { is_replacement?: boolean; replaces?: { id: number } | null }): boolean {
+  return manifest.is_replacement ?? Boolean(manifest.replaces)
+}
+
+/** Aclaración 41: el reemplazo conserva la hora de la recolección original. */
+export function collectedAtLabel(isReplacement: boolean): string {
+  return isReplacement ? 'Hora de recolección' : 'Hora de generación del manifiesto'
+}

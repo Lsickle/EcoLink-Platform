@@ -104,6 +104,20 @@ describe('TransportPersonnelDetailScreen', () => {
     )
   })
 
+  // T061b (M9): el backend manda la fecha con hora; el <input type="date">
+  // necesita "YYYY-MM-DD" o queda vacío (y al guardar se borraba).
+  test('vencimiento de licencia con hora: se muestra la fecha y se conserva al guardar', async () => {
+    fetchTransportPersonnelByIdMock.mockResolvedValue({ transport_personnel: driverDetail({ license_expiration_date: '2027-03-15T00:00:00.000000Z' }) })
+    updateTransportPersonnelMock.mockResolvedValueOnce({ transport_personnel: driverDetail() })
+    render(<TransportPersonnelDetailScreen transportPersonnelId={10} />)
+    await screen.findByDisplayValue('LIC-001')
+    expect(screen.getByLabelText(/Vencimiento de Licencia/)).toHaveValue('2027-03-15')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    })
+    expect(updateTransportPersonnelMock).toHaveBeenCalledWith(10, expect.objectContaining({ license_expiration_date: '2027-03-15' }))
+  })
+
   test('shows a validation error on save failure', async () => {
     updateTransportPersonnelMock.mockRejectedValueOnce(
       new ApiValidationError('The given data was invalid.', { license_number: ['Formato inválido.'] })

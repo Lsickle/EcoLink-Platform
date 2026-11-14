@@ -20,6 +20,12 @@ class UserInvitationNotification extends Notification implements ShouldQueue
 {
     use Queueable;
 
+    /**
+     * Spec 014 (T061a, M9): el vencimiento se muestra en hora de Bogotá; el
+     * instante guardado (UTC) no cambia.
+     */
+    private const DISPLAY_TIMEZONE = 'America/Bogota';
+
     public function __construct(
         private readonly string $token,
         private readonly Carbon $expiresAt,
@@ -42,7 +48,7 @@ class UserInvitationNotification extends Notification implements ShouldQueue
             ->greeting('Hola,')
             ->line('Un administrador te ha invitado a crear tu cuenta en '.config('app.name').'.')
             ->action('Activar mi cuenta', $url)
-            ->line(MailBlock::note('Este enlace vence el '.$this->expiresAt->format('d/m/Y H:i').'.'))
+            ->line(MailBlock::note('Este enlace vence el '.$this->expiresAt->copy()->timezone(self::DISPLAY_TIMEZONE)->format('d/m/Y H:i').'.'))
             ->line('Si no esperabas esta invitación, puedes ignorar este mensaje.');
     }
 }

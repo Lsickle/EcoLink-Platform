@@ -3902,6 +3902,9 @@ export type ManifestLoadDetail = {
   void: { reason: string | null; voided_at: string; voided_by: { id: number; name: string } | null } | null
   replaced_by: ManifestLoadLink | null
   replaces: ManifestLoadLink | null
+  // Spec 014 (aclaración 41, T061a M5): el manifiesto es un reemplazo por
+  // corrección. Opcional: puede no llegar todavía (se cae a `replaces`).
+  is_replacement?: boolean
   deliveries: ManifestLoadDelivery[]
   signer_defaults: ManifestLoadSignerDefaults | null
   // Quinta ronda: modo de firma del usuario actual; null = no puede firmar.

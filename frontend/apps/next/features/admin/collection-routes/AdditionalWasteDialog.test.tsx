@@ -75,6 +75,27 @@ describe('AdditionalWasteDialog', () => {
     )
   })
 
+  // T061b (M2): la planta del tratamiento está en el recorrido, pero el
+  // descargue elegido es otra planta: se advierte antes de confirmar.
+  test('advierte si el descargue elegido no es la planta del tratamiento', async () => {
+    listMock.mockResolvedValue(options({ unload_stops: [{ id: 906, stop_sequence: 3, branch: { id: 30, name: 'Planta Funza' } }] }))
+    renderDialog()
+    fireEvent.click(await screen.findByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Aceites usados (RES-0101) · Incineración' }))
+    expect(screen.getByRole('status', { name: 'Advertencia de planta' })).toHaveTextContent(
+      'La planta del tratamiento aprobado (Planta Mosquera) no es la del descargue elegido (Planta Funza). Se puede agregar igual; quedará registrada la advertencia.'
+    )
+    expect(addMock).not.toHaveBeenCalled()
+  })
+
+  test('sin advertencia si el descargue elegido es la planta del tratamiento', async () => {
+    listMock.mockResolvedValue(options())
+    renderDialog()
+    fireEvent.click(await screen.findByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Aceites usados (RES-0101) · Incineración' }))
+    expect(screen.queryByRole('status', { name: 'Advertencia de planta' })).not.toBeInTheDocument()
+  })
+
   test('agrega con expected_version y entrega las advertencias del servidor (planta y capacidad)', async () => {
     listMock.mockResolvedValue(options())
     const result = {
@@ -132,6 +153,8 @@ describe('WithdrawAdditionalWasteDialog (FR-035)', () => {
     render(<WithdrawAdditionalWasteDialog routeId={51} version={7} stopId={901} itemId={3005} wasteName="Aceites usados" onClose={vi.fn()} onDone={onDone} />)
     const dialog = screen.getByRole('dialog', { name: 'Retirar residuo adicional' })
     expect(dialog).toHaveTextContent('Aceites usados')
+    // T061b (M7): obligatorio con * rojo (`<Label required>`).
+    expect(within(dialog).getByText('Motivo', { selector: 'label' })).toHaveAttribute('data-required')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Retirar residuo' }))
     expect(await within(dialog).findByText('Indique el motivo (mínimo 3 caracteres).')).toBeInTheDocument()
     expect(withdrawMock).not.toHaveBeenCalled()

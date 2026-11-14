@@ -138,11 +138,11 @@ test('FR-009: arrive o depart con el recorrido Confirmado (sin salida del inicio
     $s->depart($this, $s->gestorUser, $route, $pickup)->assertUnprocessable()->assertJsonPath('code', 'ROUTE_NOT_EXECUTING');
 });
 
-test('409 con una versión vieja; 404 con una parada de otro recorrido; 403 a otra organización', function () {
+test('T061a (I1): una versión vieja no da 409 si la llegada es válida; 404 con una parada de otro recorrido; 403 a otra organización', function () {
     $route = $this->m->route->fresh();
 
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupA->id}/arrive", ['expected_version' => $route->version - 1])
-        ->assertStatus(409);
+        ->assertOk();
 
     $other = $this->m->s->createRoute($this, $this->m->s->gestorUser, $this->m->s->routePayload([], ['vehicle_id' => $this->m->s->vehicleWithoutM3->id]));
     $foreignStop = TransportRouteStop::factory()->unload($this->m->s->plant1)->create(['transport_route_id' => $other->id, 'stop_sequence' => 1]);
@@ -152,5 +152,5 @@ test('409 con una versión vieja; 404 con una parada de otro recorrido; 403 a ot
 
     $this->actingAs($this->m->s->subgestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupA->id}/arrive", ['expected_version' => $route->version])->assertForbidden();
 
-    expect(TransportRouteCheckpoint::query()->where('transport_route_id', $route->id)->whereNotNull('transport_route_stop_id')->count())->toBe(0);
+    expect(TransportRouteCheckpoint::query()->where('transport_route_id', $route->id)->whereNotNull('transport_route_stop_id')->count())->toBe(1);
 });

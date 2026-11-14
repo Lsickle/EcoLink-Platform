@@ -34,6 +34,10 @@ use Throwable;
  * manifiesto" (`collected_at`) en lugar de "Fecha y hora de la recolección".
  * Todas las horas, firmas incluidas, en hora de Bogotá: se ignora el
  * `timezone` de la instantánea (aclaración 11).
+ *
+ * Aclaración 41 (T061a, M5): en un manifiesto de reemplazo esa fila se
+ * rotula "Hora de recolección" (`$isReplacement`): conserva la hora de la
+ * recolección original, no la de su generación. La instantánea no cambia.
  */
 final class ManifestLoadPdfRenderer
 {
@@ -53,7 +57,7 @@ final class ManifestLoadPdfRenderer
      * @param  array<string, mixed>  $snapshot
      * @param  list<array<string, mixed>>  $signatures
      */
-    public static function renderHtml(array $snapshot, array $signatures, string $documentHash): string
+    public static function renderHtml(array $snapshot, array $signatures, string $documentHash, bool $isReplacement = false): string
     {
         usort($signatures, fn (array $a, array $b) => array_search($a['role'], ManifestLoadSignature::ROLES, true) <=> array_search($b['role'], ManifestLoadSignature::ROLES, true));
 
@@ -76,6 +80,7 @@ final class ManifestLoadPdfRenderer
             'groupedHash' => trim(chunk_split($documentHash, 8, ' ')),
             'arrivedAt' => self::local($snapshot['arrived_at'] ?? null),
             'collectedAt' => self::local($snapshot['collected_at'] ?? null),
+            'isReplacement' => $isReplacement,
             'logoPath' => 'file://'.resource_path('pdf/ecolink-360-logo.png'),
             'templateVersion' => ManifestLoad::TEMPLATE_VERSION,
             'totals' => self::totals($snapshot['lines'] ?? []),
@@ -106,12 +111,12 @@ final class ManifestLoadPdfRenderer
      * @param  array<string, mixed>  $snapshot
      * @param  list<array<string, mixed>>  $signatures
      */
-    public static function renderPdf(array $snapshot, array $signatures, string $documentHash): string
+    public static function renderPdf(array $snapshot, array $signatures, string $documentHash, bool $isReplacement = false): string
     {
         Filesystem::ensureDirectoryExists(storage_path('fonts'));
         Filesystem::ensureDirectoryExists(storage_path('app/dompdf-tmp'));
 
-        $pdf = Pdf::loadHTML(self::renderHtml($snapshot, $signatures, $documentHash))->setPaper('letter');
+        $pdf = Pdf::loadHTML(self::renderHtml($snapshot, $signatures, $documentHash, $isReplacement))->setPaper('letter');
         $pdf->render();
 
         // v2: "Página X de Y". El total no existe en CSS para dompdf (counter(pages)

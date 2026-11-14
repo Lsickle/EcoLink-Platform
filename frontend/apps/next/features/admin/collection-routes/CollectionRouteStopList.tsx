@@ -24,7 +24,16 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { LoadBar } from './LoadBar'
 import type { CollectionRouteCheckpoint, CollectionRouteCheckpointType, CollectionRouteVoidedCheckpoint } from 'app/features/admin/api'
-import { executionStatusLabel, formatDateTime, formatKm, formatQuantity, formatTime, formatWindow } from './collectionRouteFormat'
+import {
+  bogotaTimeToIso,
+  executionStatusLabel,
+  formatDateTime,
+  formatKm,
+  formatQuantity,
+  formatTime,
+  formatWindow,
+  isoToBogotaTime,
+} from './collectionRouteFormat'
 import { stopLocation, stopPoint } from './stopGeo'
 import {
   legMatchesOrder,
@@ -118,6 +127,7 @@ export function StartPointRow({
   onVoid,
   isBusy = false,
   disabledReason,
+  describedBy,
 }: {
   branchName: string | null
   plannedAt: string | null
@@ -128,28 +138,50 @@ export function StartPointRow({
   isBusy?: boolean
   /** p. ej. cambios sin guardar: el botón se ve deshabilitado con el motivo. */
   disabledReason?: string | null
+  /** id del aviso que explica el bloqueo (p. ej. tripulación sin cuenta, T061b M6). */
+  describedBy?: string
 }) {
+  const reasonId = disabledReason ? 'start-point-depart-reason' : undefined
+  const describedByIds = [reasonId, describedBy].filter(Boolean).join(' ') || undefined
   return (
-    <div role="group" aria-label="Punto de inicio" className="flex flex-wrap items-center gap-3 rounded-lg border border-l-4 border-border border-l-slate-500 bg-background p-3">
-      <span className="flex size-7 items-center justify-center rounded-full bg-muted text-xs font-medium" aria-hidden="true">
-        0
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">Punto de inicio</Badge>
-          <span className="font-medium">{branchName ?? 'Sin base asignada'}</span>
-        </div>
-        <div className="flex flex-col gap-0.5 text-xs">
-          {plannedAt && <span className="text-muted-foreground">{`Programada: ${formatTime(plannedAt)}`}</span>}
-          {(departure || !canDepart) && <CheckpointLine label="Salida" checkpoint={departure} onVoid={onVoid} voidLabel="Anular salida" isBusy={isBusy} />}
+    <div
+      role="group"
+      aria-label="Punto de inicio"
+      className="flex flex-col gap-3 rounded-lg border border-l-4 border-border border-l-slate-500 bg-background p-3 sm:flex-row sm:flex-wrap sm:items-center"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium" aria-hidden="true">
+          0
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">Punto de inicio</Badge>
+            <span className="font-medium break-words">{branchName ?? 'Sin base asignada'}</span>
+          </div>
+          <div className="flex flex-col gap-0.5 text-xs">
+            {plannedAt && <span className="text-muted-foreground">{`Programada: ${formatTime(plannedAt)}`}</span>}
+            {(departure || !canDepart) && <CheckpointLine label="Salida" checkpoint={departure} onVoid={onVoid} voidLabel="Anular salida" isBusy={isBusy} />}
+          </div>
         </div>
       </div>
       {canDepart && onDepart && (
-        <div className="ml-auto flex flex-col items-end gap-1">
-          <Button type="button" size="sm" disabled={isBusy || Boolean(disabledReason)} onClick={onDepart}>
+        // T061b (I2): en celular el botón va a ancho completo debajo del texto.
+        <div className="flex flex-col gap-1 sm:ml-auto sm:items-end">
+          <Button
+            type="button"
+            size="sm"
+            className="w-full sm:w-auto"
+            disabled={isBusy || Boolean(disabledReason)}
+            aria-describedby={describedByIds}
+            onClick={onDepart}
+          >
             Registrar salida
           </Button>
-          {disabledReason && <span className="text-xs text-muted-foreground">{disabledReason}</span>}
+          {disabledReason && (
+            <span id={reasonId} className="text-xs text-muted-foreground sm:text-right">
+              {disabledReason}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -200,19 +232,10 @@ export function stopLabel(stop: EditorStop): string {
     : `descargue en ${stop.unload_branch?.name ?? 'planta sin elegir'}`
 }
 
-// `datetime-local` <-> ISO del backend, con la fecha del recorrido.
-function isoToTime(value: string | null): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
-
-function timeToIso(datePart: string, time: string): string | null {
-  if (!time || !datePart) return null
-  const date = new Date(`${datePart}T${time}`)
-  return Number.isNaN(date.getTime()) ? null : date.toISOString()
-}
+// `<input type="time">` <-> ISO del backend, con la fecha del recorrido, en
+// hora de Bogotá (spec 014, T061b M4, FR-027), no en la del navegador.
+const isoToTime = isoToBogotaTime
+const timeToIso = bogotaTimeToIso
 
 function parseKm(value: string): number | null {
   if (value.trim() === '') return null
@@ -441,9 +464,11 @@ function SortableStopRow({
         isDragging && 'z-10 shadow-lg'
       )}
     >
-      <div className="flex flex-wrap items-start gap-2">
+      {/* T061b (I2): a 390 px el texto de la parada usa todo el ancho y la
+          carga a bordo baja debajo; desde md va a la derecha, como antes. */}
+      <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap">
         {editable && (
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               ref={setActivatorNodeRef}
@@ -493,12 +518,13 @@ function SortableStopRow({
           </div>
         )}
         {!editable && (
-          <span className="flex size-7 items-center justify-center rounded-full bg-muted text-xs font-medium" aria-label={`Parada ${position}`}>
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium" aria-label={`Parada ${position}`}>
             {position}
           </span>
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className={cn('flex min-w-0 flex-1 flex-col gap-2 md:flex-row md:items-start', editable && 'max-sm:basis-full')}>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={stop.stop_type === 'PICKUP' ? 'default' : 'secondary'}>
               {stop.stop_type === 'PICKUP' ? 'Recolección' : 'Descargue'}
@@ -520,7 +546,7 @@ function SortableStopRow({
             {hasPoint && onSelect && (
               <button
                 type="button"
-                className="inline-flex items-center gap-1 text-xs text-blue-700 underline-offset-4 hover:underline dark:text-blue-400"
+                className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-blue-700 underline-offset-4 hover:underline dark:text-blue-400"
                 aria-label={`Ver en el mapa la parada ${position}`}
                 aria-pressed={isSelected}
                 onClick={() => onSelect(stop.key)}
@@ -552,7 +578,7 @@ function SortableStopRow({
                     </span>
                     {/* Spec 014 (US5, FR-030): marca del residuo agregado en el punto. */}
                     {item.added_on_site && (
-                      <Badge variant="outline" className="border-sky-600 text-sky-800 dark:text-sky-300">
+                      <Badge variant="outline" className="h-auto border-sky-600 text-left whitespace-normal text-sky-800 dark:text-sky-300">
                         {ADDED_ON_SITE_LABEL}
                       </Badge>
                     )}
@@ -593,13 +619,12 @@ function SortableStopRow({
           )}
         </div>
 
-        <div className="flex flex-col gap-1">
-          {load && (
-            <>
-              <LoadBar dimension="kg" value={load.kg} capacity={capacity.kg} missing={load.missingWeight} />
-              <LoadBar dimension="m3" value={load.m3} capacity={capacity.m3} missing={load.missingVolume} />
-            </>
-          )}
+        {load && (
+          <div className="flex w-full flex-col gap-1 md:w-52 md:shrink-0" aria-label={`Carga a bordo después de la parada ${position}`}>
+            <LoadBar dimension="kg" value={load.kg} capacity={capacity.kg} missing={load.missingWeight} />
+            <LoadBar dimension="m3" value={load.m3} capacity={capacity.m3} missing={load.missingVolume} />
+          </div>
+        )}
         </div>
 
         {editable && (
@@ -607,6 +632,7 @@ function SortableStopRow({
             type="button"
             size="icon"
             variant="ghost"
+            className="shrink-0 max-sm:ml-auto"
             aria-label={`Quitar parada ${position}`}
             onClick={() => onRemove(stop.key)}
             disabled={stop.execution_status !== null && stop.execution_status !== 'PENDING'}
@@ -737,9 +763,11 @@ function SortableStopRow({
 
       {/* Spec 014 (US1, FR-002, FR-024): horas y acciones del punto, en orden estricto. */}
       {(showTimes || pendingOutcome || stopPermissions?.can_arrive || stopPermissions?.can_depart || canAddWaste) && (
-        <div className="flex flex-wrap items-start gap-3 border-t border-border pt-2 pl-1">
+        // T061b (I2): en celular las horas van arriba y los botones debajo, a
+        // ancho completo; desde sm, horas a la izquierda y botones a la derecha.
+        <div className="flex flex-col gap-3 border-t border-border pt-2 pl-1 sm:flex-row sm:flex-wrap sm:items-start">
           {showTimes && checkpoints && (
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs" aria-label={`Horas de la parada ${position}`}>
+            <div className="flex min-w-0 flex-col gap-0.5 text-xs break-words sm:min-w-48 sm:flex-1" aria-label={`Horas de la parada ${position}`}>
               {plannedText && <span className="text-muted-foreground">{plannedText}</span>}
               <CheckpointLine
                 label="Llegada"
@@ -765,8 +793,8 @@ function SortableStopRow({
               )}
             </div>
           )}
-          <div className="ml-auto flex flex-col items-end gap-1">
-            <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-col gap-1 sm:ml-auto sm:items-end">
+            <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
               {stopPermissions?.can_arrive && onArrive && (
                 <Button type="button" size="sm" disabled={isBusy} onClick={() => onArrive(stop)}>
                   Registrar llegada
@@ -798,7 +826,7 @@ function SortableStopRow({
                 </Button>
               )}
             </div>
-            {pendingOutcome && !hasArrival && <span className="text-xs text-muted-foreground">Registre la llegada para marcar el resultado.</span>}
+            {pendingOutcome && !hasArrival && <span className="text-xs text-muted-foreground sm:text-right">Registre la llegada para marcar el resultado.</span>}
           </div>
         </div>
       )}

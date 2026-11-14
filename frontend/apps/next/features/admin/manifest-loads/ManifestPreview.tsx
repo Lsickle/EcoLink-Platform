@@ -1,7 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { ManifestLoadLine, ManifestLoadSnapshot } from 'app/features/admin/api'
-import { formatCanonicalQuantity, formatDateTime, lineClassification } from './manifestFormat'
+import { collectedAtLabel, formatCanonicalQuantity, formatDateTime, lineClassification } from './manifestFormat'
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -65,7 +65,7 @@ export function ManifestLinesTable({ lines }: { lines: ManifestLoadLine[] }) {
  * o el presenter la ocultó), dice lo mismo que el PDF: "asignada por el
  * transportador". Nunca reconstruye lo que el backend no mandó.
  */
-export function ManifestPreview({ snapshot }: { snapshot: ManifestLoadSnapshot }) {
+export function ManifestPreview({ snapshot, isReplacement = false }: { snapshot: ManifestLoadSnapshot; isReplacement?: boolean }) {
   const driver = snapshot.driver
   const driverDocument = [driver.document_type, driver.document_number].filter(Boolean).join(' ')
   return (
@@ -84,7 +84,7 @@ export function ManifestPreview({ snapshot }: { snapshot: ManifestLoadSnapshot }
         </Field>
         {/* Spec 014 (FR-012): lo mismo que dirá el PDF v3. */}
         <Field label="Hora de llegada al punto">{formatDateTime(snapshot.arrived_at)}</Field>
-        <Field label="Hora de generación del manifiesto">{formatDateTime(snapshot.collected_at)}</Field>
+        <Field label={collectedAtLabel(isReplacement)}>{formatDateTime(snapshot.collected_at)}</Field>
       </dl>
       <p className="text-sm">
         {snapshot.destination_plant ? (

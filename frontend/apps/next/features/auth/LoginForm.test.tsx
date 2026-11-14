@@ -83,3 +83,45 @@ describe('LoginForm - campos obligatorios', () => {
     }
   })
 })
+
+// Spec 014 (T061b, M9): quien solo tiene el acceso de Conductor/Auxiliar entra
+// directo a "Mis recorridos" en vez del panel provisional de Inicio.
+describe('LoginForm - destino después de iniciar sesión', () => {
+  afterEach(() => {
+    loginMock.mockReset()
+    refreshMock.mockReset()
+    pushMock.mockReset()
+  })
+
+  async function submitWith(user: unknown) {
+    loginMock.mockResolvedValueOnce({ user: { id: 1 } })
+    refreshMock.mockResolvedValueOnce(user)
+    render(<LoginForm />)
+    await act(async () => {
+      fillAndSubmit()
+    })
+  }
+
+  test('Conductor/Auxiliar (solo read_assigned y sus permisos): va a "Mis recorridos"', async () => {
+    await submitWith({
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['transport_routes.execute', 'transport_routes.read_assigned', 'manifest_loads.sign', 'manifest_loads.read'],
+    })
+    expect(pushMock).toHaveBeenCalledWith('/admin/my-routes')
+  })
+
+  test('Conductor/Auxiliar que además es Logística: va a Inicio', async () => {
+    await submitWith({
+      id: 1,
+      is_platform_staff: false,
+      permissions: ['transport_routes.read_assigned', 'transport_routes.execute', 'transport_schedules.read'],
+    })
+    expect(pushMock).toHaveBeenCalledWith('/')
+  })
+
+  test('sin usuario devuelto por refresh: va a Inicio', async () => {
+    await submitWith(undefined)
+    expect(pushMock).toHaveBeenCalledWith('/')
+  })
+})

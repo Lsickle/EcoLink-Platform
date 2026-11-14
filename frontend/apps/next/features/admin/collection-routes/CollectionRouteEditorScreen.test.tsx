@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError } from 'app/features/admin/api'
 import { CollectionRouteEditorScreen } from './CollectionRouteEditorScreen'
 
@@ -1120,5 +1120,87 @@ describe('CollectionRouteEditorScreen: llegada y salida por punto (spec 014)', (
     expect(screen.queryByRole('button', { name: 'Guardar cambios' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancelar recorrido' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Agregar recolecciones' })).not.toBeInTheDocument()
+  })
+})
+
+// Spec 014, prueba en navegador (T061b).
+describe('CollectionRouteEditorScreen: hallazgos de la prueba en navegador (T061b)', () => {
+  const startDeparture = { id: 91, recorded_at: '2026-11-12T12:05:00Z', recorded_by: { id: 1, name: 'Andrea Rojas' }, source: 'USER', can_void: false }
+  const arrival = { id: 92, recorded_at: '2026-11-12T15:42:00Z', recorded_by: { id: 1, name: 'Andrea Rojas' }, source: 'USER', can_void: false }
+  const noMarks = { arrival: null, departure: null, dwell_seconds: null, voided: [] }
+  const perms = (overrides: Record<string, boolean> = {}) => ({ can_arrive: false, can_depart: false, can_add_additional_waste: false, ...overrides })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentUser = {
+      id: 1,
+      is_platform_staff: false,
+      tenant_organization_id: 31,
+      permissions: ['transport_schedules.read', 'transport_schedules.update', 'transport_routes.execute', 'manifest_loads.read', 'manifest_loads.sign'],
+    }
+    fetchResourcesMock.mockResolvedValue(resources())
+    fetchUnloadBranchesMock.mockResolvedValue({ data: [unloadBranch()] })
+    fetchManifestLoadMock.mockReturnValue(new Promise(() => {}))
+  })
+
+  describe('M4: "Salida" del encabezado en hora de Bogotá con el navegador en Tokio', () => {
+    const originalTz = process.env.TZ
+    beforeEach(() => {
+      process.env.TZ = 'Asia/Tokyo'
+    })
+    afterEach(() => {
+      if (originalTz === undefined) delete process.env.TZ
+      else process.env.TZ = originalTz
+    })
+
+    test('solo lectura (En ruta): muestra "12/11/2026, 07:00"', async () => {
+      await renderEditor(detail({ version: 6, status: { code: 'EJEC', name: 'En ejecución' }, start_departure: startDeparture }))
+      expect(screen.getByLabelText(/^Salida/)).toHaveValue('12/11/2026, 07:00')
+    })
+
+    test('editable: el campo trae la hora de Bogotá y se guarda sin correrse', async () => {
+      updateRouteMock.mockResolvedValue({ collection_route: detail({ version: 4 }), notified_generators: [], unload_requests_reset: [], unload_requests_cancelled: [] })
+      await renderEditor()
+      expect(screen.getByLabelText(/^Salida/)).toHaveValue('2026-11-12T07:00')
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+      await waitFor(() => expect(updateRouteMock).toHaveBeenCalled())
+      expect(updateRouteMock.mock.calls[0]![1]).toMatchObject({ departure_at: '2026-11-12T12:00:00.000Z' })
+    })
+  })
+
+  test('M6: Confirmado con tripulación sin cuenta: "Registrar salida" del inicio deshabilitado con explicación', async () => {
+    await renderEditor(
+      detail({
+        status: { code: 'CONF', name: 'Confirmada' },
+        start_departure: null,
+        missing_crew: [{ role: 'AUXILIAR', transport_personnel_id: 12, name: 'Luis Rojas' }],
+      })
+    )
+    const start = screen.getByRole('group', { name: 'Punto de inicio' })
+    const button = within(start).getByRole('button', { name: 'Registrar salida' })
+    expect(button).toBeDisabled()
+    expect(within(start).getByText('No se puede registrar la salida: la tripulación no tiene cuenta activa.')).toBeInTheDocument()
+    fireEvent.click(button)
+    expect(startRouteMock).not.toHaveBeenCalled()
+  })
+
+  test('I1: 422 ALREADY_RECORDED en la salida dice la hora de la marca existente y recarga', async () => {
+    departStopMock.mockRejectedValue(
+      new ApiValidationError('Datos inválidos.', { stop: ['Ya está registrada.'] }, { code: 'ALREADY_RECORDED', recorded_at: '2026-11-12T15:42:00Z' })
+    )
+    await renderEditor(
+      detail({
+        version: 6,
+        status: { code: 'EJEC', name: 'En ejecución' },
+        start_departure: startDeparture,
+        stops: [
+          pickupStop({ execution_status: 'NOT_COLLECTED', checkpoints: { ...noMarks, arrival }, permissions: perms({ can_depart: true }) }),
+          unloadStop({ execution_status: 'SKIPPED', checkpoints: noMarks, permissions: perms() }),
+        ],
+      })
+    )
+    fireEvent.click(within(stopRows()[0]!).getByRole('button', { name: 'Registrar salida' }))
+    expect(await screen.findByText('La salida ya se registró a las 10:42.')).toBeInTheDocument()
+    await waitFor(() => expect(fetchRouteMock).toHaveBeenCalledTimes(2))
   })
 })

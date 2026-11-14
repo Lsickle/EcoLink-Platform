@@ -95,10 +95,16 @@ function CollectionManifestActions({ manifest, onSign }: { manifest: CollectionM
 export function ServiceRequestCollectionsBlock({
   collections,
   wasteNames,
+  withdrawnItemIds = [],
 }: {
   collections: ServiceRequestCollection[]
   /** Nombre del residuo por `waste_service_request_item_id`. */
   wasteNames: Record<number, string>
+  /**
+   * Spec 014 (FR-035, T061b M3): residuos adicionales retirados antes de
+   * Recogido; se marcan "Retirado", igual que en "Ítems de la Solicitud".
+   */
+  withdrawnItemIds?: number[]
 }) {
   const [signingId, setSigningId] = useState<number | null>(null)
   return (
@@ -130,12 +136,23 @@ export function ServiceRequestCollectionsBlock({
                       </div>
                     </dl>
                     <ul className="ml-4 list-disc">
-                      {collection.items.map((item) => (
-                        <li key={item.waste_service_request_item_id}>
-                          {wasteNames[item.waste_service_request_item_id] ?? 'Residuo'} · {formatQuantity(item.scheduled_quantity)}
-                          {item.actual_quantity !== null && ` · recogido: ${formatQuantity(item.actual_quantity)}`}
-                        </li>
-                      ))}
+                      {collection.items.map((item) => {
+                        const name = wasteNames[item.waste_service_request_item_id] ?? 'Residuo'
+                        if (withdrawnItemIds.includes(item.waste_service_request_item_id)) {
+                          return (
+                            <li key={item.waste_service_request_item_id} className="text-muted-foreground">
+                              <del>{name}</del>{' '}
+                              <Badge variant="secondary">Retirado</Badge>
+                            </li>
+                          )
+                        }
+                        return (
+                          <li key={item.waste_service_request_item_id}>
+                            {name} · {formatQuantity(item.scheduled_quantity)}
+                            {item.actual_quantity !== null && ` · recogido: ${formatQuantity(item.actual_quantity)}`}
+                          </li>
+                        )
+                      })}
                     </ul>
                     {collection.not_collected_reason && <span>Motivo: {collection.not_collected_reason}</span>}
                     {collection.reception && (

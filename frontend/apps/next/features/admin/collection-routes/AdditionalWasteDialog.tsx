@@ -14,6 +14,7 @@ import {
   type AddAdditionalWasteResult,
   type AdditionalWasteEligible,
   type AdditionalWasteOptions,
+  type AdditionalWasteUnloadStop,
   type CollectionRouteDetail,
 } from 'app/features/admin/api'
 import { ADDED_ON_SITE_LABEL } from './CollectionRouteStopList'
@@ -23,6 +24,27 @@ import { REASON_MAX, REASON_MIN, TEXTAREA_CLASS } from './StopExecutionDialog'
 function eligibleLabel(option: AdditionalWasteEligible): string {
   const waste = option.waste.code ? `${option.waste.name} (${option.waste.code})` : option.waste.name
   return option.treatment.name ? `${waste} · ${option.treatment.name}` : waste
+}
+
+const WARNING_TAIL = 'Se puede agregar igual; quedará registrada la advertencia.'
+
+/**
+ * Aclaraciones 19 y 24 / FR-031 (T061b, M2): se avisa ANTES de confirmar si la
+ * planta del tratamiento aprobado no está en el recorrido o si no es la del
+ * descargue elegido. Sin `treatment_plant` (cadena o delegada, D9/D10) solo se
+ * sabe `plant_in_route`; el servidor igual devuelve su advertencia al agregar.
+ */
+export function plantWarningText(option: AdditionalWasteEligible, unload: AdditionalWasteUnloadStop | null): string | null {
+  const plant = option.treatment_plant
+  if (!option.plant_in_route) {
+    return plant
+      ? `La planta del tratamiento aprobado (${plant.name}) no es un punto de descargue de este recorrido. ${WARNING_TAIL}`
+      : `La planta del tratamiento aprobado no es un punto de descargue de este recorrido. ${WARNING_TAIL}`
+  }
+  if (plant && unload && unload.branch.id !== plant.id) {
+    return `La planta del tratamiento aprobado (${plant.name}) no es la del descargue elegido (${unload.branch.name}). ${WARNING_TAIL}`
+  }
+  return null
 }
 
 function errorText(error: unknown): string {
@@ -79,6 +101,8 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
   const wasteItems = (options?.eligible ?? []).map((option) => ({ value: String(option.waste_treatment_approval_id), label: eligibleLabel(option) }))
   const unloadItems = (options?.unload_stops ?? []).map((unload) => ({ value: String(unload.id), label: `Parada ${unload.stop_sequence} · ${unload.branch.name}` }))
   const selected = options?.eligible.find((option) => String(option.waste_treatment_approval_id) === approvalId) ?? null
+  const selectedUnload = options?.unload_stops.find((unload) => String(unload.id) === unloadStopId) ?? null
+  const plantWarning = selected ? plantWarningText(selected, selectedUnload) : null
   const noEligible = options !== null && options.eligible.length === 0
   const noUnload = options !== null && options.unload_stops.length === 0
 
@@ -168,15 +192,13 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
               </div>
             )}
             {/* Aclaración 19 / FR-031: se permite igual, con advertencia. */}
-            {selected && !selected.plant_in_route && (
+            {plantWarning && (
               <p
                 role="status"
                 aria-label="Advertencia de planta"
                 className="rounded-lg border border-amber-500/60 bg-amber-50 p-2 text-sm dark:bg-amber-950/30"
               >
-                {selected.treatment_plant
-                  ? `La planta del tratamiento aprobado (${selected.treatment_plant.name}) no es un punto de descargue de este recorrido. Se puede agregar igual; quedará registrada la advertencia.`
-                  : 'La planta del tratamiento aprobado no es un punto de descargue de este recorrido. Se puede agregar igual; quedará registrada la advertencia.'}
+                {plantWarning}
               </p>
             )}
             {error && (

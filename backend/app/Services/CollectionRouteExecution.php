@@ -43,13 +43,18 @@ class CollectionRouteExecution
     public static function start(TransportRoute $route, int $expectedVersion, User $actor): TransportRoute
     {
         return DB::transaction(function () use ($route, $expectedVersion, $actor) {
-            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
-
             // Spec 014 (FR-018, US4): ya En ruta con la salida del inicio anulada,
             // solo se vuelve a registrar la marca (422 ALREADY_RECORDED si sigue vigente).
+            // T061a (I1): ese caso no mira la versión (pestaña desactualizada).
+            $locked = CollectionRouteCheckpoints::lockIgnoringVersion($route);
+
             if ($locked->statusCode() === 'EJEC') {
                 return CollectionRouteCheckpoints::reRecordStartDeparture($locked, $actor);
             }
+
+            // Poner En ruta un Confirmado sí exige la versión vigente: el
+            // recorrido pudo cambiar (reprogramación) desde que se cargó.
+            $locked = CollectionRouteEditor::lockAndCheckVersion($locked, $expectedVersion);
 
             self::assertStatus($locked, 'CONF', 'Solo se puede poner En ruta un recorrido Confirmado.');
 

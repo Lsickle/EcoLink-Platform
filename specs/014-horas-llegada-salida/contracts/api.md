@@ -2,8 +2,8 @@
 
 Prefijo `/api/admin`. Auth Sanctum. Mismas convenciones que la 012/013:
 - 422 `{message, errors, code?}` para validación y reglas de negocio;
-- 409 `{message, collection_route}` para conflicto de versión (`expected_version` obligatorio en toda acción del recorrido);
-- 403 sin permiso o sin acceso; 404 si la parada no es del recorrido.
+- 409 `{message, collection_route}` para conflicto de versión (`expected_version` obligatorio en toda acción del recorrido; T061a: las marcas de paso no lo comparan, ver §1);
+- 403 sin permiso o sin acceso; 404 si la parada no es del recorrido. T061a (M7): si el usuario ve el recorrido (vista completa o la de solo lectura del Gestor de la cadena) pero su rol no tiene la acción, `message = "No tiene permiso para esta acción."`; si no lo ve, `"No tiene acceso a este recorrido."`.
 
 Fechas en ISO 8601 UTC. El cliente las muestra siempre en `America/Bogota` (FR-027).
 
@@ -12,6 +12,8 @@ Fechas en ISO 8601 UTC. El cliente las muestra siempre en `America/Bogota` (FR-0
 - **Conductor/Auxiliar**: usuario con el rol `CONDUCTOR_AUXILIAR` y una ficha ligada (`transport_routes.execute` + `transport_routes.read_assigned`). Solo ve y ejecuta los recorridos donde su ficha es `transport_personnel_id` o `assistant_personnel_id`. En cualquier otro, 403.
 
 ## 1. Marcas de paso
+
+**T061a (I1, prueba en navegador)**: `arrive`, `depart` y `start` (como salida del inicio de un recorrido ya En ruta) siguen exigiendo `expected_version` en el cuerpo, pero **no lo comparan**: la acción se valida contra el estado real bajo el lock. Desde una pestaña desactualizada, una acción válida responde 200 y una marca ya existente responde 422 `ALREADY_RECORDED` con `recorded_at` y la hora en el mensaje (igual que con la versión al día), nunca 409. El 409 sigue en `start` de un recorrido Confirmado (el recorrido pudo reprogramarse), en la carrera que resuelve el índice único y en el resto de acciones (`collect`, `not-collected`, `unload`, `void`, `correct-quantities`, residuo adicional, etc.).
 
 ### POST `/collection-routes/{route}/start` (ajustado: "Registrar salida" del punto de inicio, FR-001)
 
@@ -204,6 +206,7 @@ Desliga la cuenta → 200. Revocar el rol al usuario (`/users/{user}/roles/{role
 ## 5. Manifiesto de cargue (plantilla v3, FR-011 a FR-013)
 
 - `GET /manifest-loads/{id}` agrega `arrived_at` (de la instantánea; `null` en los anteriores).
+- T061a (M5, aclaración 41): `GET /manifest-loads/{id}` agrega `is_replacement` (booleano: otro manifiesto anulado apunta a este). En un reemplazo, la fila del PDF con `collected_at` se rotula "Hora de recolección" en vez de "Hora de generación del manifiesto" (mismo valor, la hora de la recolección original; la instantánea no cambia). La web debe rotular igual.
 - PDF: filas "Hora de llegada al punto" y "Hora de generación del manifiesto" en hora de Bogotá; marca "Incluido en sitio a solicitud del Generador" en las líneas con `added_on_site`; pie "Plantilla v3".
 - El rol Conductor/Auxiliar puede ver, descargar y firmar (encargado en sitio o transportador) solo los manifiestos de sus recorridos asignados y (T070) los de sus programaciones sueltas. En otros, 403.
 - T070 (aclaración 34): un manifiesto sin recorrido es visible para el conductor o el auxiliar de su programación si ésta está en CONF, EJEC o FIN (no Borrador, Pendiente, Programada ni Cancelada, como la aclaración 22); ya firmado, solo durante 30 días desde `signed_at` (aclaración 27, la programación suelta no registra cuándo terminó). Aplica a `GET /manifest-loads` (listado), `GET /manifest-loads/{id}`, el PDF y la firma.
@@ -233,3 +236,8 @@ Respuesta de `GET /manifest-loads/{id}`:
 - `carrier_signer` nuevo: si el actor puede firmar como transportador, `{ capture_mode, signer_capacity, signer_name, signer_document_type, signer_document_number }` con sus propios datos (nunca los del otro miembro de la tripulación); si no, `null`.
 
 PDF (plantilla v3): el bloque del transportador se rotula "Conductor" o "Auxiliar" con el nombre y el documento de quien firmó (las firmas anteriores a esta spec, sin calidad, siguen como "Conductor"); la remota se rotula "Transportador" con "Firma remota del transportador por {nombre}". `signer_capacity` entra en `document_hash` solo cuando tiene valor (ver data-model §7).
+
+## 6. Búsqueda de contactos del Generador para la tripulación (T061a, B1)
+
+`GET /organizations/contacts/search?q=…&transport_schedule_id=…` (spec 013): además de Logística (`contacts.read` + `transport_schedules.read` sobre la programación), la acepta el Conductor/Auxiliar **sin** `contacts.read` cuando su ficha (misma persona) está asignada al recorrido que incluye esa programación (`CollectionRoutePolicy::isAssignedTo`) o, si es suelta, a la programación (`isAssignedToSchedule`). Resultados: los mismos que vería Logística (contactos con vínculo activo de la organización de la sede de origen; `q` obligatorio). Sin `transport_schedule_id`, con una programación no asignada, de otra organización o inexistente → 403 (para quien no tiene `contacts.read`, la inexistente también es 403, no 404).
+

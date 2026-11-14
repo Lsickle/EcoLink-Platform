@@ -43,7 +43,6 @@ import {
   type CollectionRouteDetail,
   type CollectionRouteRejection,
 } from 'app/features/admin/api'
-import { dateTimeLocalToIso, isoToDateTimeLocal } from 'app/features/admin/dateTimeLocal'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
@@ -59,7 +58,7 @@ import { RouteMapPanel } from './RouteMapPanel'
 import { SuggestOrderDialog } from './SuggestOrderDialog'
 import { NONE, RouteHeaderFields, useRouteResources, validateHeader, type RouteHeaderValues } from './RouteHeaderFields'
 import { REASON_MAX, REASON_MIN, StopExecutionDialog, TEXTAREA_CLASS } from './StopExecutionDialog'
-import { formatDateTime, formatKm, formatTime, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
+import { bogotaLocalToIso, formatDateTime, formatKm, formatTime, isoToBogotaLocal, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
 import { CONFLICT_MESSAGE, splitRouteErrors, type RouteErrors } from './routeErrors'
 import {
   stopsFromDetail,
@@ -78,8 +77,9 @@ function headerFromDetail(route: CollectionRouteDetail): RouteHeaderValues {
     driverId: route.driver ? String(route.driver.id) : null,
     assistantId: route.assistant ? String(route.assistant.id) : NONE,
     startBranchId: route.start_branch ? String(route.start_branch.id) : NONE,
-    departureLocal: isoToDateTimeLocal(route.departure_at),
-    plannedEndLocal: isoToDateTimeLocal(route.planned_end_at),
+    // Spec 014 (T061b, M4, FR-027): en hora de Bogotá, no la del navegador.
+    departureLocal: isoToBogotaLocal(route.departure_at),
+    plannedEndLocal: isoToBogotaLocal(route.planned_end_at),
   }
 }
 
@@ -93,6 +93,21 @@ function capacityOfVehicle(vehicle: CollectionRouteResourceVehicle | undefined):
 
 function plural(count: number, singular: string, pluralWord: string) {
   return `${count} ${count === 1 ? singular : pluralWord}`
+}
+
+type CheckpointWord = 'llegada' | 'salida'
+
+/**
+ * Spec 014 (contracts §1, T061b I1): `ALREADY_RECORDED` trae `recorded_at`
+ * de la marca vigente: "La salida ya se registró a las 10:42." en hora de
+ * Bogotá. Sin `recorded_at`, el mensaje del servidor.
+ */
+function rejectionMessage(rejection: CollectionRouteRejection, checkpoint?: CheckpointWord): string {
+  if (rejection.code === 'ALREADY_RECORDED' && checkpoint && rejection.recorded_at) {
+    const word = checkpoint === 'llegada' ? 'La llegada' : 'La salida'
+    return `${word} ya se registró a las ${formatTime(rejection.recorded_at)}.`
+  }
+  return rejection.message
 }
 
 type ExecutionTarget = { mode: 'collect' | 'not_collected'; stop: EditorPickupStop } | null
@@ -480,8 +495,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       transport_personnel_id: Number(header.driverId),
       assistant_personnel_id: header.assistantId === NONE ? null : Number(header.assistantId),
       start_branch_id: header.startBranchId === NONE ? null : Number(header.startBranchId),
-      departure_at: dateTimeLocalToIso(header.departureLocal) ?? header.departureLocal,
-      planned_end_at: dateTimeLocalToIso(header.plannedEndLocal),
+      departure_at: bogotaLocalToIso(header.departureLocal) ?? header.departureLocal,
+      planned_end_at: bogotaLocalToIso(header.plannedEndLocal),
       return_leg_km: Number.isFinite(returnKm) ? returnKm : null,
       ...(returnLegKmSource ? { return_leg_km_source: returnLegKmSource } : {}),
       observations: detail?.observations ?? null,
@@ -607,7 +622,12 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
     setConfirmOpen(true)
   }
 
-  async function runAction(action: () => Promise<{ collection_route: CollectionRouteDetail }>, success?: (route: CollectionRouteDetail) => string[]) {
+  async function runAction(
+    action: () => Promise<{ collection_route: CollectionRouteDetail }>,
+    success?: (route: CollectionRouteDetail) => string[],
+    /** I1: qué marca se intentaba ("llegada"/"salida"), para el aviso de `ALREADY_RECORDED`. */
+    checkpointLabel?: CheckpointWord
+  ) {
     setActionError(null)
     setNotices([])
     setDepartBlock(null)
@@ -630,7 +650,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         return false
       }
       if (rejected) {
-        setActionError(rejected.message)
+        setActionError(rejectionMessage(rejected, checkpointLabel))
         // Otra pestaña u otra persona ya la registró: se muestra la vigente.
         if (rejected.code === 'ALREADY_RECORDED') void load()
         return false
@@ -685,7 +705,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         updated.start_departure
           ? `Salida del punto de inicio registrada a las ${formatTime(updated.start_departure.recorded_at)}. El recorrido está en ruta.`
           : 'El recorrido está en ruta.',
-      ]
+      ],
+      'salida'
     )
   }
 
@@ -698,7 +719,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       (updated) => {
         const at = updated.stops.find((candidate) => candidate.id === stopId)?.checkpoints?.arrival?.recorded_at
         return [at ? `Llegada registrada a las ${formatTime(at)}.` : 'Llegada registrada.']
-      }
+      },
+      'llegada'
     )
   }
 
@@ -713,7 +735,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         if (updated.status?.code === 'FIN') return ['Salida registrada. El recorrido quedó Finalizado.']
         const at = updated.stops.find((candidate) => candidate.id === stopId)?.checkpoints?.departure?.recorded_at
         return [at ? `Salida registrada a las ${formatTime(at)}.` : 'Salida registrada.']
-      }
+      },
+      'salida'
     )
   }
 
@@ -928,6 +951,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           )}
           <RouteHeaderFields
             idPrefix="routeEditor"
+            readOnly={!editable}
             values={header}
             onChange={(patch) => {
               setHeader((value) => ({ ...value, ...patch }))
@@ -1087,7 +1111,14 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               departure={current.start_departure ?? null}
               canDepart={canExecuteRoutes && statusCode === 'CONF' && !current.start_departure}
               onDepart={departStart}
-              disabledReason={isDirty ? 'Guarde los cambios antes de registrar la salida.' : null}
+              disabledReason={
+                isDirty
+                  ? 'Guarde los cambios antes de registrar la salida.'
+                  : crewMissing
+                    ? 'No se puede registrar la salida: la tripulación no tiene cuenta activa.'
+                    : null
+              }
+              describedBy={crewMissing ? MISSING_CREW_NOTICE_ID : undefined}
               isBusy={isWorking}
               onVoid={
                 current.start_departure?.can_void

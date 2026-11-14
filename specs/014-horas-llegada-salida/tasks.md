@@ -286,7 +286,7 @@
   - residuo adicional: elegibilidad, contraparte, cadena y delegada, y datos en el correo a la planta;
   - backfill.
   - Registrar los hallazgos en `specs/014-horas-llegada-salida/research.md` (sección "Revisión de seguridad").
-- [ ] T049 (parte técnica hecha 2026-11-13: H2, H3-aviso, H7, H8-evento; faltan las decisiones de negocio H1, N2, H6, H3-historial, H4/N3) Cerrar los hallazgos aceptados con TDD (test que reproduce → arreglo) y llevar al usuario los que requieran decisión (constitución III).
+- [X] T049 (parte técnica hecha 2026-11-13: H2, H3-aviso, H7, H8-evento; decisiones de negocio resueltas en las aclaraciones 25–28 y 37–40) Cerrar los hallazgos aceptados con TDD (test que reproduce → arreglo) y llevar al usuario los que requieran decisión (constitución III).
 
 - [ ] T049a ✗ CANCELADA (reemplazada por US6, aclaraciones 31–32). Aclaración 25 (H1): en `B/app/Policies/ManifestLoadPolicy.php::recordSignature` (o el servicio de firmas), si el actor ve solo lo asignado (`CollectionRoutePolicy::seesOnlyAssigned`), el rol DRIVER solo se permite cuando su ficha es la del conductor del manifiesto (`manifest_loads.transport_personnel_id`); el Auxiliar → 403 para DRIVER y sí puede GENERATOR_REPRESENTATIVE en sitio. Logística sin cambios. Tests primero.
 - [X] T049b Aclaración 27 (H6): para el actor que ve solo lo asignado, los recorridos FIN y sus manifiestos son visibles solo si `finished_at` está dentro de los últimos 30 días (constante en `CollectionRoutePolicy`), en `isAssignedTo`, `assignedRoutes` y `ManifestLoad::withinAssignment`. `CollectionRouteResource` (personal del recorrido) no devuelve el `document_number` del otro miembro de la tripulación a ese actor. Frontend: tolerar el documento ausente. Tests primero.
@@ -346,9 +346,11 @@
 
 - [X] T059 Suite completa backend (`composer test`, en paralelo, con `next dev` apagado) y `yarn vitest run` y chequeo de tipos en `W`. Todo en verde.
 - [X] T060 `/code-review` sobre el diff de la 014 y cerrar los hallazgos con TDD.
-- [ ] T061 Quickstart manual en el navegador (escritorio y celular emulado, Playwright si hace falta), escenarios 1–11, con los usuarios S12 y una cuenta Conductor/Auxiliar.
-- [ ] T062 [P] Reflejar en el repo de documentación (`/mnt/c/Users/david/OneDrive/Proyecto Web - Gestion de Servicios Ambientales/.claude/skills/esquema-bd/SKILL.md`) la tabla `transport_route_checkpoints` y las columnas nuevas (gap declarado), y recopiar la skill a `.claude/skills/esquema-bd` de este repo. Pedir confirmación al usuario antes de editar el repo de docs.
-- [ ] T063 Commit (`feat(programacion): …` con CU-035.5/CU-037.3) y actualizar la memoria `project_spec014_horas_llegada_salida`.
+- [X] T061 Quickstart manual en el navegador (escritorio y celular emulado, Playwright si hace falta), escenarios 1–11, con los usuarios S12 y una cuenta Conductor/Auxiliar.
+- [X] T062 [P] Reflejar en el repo de documentación (`/mnt/c/Users/david/OneDrive/Proyecto Web - Gestion de Servicios Ambientales/.claude/skills/esquema-bd/SKILL.md`) la tabla `transport_route_checkpoints` y las columnas nuevas (gap declarado), y recopiar la skill a `.claude/skills/esquema-bd` de este repo. Pedir confirmación al usuario antes de editar el repo de docs.
+- [X] T061a Hallazgos de la prueba en navegador (2026-11-13), backend: B1 búsqueda de contactos del Generador para el Conductor/Auxiliar asignado; I1 marcar llegada/salida sin 409 por versión desactualizada (responder `ALREADY_RECORDED` con la hora); M5 rótulo "Hora de recolección" en reemplazos (aclaración 41); M7 mensaje 403 "no tiene permiso" en acciones que el rol no tiene; M9 hora de vencimiento de la invitación en hora de Bogotá.
+- [X] T061b Hallazgos de la prueba en navegador, web: I2 detalle del recorrido en celular (390 px); M1 residuo adicional sin cantidad precargada y peso obligatorio; M2 advertencia de planta antes de confirmar; M3 residuo retirado en "Recolecciones"; M4 "Salida" del encabezado en hora de Bogotá; M6 "Registrar salida" deshabilitado con tripulación sin cuenta; M7 textos y `*` en "Motivo"; M9 fecha de licencia en la ficha y entrada del conductor a "Mis recorridos"; I1 mostrar la marca existente; M5 rótulo en el detalle.
+- [X] T063 Commit (`feat(programacion): …` con CU-035.5/CU-037.3) y actualizar la memoria `project_spec014_horas_llegada_salida`.
 
 ---
 
