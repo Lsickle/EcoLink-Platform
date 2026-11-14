@@ -12,6 +12,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (US4, T029, FR-014 a FR-018, research R5, contracts §1 "void"):
 // anular una marca hecha por error, con motivo, en orden inverso y con las
@@ -200,7 +201,8 @@ test('FR-016 / aclaración 10: OUTCOME_EXISTS -- llegada a un descargue Descarga
     vdPost($this, $this->m->pickupB, 'not-collected', ['reason' => 'Cerrado.'])->assertOk();
     $this->m->depart($this->m->pickupB)->assertOk();
     $this->m->arrive($this->m->unload)->assertOk();
-    vdPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
 
     $this->m->voidCheckpoint(vdMark($this->m->unload, 'ARRIVAL')->id)->assertUnprocessable()
         ->assertJsonPath('code', 'OUTCOME_EXISTS');

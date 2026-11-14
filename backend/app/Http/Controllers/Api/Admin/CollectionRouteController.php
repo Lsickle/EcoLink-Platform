@@ -605,6 +605,17 @@ class CollectionRouteController extends Controller
             ->orderBy('name')
             ->get(['id', 'organization_id', 'name', 'address', 'municipality_id']);
 
+        // Spec 015 (aclaración 16): no se ofrece una planta que sea de otro
+        // gestor para TODAS las recolecciones dadas (si sirve a alguna, se
+        // lista: la lista es una sola para el editor). Sin solicitudes no hay
+        // contexto y el bloqueo queda al guardar/confirmar.
+        if ($serviceRequests->isNotEmpty()) {
+            $gestorIds = $serviceRequests->mapWithKeys(fn (WasteServiceRequest $serviceRequest) => [$serviceRequest->id => CollectionRouteEditor::requestTreatmentGestorIds($serviceRequest)]);
+            $branches = $branches->reject(fn (Branch $branch) => $serviceRequests->every(
+                fn (WasteServiceRequest $serviceRequest) => CollectionRouteEditor::isPlantOfOtherGestor($branch, $gestorIds[$serviceRequest->id], $serviceRequest, $organizationId),
+            ));
+        }
+
         return response()->json([
             'data' => $branches->map(fn (Branch $branch) => [
                 'id' => $branch->id,
@@ -936,10 +947,17 @@ class CollectionRouteController extends Controller
         ], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteExecution::notCollected($route, $stop, $data['expected_version'], $data['reason'], $actor));
     }
 
-    /** US6 (FR-029). */
+    /**
+     * Spec 015 (FR-016, research R8, contracts §1): "Descargado" se retiró; el
+     * descargue se registra en la recepción del punto
+     * (`UnloadReceptionController`). Quien no ejecuta el recorrido sigue
+     * recibiendo 403, como `finish()`.
+     */
     public function unload(Request $request, TransportRoute $route, TransportRouteStop $stop): JsonResponse
     {
-        return $this->execute($request, $route, 'unload', [], fn (TransportRoute $route, User $actor, array $data) => CollectionRouteExecution::unload($route, $stop, $data['expected_version'], $actor));
+        $this->authorizeRouteAction($request->user(), $route, $this->policy->execute($request->user(), $route));
+
+        return response()->json(['message' => 'El descargue se registra en la recepción del punto.'], 410);
     }
 
     /** US6 (FR-030). */

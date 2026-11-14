@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\ManifestLoad;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
+use App\Models\UnloadReception;
 use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
 use App\Models\UnloadRequest;
@@ -146,6 +147,19 @@ class CollectionRouteExecution
                 ]);
             }
 
+            // Spec 015 (US2, T015, hallazgo de US1): declarado el descargue, sus
+            // grupos ya no se recalculan; corregir aquí los desfasaría.
+            $reception = UnloadReception::query()->where('transport_route_stop_id', $unloadStop->id)->first();
+
+            if ($reception !== null && $reception->status !== UnloadReception::STATUS_OPEN) {
+                throw CollectionRouteCheckpointRejected::because(
+                    CollectionRouteCheckpointRejected::RECEPTION_DECLARED,
+                    'stop',
+                    'Ya se declaró lo que se descarga de esta recolección; sus cantidades no se pueden corregir.',
+                    ['reception_status' => $reception->status],
+                );
+            }
+
             $schedule = $stop->transportSchedule()->firstOrFail();
             $manifest = ManifestLoad::query()->where('transport_schedule_id', $schedule->id)->where('is_active', true)->lockForUpdate()->first();
 
@@ -280,34 +294,25 @@ class CollectionRouteExecution
         return $updated;
     }
 
-    public static function unload(TransportRoute $route, TransportRouteStop $stop, int $expectedVersion, User $actor): TransportRoute
+    /**
+     * Spec 015 (FR-016, research R8): las exigencias del "Descargado" de la
+     * 012/014, que ahora valida la apertura de la recepción del punto
+     * (`UnloadReceptionService::open()`): las recolecciones asignadas a este
+     * descargue están resueltas.
+     */
+    public static function assertCollectionsResolved(TransportRouteStop $unloadStop): void
     {
-        return DB::transaction(function () use ($route, $stop, $expectedVersion, $actor) {
-            $locked = CollectionRouteEditor::lockAndCheckVersion($route, $expectedVersion);
-            $stop = self::pendingStop($locked, $stop, TransportRouteStop::TYPE_UNLOAD);
-            // Spec 014 (FR-006): primero la llegada.
-            CollectionRouteCheckpoints::assertArrived($stop);
+        $unresolved = TransportRouteStop::query()
+            ->where('unload_stop_id', $unloadStop->id)
+            ->orderBy('stop_sequence')
+            ->get()
+            ->reject(fn (TransportRouteStop $pickup) => $pickup->isResolved());
 
-            $unresolved = TransportRouteStop::query()
-                ->where('unload_stop_id', $stop->id)
-                ->orderBy('stop_sequence')
-                ->get()
-                ->reject(fn (TransportRouteStop $pickup) => $pickup->isResolved());
-
-            if ($unresolved->isNotEmpty()) {
-                throw ValidationException::withMessages([
-                    'stops' => ['Faltan por resolver las recolecciones de las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').' antes de marcar este descargue.'],
-                ]);
-            }
-
-            self::assertManifestsSigned($stop);
-
-            UnloadRequestAutomationService::applyActualsForUnload($stop);
-            self::markStop($stop, TransportRouteStop::STATUS_UNLOADED, $actor);
-            CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
-
-            return $locked->fresh();
-        });
+        if ($unresolved->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'stops' => ['Faltan por resolver las recolecciones de las paradas '.$unresolved->pluck('stop_sequence')->implode(', ').' antes de descargar en este punto.'],
+            ]);
+        }
     }
 
     /**
@@ -335,6 +340,9 @@ class CollectionRouteExecution
         TransportRouteWorkflowService::transition($locked, $actor, 'FIN', [
             'finished_at' => $finishedAt, 'finished_by' => $actor->id, 'version' => $locked->version + 1,
         ]);
+
+        // Spec 015 (US4, T027, aclaración 7): remanente sin descargar -> pendiente de descargue.
+        UnloadReceptionService::markPendingUnload($locked);
     }
 
     /**
@@ -406,7 +414,7 @@ class CollectionRouteExecution
      * Recogida de este descargue tiene su manifiesto vigente Firmado (o En
      * tránsito). No se exige a las No recogidas ni a las canceladas (US2-3).
      */
-    private static function assertManifestsSigned(TransportRouteStop $unloadStop): void
+    public static function assertManifestsSigned(TransportRouteStop $unloadStop): void
     {
         $collected = TransportRouteStop::query()
             ->where('unload_stop_id', $unloadStop->id)
@@ -498,7 +506,7 @@ class CollectionRouteExecution
         return $locked->load('transportSchedule');
     }
 
-    private static function markStop(TransportRouteStop $stop, string $status, User $actor, array $extra = []): void
+    public static function markStop(TransportRouteStop $stop, string $status, User $actor, array $extra = []): void
     {
         $stop->forceFill([...$extra, 'execution_status' => $status, 'executed_at' => now(), 'executed_by' => $actor->id])->save();
     }
@@ -506,6 +514,7 @@ class CollectionRouteExecution
     /**
      * R6: si al descargue asignado ya no le llega nada recogido o por
      * recoger, queda SKIPPED; si su UR se queda sin líneas activas, se cancela.
+     * Spec 015 (aclaración 12): no se salta si tiene remanente ofrecible.
      */
     public static function skipUnloadWithoutCollections(TransportRouteStop $pickup, User $actor, bool $authorizeActor = true): void
     {
@@ -520,7 +529,9 @@ class CollectionRouteExecution
             ->whereIn('execution_status', [TransportRouteStop::STATUS_PENDING, TransportRouteStop::STATUS_COLLECTED])
             ->exists();
 
-        if ($stillComing) {
+        // Spec 015 (T028a, aclaración 12): un remanente a bordo de un parcial
+        // anterior para la misma receptora se ofrece aquí (aclaración 7).
+        if ($stillComing || UnloadReceptionBuilder::hasOfferableRemainder($unloadStop)) {
             return;
         }
 
@@ -529,7 +540,7 @@ class CollectionRouteExecution
         $unloadRequest = $unloadStop->unload_request_id === null ? null : UnloadRequest::query()->with('unloadRequestStatus')->find($unloadStop->unload_request_id);
 
         if ($unloadRequest !== null && $unloadRequest->is_active
-            && $unloadRequest->unloadRequestStatus?->code !== 'REJECTED'
+            && ! in_array($unloadRequest->unloadRequestStatus?->code, ['REJECTED', UnloadRequestAutomationService::STATUS_EXTERNAL_CLOSED], true)
             && ! $unloadRequest->items()->where('is_active', true)->exists()) {
             UnloadRequestAutomationService::cancelUnloadRequest($unloadRequest, $actor, 'No se recogió nada para esta planta.', $authorizeActor);
         }

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\CodedUnprocessable;
 use App\Http\Controllers\Concerns\AssertsTransportPersonnelIsAssignable;
 use App\Models\Branch;
 use App\Models\BranchTreatment;
@@ -478,7 +479,11 @@ class CollectionRouteEditor
      *     -> waste_treatment_approvals.branch_treatment_id -> branch_treatments.branch_id`).
      *     Sin sede identificable del Gestor, ninguna (decisión del usuario
      *     2026-11-09, MEDIO 3: una oficina del Gestor no es planta);
-     *   - en la DELEGADA, nunca el Gestor (confirmado por el usuario 2026-11-09).
+     *   - en la DELEGADA, nunca el Gestor (confirmado por el usuario 2026-11-09),
+     *     salvo que sea de referencia (spec 015, T025a, aclaración 9): entonces
+     *     también la sede de su tratamiento aprobado, con el mismo filtro que
+     *     la cadena (`gestorTreatmentBranchIds()`). Ahí la recepción va en modo
+     *     EXTERNAL.
      *
      * `$itemIdsByRequest` (service_request_id => ids de ítems): los ítems que
      * de verdad van en el recorrido (los que quedan y los que se agregan) al
@@ -494,14 +499,32 @@ class CollectionRouteEditor
         $branchIds = [];
 
         foreach ($serviceRequests as $serviceRequest) {
+            $itemIds = $itemIdsByRequest === null || $serviceRequest === null ? null : ($itemIdsByRequest[$serviceRequest->id] ?? []);
+
             if ($serviceRequest?->effectiveFlowType() === WasteServiceRequest::FLOW_CHAIN
                 && SubgestorGestorRelationship::isActiveBetween($serviceRequest->counterparty_organization_id, $serviceRequest->gestor_organization_id)) {
-                $itemIds = $itemIdsByRequest === null ? null : ($itemIdsByRequest[$serviceRequest->id] ?? []);
+                $branchIds = [...$branchIds, ...self::gestorTreatmentBranchIds($serviceRequest, $itemIds)];
+            }
+
+            if ($serviceRequest?->effectiveFlowType() === WasteServiceRequest::FLOW_DELEGATED && self::isExternalGestor($serviceRequest->gestor_organization_id)) {
                 $branchIds = [...$branchIds, ...self::gestorTreatmentBranchIds($serviceRequest, $itemIds)];
             }
         }
 
         return ['organization_ids' => [$organizationId], 'branch_ids' => array_values(array_unique($branchIds))];
+    }
+
+    /**
+     * Spec 015 (T025a, aclaración 9): el gestor de la delegada es de
+     * referencia (no opera en EcoLink) -- mismo criterio que
+     * `UnloadReceptionService::modeFor()`, para que la recepción en su sede
+     * sea siempre EXTERNAL.
+     */
+    private static function isExternalGestor(?int $gestorOrganizationId): bool
+    {
+        $gestor = $gestorOrganizationId === null ? null : Organization::query()->find($gestorOrganizationId);
+
+        return $gestor !== null && $gestor->isReferenceGestor() && ! $gestor->isOperationalGestor();
     }
 
     /**
@@ -577,7 +600,8 @@ class CollectionRouteEditor
 
     /**
      * Planta: ver `unloadScope()`. Si no es la del tratamiento
-     * aprobado, solo se advierte (S6).
+     * aprobado, solo se advierte (S6), salvo que sea la planta de otro gestor
+     * (spec 015, aclaración 16): 422 en `assignUnloads()`.
      *
      * @param  array<int, array<string, mixed>>  $resolved
      * @return array<string, list<string>>
@@ -595,7 +619,7 @@ class CollectionRouteEditor
             }
 
             if (! self::isUnloadableBranch($stop['branch'], $scope)) {
-                $errors["stops.{$index}.unload_branch_id"] = ['La planta de descargue debe ser una sede de su organización o, en la cadena, la sede del Gestor donde se tratan los residuos de la solicitud.'];
+                $errors["stops.{$index}.unload_branch_id"] = ['La planta de descargue debe ser una sede de su organización o, en la cadena (o en la delegada con un gestor de referencia), la sede del Gestor donde se tratan los residuos de la solicitud.'];
             }
         }
 
@@ -680,7 +704,7 @@ class CollectionRouteEditor
         $sequence = 0;
         $persisted = [];
 
-        foreach ($resolvedStops as $resolved) {
+        foreach ($resolvedStops as $index => $resolved) {
             $sequence++;
             $data = $resolved['data'];
             $stop = $resolved['existing'] ?? new TransportRouteStop;
@@ -707,7 +731,7 @@ class CollectionRouteEditor
                 ...RouteKmService::legChanges($data, 'leg_km', 'leg_km_source', $stop->exists ? $stop->leg_km : null, $stop->exists ? $stop->leg_km_source : null, 'leg'),
             ])->save();
 
-            $persisted[] = ['stop' => $stop, 'schedule' => $schedule, 'service_request' => $resolved['service_request'] ?? null, 'data' => $data];
+            $persisted[] = ['stop' => $stop, 'schedule' => $schedule, 'service_request' => $resolved['service_request'] ?? null, 'data' => $data, 'index' => $index];
         }
 
         $this->assignUnloads($route, $persisted);
@@ -880,6 +904,7 @@ class CollectionRouteEditor
             ->get()
             ->keyBy('id');
         $scopes = [];
+        $otherGestorErrors = [];
 
         foreach ($persisted as $position => $entry) {
             $stop = $entry['stop'];
@@ -890,13 +915,19 @@ class CollectionRouteEditor
 
             $scopeKey = (int) $entry['service_request']?->id;
             $scope = $scopes[$scopeKey] ??= self::unloadScope((int) $route->organization_id, [$entry['service_request']], self::itemIdsByRequest([$entry]));
-            $unload = collect($persisted)->slice($position + 1)->first(function (array $candidate) use ($plants, $scope) {
-                if ($candidate['stop']->isPickup()) {
-                    return false;
-                }
+            $candidates = collect($persisted)->slice($position + 1)->filter(fn (array $candidate) => ! $candidate['stop']->isPickup()
+                && self::isUnloadableBranch($plants->get($candidate['stop']->unload_branch_id), $scope));
 
-                return self::isUnloadableBranch($plants->get($candidate['stop']->unload_branch_id), $scope);
-            });
+            // Spec 015 (T029, aclaración 16): primero una planta que corresponda
+            // al gestor del tratamiento; si solo queda la de otro gestor, se
+            // asigna para devolver el 422 sobre esa parada.
+            $gestorIds = self::treatmentGestorIds((int) $stop->transport_schedule_id);
+            $unload = $candidates->first(fn (array $candidate) => ! self::isPlantOfOtherGestor($plants->get($candidate['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id))
+                ?? $candidates->first();
+
+            if ($unload !== null && self::isPlantOfOtherGestor($plants->get($unload['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id)) {
+                $otherGestorErrors["stops.{$unload['index']}.unload_branch_id"] = [self::PLANT_OF_OTHER_GESTOR_MESSAGE];
+            }
 
             $unloadStop = $unload['stop'] ?? null;
             $stop->forceFill(['unload_stop_id' => $unloadStop?->id])->save();
@@ -911,6 +942,102 @@ class CollectionRouteEditor
                 $schedule->forceFill(['destination_branch_id' => $unloadStop?->unload_branch_id])->save();
             }
         }
+
+        if ($otherGestorErrors !== []) {
+            $exception = CodedUnprocessable::withMessages($otherGestorErrors);
+            $exception->apiCode = self::PLANT_NOT_TREATMENT_BRANCH;
+
+            throw $exception;
+        }
+    }
+
+    /** Spec 015 (T029, aclaración 16): código del 422 (antes solo advertencia). */
+    public const PLANT_NOT_TREATMENT_BRANCH = 'PLANT_NOT_TREATMENT_BRANCH';
+
+    public const PLANT_OF_OTHER_GESTOR_MESSAGE = 'Esta planta es de otro gestor: no puede recibir residuos cuyo tratamiento aprobado es de un gestor distinto. Descárguelos en una planta del gestor del tratamiento.';
+
+    /**
+     * Spec 015 (T029, aclaración 16, hallazgo N4): la planta es de OTRO
+     * gestor -- su organización trata residuos y no es la dueña de la sede del
+     * tratamiento aprobado de algún residuo de la recolección
+     * (`branch_treatments.organization_id`). Excepciones:
+     *   - la delegada con planta del Subgestor (la organización del recorrido);
+     *   - una planta de una organización que no trata residuos (transportador
+     *     autorizado, Subgestor): sigue siendo solo la advertencia
+     *     PLANT_NOT_TREATMENT_BRANCH, igual que otra sede del mismo gestor.
+     * La sede del gestor de referencia en la delegada (T025a) es del propio
+     * gestor del tratamiento, así que pasa.
+     *
+     * @param  list<int>  $gestorIds
+     */
+    public static function isPlantOfOtherGestor(?Branch $plant, array $gestorIds, ?WasteServiceRequest $serviceRequest, int $routeOrganizationId): bool
+    {
+        if ($plant === null || $gestorIds === []) {
+            return false;
+        }
+
+        $plantOrganizationId = (int) $plant->organization_id;
+
+        if (collect($gestorIds)->every(fn (int $gestorId) => $gestorId === $plantOrganizationId)) {
+            return false;
+        }
+
+        if ($serviceRequest?->effectiveFlowType() === WasteServiceRequest::FLOW_DELEGATED && $plantOrganizationId === $routeOrganizationId) {
+            return false;
+        }
+
+        return \App\Models\OrganizationBusinessRole::query()
+            ->where('organization_id', $plantOrganizationId)
+            ->where('is_active', true)
+            ->whereIn('business_role_id', \App\Models\BusinessRole::query()->where('can_treat_waste', true)->where('is_active', true)->select('id'))
+            ->exists();
+    }
+
+    /**
+     * Gestores (dueños de la sede del tratamiento aprobado) de los ítems
+     * activos de la programación de una recolección.
+     *
+     * @return list<int>
+     */
+    public static function treatmentGestorIds(int $transportScheduleId): array
+    {
+        if ($transportScheduleId === 0) {
+            return [];
+        }
+
+        return TransportScheduleItem::query()
+            ->where('transport_schedule_items.transport_schedule_id', $transportScheduleId)
+            ->where('transport_schedule_items.is_active', true)
+            ->join('waste_service_request_items as wsri', 'wsri.id', '=', 'transport_schedule_items.waste_service_request_item_id')
+            ->join('waste_treatment_approvals as wta', 'wta.id', '=', 'wsri.waste_treatment_approval_id')
+            ->join('branch_treatments as bt', 'bt.id', '=', 'wta.branch_treatment_id')
+            ->distinct()
+            ->pluck('bt.organization_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Spec 015 (aclaración 16): gestores (dueños de la sede del tratamiento
+     * aprobado) de los ítems ACEPTADOS de una solicitud. Lo usa
+     * `GET /collection-routes/unload-branches`, que recibe solicitudes y no
+     * programaciones.
+     *
+     * @return list<int>
+     */
+    public static function requestTreatmentGestorIds(WasteServiceRequest $serviceRequest): array
+    {
+        return WasteServiceRequestItem::query()
+            ->where('waste_service_request_items.service_request_id', $serviceRequest->id)
+            ->whereHas('itemStatus', fn ($query) => $query->where('code', 'ACCEPTED'))
+            ->join('waste_treatment_approvals as wta', 'wta.id', '=', 'waste_service_request_items.waste_treatment_approval_id')
+            ->join('branch_treatments as bt', 'bt.id', '=', 'wta.branch_treatment_id')
+            ->distinct()
+            ->pluck('bt.organization_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
     }
 
     /** Decisión 2026-11-10: el actor pertenece a la organización dueña del recorrido. */

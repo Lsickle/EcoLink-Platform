@@ -1022,6 +1022,11 @@ export type AdminOrganization = {
   // Desde 2026-08-18 viaja también en `index()` (antes solo en el detalle),
   // para poder distinguir un Gestor de referencia desde el listado sin entrar.
   gestor_operates_in_platform: boolean | null
+  // Spec 015 (US5, contracts §3): tolerancia de descargue (0-100, `null` = sin
+  // configurar, se aplica 0 %) del rol que trata residuos y del rol SUBGESTOR.
+  // Opcionales: respuestas anteriores a la 015.
+  gestor_unload_tolerance_percent?: string | number | null
+  subgestor_unload_tolerance_percent?: string | number | null
   primary_branch: OrganizationPrimaryBranch
 }
 
@@ -2346,6 +2351,14 @@ export type UploadFilePayload =
       entityType: 'MANIFEST_UNLOAD'
       entityId: number | string
       fileCategory: ManifestUnloadFileCategory
+      description?: string
+    }
+  // Spec 015 (US3, contracts §1 "Comprobante"): pdf o imagen, máx. 5 por recepción.
+  | {
+      file: File
+      entityType: 'UNLOAD_RECEPTION'
+      entityId: number | string
+      fileCategory: 'UNLOAD_RECEIPT'
       description?: string
     }
 
@@ -4019,7 +4032,8 @@ export type UpdateBranchLocationPayload = {
 // Submitted->(approve Subgestor)->IntermediaryApproved->(approve Gestor)->Approved.
 export type AdminUnloadRequestStatus = {
   id: number
-  code: 'DRAFT' | 'SUBMITTED' | 'INTERMEDIARY_APPROVED' | 'APPROVED' | 'REJECTED'
+  // Spec 012: CANCELLED. Spec 015 (T028a, aclaración 11): EXTERNAL y EXTERNAL_CLOSED.
+  code: 'DRAFT' | 'SUBMITTED' | 'INTERMEDIARY_APPROVED' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXTERNAL' | 'EXTERNAL_CLOSED'
   name: string
   sort_order: number
   is_initial: boolean

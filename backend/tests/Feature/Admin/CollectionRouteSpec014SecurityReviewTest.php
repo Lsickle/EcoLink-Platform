@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Storage;
 use Tests\Support\AdditionalWaste;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (T049): hallazgos técnicos de la revisión de seguridad (T048,
 // research "Revisión de seguridad"): H2, H7 y H8. H3 está en
@@ -136,7 +137,8 @@ test('H8 (T049): la salida del último punto que finaliza el recorrido registra 
     expect(SecurityLog::query()->where('event_type', 'COLLECTION_ROUTE_FINISHED')->exists())->toBeFalse();
 
     ManifestLoadScenario::ensureArrived($this, $m->unload, $actor);
-    $this->actingAs($actor)->postJson("/api/admin/collection-routes/{$m->route->id}/stops/{$m->unload->id}/unload", ['expected_version' => $m->route->fresh()->version])->assertOk();
+// Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $m->unload, $actor);
     ManifestLoadScenario::departAll($this, $actor, $m->unload->fresh());
 
     $route = $m->route->fresh();

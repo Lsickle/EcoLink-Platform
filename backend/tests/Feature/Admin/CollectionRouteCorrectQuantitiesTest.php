@@ -7,6 +7,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 013 (US4-1 a US4-3, FR-011, FR-013, RN-195, research R2.4, P2–P5, T054).
 
@@ -103,9 +104,8 @@ test('P4: parada PENDING o NOT_COLLECTED, o descargue ya UNLOADED -> 422', funct
 
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     // Spec 014 (FR-006, T023): primero la llegada.
-    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
-    $route = $this->m->route->fresh();
-    $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
 
     correctStop($this, $this->m->pickupA, [100], ['confirm_void' => true])->assertUnprocessable()->assertJsonValidationErrors('stop');
 });
@@ -131,9 +131,9 @@ test('US4-3: después de corregir, "Descargado" vuelve a bloquearse; el anulado 
 
     // Spec 014 (FR-006, T023): primero la llegada.
     ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
-    $route = $this->m->route->fresh();
-    $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])
-        ->assertUnprocessable()->assertJsonValidationErrors('manifests');
+    // Spec 015 (FR-016, T012): la recepción del punto no se abre sin el manifiesto firmado.
+    UnloadReceptionScenario::receptionResponse($this, $this->m->unload, $this->m->s->gestorUser)
+        ->assertUnprocessable()->assertJsonValidationErrors('manifests')->assertJsonPath('code', 'MANIFEST_NOT_SIGNED');
 
     expect(ManifestLoadDelivery::query()->count())->toBe($deliveries);
 });

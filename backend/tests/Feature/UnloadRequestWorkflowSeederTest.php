@@ -59,10 +59,27 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
 // Spec 009 (R3): 3 transiciones nuevas para la aprobación en dos pasos
 // (Subgestor y luego Gestor), además de las 3 originales.
 // Spec 012 (R5/R17, D5): +2 de vuelta a Enviada y +3 de cancelación.
-test('siembra exactamente 11 transiciones (3 originales + 3 de INTERMEDIARY_APPROVED, spec 009 R3, + 5 del recorrido, spec 012)', function () {
+// Spec 015 (T028a, aclaración 11): + SUBMITTED<->EXTERNAL, EXTERNAL->CANCELLED
+// y EXTERNAL->EXTERNAL_CLOSED (automática).
+test('siembra exactamente 15 transiciones (3 originales + 3 de INTERMEDIARY_APPROVED, spec 009 R3, + 5 del recorrido, spec 012, + 4 del gestor externo, spec 015)', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(11);
+    expect($version->transitions()->count())->toBe(15);
+});
+
+test('spec 015 (T028a): EXTERNAL se mueve con LOGÍSTICA y ADMINISTRADOR; su cierre es automático y sin rol', function () {
+    $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
+    $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
+    $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
+
+    foreach ([['SUBMITTED', 'EXTERNAL'], ['EXTERNAL', 'SUBMITTED'], ['EXTERNAL', 'CANCELLED']] as [$from, $to]) {
+        $transition = $version->transitions()->where('from_status_code', $from)->where('to_status_code', $to)->firstOrFail();
+        expect($transition->roles->pluck('role_id')->sort()->values()->all())->toBe(collect([$logistica->id, $administrador->id])->sort()->values()->all());
+    }
+
+    $closing = $version->transitions()->where('from_status_code', 'EXTERNAL')->where('to_status_code', 'EXTERNAL_CLOSED')->firstOrFail();
+    expect($closing->is_automatic)->toBeTrue()
+        ->and($closing->roles)->toHaveCount(0);
 });
 
 // Reparto por lado (decisión del usuario, 2026-10-12): LOGÍSTICA = lado
@@ -178,10 +195,10 @@ test('spec 009 R3: UnloadRequestStatusSeeder es idempotente y conserva los 4 est
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
 
-    // Spec 012 (R5): + CANCELLED.
-    expect(UnloadRequestStatus::query()->count())->toBe(6)
+    // Spec 012 (R5): + CANCELLED. Spec 015 (T028a): + EXTERNAL y EXTERNAL_CLOSED.
+    expect(UnloadRequestStatus::query()->count())->toBe(8)
         ->and(UnloadRequestStatus::query()->pluck('code')->sort()->values()->all())
-        ->toBe(['APPROVED', 'CANCELLED', 'DRAFT', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
+        ->toBe(['APPROVED', 'CANCELLED', 'DRAFT', 'EXTERNAL', 'EXTERNAL_CLOSED', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
 });
 
 test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR', function () {
@@ -190,6 +207,6 @@ test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR',
     $this->seed(UnloadRequestWorkflowSeeder::class);
 
     expect(WorkflowTransitionRole::query()->count())->toBe($rolesBefore)
-        // Spec 012: + 5 aristas con LOGÍSTICA y ADMINISTRADOR.
-        ->and($rolesBefore)->toBe(22);
+        // Spec 012: + 5 aristas con LOGÍSTICA y ADMINISTRADOR. Spec 015 (T028a): + 3 más.
+        ->and($rolesBefore)->toBe(28);
 });

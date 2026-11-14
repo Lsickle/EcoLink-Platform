@@ -84,7 +84,7 @@ class CollectionRouteResource
     {
         $route->loadMissing(self::RELATIONS);
         // Spec 013 (contracts "collect"): el manifiesto vigente de cada recolección.
-        $stops = $route->stops()->with([...self::STOP_RELATIONS, 'transportSchedule.activeManifestLoad' => fn ($query) => $query->select(['id', 'transport_schedule_id', 'manifest_number', 'manifest_status_id', 'is_active'])->with('manifestStatus:id,code,name')->withCount('signatures')])->get();
+        $stops = $route->stops()->with([...self::STOP_RELATIONS, 'transportSchedule.activeManifestLoad' => fn ($query) => $query->select(['id', 'transport_schedule_id', 'manifest_number', 'manifest_status_id', 'is_active'])->with('manifestStatus:id,code,name')->withCount('signatures'), 'unloadReception:id,transport_route_stop_id,status,mode,requires_conciliation'])->get();
 
         // Spec 014 (FR-024, contracts §2): todas las marcas en una consulta, con autor y anulador.
         $checkpoints = $route->checkpoints()
@@ -314,6 +314,14 @@ class CollectionRouteResource
                     'request_number' => $stop->unloadRequest->request_number,
                     'status' => $stop->unloadRequest->unloadRequestStatus?->only(['code', 'name']),
                 ],
+                // Spec 015 (contracts §1): estado de la recepción del punto, sin crearla
+                // (se abre con GET …/reception); carga ansiosa en present().
+                'reception' => $stop->unloadReception === null ? null : [
+                    'id' => $stop->unloadReception->id,
+                    'status' => $stop->unloadReception->status,
+                    'mode' => $stop->unloadReception->mode,
+                    'requires_conciliation' => (bool) $stop->unloadReception->requires_conciliation,
+                ],
             ];
         }
 
@@ -415,7 +423,11 @@ class CollectionRouteResource
         $schedule = $stop->transportSchedule;
         $hasManifest = $stop->isPickup() && $schedule?->relationLoaded('activeManifestLoad') && $schedule->activeManifestLoad !== null;
 
-        return ! $hasManifest && ! in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED], true);
+        // Spec 015 (ajuste): un descargue con la recepción ya declarada tampoco.
+        $receptionDeclared = ! $stop->isPickup() && $stop->relationLoaded('unloadReception')
+            && $stop->unloadReception !== null && $stop->unloadReception->status !== \App\Models\UnloadReception::STATUS_OPEN;
+
+        return ! $hasManifest && ! $receptionDeclared && ! in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED], true);
     }
 
     /** @param  Collection<int, TransportRouteCheckpoint>  $checkpoints */

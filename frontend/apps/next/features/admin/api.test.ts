@@ -1381,7 +1381,8 @@ describe('collection routes api client (spec 012)', () => {
         { expected_version: 6, items: [{ transport_schedule_item_id: 7001, actual_quantity: 115 }] },
       ],
       [() => api.notCollectedCollectionRouteStop(51, 901, { expectedVersion: 6, reason: 'No estaba.' }), '/51/stops/901/not-collected', { expected_version: 6, reason: 'No estaba.' }],
-      [() => api.unloadCollectionRouteStop(51, 905, { expectedVersion: 7 }), '/51/stops/905/unload', { expected_version: 7 }],
+      // Spec 015: el descargue va por la recepción del punto ("Descargado" se retiró, 410).
+      [() => api.declareUnloadReception(51, 905, { expectedVersion: 7, groups: [{ id: 11, declared_unload_kg: 340 }] }), '/51/stops/905/reception/declare', { expected_version: 7, groups: [{ id: 11, declared_unload_kg: 340 }] }],
       // Spec 014 (T050): marcas de paso, anulación y residuo adicional.
       [() => api.arriveCollectionRouteStop(51, 901, { expectedVersion: 8 }), '/51/stops/901/arrive', { expected_version: 8 }],
       [() => api.departCollectionRouteStop(51, 901, { expectedVersion: 9 }), '/51/stops/901/depart', { expected_version: 9 }],
@@ -1628,7 +1629,7 @@ describe('manifest loads api client (spec 013)', () => {
       },
     ]
     ok({ message: 'Falta el manifiesto firmado.', errors: { manifests: ['Falta…'] }, missing_manifests: missing }, 422)
-    const error = await api.unloadCollectionRouteStop(51, 905, { expectedVersion: 7 }).catch((caught) => caught)
+    const error = await api.fetchStopUnloadReception(51, 905).catch((caught) => caught)
     expect(error).toBeInstanceOf(api.ApiValidationError)
     expect(api.missingManifestsOf(error)).toEqual(missing)
     expect(api.missingManifestsOf(new Error('x'))).toEqual([])

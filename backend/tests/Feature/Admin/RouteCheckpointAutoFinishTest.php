@@ -8,6 +8,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (US1, T014, FR-010, aclaración 8, research R3): la salida del
 // último punto pendiente finaliza el recorrido; "Finalizar" se retira (410).
@@ -41,7 +42,8 @@ test('FR-010: la salida del último punto deja FIN con finished_at = hora de la 
     expect($this->m->route->fresh()->finished_at)->toBeNull();
 
     $this->m->arrive($this->m->unload)->assertOk();
-    afPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
 
     Carbon::setTestNow('2026-11-12 18:30:00');
     $this->m->depart($this->m->unload)->assertOk()
@@ -76,7 +78,8 @@ test('FR-010 / R3: los puntos CANCELLED no cuentan', function () {
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     $this->m->depart($this->m->pickupA)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
     $this->m->arrive($this->m->unload)->assertOk();
-    afPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
 
     $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 });
@@ -144,7 +147,8 @@ test('T023b / aclaración 23: un punto CANCELLED con llegada acepta la salida y 
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     $this->m->depart($this->m->pickupA)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
     $this->m->arrive($this->m->unload)->assertOk();
-    afPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
 
     $response = $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'EJEC');
     $stopB = collect($response->json('collection_route.stops'))->firstWhere('id', $this->m->pickupB->id);
@@ -169,7 +173,8 @@ test('T023b / aclaración 23: un CANCELLED sin llegada sigue rechazando llegada 
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     $this->m->depart($this->m->pickupA)->assertOk();
     $this->m->arrive($this->m->unload)->assertOk();
-    afPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
     $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 });
 
@@ -187,7 +192,8 @@ test('T023b / aclaración 23: anular la llegada de un CANCELLED se comporta como
     $this->m->signBoth($this->m->collect($this->m->pickupA));
     $this->m->depart($this->m->pickupA)->assertOk();
     $this->m->arrive($this->m->unload)->assertOk();
-    afPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
     $this->m->depart($this->m->unload)->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 });
 

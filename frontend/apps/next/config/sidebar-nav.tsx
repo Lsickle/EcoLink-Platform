@@ -41,6 +41,7 @@ import {
   MapPinnedIcon,
   NetworkIcon,
   PackageCheckIcon,
+  ScaleIcon,
   PackageIcon,
   PackageSearchIcon,
   RecycleIcon,
@@ -110,6 +111,17 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         permission: ["branches.read", "transport_schedules.update"],
       },
       { title: "Contactos", url: "/admin/contacts", icon: <IdCardIcon />, permission: "contacts.read" },
+      // Spec 015 (US5, FR-009, contracts §3): tolerancia de descargue de la
+      // organización propia (ADMINISTRADOR del gestor o Subgestor; el staff
+      // la configura en el detalle de la organización y aquí recibe 403).
+      {
+        title: "Tolerancia de descargue",
+        url: "/admin/my-organization/unload-tolerance",
+        icon: <ScaleIcon />,
+        permission: "organizations.update_unload_tolerance",
+        audience: "tenant",
+        businessRoles: ["GESTOR", "SUBGESTOR"],
+      },
       {
         title: "Áreas Organizacionales",
         url: "/admin/catalogs/organizational-areas",
@@ -338,6 +350,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <PackageCheckIcon />,
         permission: "manifest_unloads.read",
       },
+      // Spec 015 (T035, US4, FR-013, FR-014b): remanentes y conciliación
+      // pendientes de los recorridos de Logística (el staff recibe 403).
+      {
+        title: "Descargues por resolver",
+        url: "/admin/unload-receptions/carrier",
+        icon: <ScaleIcon />,
+        permission: "transport_schedules.read",
+        audience: "tenant",
+      },
       // "Modalidad 3" -- gestión de `gestor_carrier_authorizations`.
       {
         title: "Autorizaciones de Transportador",
@@ -359,6 +380,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/branch-treatments",
         icon: <FlaskRoundIcon />,
         permission: "branch_treatments.read",
+      },
+      // Spec 015 (T032, US2, FR-005): la planta que opera en EcoLink registra
+      // el peso recibido (OPERACIONES/ADMINISTRADOR de la receptora; staff 403).
+      {
+        title: "Recepciones por registrar",
+        url: "/admin/unload-receptions",
+        icon: <ScaleIcon />,
+        permission: "unload_receptions.weigh",
+        audience: "tenant",
       },
       // Catálogo GLOBAL de tipos de tratamiento ambiental (RN-063/D-R02).
       {

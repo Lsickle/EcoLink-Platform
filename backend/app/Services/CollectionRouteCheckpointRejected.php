@@ -56,4 +56,13 @@ class CollectionRouteCheckpointRejected extends CodedUnprocessable
      * Gestor revocó la Modalidad 3).
      */
     public const CARRIER_NOT_AUTHORIZED = 'CARRIER_NOT_AUTHORIZED';
+
+    /** Spec 015 (aclaración 8, FR-014a): salida de un descargue sin la recepción cerrada. */
+    public const RECEPTION_NOT_CLOSED = 'RECEPTION_NOT_CLOSED';
+
+    /** Spec 015 (US2, T015): corregir cantidades con el descargue ya declarado. */
+    public const RECEPTION_DECLARED = 'RECEPTION_DECLARED';
+
+    /** Spec 015 (ajuste): anular la llegada de un descargue con la recepción ya declarada. */
+    public const RECEPTION_EXISTS = 'RECEPTION_EXISTS';
 }

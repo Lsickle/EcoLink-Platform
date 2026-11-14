@@ -63,6 +63,9 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   REJECTED: 'destructive',
   // Spec 012 (D5): la UR de una planta que sale del recorrido o de un recorrido cancelado.
   CANCELLED: 'destructive',
+  // Spec 015 (T028a, aclaración 11): gestor externo; no hay decisión pendiente.
+  EXTERNAL: 'secondary',
+  EXTERNAL_CLOSED: 'default',
 }
 
 // Mismo acento que el listado para "Pendiente del Gestor" (spec 009, FR-021).

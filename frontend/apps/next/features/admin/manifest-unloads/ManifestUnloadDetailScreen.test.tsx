@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ManifestUnloadDetailScreen } from './ManifestUnloadDetailScreen'
+import { routeManifest } from '../unload-receptions/receptionTestFixtures'
 
 const fetchManifestUnloadMock = vi.fn()
 const fetchManifestUnloadFilesMock = vi.fn()
@@ -30,11 +31,19 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   }
 })
 
+// Spec 015: jsdom no tiene canvas; la firma del MDE de recorrido usa un doble.
+vi.mock('../manifest-loads/SignaturePad', () => ({ SignaturePad: () => <div data-testid="signature-pad" /> }))
+
+const requireAuthArgs: unknown[][] = []
+
 let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; tenant_organization_id: number } | null = null
 
 vi.mock('app/provider/auth', () => ({
   useAuth: () => ({ user: currentUser, isLoading: false, refresh: vi.fn(), logout: vi.fn() }),
-  useRequireAuth: () => ({ isAuthorized: true, user: currentUser, isLoading: false }),
+  useRequireAuth: (...args: unknown[]) => {
+    requireAuthArgs.push(args)
+    return { isAuthorized: true, user: currentUser, isLoading: false }
+  },
 }))
 
 // receiving_organization.id=2 (Gestor receptor) -- unload_request.carrier_organization_id=1
@@ -460,5 +469,17 @@ describe('ManifestUnloadDetailScreen -- Evidencias Fotográficas', () => {
     expect(await screen.findByText('foto-descargue.jpg')).toBeInTheDocument()
     expect(screen.queryByLabelText(/Subir evidencia/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument()
+  })
+
+  // Spec 015 (T033): el MDE de un recorrido viene del presenter (instantánea y firmas).
+  test('un MDE de recorrido usa la vista del recorrido y lo abren también la planta y la tripulación', async () => {
+    fetchManifestUnloadMock.mockResolvedValue({ manifest_unload: routeManifest() })
+    render(<ManifestUnloadDetailScreen manifestUnloadId={3} />)
+    expect(await screen.findByText('MDE-2026-000001')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Firma de quien recibe' })).toBeInTheDocument()
+    expect(fetchManifestUnloadFilesMock).not.toHaveBeenCalled()
+    expect(requireAuthArgs.at(-1)?.[0]).toEqual(
+      expect.arrayContaining(['manifest_unloads.read', 'unload_receptions.weigh', 'transport_routes.execute', 'transport_schedules.read'])
+    )
   })
 })

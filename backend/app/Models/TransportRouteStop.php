@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 // Módulo Programación Logística (CU-059/CU-060): ver docblock de la
 // migración create_transport_route_stops_table para el detalle completo.
@@ -85,6 +86,12 @@ class TransportRouteStop extends Model
     public function checkpoints(): HasMany
     {
         return $this->hasMany(TransportRouteCheckpoint::class);
+    }
+
+    /** Spec 015 (R1): recepción del punto de descargue (solo UNLOAD). */
+    public function unloadReception(): HasOne
+    {
+        return $this->hasOne(UnloadReception::class);
     }
 
     public function unloadBranch(): BelongsTo

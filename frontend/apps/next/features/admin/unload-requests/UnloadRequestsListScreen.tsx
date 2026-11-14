@@ -28,6 +28,9 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'REJECTED', label: 'Rechazada' },
   // Spec 012 (D5): estado final nuevo.
   { value: 'CANCELLED', label: 'Cancelada' },
+  // Spec 015 (T028a, aclaración 11): gestor externo (sin aprobación en EcoLink).
+  { value: 'EXTERNAL', label: 'Gestor externo' },
+  { value: 'EXTERNAL_CLOSED', label: 'Cerrada con comprobante del gestor externo' },
 ]
 
 const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
@@ -37,6 +40,8 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   APPROVED: 'default',
   REJECTED: 'destructive',
   CANCELLED: 'destructive',
+  EXTERNAL: 'secondary',
+  EXTERNAL_CLOSED: 'default',
 }
 
 function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {

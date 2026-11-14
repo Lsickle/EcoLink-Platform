@@ -238,10 +238,12 @@ class UnloadRequestAutomationService
             $desired = self::desiredForPlant($route, $branchId, $pickups, $plantUnloadStops->first());
             $unloadRequest = $existing->get($branchId);
 
+            $external = self::isExternalPlant($branchId);
+
             if ($unloadRequest === null) {
-                $unloadRequest = self::createForPlant($route, $desired, $actor);
+                $unloadRequest = self::createForPlant($route, $desired, $actor, $external);
                 $result['created'][] = $unloadRequest;
-            } elseif ($unloadRequest->unloadRequestStatus?->code !== 'REJECTED' && self::signature($unloadRequest) !== self::desiredSignature($desired)) {
+            } elseif (! in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true) && self::signature($unloadRequest) !== self::desiredSignature($desired)) {
                 if (in_array($unloadRequest->unloadRequestStatus?->code, ['APPROVED', 'INTERMEDIARY_APPROVED'], true)) {
                     // D5 (R17): la planta vuelve a revisar y reagendar.
                     $unloadRequest = UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'SUBMITTED', attributes: [
@@ -256,11 +258,13 @@ class UnloadRequestAutomationService
                 self::applyDesired($unloadRequest, $desired, $actor);
             }
 
+            $unloadRequest = self::syncExternalStatus($unloadRequest, $external, $actor, $authorizeActor);
+
             TransportRouteStop::query()->whereIn('id', $plantUnloadStops->keys())->update(['unload_request_id' => $unloadRequest->id]);
         }
 
         foreach ($existing as $branchId => $unloadRequest) {
-            if (! isset($plants[$branchId]) && $unloadRequest->unloadRequestStatus?->code !== 'REJECTED') {
+            if (! isset($plants[$branchId]) && ! in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true)) {
                 $result['cancelled'][] = self::cancelUnloadRequest($unloadRequest, $actor, 'La planta salió del recorrido de recolección.', $authorizeActor);
             }
         }
@@ -276,7 +280,7 @@ class UnloadRequestAutomationService
             ->where('is_active', true)
             ->with('unloadRequestStatus')
             ->get()
-            ->reject(fn (UnloadRequest $unloadRequest) => $unloadRequest->unloadRequestStatus?->code === 'REJECTED')
+            ->reject(fn (UnloadRequest $unloadRequest) => in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true))
             ->each(fn (UnloadRequest $unloadRequest) => self::cancelUnloadRequest($unloadRequest, $actor, $reason));
     }
 
@@ -397,7 +401,7 @@ class UnloadRequestAutomationService
         ];
     }
 
-    private static function createForPlant(TransportRoute $route, array $desired, User $actor): UnloadRequest
+    private static function createForPlant(TransportRoute $route, array $desired, User $actor, bool $external = false): UnloadRequest
     {
         $unloadRequest = new UnloadRequest;
         $unloadRequest->fill([
@@ -412,7 +416,7 @@ class UnloadRequestAutomationService
             'transport_route_id' => $route->id,
             'transport_schedule_id' => null,
             'service_modality' => UnloadRequest::MODALITY_COLLECTION,
-            'unload_request_status_id' => self::submittedStatusId(),
+            'unload_request_status_id' => $external ? self::statusIdFor(self::STATUS_EXTERNAL) : self::submittedStatusId(),
             'submitted_at' => now(),
             'created_by' => $actor->id,
             'updated_by' => $actor->id,
@@ -502,6 +506,88 @@ class UnloadRequestAutomationService
             $header['vehicle_id'], $header['transport_personnel_id'], $header['assistant_personnel_id'],
             $header['estimated_arrival_at'] === null ? null : Carbon::parse($header['estimated_arrival_at'])->toIso8601ZuluString(), $lines,
         ]);
+    }
+
+    /**
+     * Spec 015 (T028a, aclaración 11): la planta es de un gestor externo (de
+     * referencia) -- mismo criterio que `UnloadReceptionService::modeFor()`,
+     * para que la UR y la recepción coincidan.
+     */
+    public static function isExternalPlant(int $branchId): bool
+    {
+        $organization = \App\Models\Branch::query()->with('organization')->find($branchId)?->organization;
+
+        return $organization !== null && UnloadReceptionService::modeFor($organization) === \App\Models\UnloadReception::MODE_EXTERNAL;
+    }
+
+    /**
+     * Spec 015 (T028a, aclaración 11): una UR Enviada de una planta externa
+     * pasa a EXTERNAL (nadie la decide: el gestor no tiene usuarios y la
+     * recepción no exige UR aprobada, R8); si la receptora vuelve a operar en
+     * EcoLink, la EXTERNAL vuelve a Enviada para que la planta la decida.
+     */
+    private static function syncExternalStatus(UnloadRequest $unloadRequest, bool $external, User $actor, bool $authorizeActor): UnloadRequest
+    {
+        $unloadRequest->loadMissing('unloadRequestStatus');
+        $code = $unloadRequest->unloadRequestStatus?->code;
+
+        if ($external && $code === 'SUBMITTED') {
+            return UnloadRequestWorkflowService::transition($unloadRequest, $actor, self::STATUS_EXTERNAL, authorizeActor: $authorizeActor);
+        }
+
+        if (! $external && $code === self::STATUS_EXTERNAL) {
+            return UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'SUBMITTED', authorizeActor: $authorizeActor);
+        }
+
+        return $unloadRequest;
+    }
+
+    /**
+     * Spec 015 (T028a, aclaración 11): al cerrar una recepción externa, la UR
+     * de esa planta pasa a EXTERNAL_CLOSED cuando ya no le queda ningún
+     * descargue pendiente en el recorrido (dos descargues en la misma planta
+     * comparten UR). Una UR Enviada de antes de marcar al gestor como de
+     * referencia pasa primero a EXTERNAL. Efecto automático del cierre (sin
+     * rol: la cierra la tripulación).
+     */
+    public static function closeExternalForStop(TransportRouteStop $unloadStop, User $actor): void
+    {
+        $unloadRequest = $unloadStop->unload_request_id === null ? null : UnloadRequest::query()->with('unloadRequestStatus')->find($unloadStop->unload_request_id);
+
+        if ($unloadRequest === null || ! in_array($unloadRequest->unloadRequestStatus?->code, ['SUBMITTED', self::STATUS_EXTERNAL], true)) {
+            return;
+        }
+
+        $pendingElsewhere = TransportRouteStop::query()
+            ->where('unload_request_id', $unloadRequest->id)
+            ->where('stop_type', TransportRouteStop::TYPE_UNLOAD)
+            ->whereKeyNot($unloadStop->id)
+            ->where('execution_status', TransportRouteStop::STATUS_PENDING)
+            ->exists();
+
+        if ($pendingElsewhere) {
+            return;
+        }
+
+        if ($unloadRequest->unloadRequestStatus->code === 'SUBMITTED') {
+            $unloadRequest = UnloadRequestWorkflowService::transition($unloadRequest, $actor, self::STATUS_EXTERNAL, authorizeActor: false);
+        }
+
+        UnloadRequestWorkflowService::transition($unloadRequest, $actor, self::STATUS_EXTERNAL_CLOSED, authorizeActor: false);
+    }
+
+    /** Spec 015 (T028a, aclaración 11). */
+    public const STATUS_EXTERNAL = 'EXTERNAL';
+
+    public const STATUS_EXTERNAL_CLOSED = 'EXTERNAL_CLOSED';
+
+    /** Estados que la sincronización del recorrido no toca (ni actualiza ni cancela). */
+    private const UNTOUCHABLE_STATUSES = ['REJECTED', self::STATUS_EXTERNAL_CLOSED];
+
+    private static function statusIdFor(string $code): int
+    {
+        return UnloadRequestStatus::query()->where('code', $code)->value('id')
+            ?? throw new \LogicException("Catálogo unload_request_statuses sin el valor '{$code}' sembrado.");
     }
 
     private static function submittedStatusId(): int

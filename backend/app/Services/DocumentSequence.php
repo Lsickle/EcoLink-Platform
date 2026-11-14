@@ -19,6 +19,9 @@ final class DocumentSequence
 {
     public const MANIFEST_LOAD = 'MANIFEST_LOAD';
 
+    /** Spec 015 (R6): manifiesto de descargue `MDE-{año}-{000001}`, por organización receptora. */
+    public const MANIFEST_UNLOAD = 'MANIFEST_UNLOAD';
+
     public static function next(int $organizationId, string $code, int $year, ?string $connection = null): int
     {
         $db = DB::connection($connection);

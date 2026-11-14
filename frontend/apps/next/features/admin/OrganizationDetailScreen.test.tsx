@@ -13,6 +13,7 @@ const fetchCountriesMock = vi.fn()
 const fetchOrganizationStatusesMock = vi.fn()
 const fetchBusinessRolesMock = vi.fn()
 const setOrganizationGestorOperatingModeMock = vi.fn()
+const setOrganizationUnloadToleranceMock = vi.fn()
 const updateOrganizationMock = vi.fn()
 const activateOrganizationMock = vi.fn()
 const deactivateOrganizationMock = vi.fn()
@@ -37,6 +38,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchOrganizationStatuses: (...args: unknown[]) => fetchOrganizationStatusesMock(...args),
     fetchBusinessRoles: (...args: unknown[]) => fetchBusinessRolesMock(...args),
     setOrganizationGestorOperatingMode: (...args: unknown[]) => setOrganizationGestorOperatingModeMock(...args),
+    setOrganizationUnloadTolerance: (...args: unknown[]) => setOrganizationUnloadToleranceMock(...args),
     updateOrganization: (...args: unknown[]) => updateOrganizationMock(...args),
     activateOrganization: (...args: unknown[]) => activateOrganizationMock(...args),
     deactivateOrganization: (...args: unknown[]) => deactivateOrganizationMock(...args),
@@ -648,6 +650,65 @@ describe('OrganizationDetailScreen', () => {
 
     await act(async () => {})
     expect(revokeOrganizationContactMock).toHaveBeenCalledWith(7, 55)
+  })
+
+  // Spec 015 (T034, US5, FR-009, contracts §3): tolerancia de descargue junto
+  // al modo operativo, del rol que trata residuos y del rol SUBGESTOR.
+  describe('tolerancia de descargue', () => {
+    beforeEach(() => setOrganizationUnloadToleranceMock.mockReset())
+
+    test('la del Gestor se ve junto al modo operativo y se guarda', async () => {
+      fetchOrganizationMock.mockResolvedValue({
+        organization: organizationDetail({ type: ['Gestor'], gestor_operates_in_platform: true, gestor_unload_tolerance_percent: '2.00' }),
+      })
+      setOrganizationUnloadToleranceMock.mockResolvedValue({ unload_tolerance_percent: '2.50' })
+      render(<OrganizationDetailScreen organizationId={5} />)
+      const input = (await screen.findByLabelText('Tolerancia de descargue del Gestor (%)')) as HTMLInputElement
+      expect(input.value).toBe('2')
+      fireEvent.change(input, { target: { value: '2.5' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar tolerancia del Gestor' }))
+      await vi.waitFor(() => expect(setOrganizationUnloadToleranceMock).toHaveBeenCalledWith(7, 2, 2.5))
+      expect(await screen.findByText('Tolerancia guardada: 2,5 %.')).toBeInTheDocument()
+    })
+
+    test('sin configurar avisa que se aplica 0 % y rechaza valores fuera de 0-100', async () => {
+      fetchOrganizationMock.mockResolvedValue({
+        organization: organizationDetail({ type: ['Gestor'], gestor_operates_in_platform: false, gestor_unload_tolerance_percent: null }),
+      })
+      render(<OrganizationDetailScreen organizationId={5} />)
+      const input = await screen.findByLabelText('Tolerancia de descargue del Gestor (%)')
+      expect(screen.getByText(/Sin configurar: se aplica 0 %/)).toBeInTheDocument()
+      fireEvent.change(input, { target: { value: '120' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar tolerancia del Gestor' }))
+      expect(await screen.findByText('Escriba un porcentaje entre 0 y 100, con máximo 2 decimales.')).toBeInTheDocument()
+      expect(setOrganizationUnloadToleranceMock).not.toHaveBeenCalled()
+    })
+
+    test('el Subgestor tiene su propia tolerancia (aclaración 10)', async () => {
+      fetchBusinessRolesMock.mockResolvedValue({
+        data: [
+          { id: 2, code: 'GESTOR', name: 'Gestor', description: null, sort_order: 2, is_active: true, can_treat_waste: true },
+          { id: 4, code: 'SUBGESTOR', name: 'Subgestor', description: null, sort_order: 3, is_active: true, can_treat_waste: false },
+        ],
+      })
+      fetchOrganizationMock.mockResolvedValue({
+        organization: organizationDetail({ type: ['Subgestor'], gestor_operates_in_platform: null, subgestor_unload_tolerance_percent: '1.00' }),
+      })
+      setOrganizationUnloadToleranceMock.mockResolvedValue({ unload_tolerance_percent: null })
+      render(<OrganizationDetailScreen organizationId={5} />)
+      const input = await screen.findByLabelText('Tolerancia de descargue del Subgestor (%)')
+      expect(screen.queryByLabelText('Tolerancia de descargue del Gestor (%)')).not.toBeInTheDocument()
+      fireEvent.change(input, { target: { value: '' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar tolerancia del Subgestor' }))
+      await vi.waitFor(() => expect(setOrganizationUnloadToleranceMock).toHaveBeenCalledWith(7, 4, null))
+    })
+
+    test('no aparece en una organización que no trata residuos ni es Subgestor', async () => {
+      fetchOrganizationMock.mockResolvedValue({ organization: organizationDetail({ type: ['Generador'], gestor_operates_in_platform: null }) })
+      render(<OrganizationDetailScreen organizationId={5} />)
+      await screen.findByText('Tipos de Organización')
+      expect(screen.queryByLabelText(/Tolerancia de descargue/)).not.toBeInTheDocument()
+    })
   })
 
   // Interruptor Gestor operativo vs. de referencia (Fase 2, 2026-08-15).

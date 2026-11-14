@@ -13,7 +13,13 @@ use App\Models\Person;
 use App\Models\PlantReceptionSchedule;
 use App\Models\UnloadRequest;
 use App\Policies\ManifestUnloadPolicy;
+use App\Models\ManifestUnloadSignature;
+use App\Services\ManifestUnloadPdfRenderer;
+use App\Services\ManifestUnloadPresenter;
 use App\Services\ManifestUnloadSignatureService;
+use App\Services\SignatureImageValidator;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
 use App\Services\ManifestUnloadWorkflowService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -92,6 +98,10 @@ class ManifestUnloadController extends Controller
             ->orderByDesc('created_at')
             ->paginate($request->integer('per_page', 15));
 
+        // Spec 015 (T029, hallazgo T5): la instantánea del MDE de un recorrido
+        // solo sale por `show()` (presenter); el listado no la expone.
+        $manifests->getCollection()->each->makeHidden(['content_snapshot']);
+
         return response()->json($manifests);
     }
 
@@ -99,6 +109,11 @@ class ManifestUnloadController extends Controller
     {
         $actor = $request->user();
         abort_unless((new ManifestUnloadPolicy)->view($actor, $manifestUnload), 403, 'No tiene acceso a este manifiesto de descargue.');
+
+        // Spec 015 (T022): el MDE de un recorrido sale del presenter (instantánea y firmas).
+        if ($manifestUnload->transport_route_stop_id !== null) {
+            return response()->json(['manifest_unload' => ManifestUnloadPresenter::present($manifestUnload, $actor)]);
+        }
 
         $manifestUnload->load([
             'manifestStatus',
@@ -137,6 +152,8 @@ class ManifestUnloadController extends Controller
         $files = File::query()
             ->where('entity_type', 'MANIFEST_UNLOAD')
             ->where('entity_id', $manifestUnload->id)
+            // Spec 015 (T022, R6): ni el PDF ni las firmas del MDE; solo las evidencias.
+            ->whereNotIn('file_category', [ManifestUnloadPdfRenderer::CATEGORY_PDF, ManifestUnloadPdfRenderer::CATEGORY_SIGNATURE])
             ->where('is_active', true)
             ->orderByDesc('uploaded_at')
             ->get();
@@ -360,6 +377,13 @@ class ManifestUnloadController extends Controller
     public function sign(Request $request, ManifestUnload $manifestUnload)
     {
         $actor = $request->user();
+        // Spec 015 (T022): el MDE de un recorrido se firma por `/signatures`.
+        if ($manifestUnload->transport_route_stop_id !== null && (new ManifestUnloadPolicy)->view($actor, $manifestUnload)) {
+            throw ValidationException::withMessages([
+                'signer_type' => ['Este manifiesto de descargue es de un recorrido: se firma en pantalla con la firma de cada parte.'],
+            ]);
+        }
+
         abort_unless((new ManifestUnloadPolicy)->sign($actor, $manifestUnload), 403, 'No tiene acceso a este manifiesto de descargue.');
 
         $data = $request->validate([
@@ -378,6 +402,75 @@ class ManifestUnloadController extends Controller
         );
 
         return response()->json(['manifest_unload' => $manifestUnload->fresh(['manifestStatus'])]);
+    }
+
+    /**
+     * Spec 015 (US2, T022, aclaración 6, contracts §2): firma con trazo, en
+     * sitio, del MDE de un recorrido. Ver `ManifestUnloadSignatureService::record()`.
+     */
+    public function storeSignature(Request $request, ManifestUnload $manifestUnload): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless((new ManifestUnloadPolicy)->view($actor, $manifestUnload), 403, 'No tiene acceso a este manifiesto de descargue.');
+
+        $data = $request->validate([
+            'role' => ['required', 'string', Rule::in(ManifestUnloadSignature::ROLES)],
+            'signature_png' => ['required', 'string', 'max:'.SignatureImageValidator::MAX_DATA_URI_LENGTH],
+            'expected_version' => ['required', 'integer'],
+        ]);
+
+        try {
+            $signed = ManifestUnloadSignatureService::record($manifestUnload, $actor, $data, $request->ip(), $request->userAgent());
+        } catch (UniqueConstraintViolationException) {
+            // Red de seguridad: UNIQUE (manifest_unload_id, signer_role).
+            return response()->json(['message' => 'El manifiesto cambió mientras lo firmaba. Recárguelo e intente de nuevo.', 'current_version' => $manifestUnload->fresh()->version], 409);
+        }
+
+        $this->logSecurityEvent(
+            $request, 'MANIFEST_UNLOAD_SIGNED', 'SUCCESS',
+            "Manifiesto de descargue '{$signed->manifest_number}' firmado ({$data['role']}).", $actor,
+            ['manifest_unload_id' => $signed->id, 'signer_role' => $data['role'], 'status' => $signed->manifestStatus?->code],
+        );
+
+        return response()->json(['manifest_unload' => ManifestUnloadPresenter::present($signed->fresh(), $actor)]);
+    }
+
+    /**
+     * Spec 015 (contracts §2): descarga del PDF firmado, solo si coincide con
+     * su huella (`pdf_sha256`, bajo el trigger) y con la fila `files` (patrón
+     * de la 013).
+     */
+    public function pdf(Request $request, ManifestUnload $manifestUnload): Response|JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless((new ManifestUnloadPolicy)->view($actor, $manifestUnload), 403, 'No tiene acceso a este manifiesto de descargue.');
+
+        $file = $manifestUnload->pdfFile;
+        abort_if($file === null, 404, 'El manifiesto todavía no tiene PDF: se genera al completar las dos firmas.');
+
+        $bytes = ManifestUnloadPdfRenderer::verifiedBytes($manifestUnload);
+
+        if ($bytes === null) {
+            report(new \RuntimeException("Integridad del PDF del manifiesto de descargue {$manifestUnload->id} no verificada."));
+
+            return response()->json(['message' => 'El PDF guardado no coincide con su huella. Se reportó el incidente.'], 409);
+        }
+
+        $this->logSecurityEvent(
+            $request, 'MANIFEST_UNLOAD_PDF_DOWNLOADED', 'SUCCESS',
+            "PDF del manifiesto de descargue '{$manifestUnload->manifest_number}' descargado.", $actor,
+            ['manifest_unload_id' => $manifestUnload->id, 'file_id' => $file->id],
+        );
+
+        $filename = (preg_replace('/[^A-Za-z0-9._-]/', '_', (string) $manifestUnload->manifest_number) ?: 'manifiesto').'.pdf';
+
+        return response($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, no-store',
+            'X-Document-Hash' => (string) $manifestUnload->document_hash,
+        ]);
     }
 
     /**

@@ -322,6 +322,14 @@ class CollectionRouteLifecycle
 
             if ($stop->unload_stop_id === null) {
                 $errors["stops.{$index}.unload_stop_id"] = ['Esta recolección no tiene un descargue posterior en una planta que le corresponda.'];
+            } elseif (CollectionRouteEditor::isPlantOfOtherGestor(
+                $stops->firstWhere('id', $stop->unload_stop_id)?->unloadBranch,
+                CollectionRouteEditor::treatmentGestorIds((int) $stop->transport_schedule_id),
+                $stop->transportSchedule?->wasteServiceRequest,
+                $organizationId,
+            )) {
+                // Spec 015 (T029, aclaración 16): se revalida al confirmar.
+                $errors["stops.{$index}.unload_stop_id"] = [CollectionRouteEditor::PLANT_OF_OTHER_GESTOR_MESSAGE];
             }
 
             $problem = self::serviceRequestProblem($stop->transportSchedule?->wasteServiceRequest, $organizationId);

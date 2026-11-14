@@ -17,6 +17,20 @@ import type {
   UpdateCollectionRoutePayload,
 } from './collectionRouteTypes'
 import type {
+  DeclareUnloadGroupPayload,
+  PendingUnloadGroup,
+  PlantUnloadReception,
+  ReceivedWeightGroupPayload,
+  ReceptionMissingStep,
+  RouteManifestUnload,
+  RouteManifestUnloadSignatureRole,
+  UnloadReception,
+  UnloadReceptionPage,
+  UnloadReceptionRejectionCode,
+  MyUnloadTolerance,
+  UnloadToleranceResult,
+} from './unloadReceptionTypes'
+import type {
   AdminBranch,
   AdminBranchDetail,
   AdminBranchTreatment,
@@ -3343,13 +3357,9 @@ export async function notCollectedCollectionRouteStop(
   })
 }
 
-export async function unloadCollectionRouteStop(
-  id: number | string,
-  stopId: number | string,
-  params: { expectedVersion: number }
-): Promise<{ collection_route: CollectionRouteDetail }> {
-  return postRouteAction(`${id}/stops/${stopId}/unload`, { expected_version: params.expectedVersion })
-}
+// Spec 015 (FR-016): `unloadCollectionRouteStop` ("Descargado") se retiró;
+// el backend responde 410 y el descargue va por la recepción del punto
+// (`fetchStopUnloadReception` / `declareUnloadReception`).
 
 // Spec 013 (FR-011, US4, P2–P4): solo con el recorrido En ruta, la parada
 // Recogida y su descargue pendiente. Si el manifiesto vigente tiene alguna
@@ -4293,7 +4303,166 @@ export async function importWastesBulk(
   return apiFetch('/api/admin/wastes/bulk-import', { method: 'POST', body: formData })
 }
 
+// ---- Spec 015: descargue por totales (contracts/api.md §1–§4) --------------
+// Recepción del punto de descargue (transportador), pesaje de la planta,
+// manifiesto de descargue de recorrido (firmas y PDF), tolerancia y
+// pendientes de Logística. 422 con `code` -> `receptionRejectionOf()`;
+// 409 (`ConflictError`) con `current_version` si cambió la versión.
+
+// GET: la primera llamada crea la recepción OPEN (idempotente). 422
+// `MANIFEST_NOT_SIGNED` con `missing_manifests` (RN-193) -> `missingManifestsOf()`.
+export async function fetchStopUnloadReception(
+  routeId: number | string,
+  stopId: number | string
+): Promise<{ reception: UnloadReception }> {
+  return apiFetch(`/api/admin/collection-routes/${routeId}/stops/${stopId}/reception`)
+}
+
+// FR-002: total por defecto; parcial con `partial_reason` (nunca mayor).
+export async function declareUnloadReception(
+  routeId: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number; groups: DeclareUnloadGroupPayload[] }
+): Promise<{ reception: UnloadReception }> {
+  return postRouteAction(`${routeId}/stops/${stopId}/reception/declare`, {
+    expected_version: params.expectedVersion,
+    groups: params.groups,
+  })
+}
+
+// US3 (FR-006): EXTERNAL y DECLARED; exige al menos un comprobante (`RECEIPT_REQUIRED`).
+export async function externalCloseUnloadReception(
+  routeId: number | string,
+  stopId: number | string,
+  params: { expectedVersion: number; groups: ReceivedWeightGroupPayload[] }
+): Promise<{ reception: UnloadReception }> {
+  return postRouteAction(`${routeId}/stops/${stopId}/reception/external-close`, {
+    expected_version: params.expectedVersion,
+    groups: params.groups,
+  })
+}
+
+// Comprobante del gestor externo: pdf o imagen, máx. 10 MB y 5 por recepción.
+export async function uploadUnloadReceptionReceipt(receptionId: number, file: File): Promise<{ file: AdminFile }> {
+  return uploadFile({ file, entityType: 'UNLOAD_RECEPTION', entityId: receptionId, fileCategory: 'UNLOAD_RECEIPT' })
+}
+
+// Contracts §2 y §4: `side=plant` (planta, con `unload_receptions.weigh`) o
+// `side=carrier` (Logística del transportador). Sin `side`, lo decide el backend.
+export async function fetchUnloadReceptions(
+  params: {
+    side?: 'plant' | 'carrier'
+    status?: 'DECLARED' | 'WEIGHED' | 'CLOSED'
+    requiresConciliation?: boolean
+    page?: number
+    perPage?: number
+  } = {}
+): Promise<UnloadReceptionPage<PlantUnloadReception>> {
+  const query = buildQuery({
+    side: params.side,
+    status: params.status,
+    requires_conciliation: params.requiresConciliation === undefined ? undefined : params.requiresConciliation ? 1 : 0,
+    page: params.page,
+    per_page: params.perPage,
+  })
+  return apiFetch(`/api/admin/unload-receptions${query}`)
+}
+
+// US4 (FR-014b, aclaración 7): remanentes al finalizar el recorrido (Logística).
+export async function fetchPendingUnloadGroups(
+  params: { page?: number; perPage?: number } = {}
+): Promise<UnloadReceptionPage<PendingUnloadGroup>> {
+  return apiFetch(`/api/admin/unload-receptions/pending-unload${buildQuery({ page: params.page, per_page: params.perPage })}`)
+}
+
+// Vista de la planta (OPEN -> 404; fuera de su planta -> 403).
+export async function fetchPlantUnloadReception(id: number | string): Promise<{ reception: PlantUnloadReception }> {
+  return apiFetch(`/api/admin/unload-receptions/${id}`)
+}
+
+// FR-005, FR-010, FR-011: la planta registra lo recibido; genera el MDE.
+export async function weighUnloadReception(
+  id: number | string,
+  params: { expectedVersion: number; groups: ReceivedWeightGroupPayload[] }
+): Promise<{ reception: PlantUnloadReception }> {
+  return apiFetch(`/api/admin/unload-receptions/${id}/weigh`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_version: params.expectedVersion, groups: params.groups }),
+  })
+}
+
+// Aclaración 15: corrige antes de las dos firmas; anula el MDE y genera otro.
+export async function reweighUnloadReception(
+  id: number | string,
+  params: { expectedVersion: number; reason: string; groups: ReceivedWeightGroupPayload[] }
+): Promise<{ reception: PlantUnloadReception }> {
+  return apiFetch(`/api/admin/unload-receptions/${id}/reweigh`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_version: params.expectedVersion, reason: params.reason, groups: params.groups }),
+  })
+}
+
+// MDE de recorrido (aclaración 6): RECEIVER y luego CARRIER, en sitio. 422
+// `SAME_SIGNER` en `role` si la misma persona intenta las dos (aclaración 13).
+export async function signRouteManifestUnload(
+  id: number | string,
+  params: { role: RouteManifestUnloadSignatureRole; signaturePng: string; expectedVersion: number }
+): Promise<{ manifest_unload: RouteManifestUnload }> {
+  return apiFetch(`/api/admin/manifest-unloads/${id}/signatures`, {
+    method: 'POST',
+    body: JSON.stringify({ role: params.role, signature_png: params.signaturePng, expected_version: params.expectedVersion }),
+  })
+}
+
+// PDF inmutable (404 sin PDF todavía; 409 si no coincide con su huella).
+export async function downloadManifestUnloadPdf(id: number | string, manifestNumber: string): Promise<void> {
+  saveBlob(await fetchAuthenticatedBlob(`/api/admin/manifest-unloads/${id}/pdf`), `${manifestNumber}.pdf`)
+}
+
+// US5 (FR-009): 0-100 con 2 decimales; `null` = sin configurar (se aplica 0 %).
+export async function setOrganizationUnloadTolerance(
+  organizationId: number | string,
+  businessRoleId: number,
+  percent: number | null
+): Promise<UnloadToleranceResult> {
+  return apiFetch(`/api/admin/organizations/${organizationId}/business-roles/${businessRoleId}/unload-tolerance`, {
+    method: 'PUT',
+    body: JSON.stringify({ unload_tolerance_percent: percent }),
+  })
+}
+
+// Contracts §3: tolerancia de la organización PROPIA (ADMINISTRADOR con
+// `organizations.update_unload_tolerance`; el staff recibe 403).
+export async function fetchMyUnloadTolerances(): Promise<MyUnloadTolerance[]> {
+  const response = await apiFetch<{ data: MyUnloadTolerance[] }>('/api/admin/my-organization/unload-tolerances')
+  return response.data
+}
+
+export type UnloadReceptionRejection = {
+  code: UnloadReceptionRejectionCode | (string & {})
+  message: string
+  /** `RECEPTION_NOT_CLOSED` / `RECEPTION_EXISTS`. */
+  reception_status?: string | null
+  /** `RECEPTION_NOT_CLOSED`: qué falta para salir. */
+  missing?: ReceptionMissingStep[]
+  /** `GROUPS_MISSING`. */
+  missing_group_ids?: number[]
+}
+
+export function receptionRejectionOf(error: unknown): UnloadReceptionRejection | null {
+  if (!(error instanceof ApiValidationError) || typeof error.body?.code !== 'string') return null
+  const body = error.body as Record<string, unknown>
+  return {
+    code: body.code as string,
+    message: Object.values(error.errors)[0]?.[0] ?? error.message,
+    ...(body.reception_status !== undefined ? { reception_status: body.reception_status as string | null } : {}),
+    ...(Array.isArray(body.missing) ? { missing: body.missing as ReceptionMissingStep[] } : {}),
+    missing_group_ids: Array.isArray(body.missing_group_ids) ? (body.missing_group_ids as number[]) : undefined,
+  }
+}
+
 export type * from './types'
+export type * from './unloadReceptionTypes'
 
 export function isUnloadRequestGeneratorView(
   detail: AdminUnloadRequestDetail | AdminUnloadRequestGeneratorView

@@ -1,0 +1,137 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError, ConflictError } from 'app/features/admin/api'
+import { UnloadReceptionDetailScreen } from './UnloadReceptionDetailScreen'
+import { plantReception } from './receptionTestFixtures'
+
+const fetchMock = vi.fn()
+const weighMock = vi.fn()
+const reweighMock = vi.fn()
+
+vi.mock('app/features/admin/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/api')>()
+  return {
+    ...actual,
+    fetchPlantUnloadReception: (...args: unknown[]) => fetchMock(...args),
+    weighUnloadReception: (...args: unknown[]) => weighMock(...args),
+    reweighUnloadReception: (...args: unknown[]) => reweighMock(...args),
+  }
+})
+
+vi.mock('app/provider/auth', () => ({
+  useRequireAuth: () => ({ isAuthorized: true, user: { id: 1, is_platform_staff: false, permissions: ['unload_receptions.weigh'] }, isLoading: false }),
+}))
+
+const weighed = plantReception({
+  status: 'WEIGHED',
+  version: 3,
+  requires_conciliation: true,
+  weighed_at: '2026-11-14T15:30:00Z',
+  groups: [
+    {
+      ...plantReception().groups[0]!,
+      received_weight_kg: '350.000',
+      discrepancy_kg: '10.000',
+      discrepancy_percentage: '2.94',
+      tolerance_percent: '2.00',
+      requires_conciliation: true,
+    },
+  ],
+  manifest_unload: { id: 3, manifest_number: 'MDE-2026-000001', status: { code: 'GENERATED', name: 'Generado' } },
+  permissions: { can_weigh: false, can_reweigh: true },
+})
+
+describe('UnloadReceptionDetailScreen (spec 015, T032)', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    weighMock.mockReset()
+    reweighMock.mockReset()
+  })
+
+  test('muestra el recorrido, el vehículo, el conductor y la llegada en Bogotá', async () => {
+    fetchMock.mockResolvedValue({ reception: plantReception() })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
+    expect(screen.getByText('Transportes Andes')).toBeInTheDocument()
+    expect(screen.getByText('ABC123')).toBeInTheDocument()
+    expect(screen.getByText('Juan Pérez')).toBeInTheDocument()
+    expect(screen.getByText('14/11/2026, 10:00')).toBeInTheDocument()
+  })
+
+  test('registra el peso de cada grupo (obligatorio) y queda pesado con su manifiesto', async () => {
+    fetchMock.mockResolvedValue({ reception: plantReception() })
+    weighMock.mockResolvedValue({ reception: weighed })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Registrar peso recibido' }))
+    expect(await screen.findByText('Escriba los kg recibidos de cada grupo.')).toBeInTheDocument()
+    expect(weighMock).not.toHaveBeenCalled()
+
+    const input = screen.getByLabelText(/Kg recibidos · Incineración · Veolia/)
+    expect(input).toHaveAttribute('aria-required', 'true')
+    fireEvent.change(input, { target: { value: '350' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar peso recibido' }))
+    await waitFor(() => expect(weighMock).toHaveBeenCalledWith('5', { expectedVersion: 2, groups: [{ id: 11, received_weight_kg: 350 }] }))
+
+    const row = (await screen.findByRole('row', { name: /Incineración · Veolia/ })) as HTMLElement
+    expect(within(row).getByText('350 kg')).toBeInTheDocument()
+    expect(within(row).getByText('+10 kg')).toBeInTheDocument()
+    expect(within(row).getByText('+2,94 %')).toBeInTheDocument()
+    expect(within(row).getByText('2 %')).toBeInTheDocument()
+    expect(within(row).getByText('Pendiente de conciliación')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'MDE-2026-000001' })).toHaveAttribute('href', '/admin/manifest-unloads/3')
+  })
+
+  test('corrige el peso con motivo obligatorio (reweigh)', async () => {
+    fetchMock.mockResolvedValue({ reception: weighed })
+    reweighMock.mockResolvedValue({
+      reception: { ...weighed, version: 4, manifest_unload: { id: 4, manifest_number: 'MDE-2026-000002', status: { code: 'GENERATED', name: 'Generado' } } },
+    })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Corregir peso' }))
+    expect(screen.getByText(/Se anula el manifiesto MDE-2026-000001/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/Kg recibidos · Incineración · Veolia/), { target: { value: '341' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar corrección' }))
+    expect(await screen.findByText('Escriba el motivo de la corrección.')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: 'Báscula descalibrada' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar corrección' }))
+    await waitFor(() =>
+      expect(reweighMock).toHaveBeenCalledWith('5', { expectedVersion: 3, reason: 'Báscula descalibrada', groups: [{ id: 11, received_weight_kg: 341 }] })
+    )
+    expect(await screen.findByRole('link', { name: 'MDE-2026-000002' })).toBeInTheDocument()
+  })
+
+  test('sin can_reweigh no ofrece corregir', async () => {
+    fetchMock.mockResolvedValue({ reception: { ...weighed, permissions: { can_weigh: false, can_reweigh: false } } })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    await screen.findByText('REC-2026-0007')
+    expect(screen.queryByRole('button', { name: 'Corregir peso' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Registrar peso recibido' })).not.toBeInTheDocument()
+  })
+
+  test('409 recarga y 422 con code muestra el mensaje', async () => {
+    fetchMock.mockResolvedValue({ reception: plantReception() })
+    weighMock.mockRejectedValueOnce(new ApiValidationError('x', { status: ['La recepción no está declarada.'] }, { code: 'RECEPTION_NOT_DECLARED' }))
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    fireEvent.change(await screen.findByLabelText(/Kg recibidos · Incineración · Veolia/), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar peso recibido' }))
+    expect(await screen.findByText('La recepción no está declarada.')).toBeInTheDocument()
+
+    weighMock.mockRejectedValueOnce(new ConflictError('cambió', { current_version: 3 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar peso recibido' }))
+    expect(await screen.findByText(/La recepción cambió/)).toBeInTheDocument()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+  })
+
+  test('grupo parcial y con residuos sin peso', async () => {
+    fetchMock.mockResolvedValue({
+      reception: plantReception({
+        groups: [{ ...plantReception().groups[0]!, declared_unload_kg: '60.000', partial_reason: 'Tambor con fuga', missing_weight_count: 2 }],
+      }),
+    })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText(/Parcial: Tambor con fuga/)).toBeInTheDocument()
+    expect(screen.getByText(/2 residuos sin peso/)).toBeInTheDocument()
+  })
+})

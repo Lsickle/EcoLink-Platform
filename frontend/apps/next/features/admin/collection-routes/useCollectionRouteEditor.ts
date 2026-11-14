@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type {
+  CollectionRouteStopReception,
   CollectionRouteDetail,
   CollectionRouteFlowType,
   CollectionRouteKmStatus,
@@ -110,6 +111,8 @@ export type EditorUnloadStop = EditorLegFields & {
   leg_km: number | null
   execution_status: string | null
   unload_request: { id: number; request_number: string; status?: { code: string; name: string } | null } | null
+  /** Spec 015: recepción del detalle (`null` = sin abrir; ausente en paradas nuevas). */
+  reception?: CollectionRouteStopReception | null
 }
 
 export type EditorStop = EditorPickupStop | EditorUnloadStop
@@ -380,6 +383,7 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
         ...leg,
         execution_status: stop.execution_status,
         unload_request: stop.unload_request,
+        ...(stop.reception !== undefined ? { reception: stop.reception } : {}),
       }
     }
     return {

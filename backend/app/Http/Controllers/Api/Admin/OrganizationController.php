@@ -17,6 +17,7 @@ use App\Models\TransportSchedule;
 use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
 use App\Policies\TransportSchedulePolicy;
+use App\Services\UnloadTolerance;
 use App\Services\LinkedGeneratorOrganizationPresenter;
 use App\Services\TaxIdNormalizer;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -1104,6 +1105,106 @@ class OrganizationController extends Controller
     }
 
     /**
+     * Spec 015 (US5, T014, FR-009, decisión 4, contracts §3): tolerancia de
+     * descargue (0-100 %, NULL = sin configurar, se aplica 0 %) en la fila
+     * activa del rol que trata residuos.
+     *   - Gestor que opera en EcoLink: su ADMINISTRADOR (`organizations.update_unload_tolerance`
+     *     y misma organización) o el staff.
+     *   - Gestor de referencia (`operates_in_platform = false`): solo el staff
+     *     (no tiene usuarios propios; research R5).
+     *   - T014a (aclaración 10): también el rol SUBGESTOR (receptora en la
+     *     delegada), que edita su ADMINISTRADOR o el staff.
+     * Los descargues ya evaluados conservan la suya (FR-012: se copia al grupo).
+     */
+    public function setBusinessRoleUnloadTolerance(Request $request, Organization $organization, BusinessRole $businessRole)
+    {
+        $actor = $request->user();
+        $row = OrganizationBusinessRole::query()
+            ->where('organization_id', $organization->id)
+            ->where('business_role_id', $businessRole->id)
+            ->where('is_active', true)
+            ->first();
+
+        $isOwnOperationalAdmin = UnloadTolerance::ownAdminCanEdit($actor, (int) $organization->id, $businessRole, $row);
+
+        abort_unless($actor->isPlatformStaff() || $isOwnOperationalAdmin, 403, 'No tiene permiso para configurar la tolerancia de esta organización.');
+
+        if (! UnloadTolerance::roleAccepts($businessRole)) {
+            throw ValidationException::withMessages([
+                'business_role_id' => ['Solo aplica a tipos de organización que tratan residuos o al Subgestor.'],
+            ]);
+        }
+
+        if ($row === null) {
+            throw ValidationException::withMessages([
+                'business_role_id' => ['Esta organización no tiene ese tipo asignado.'],
+            ]);
+        }
+
+        $data = $request->validate([
+            'unload_tolerance_percent' => ['present', 'nullable', 'numeric', 'decimal:0,2', 'between:0,100'],
+        ]);
+
+        $previous = $row->unload_tolerance_percent;
+        $row->forceFill(['unload_tolerance_percent' => $data['unload_tolerance_percent']])->save();
+        $current = $row->fresh()->unload_tolerance_percent;
+
+        $this->logSecurityEvent(
+            $request, 'BUSINESS_ROLE_UNLOAD_TOLERANCE_CHANGED', 'SUCCESS',
+            "Tolerancia de descargue de '{$organization->legal_name}': ".($current === null ? 'sin configurar' : "{$current} %").'.', $actor,
+            ['organization_id' => $organization->id, 'business_role_id' => $businessRole->id, 'previous' => $previous, 'unload_tolerance_percent' => $current],
+        );
+
+        return response()->json([
+            'message' => 'Tolerancia de descargue actualizada.',
+            'unload_tolerance_percent' => $current,
+        ]);
+    }
+
+    /**
+     * Spec 015 (US5, FR-009, T014a / aclaración 10, contracts §3): tolerancia
+     * de descargue de la organización PROPIA del usuario. Lista las filas
+     * activas de sus roles que admiten tolerancia (el que trata residuos y
+     * SUBGESTOR) con `can_edit` = puede usar el PUT de arriba.
+     *
+     * El staff no tiene organización propia de gestor: 403 (consulta el
+     * detalle de la organización). Sin `organizations.update_unload_tolerance`: 403.
+     */
+    public function myUnloadTolerances(Request $request)
+    {
+        $actor = $request->user();
+
+        abort_if($actor->isPlatformStaff() || ! $actor->hasPermission('organizations.update_unload_tolerance') || $actor->tenant_organization_id === null,
+            403, 'No tiene permiso para consultar la tolerancia de descargue.');
+
+        $organizationId = (int) $actor->tenant_organization_id;
+
+        $roles = BusinessRole::query()
+            ->where('is_active', true)
+            ->where(fn ($query) => $query->where('can_treat_waste', true)->orWhere('code', UnloadTolerance::SUBGESTOR_ROLE_CODE))
+            ->get(['id', 'code', 'name', 'can_treat_waste'])
+            ->keyBy('id');
+
+        $rows = OrganizationBusinessRole::query()
+            ->where('organization_id', $organizationId)
+            ->where('is_active', true)
+            ->whereIn('business_role_id', $roles->keys())
+            ->orderByDesc('is_primary_role')
+            ->orderBy('business_role_id')
+            ->get();
+
+        return response()->json([
+            'data' => $rows->map(fn (OrganizationBusinessRole $row) => [
+                'business_role_id' => $row->business_role_id,
+                'code' => $roles[$row->business_role_id]->code,
+                'name' => $roles[$row->business_role_id]->name,
+                'unload_tolerance_percent' => $row->unload_tolerance_percent,
+                'can_edit' => UnloadTolerance::ownAdminCanEdit($actor, $organizationId, $roles[$row->business_role_id], $row),
+            ])->values(),
+        ]);
+    }
+
+    /**
      * Calca EXACTAMENTE `PermissionController::revokeFromRole()` -- pone
      * `is_active=false`, idempotente (revocar algo ya inactivo o nunca
      * asignado sigue siendo éxito).
@@ -1446,6 +1547,12 @@ class OrganizationController extends Controller
         // entrar al detalle. No agrega queries: tanto `index()` como `show()`
         // ya traen `businessRoles` eager-cargada con su pivote.
         $data['gestor_operates_in_platform'] = $organization->gestorOperatingMode();
+        // Spec 015 (US5, contracts §3): tolerancia de descargue del rol que
+        // trata residuos (NULL = sin configurar o no es Gestor), sin query
+        // nueva: sale del pivote ya cargado.
+        $data['gestor_unload_tolerance_percent'] = $organization->gestorUnloadTolerancePercent();
+        // T014a (aclaración 10): la del rol Subgestor, cuando recibe en la delegada.
+        $data['subgestor_unload_tolerance_percent'] = $organization->subgestorUnloadTolerancePercent();
         $data['primary_branch'] = $organization->primaryBranch
             ? [
                 'municipality' => $organization->primaryBranch->municipality,

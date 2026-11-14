@@ -26,6 +26,12 @@ function eligibleLabel(option: AdditionalWasteEligible): string {
   return option.treatment.name ? `${waste} · ${option.treatment.name}` : waste
 }
 
+/** Spec 015 (aclaración 16): sin `unload_stop_ids` (respuesta anterior) o sin residuo elegido, todos valen. */
+function unloadValidFor(option: AdditionalWasteEligible | null, unloadStopId: number): boolean {
+  if (!option || !option.unload_stop_ids) return true
+  return option.unload_stop_ids.includes(unloadStopId)
+}
+
 const WARNING_TAIL = 'Se puede agregar igual; quedará registrada la advertencia.'
 
 /**
@@ -99,12 +105,29 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
   }, [routeId, stopId])
 
   const wasteItems = (options?.eligible ?? []).map((option) => ({ value: String(option.waste_treatment_approval_id), label: eligibleLabel(option) }))
-  const unloadItems = (options?.unload_stops ?? []).map((unload) => ({ value: String(unload.id), label: `Parada ${unload.stop_sequence} · ${unload.branch.name}` }))
   const selected = options?.eligible.find((option) => String(option.waste_treatment_approval_id) === approvalId) ?? null
+  const unloadItems = (options?.unload_stops ?? []).map((unload) => ({
+    value: String(unload.id),
+    label: `Parada ${unload.stop_sequence} · ${unload.branch.name}`,
+    disabled: !unloadValidFor(selected, unload.id),
+  }))
+  const noValidUnloadForWaste = selected !== null && unloadItems.length > 0 && unloadItems.every((item) => item.disabled)
   const selectedUnload = options?.unload_stops.find((unload) => String(unload.id) === unloadStopId) ?? null
   const plantWarning = selected ? plantWarningText(selected, selectedUnload) : null
   const noEligible = options !== null && options.eligible.length === 0
   const noUnload = options !== null && options.unload_stops.length === 0
+
+  // Spec 015 (aclaración 16): al elegir el residuo, el descargue elegido que
+  // no sea válido para él se limpia; si queda uno solo válido, se propone.
+  function handleWasteChange(value: string | null) {
+    setApprovalId(value)
+    const option = options?.eligible.find((candidate) => String(candidate.waste_treatment_approval_id) === value) ?? null
+    const valid = (options?.unload_stops ?? []).filter((unload) => unloadValidFor(option, unload.id))
+    setUnloadStopId((current) => {
+      if (current !== null && valid.some((unload) => String(unload.id) === current)) return current
+      return valid.length === 1 ? String(valid[0]!.id) : null
+    })
+  }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
@@ -158,7 +181,7 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
                 <Label htmlFor="additionalWasteApproval" required>
                   Residuo
                 </Label>
-                <Select items={wasteItems} value={approvalId} onValueChange={(value) => setApprovalId((value as string) ?? null)}>
+                <Select items={wasteItems} value={approvalId} onValueChange={(value) => handleWasteChange((value as string) ?? null)}>
                   <SelectTrigger id="additionalWasteApproval" aria-label="Residuo" className="w-full">
                     <SelectValue placeholder="Elija un residuo" />
                   </SelectTrigger>
@@ -172,7 +195,12 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
                 </Select>
               </div>
             )}
-            {options !== null && !noUnload && !noEligible && (
+            {noValidUnloadForWaste && (
+              <p className="text-sm text-destructive" role="alert">
+                Ningún punto de descargue del recorrido es válido para este residuo: su tratamiento aprobado es de la planta de otro gestor.
+              </p>
+            )}
+            {options !== null && !noUnload && !noEligible && !noValidUnloadForWaste && (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="additionalWasteUnloadStop" required>
                   Punto de descargue
@@ -183,8 +211,9 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
                   </SelectTrigger>
                   <SelectContent>
                     {unloadItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
+                      <SelectItem key={item.value} value={item.value} disabled={item.disabled}>
                         {item.label}
+                        {item.disabled && <span className="text-xs text-muted-foreground"> (no válido para este residuo)</span>}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -211,7 +240,7 @@ export function AdditionalWasteDialog({ routeId, version, stopId, stopLabel, onC
             <Button type="button" variant="outline" onClick={onClose} disabled={isSaving}>
               Volver
             </Button>
-            <Button type="submit" disabled={isSaving || options === null || noEligible || noUnload}>
+            <Button type="submit" disabled={isSaving || options === null || noEligible || noUnload || noValidUnloadForWaste}>
               {isSaving ? 'Agregando…' : 'Agregar residuo'}
             </Button>
           </DialogFooter>

@@ -57,6 +57,10 @@ class File extends Model
         // (SIGNATURE) del manifiesto de cargue. Solo los escribe el servidor;
         // FileController no los sube ni los borra, y la firma no se descarga.
         'MANIFEST_LOAD' => ManifestLoad::class,
+        // Spec 015 (US3, T025, R7): comprobante del gestor externo
+        // (UNLOAD_RECEIPT), autorizado por `UnloadReceptionPolicy` (`update` =
+        // subir/borrar mientras no esté CLOSED, `view` = quien ve la recepción).
+        'UNLOAD_RECEPTION' => UnloadReception::class,
     ];
 
     protected function casts(): array

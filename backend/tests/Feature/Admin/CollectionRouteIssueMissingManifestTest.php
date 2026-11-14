@@ -5,6 +5,7 @@ use App\Models\ManifestLoadItem;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 013, quinta ronda: una parada marcada "Recogido" antes de la spec 013
 // no tiene manifiesto y bloquearía su descargue para siempre (RN-193). El
@@ -57,14 +58,12 @@ test('genera el manifiesto GENERATED con las cantidades reales que ya tenía la 
     $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->pickupB->id}/not-collected", ['expected_version' => $route->version, 'reason' => 'Cerrado.'])->assertOk();
     // Spec 014 (FR-006, T023): primero la llegada.
     ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
-    $route = $this->m->route->fresh();
-    $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertUnprocessable();
+    // Spec 015 (FR-016, T012): la recepción del punto no se abre sin el manifiesto firmado.
+    UnloadReceptionScenario::receptionResponse($this, $this->m->unload, $this->m->s->gestorUser)->assertUnprocessable()->assertJsonPath('code', 'MANIFEST_NOT_SIGNED');
 
     $this->m->signBoth($manifest);
-    // Spec 014 (FR-006, T023): primero la llegada.
-    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
-    $route = $this->m->route->fresh();
-    $this->actingAs($this->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertOk();
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
+    expect($this->m->unload->fresh()->execution_status)->toBe('UNLOADED');
 });
 
 test('idempotente: si ya tiene manifiesto activo responde 409 con el existente', function () {

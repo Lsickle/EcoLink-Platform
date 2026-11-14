@@ -33,8 +33,6 @@ import {
   rejectionOf,
   startCollectionRoute,
   issueCollectionRouteStopManifest,
-  missingManifestsOf,
-  unloadCollectionRouteStop,
   updateCollectionRoute,
   type MissingManifest,
   type CollectionRouteResourceVehicle,
@@ -46,6 +44,7 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { CollectionRouteReadOnlyView } from './CollectionRouteReadOnlyView'
+import { UnloadReceptionPanel } from './UnloadReceptionPanel'
 import { CollectionRouteStopList, StartPointRow } from './CollectionRouteStopList'
 import { CrewAccountBlock, MISSING_CREW_NOTICE_ID, MissingCrewNotice } from './CrewAccountBlock'
 import { AdditionalWasteDialog, WithdrawAdditionalWasteDialog } from './AdditionalWasteDialog'
@@ -1153,22 +1152,16 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             isBusy={isWorking}
             onCollect={(stop) => setExecution({ mode: 'collect', stop })}
             onNotCollected={(stop) => setExecution({ mode: 'not_collected', stop })}
-            onUnload={(stop) => {
-              setMissingManifests(null)
-              void runAction(
-                async () => {
-                  try {
-                    return await unloadCollectionRouteStop(current.id, stop.stop_id ?? 0, { expectedVersion: current.version })
-                  } catch (error) {
-                    // RN-193 (FR-014): sin manifiesto firmado no hay "Descargado".
-                    const list = missingManifestsOf(error)
-                    if (list.length > 0) setMissingManifests({ message: error instanceof Error ? error.message : '', list })
-                    throw error
-                  }
-                },
-                () => ['Descargue registrado. La Solicitud de Descargue de la planta tomó las cantidades reales.']
+            renderUnloadReception={(stop) =>
+              stop.stop_id === null ? null : (
+                <UnloadReceptionPanel
+                  routeId={current.id}
+                  stopId={stop.stop_id}
+                  onChanged={() => void load()}
+                  onMissingManifests={(message, list) => setMissingManifests({ message, list })}
+                />
               )
-            }}
+            }
             canSignManifests={canSignManifests}
             onSignManifest={(stop) => stop.manifest_load && setSigningManifestId(stop.manifest_load.id)}
             onCorrectQuantities={canUpdate ? (stop) => setCorrection(stop) : undefined}

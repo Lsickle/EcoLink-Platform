@@ -1,0 +1,130 @@
+<?php
+
+namespace App\Models;
+
+use App\Models\Concerns\HasUuid;
+use Database\Factories\UnloadReceptionFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+/**
+ * Spec 015 (data-model §1, research R1 y R4): recepción de un punto de
+ * descargue del recorrido, una por parada UNLOAD.
+ *
+ * `mode` (PLATFORM | EXTERNAL) se fija al abrir; `status` avanza
+ * OPEN -> DECLARED -> (WEIGHED, solo PLATFORM) -> CLOSED. Estado, modo,
+ * autores y marcas de tiempo de cada paso, la marca de conciliación, el
+ * manifiesto y la versión optimista solo los escribe el servicio de recepción
+ * con forceFill: no van en $fillable.
+ */
+#[Fillable([
+    'tenant_organization_id', 'transport_route_id', 'transport_route_stop_id', 'unload_request_id',
+    'receiving_branch_id', 'receiving_organization_id', 'observations',
+])]
+class UnloadReception extends Model
+{
+    /** @use HasFactory<UnloadReceptionFactory> */
+    use HasFactory, HasUuid;
+
+    public const MODE_PLATFORM = 'PLATFORM';
+
+    public const MODE_EXTERNAL = 'EXTERNAL';
+
+    public const STATUS_OPEN = 'OPEN';
+
+    public const STATUS_DECLARED = 'DECLARED';
+
+    /** Solo en PLATFORM: OPERACIONES registró los pesos y se generó el MDE. */
+    public const STATUS_WEIGHED = 'WEIGHED';
+
+    public const STATUS_CLOSED = 'CLOSED';
+
+    /** Defaults de la base, para que el modelo recién creado los refleje. */
+    protected $attributes = [
+        'requires_conciliation' => false,
+        'version' => 1,
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'declared_at' => 'datetime',
+            'weighed_at' => 'datetime',
+            'closed_at' => 'datetime',
+            'requires_conciliation' => 'boolean',
+            'version' => 'integer',
+        ];
+    }
+
+    public function tenantOrganization(): BelongsTo
+    {
+        return $this->belongsTo(Organization::class, 'tenant_organization_id');
+    }
+
+    public function route(): BelongsTo
+    {
+        return $this->belongsTo(TransportRoute::class, 'transport_route_id');
+    }
+
+    public function stop(): BelongsTo
+    {
+        return $this->belongsTo(TransportRouteStop::class, 'transport_route_stop_id');
+    }
+
+    public function unloadRequest(): BelongsTo
+    {
+        return $this->belongsTo(UnloadRequest::class);
+    }
+
+    public function receivingBranch(): BelongsTo
+    {
+        return $this->belongsTo(Branch::class, 'receiving_branch_id');
+    }
+
+    public function receivingOrganization(): BelongsTo
+    {
+        return $this->belongsTo(Organization::class, 'receiving_organization_id');
+    }
+
+    public function manifestUnload(): BelongsTo
+    {
+        return $this->belongsTo(ManifestUnload::class);
+    }
+
+    public function declaredBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'declared_by');
+    }
+
+    public function weighedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'weighed_by');
+    }
+
+    public function groups(): HasMany
+    {
+        return $this->hasMany(UnloadReceptionGroup::class);
+    }
+
+    /** Spec 015 (US3, R7): comprobantes vigentes del gestor externo (`files`, polimórfico manual). */
+    public function receipts(): HasMany
+    {
+        return $this->hasMany(File::class, 'entity_id')
+            ->where('entity_type', 'UNLOAD_RECEPTION')
+            ->where('file_category', 'UNLOAD_RECEIPT')
+            ->where('is_active', true);
+    }
+
+    public function isPlatform(): bool
+    {
+        return $this->mode === self::MODE_PLATFORM;
+    }
+
+    public function isClosed(): bool
+    {
+        return $this->status === self::STATUS_CLOSED;
+    }
+}

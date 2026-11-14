@@ -29,6 +29,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 012: segunda pasada de la revisión de seguridad (2026-11-09).
 // Aislamiento entre organizaciones (D4, D9, D10, research R16).
@@ -362,7 +363,8 @@ test('BAJO 6: con la Modalidad 3 revocada se puede marcar No recogido, descargar
     // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
     Storage::fake('manifests');
     ManifestLoadScenario::signCollected($this, $pickupA, $actor);
-    sfuRouteAction($this, $route, "stops/{$unload->id}/unload", [], $actor)->assertOk();
+// Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $unload, $actor);
     // Spec 014 (FR-010): la salida del último punto finaliza (ya no hay "Finalizar").
     ManifestLoadScenario::departAll($this, $actor, $pickupA, $pickupB, $unload);
 

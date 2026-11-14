@@ -6,6 +6,7 @@ use App\Models\ManifestLoad;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
+use App\Models\UnloadReception;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
@@ -99,6 +100,11 @@ class CollectionRouteCheckpoints
             }
 
             self::assertArrived($stop);
+
+            // Spec 015 (aclaración 8, FR-014a): un descargue sale solo con la recepción CLOSED.
+            if (! $closedAfterArrival && $stop->stop_type === TransportRouteStop::TYPE_UNLOAD && $stop->execution_status === TransportRouteStop::STATUS_PENDING) {
+                self::assertReceptionClosed($stop);
+            }
 
             if (! $closedAfterArrival && ! in_array($stop->execution_status, self::OUTCOME_STATUSES, true)) {
                 throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::OUTCOME_REQUIRED, 'stop', 'Marque Recogido, No recogido o Descargado antes de registrar la salida.');
@@ -231,9 +237,55 @@ class CollectionRouteCheckpoints
         if (in_array($stop->execution_status, self::OUTCOME_STATUSES, true)) {
             throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::OUTCOME_EXISTS, 'checkpoint', 'Este punto ya tiene resultado; su llegada no se anula.');
         }
+
+        // Spec 015 (ajuste): en un descargue con la recepción ya declarada, la
+        // llegada entra en lo declarado y en el snapshot del MDE; no se anula.
+        if ($stop->stop_type === TransportRouteStop::TYPE_UNLOAD) {
+            $status = UnloadReception::query()->where('transport_route_stop_id', $stop->id)->value('status');
+
+            if ($status !== null && $status !== UnloadReception::STATUS_OPEN) {
+                throw CollectionRouteCheckpointRejected::because(
+                    CollectionRouteCheckpointRejected::RECEPTION_EXISTS,
+                    'checkpoint',
+                    'El descargue de este punto ya se declaró; su llegada no se anula.',
+                    ['reception_status' => $status],
+                );
+            }
+        }
     }
 
     /** FR-006: Recogido, No recogido y Descargado exigen la llegada vigente. */
+    /**
+     * Spec 015 (aclaración 8, FR-014a, contracts §1 "Salida del punto"): 422
+     * RECEPTION_NOT_CLOSED con el estado de la recepción y lo que falta:
+     *   - DECLARATION: falta declarar lo que se descarga (sin recepción u OPEN);
+     *   - PLANT_WEIGHT: en PLATFORM, falta el peso de la planta;
+     *   - SIGNATURES: en PLATFORM, faltan las firmas del manifiesto;
+     *   - RECEIPT: en EXTERNAL, falta registrar lo descargado y el comprobante.
+     */
+    private static function assertReceptionClosed(TransportRouteStop $stop): void
+    {
+        $reception = UnloadReception::query()->where('transport_route_stop_id', $stop->id)->first();
+
+        if ($reception !== null && $reception->isClosed()) {
+            return;
+        }
+
+        [$missing, $message] = match (true) {
+            $reception === null || $reception->status === UnloadReception::STATUS_OPEN => ['DECLARATION', 'falta declarar lo que se descarga en este punto'],
+            ! $reception->isPlatform() => ['RECEIPT', 'falta el comprobante y registrar lo descargado'],
+            $reception->status === UnloadReception::STATUS_DECLARED => ['PLANT_WEIGHT', 'falta el peso de la planta'],
+            default => ['SIGNATURES', 'faltan las firmas del manifiesto de descargue'],
+        };
+
+        throw CollectionRouteCheckpointRejected::because(
+            CollectionRouteCheckpointRejected::RECEPTION_NOT_CLOSED,
+            'stop',
+            "No puede salir de este punto todavía: {$message}.",
+            ['reception_status' => $reception?->status, 'missing' => [$missing]],
+        );
+    }
+
     public static function assertArrived(TransportRouteStop $stop): void
     {
         if (! self::hasActiveArrival($stop)) {

@@ -185,7 +185,7 @@ class Organization extends Model
     {
         return $this->belongsToMany(BusinessRole::class, 'organization_business_roles')
             ->using(OrganizationBusinessRole::class)
-            ->withPivot(['assigned_by', 'assigned_at', 'is_active', 'is_primary_role', 'operates_in_platform'])
+            ->withPivot(['assigned_by', 'assigned_at', 'is_active', 'is_primary_role', 'operates_in_platform', 'unload_tolerance_percent'])
             ->withTimestamps();
     }
 
@@ -392,6 +392,38 @@ class Organization extends Model
         }
 
         return $treatingRoles->contains(fn (BusinessRole $role) => (bool) $role->pivot->operates_in_platform);
+    }
+
+    /**
+     * Spec 015 (US5, research R5): tolerancia de descargue configurada en el
+     * rol activo que trata residuos, sobre la relación ya cargada (mismo
+     * criterio que `gestorOperatingMode()`). NULL = sin configurar o no trata
+     * residuos.
+     */
+    public function gestorUnloadTolerancePercent(): ?string
+    {
+        // T029 (hallazgo T8): mismo orden que `UnloadTolerance::treatingRoleQuery()`.
+        $value = $this->businessRoles
+            ->filter(fn (BusinessRole $role) => $role->is_active && $role->can_treat_waste && (bool) $role->pivot->is_active)
+            ->sortBy([fn (BusinessRole $a, BusinessRole $b) => (int) (bool) $b->pivot->is_primary_role <=> (int) (bool) $a->pivot->is_primary_role, fn (BusinessRole $a, BusinessRole $b) => $a->id <=> $b->id])
+            ->first()
+            ?->pivot->unload_tolerance_percent;
+
+        return $value === null ? null : bcadd((string) $value, '0', 2);
+    }
+
+    /**
+     * Spec 015 (T014a, aclaración 10): tolerancia de descargue del rol activo
+     * SUBGESTOR, sobre la relación ya cargada. NULL = sin configurar o no es
+     * Subgestor.
+     */
+    public function subgestorUnloadTolerancePercent(): ?string
+    {
+        $value = $this->businessRoles
+            ->first(fn (BusinessRole $role) => $role->is_active && $role->code === 'SUBGESTOR' && (bool) $role->pivot->is_active)
+            ?->pivot->unload_tolerance_percent;
+
+        return $value === null ? null : bcadd((string) $value, '0', 2);
     }
 
     /**

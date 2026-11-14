@@ -3,6 +3,7 @@
 use App\Models\TransportRoute;
 use App\Policies\CollectionRoutePolicy;
 use Tests\Support\CollectionRouteScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (research R7, contracts §1, T009): `CollectionRoutePolicy::execute()`
 // autoriza las acciones de ejecución (start, collect, not-collected, unload y,
@@ -48,6 +49,8 @@ test('R7: sin transport_routes.execute ni transport_schedules.update -> 403 en s
     $this->actingAs($withoutRoles)->postJson("/api/admin/collection-routes/{$this->route->id}/stops/{$pickup->id}/collect", [...crepStart($this->route), 'items' => []])->assertForbidden();
     $this->actingAs($withoutRoles)->postJson("/api/admin/collection-routes/{$this->route->id}/stops/{$pickup->id}/not-collected", [...crepStart($this->route), 'reason' => 'Cerrado'])->assertForbidden();
     $this->actingAs($withoutRoles)->postJson("/api/admin/collection-routes/{$this->route->id}/stops/{$unload->id}/unload", crepStart($this->route))->assertForbidden();
+    // Spec 015 (FR-016): la recepción del punto usa la misma autorización.
+    UnloadReceptionScenario::receptionResponse($this, $unload, $withoutRoles)->assertForbidden();
 });
 
 test('R7: CONDUCTOR_AUXILIAR sin ficha ligada no ejecuta (la rama por asignación se prueba en ConductorAuxiliarExecutionTest, T033)', function () {

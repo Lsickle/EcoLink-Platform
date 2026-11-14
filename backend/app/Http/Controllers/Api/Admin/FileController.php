@@ -74,6 +74,8 @@ class FileController extends Controller
     private const CATEGORY_LIMITS = [
         'WASTE_PHOTO' => self::MAX_WASTE_PHOTOS,
         'ADDITIONAL_DOCUMENT' => self::MAX_ADDITIONAL_DOCUMENTS,
+        // Spec 015 (US3, T025, R7): hasta 5 comprobantes por recepción.
+        'UNLOAD_RECEIPT' => 5,
     ];
 
     /**
@@ -96,6 +98,8 @@ class FileController extends Controller
         // Spec 013 (R6, R9): nada se sube por aquí; el PDF y las firmas los
         // escribe solo el servidor (ManifestLoadPdfRenderer).
         'MANIFEST_LOAD' => [],
+        // Spec 015 (US3, T025, R7): comprobante del gestor externo.
+        'UNLOAD_RECEPTION' => ['UNLOAD_RECEIPT'],
     ];
 
     /**
@@ -103,7 +107,11 @@ class FileController extends Controller
      * sirven por este controlador. La imagen de una firma es un dato personal
      * sensible y solo vive dentro del PDF.
      */
-    private const UNSERVABLE_CATEGORIES = ['MANIFEST_LOAD' => ['SIGNATURE']];
+    private const UNSERVABLE_CATEGORIES = [
+        'MANIFEST_LOAD' => ['SIGNATURE'],
+        // Spec 015 (T022, R6): igual con las firmas del manifiesto de descargue.
+        'MANIFEST_UNLOAD' => ['SIGNATURE'],
+    ];
 
     /**
      * Whitelist de extensiones permitidas por categoría -- NUNCA se confía
@@ -120,6 +128,8 @@ class FileController extends Controller
         // Mismo criterio que WASTE_PHOTO -- solo imagen, es evidencia
         // fotográfica, no un documento arbitrario.
         'PHOTO_EVIDENCE' => ['jpg', 'jpeg', 'png', 'webp'],
+        // Spec 015 (R7): el manifiesto que entrega la plataforma del gestor, en PDF o foto.
+        'UNLOAD_RECEIPT' => ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
     ];
 
     /**
@@ -275,7 +285,13 @@ class FileController extends Controller
 
         $this->authorizeEntity('view', $entity);
 
-        return Storage::disk($file->storage_provider)->download($file->storage_path, $file->original_filename);
+        // Spec 015 (T029, hallazgo T6): el archivo lo sube un usuario (p. ej.
+        // el comprobante del gestor externo); el navegador no debe adivinar su
+        // tipo ni ejecutarlo si se abre en línea.
+        return Storage::disk($file->storage_provider)->download($file->storage_path, $file->original_filename, [
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => 'sandbox',
+        ]);
     }
 
     /**
@@ -290,7 +306,9 @@ class FileController extends Controller
 
         // Hallazgo 4 de la spec 013 (RN-MAN-019, RN-MAN-022): el PDF firmado y
         // las firmas del manifiesto no se borran, ni siquiera de forma lógica.
-        if ($file->entity_type === 'MANIFEST_LOAD') {
+        // Spec 015 (T022): tampoco el PDF ni las firmas del manifiesto de descargue.
+        if ($file->entity_type === 'MANIFEST_LOAD'
+            || ($file->entity_type === 'MANIFEST_UNLOAD' && in_array($file->file_category, ['MANIFEST_PDF', 'SIGNATURE'], true))) {
             $this->authorizeEntity('view', $entity);
 
             throw ValidationException::withMessages(['file' => ['Los archivos del manifiesto no se pueden borrar (RN-MAN-019).']]);
@@ -394,9 +412,12 @@ class FileController extends Controller
             ->count();
 
         if ($count >= $limit) {
-            throw ValidationException::withMessages([
-                'file' => ["Este residuo ya alcanzó el máximo de {$limit} archivos de la categoría '{$category}' permitidos."],
-            ]);
+            // Spec 015 (T028a): la recepción tiene su propio mensaje.
+            $message = $entityType === 'UNLOAD_RECEPTION'
+                ? "Este descargue ya tiene el máximo de {$limit} comprobantes del gestor."
+                : "Este residuo ya alcanzó el máximo de {$limit} archivos de la categoría '{$category}' permitidos.";
+
+            throw ValidationException::withMessages(['file' => [$message]]);
         }
     }
 }

@@ -35,11 +35,12 @@ use Illuminate\Database\Seeder;
  * hubiera más de uno. Usar `TRANSPORT` (hoy sin ningún otro workflow
  * registrado) evita esta colisión de raíz.
  *
- * Grafo (5 estados, `UnloadRequestStatusSeeder`):
+ * Grafo (`UnloadRequestStatusSeeder`):
  *   DRAFT -> SUBMITTED -> APPROVED
  *                      -> REJECTED
  *                      -> INTERMEDIARY_APPROVED -> APPROVED   (spec 009, dos pasos)
  *                                               -> REJECTED
+ *                      <-> EXTERNAL -> EXTERNAL_CLOSED        (spec 015, aclaración 11)
  *
  * Roles -- REPARTO POR LADO (decisión del usuario, 2026-10-12: LOGÍSTICA =
  * lado transportador, OPERACIONES = lado planta receptora; CIERRA el FLAG
@@ -130,6 +131,17 @@ class UnloadRequestWorkflowSeeder extends Seeder
         foreach (['SUBMITTED', 'INTERMEDIARY_APPROVED', 'APPROVED'] as $from) {
             $this->createTransition($version->id, $from, 'CANCELLED', roleId: $logistica->id, extraRoleIds: $admin);
         }
+
+        // Spec 015 (T028a, aclaración 11): planta de un gestor externo (de
+        // referencia). `syncForRoute()` mueve la UR Enviada <-> Externa según el
+        // modo de la receptora (mismo criterio que
+        // `UnloadReceptionService::modeFor()`), y el cierre de la recepción
+        // externa la lleva a EXTERNAL_CLOSED (automática, sin rol: la cierra la
+        // tripulación). Cancelable como las demás (lado transportador).
+        $this->createTransition($version->id, 'SUBMITTED', 'EXTERNAL', roleId: $logistica->id, extraRoleIds: $admin);
+        $this->createTransition($version->id, 'EXTERNAL', 'SUBMITTED', roleId: $logistica->id, extraRoleIds: $admin);
+        $this->createTransition($version->id, 'EXTERNAL', 'CANCELLED', roleId: $logistica->id, extraRoleIds: $admin);
+        $this->createTransition($version->id, 'EXTERNAL', 'EXTERNAL_CLOSED', isAutomatic: true);
 
         WorkflowEntityBinding::query()->updateOrCreate(
             ['entity_table' => 'unload_requests', 'status_column' => 'unload_request_status_id'],

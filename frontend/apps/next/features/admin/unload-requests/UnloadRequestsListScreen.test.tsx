@@ -179,4 +179,27 @@ describe('UnloadRequestsListScreen', () => {
     })
     expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'CANCELLED' }))
   })
+
+  // Spec 015 (T028a, aclaración 11): estados del gestor externo.
+  test('el filtro incluye los estados del gestor externo y la fila muestra su nombre', async () => {
+    const page = unloadRequestsPage()
+    page.data[0] = {
+      ...page.data[0]!,
+      unload_request_status: { id: 10, code: 'EXTERNAL', name: 'Gestor externo, sin aprobación en EcoLink', sort_order: 7, is_initial: false, is_final: false, is_active: true },
+    }
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+    render(<UnloadRequestsListScreen />)
+    expect(await screen.findByText('Gestor externo, sin aprobación en EcoLink')).toBeInTheDocument()
+    fetchUnloadRequestsMock.mockClear()
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    expect(await screen.findByRole('option', { name: 'Gestor externo' })).toBeInTheDocument()
+    const option = await screen.findByRole('option', { name: 'Cerrada con comprobante del gestor externo' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'EXTERNAL_CLOSED' }))
+  })
 })

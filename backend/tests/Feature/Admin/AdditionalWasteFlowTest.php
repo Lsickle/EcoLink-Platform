@@ -1,15 +1,18 @@
 <?php
 
 use App\Models\TransportScheduleItem;
+use App\Models\UnloadReception;
 use App\Models\UnloadRequestItem;
 use App\Models\WasteServiceRequestItem;
 use App\Services\ManifestLoadPdfRenderer;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Tests\Support\AdditionalWaste;
 use Tests\Support\ManifestLoadScenario;
 use Tests\Support\PdfText;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (US5, T041, T047, FR-033, FR-034, FR-036): el residuo agregado en
 // el punto se carga con su peso real, entra al manifiesto con su marca, se
@@ -100,17 +103,15 @@ test('FR-034: al descargar, el peso real del residuo agregado queda en su línea
     $this->m->collect($this->m->pickupB);
     ManifestLoadScenario::signCollected($this, $this->m->pickupB, $this->s->gestorUser);
     ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->m->pickupB);
-    ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->s->gestorUser);
-    $route = $this->m->route->fresh();
-
-    $this->actingAs($this->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])->assertOk();
+    // Spec 015 (FR-016, T012): el descargue se cierra en la recepción del punto.
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->s->gestorUser);
 
     $line = UnloadRequestItem::query()->where('transport_schedule_item_id', $this->addedScheduleItem->id)->sole();
     expect((float) $line->requested_quantity)->toBe(35.0)
         ->and($line->is_active)->toBeTrue();
 });
 
-test('T047: si un ítem activo del descargue no tiene línea en la Solicitud de Descargue, Descargado responde 422 en vez de saltarlo', function () {
+test('T047: si un ítem activo del descargue no tiene línea en la Solicitud de Descargue, el cierre del descargue responde 422 en vez de saltarlo', function () {
     awfCollect($this, awfItems($this, 120, 35))->assertOk();
     ManifestLoadScenario::signCollected($this, $this->m->pickupA, $this->s->gestorUser);
     ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->m->pickupA);
@@ -123,13 +124,13 @@ test('T047: si un ítem activo del descargue no tiene línea en la Solicitud de 
     ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->m->pickupB);
     ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->s->gestorUser);
     UnloadRequestItem::query()->where('transport_schedule_item_id', $this->addedScheduleItem->id)->forceDelete();
-    $route = $this->m->route->fresh();
 
-    $response = $this->actingAs($this->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$this->m->unload->id}/unload", ['expected_version' => $route->version])
-        ->assertUnprocessable();
+    // Spec 015 (FR-016, T012): el cierre común de la recepción conserva el 422 de la T047.
+    expect(fn () => UnloadReceptionScenario::closeViaService($this, $this->m->unload, $this->s->gestorUser))
+        ->toThrow(ValidationException::class, $this->approval->waste->name);
 
-    expect($response->json('message'))->toContain($this->approval->waste->name)
-        ->and($this->m->unload->fresh()->execution_status)->toBe('PENDING');
+    expect($this->m->unload->fresh()->execution_status)->toBe('PENDING')
+        ->and(UnloadReception::query()->where('transport_route_stop_id', $this->m->unload->id)->sole()->status)->toBe('OPEN');
 });
 
 test('FR-036: el Generador ve el residuo agregado en su solicitud con la marca de inclusión', function () {

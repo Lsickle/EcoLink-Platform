@@ -94,4 +94,23 @@ describe('sidebar-nav', () => {
       permission: 'manifest_loads.read',
     })
   })
+
+  // Spec 015 (T032, T035): la planta registra el peso; Logística sigue sus descargues.
+  test('"Recepciones por registrar" (planta) y "Descargues por resolver" (Logística), solo tenants', () => {
+    const plant = sidebarModuleGroups.find((group) => group.code === 'OPERACIONES')?.items.find((item) => item.url === '/admin/unload-receptions')
+    expect(plant).toMatchObject({ title: 'Recepciones por registrar', permission: 'unload_receptions.weigh', audience: 'tenant' })
+    const carrier = sidebarModuleGroups.find((group) => group.code === 'LOGISTICA')?.items.find((item) => item.url === '/admin/unload-receptions/carrier')
+    expect(carrier).toMatchObject({ title: 'Descargues por resolver', permission: 'transport_schedules.read', audience: 'tenant' })
+  })
+
+  // Spec 015 (US5, contracts §3): la tolerancia propia, para el ADMINISTRADOR del gestor o Subgestor.
+  test('"Tolerancia de descargue" en Organización, solo tenants Gestor/Subgestor con el permiso', () => {
+    const item = sidebarModuleGroups.find((group) => group.code === 'ORGANIZACION')?.items.find((entry) => entry.url === '/admin/my-organization/unload-tolerance')
+    expect(item).toMatchObject({
+      title: 'Tolerancia de descargue',
+      permission: 'organizations.update_unload_tolerance',
+      audience: 'tenant',
+      businessRoles: ['GESTOR', 'SUBGESTOR'],
+    })
+  })
 })

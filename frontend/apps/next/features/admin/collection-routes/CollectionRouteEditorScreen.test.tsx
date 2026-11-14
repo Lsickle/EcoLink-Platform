@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError } from 'app/features/admin/api'
 import { CollectionRouteEditorScreen } from './CollectionRouteEditorScreen'
+import { carrierReception } from '../unload-receptions/receptionTestFixtures'
 
 const fetchRouteMock = vi.fn()
 const updateRouteMock = vi.fn()
@@ -35,7 +36,8 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     departCollectionRouteStop: (...args: unknown[]) => departStopMock(...args),
     voidCollectionRouteCheckpoint: (...args: unknown[]) => voidCheckpointMock(...args),
     listAdditionalWastes: (...args: unknown[]) => listAdditionalWastesMock(...args),
-    unloadCollectionRouteStop: (...args: unknown[]) => unloadStopMock(...args),
+    // Spec 015 (T031): "Marcar descargado" se retiró (410); el descargue abre la recepción.
+    fetchStopUnloadReception: (...args: unknown[]) => unloadStopMock(...args),
     collectCollectionRouteStop: (...args: unknown[]) => collectStopMock(...args),
     fetchManifestLoad: (...args: unknown[]) => fetchManifestLoadMock(...args),
     correctCollectionRouteStopQuantities: (...args: unknown[]) => correctQuantitiesMock(...args),
@@ -599,7 +601,7 @@ describe('CollectionRouteEditorScreen: acciones (US5)', () => {
   })
 
   test('en ruta no se edita la cabecera y cada parada ofrece sus acciones de ejecución (US6)', async () => {
-    unloadStopMock.mockResolvedValue({ collection_route: detail({ version: 7, status: { code: 'EJEC', name: 'En ejecución' } }) })
+    unloadStopMock.mockResolvedValue({ reception: carrierReception() })
     await renderEditor(
       detail({
         version: 6,
@@ -612,8 +614,10 @@ describe('CollectionRouteEditorScreen: acciones (US5)', () => {
     expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
     expect(within(stopRows()[0]!).getByText('Recogido')).toBeInTheDocument()
 
-    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
-    await waitFor(() => expect(unloadStopMock).toHaveBeenCalledWith(51, 905, { expectedVersion: 6 }))
+    expect(within(stopRows()[1]!).queryByRole('button', { name: 'Marcar descargado' })).not.toBeInTheDocument()
+    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Registrar descargue' }))
+    await waitFor(() => expect(unloadStopMock).toHaveBeenCalledWith(51, 905))
+    expect(await within(stopRows()[1]!).findByRole('group', { name: 'Incineración · Veolia' })).toBeInTheDocument()
     // Spec 014 (FR-010): ya no hay "Finalizar recorrido".
     expect(screen.queryByRole('button', { name: 'Finalizar recorrido' })).not.toBeInTheDocument()
   })
@@ -822,7 +826,7 @@ describe('CollectionRouteEditorScreen: manifiesto de cargue (spec 013)', () => {
     expect(within(stopRows()[0]!).queryByRole('button', { name: 'Firmar manifiesto' })).not.toBeInTheDocument()
   })
 
-  test('"Descargado" sin manifiesto firmado (RN-193): motivo, lista con enlaces y "sin manifiesto"', async () => {
+  test('Descargue sin manifiesto firmado (RN-193): motivo, lista con enlaces y "sin manifiesto"', async () => {
     unloadStopMock.mockRejectedValue(
       new ApiValidationError(
         'Falta el manifiesto firmado de 2 recolecciones de este descargue.',
@@ -837,7 +841,7 @@ describe('CollectionRouteEditorScreen: manifiesto de cargue (spec 013)', () => {
       )
     )
     await renderEditor(executing([pickupStop({ execution_status: 'COLLECTED', manifest_load: generated }), unloadStop()]))
-    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
+    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Registrar descargue' }))
 
     const list = await screen.findByRole('alert', { name: 'Manifiestos sin firmar' })
     expect(within(list).getByText('Falta el manifiesto firmado de 2 recolecciones de este descargue.')).toBeInTheDocument()
@@ -964,7 +968,7 @@ describe('CollectionRouteEditorScreen: "Generar manifiesto" (quinta ronda)', () 
       manifest_load: issued,
     })
     await renderEditor(executing([withoutManifest(), unloadStop()]))
-    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Marcar descargado' }))
+    fireEvent.click(within(stopRows()[1]!).getByRole('button', { name: 'Registrar descargue' }))
     const list = await screen.findByRole('alert', { name: 'Manifiestos sin firmar' })
     fireEvent.click(within(list).getByRole('button', { name: 'Generar manifiesto de la parada 1' }))
     await waitFor(() => expect(issueManifestMock).toHaveBeenCalledWith(51, 901, { expectedVersion: 6 }))

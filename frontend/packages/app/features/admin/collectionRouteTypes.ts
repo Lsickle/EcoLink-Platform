@@ -292,6 +292,19 @@ export type CollectionRouteUnloadStop = CollectionRouteStopBase & {
   unload_branch: { id: number; name: string; organization_id: number; location?: GeoLocation } | null
   planned_arrival_at: string | null
   unload_request: { id: number; request_number: string; status: { code: string; name: string } | null } | null
+  /**
+   * Spec 015 (contracts §1 "Recepción en el detalle del recorrido"): `null`
+   * mientras nadie la abra (el detalle no la crea). Ausente en respuestas
+   * anteriores a la 015.
+   */
+  reception?: CollectionRouteStopReception | null
+}
+
+export type CollectionRouteStopReception = {
+  id: number
+  status: 'OPEN' | 'DECLARED' | 'WEIGHED' | 'CLOSED'
+  mode: 'PLATFORM' | 'EXTERNAL'
+  requires_conciliation: boolean
 }
 
 export type CollectionRouteStop = CollectionRoutePickupStop | CollectionRouteUnloadStop
@@ -492,6 +505,11 @@ export type AdditionalWasteEligible = {
   /** `null` cuando la planta no se debe ver (cadena o delegada, D9/D10). */
   treatment_plant: { id: number; name: string } | null
   plant_in_route: boolean
+  /**
+   * Spec 015 (aclaración 16): ids de `unload_stops` válidos para ESTE residuo
+   * (sin la planta de otro gestor). Ausente en respuestas anteriores: todos.
+   */
+  unload_stop_ids?: number[]
 }
 
 export type AdditionalWasteUnloadStop = {

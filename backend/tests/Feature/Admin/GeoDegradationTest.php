@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 012b (FR-022, SC-004, research R8, T087): con los servicios externos
 // caídos, sin cuota o sin clave, el ciclo completo de un recorrido funciona.
@@ -55,7 +56,8 @@ function geoFullCycle($test): TransportRoute
     $act("stops/{$b->id}/not-collected", ['reason' => 'Cerrado'])->assertOk();
     // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
     ManifestLoadScenario::signCollected($test, $a, $s->gestorUser);
-    $act("stops/{$unload->id}/unload")->assertOk();
+// Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($test, $unload, $s->gestorUser);
     // Spec 014 (FR-010): la salida del último punto finaliza.
     ManifestLoadScenario::departAll($test, $s->gestorUser, $a, $b, $unload)->assertJsonPath('collection_route.status.code', 'FIN');
 

@@ -254,6 +254,21 @@ describe('conversión desde y hacia la API', () => {
       },
     ])
   })
+
+  // Spec 015 (contracts §1): la recepción del descargue pasa del detalle al editor.
+  test('el descargue conserva `reception` del detalle (null = sin abrir); sin la clave, no la agrega', () => {
+    const withReception = {
+      ...detail,
+      stops: detail.stops.map((stop) =>
+        stop.stop_type === 'UNLOAD' ? { ...stop, reception: { id: 5, status: 'DECLARED', mode: 'PLATFORM', requires_conciliation: true } } : stop
+      ),
+    } as CollectionRouteDetail
+    const unload = stopsFromDetail(withReception)[1]
+    expect(unload).toMatchObject({ stop_type: 'UNLOAD', reception: { id: 5, status: 'DECLARED', mode: 'PLATFORM', requires_conciliation: true } })
+    const withNull = { ...detail, stops: detail.stops.map((stop) => (stop.stop_type === 'UNLOAD' ? { ...stop, reception: null } : stop)) } as CollectionRouteDetail
+    expect(stopsFromDetail(withNull)[1]).toMatchObject({ reception: null })
+    expect(stopsFromDetail(detail)[1]).not.toHaveProperty('reception')
+  })
 })
 
 describe('useCollectionRouteEditor', () => {

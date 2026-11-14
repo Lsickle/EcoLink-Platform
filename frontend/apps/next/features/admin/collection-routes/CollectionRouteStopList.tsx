@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { RECEPTION_STATUS_LABEL } from '../unload-receptions/receptionFormat'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   DndContext,
   KeyboardSensor,
@@ -23,7 +24,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { LoadBar } from './LoadBar'
-import type { CollectionRouteCheckpoint, CollectionRouteCheckpointType, CollectionRouteVoidedCheckpoint } from 'app/features/admin/api'
+import type {
+  CollectionRouteCheckpoint,
+  CollectionRouteCheckpointType,
+  CollectionRouteStopReception,
+  CollectionRouteVoidedCheckpoint,
+} from 'app/features/admin/api'
+import { ConciliationBadge } from '../unload-receptions/ConciliationBadge'
 import {
   bogotaTimeToIso,
   executionStatusLabel,
@@ -44,6 +51,14 @@ import {
   type EditorUnloadStop,
   type StopLoad,
 } from './useCollectionRouteEditor'
+
+/**
+ * Spec 015 (contracts §1): estado de la recepción en la lista de paradas, con
+ * el mismo vocabulario del panel de recepción (`receptionFormat`).
+ */
+export function stopReceptionLabel(reception: CollectionRouteStopReception | null): string {
+  return reception ? (RECEPTION_STATUS_LABEL[reception.status] ?? RECEPTION_STATUS_LABEL.OPEN) : 'Sin abrir'
+}
 
 /** Spec 014 (US5, FR-033): marca del residuo agregado en el punto. */
 export const ADDED_ON_SITE_LABEL = 'Incluido en sitio a solicitud del Generador'
@@ -261,7 +276,11 @@ export interface CollectionRouteStopListProps {
   executing?: boolean
   onCollect?: (stop: EditorPickupStop) => void
   onNotCollected?: (stop: EditorPickupStop) => void
-  onUnload?: (stop: EditorUnloadStop) => void
+  /**
+   * Spec 015 (T031, FR-016): panel de la recepción por totales de un
+   * descargue con llegada; reemplaza a "Marcar descargado" (410).
+   */
+  renderUnloadReception?: (stop: EditorUnloadStop) => ReactNode
   /** Spec 013 (T076): retomar la firma del manifiesto de una recolección recogida. */
   onSignManifest?: (stop: EditorPickupStop) => void
   /** `manifest_loads.sign` (o personal de EcoLink); el backend decide igual (403). */
@@ -360,7 +379,7 @@ function SortableStopRow({
   executing = false,
   onCollect,
   onNotCollected,
-  onUnload,
+  renderUnloadReception,
   onSignManifest,
   canSignManifests = false,
   onCorrectQuantities,
@@ -435,6 +454,16 @@ function SortableStopRow({
   const stopPermissions = stop.permissions
   const hasArrival = !checkpoints || checkpoints.arrival !== null
   const pendingOutcome = executing && stop.execution_status === 'PENDING'
+  // Spec 015 (T031): la recepción se abre con la llegada registrada (y se
+  // puede consultar después de cerrada).
+  const [receptionOpen, setReceptionOpen] = useState(false)
+  const canOpenReception =
+    executing &&
+    stop.stop_type === 'UNLOAD' &&
+    stop.stop_id !== null &&
+    hasArrival &&
+    Boolean(renderUnloadReception) &&
+    (stop.execution_status === 'PENDING' || stop.execution_status === 'UNLOADED')
   const canAddWaste = stop.stop_type === 'PICKUP' && Boolean(stopPermissions?.can_add_additional_waste) && Boolean(onAddAdditionalWaste)
   const showTimes =
     checkpoints !== undefined && (executing || checkpoints.arrival !== null || checkpoints.departure !== null || checkpoints.voided.length > 0)
@@ -530,6 +559,15 @@ function SortableStopRow({
               {stop.stop_type === 'PICKUP' ? 'Recolección' : 'Descargue'}
             </Badge>
             {execution && <Badge variant="outline">{execution}</Badge>}
+            {/* Spec 015 (contracts §1): estado de la recepción sin abrir el panel. */}
+            {stop.stop_type === 'UNLOAD' && stop.reception !== undefined && (
+              <>
+                <Badge variant={stop.reception?.status === 'CLOSED' ? 'default' : 'outline'}>
+                  {`Recepción: ${stopReceptionLabel(stop.reception)}`}
+                </Badge>
+                {stop.reception?.requires_conciliation && <ConciliationBadge />}
+              </>
+            )}
             {stop.stop_type === 'PICKUP' && stop.service_request.is_exclusive_service && <Badge>Servicio exclusivo</Badge>}
             {stop.proposal_excluded && <Badge variant="outline">Fuera de la propuesta</Badge>}
             {/* Spec 012b (US3-2, US6): la sede sin ubicación confirmada no está en el mapa ni en los km. */}
@@ -762,7 +800,7 @@ function SortableStopRow({
       </div>
 
       {/* Spec 014 (US1, FR-002, FR-024): horas y acciones del punto, en orden estricto. */}
-      {(showTimes || pendingOutcome || stopPermissions?.can_arrive || stopPermissions?.can_depart || canAddWaste) && (
+      {(showTimes || pendingOutcome || canOpenReception || stopPermissions?.can_arrive || stopPermissions?.can_depart || canAddWaste) && (
         // T061b (I2): en celular las horas van arriba y los botones debajo, a
         // ancho completo; desde sm, horas a la izquierda y botones a la derecha.
         <div className="flex flex-col gap-3 border-t border-border pt-2 pl-1 sm:flex-row sm:flex-wrap sm:items-start">
@@ -810,9 +848,15 @@ function SortableStopRow({
                   </Button>
                 </>
               )}
-              {pendingOutcome && stop.stop_type === 'UNLOAD' && (
-                <Button type="button" size="sm" variant={hasArrival ? 'default' : 'outline'} disabled={isBusy || !hasArrival} onClick={() => onUnload?.(stop)}>
-                  Marcar descargado
+              {canOpenReception && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={receptionOpen ? 'outline' : 'default'}
+                  aria-expanded={receptionOpen}
+                  onClick={() => setReceptionOpen((value) => !value)}
+                >
+                  {receptionOpen ? 'Ocultar descargue' : pendingOutcome ? 'Registrar descargue' : 'Ver descargue'}
                 </Button>
               )}
               {stopPermissions?.can_depart && onDepart && (
@@ -830,6 +874,8 @@ function SortableStopRow({
           </div>
         </div>
       )}
+
+      {receptionOpen && canOpenReception && stop.stop_type === 'UNLOAD' && renderUnloadReception?.(stop)}
 
       {errors.length > 0 && (
         <ul className="flex flex-col gap-0.5 text-sm text-destructive" role="alert">

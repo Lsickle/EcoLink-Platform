@@ -40,6 +40,7 @@ import {
   type RiskLevel,
   type RoleActivityEvent,
 } from 'app/features/admin/api'
+import { UnloadToleranceField } from './UnloadToleranceField'
 import { GESTOR_OPERATING_MODE_LABEL, gestorOperatingModeHint } from 'app/features/admin/gestorOperatingMode'
 import {
   RISK_LEVEL_BAR_CLASSES,
@@ -487,6 +488,10 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
   }, [activeTab, isAuthorized, organizationId])
 
   const assignedBusinessRoleNames = useMemo(() => new Set(organization?.type ?? []), [organization])
+  // Spec 015 (contracts §3): la tolerancia aplica al rol que trata residuos y
+  // al rol SUBGESTOR (`UnloadTolerance::roleAccepts()`), solo si están asignados.
+  const treatingBusinessRole = businessRoles.find((role) => role.can_treat_waste && assignedBusinessRoleNames.has(role.name)) ?? null
+  const subgestorBusinessRole = businessRoles.find((role) => role.code === 'SUBGESTOR' && assignedBusinessRoleNames.has(role.name)) ?? null
 
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
@@ -811,6 +816,33 @@ export function OrganizationDetailScreen({ organizationId }: { organizationId: n
                   <p className="text-xs text-muted-foreground">
                     {gestorOperatingModeHint(organization.gestor_operates_in_platform)}
                   </p>
+                  {/* Spec 015 (T034, US5): tolerancia del rol que trata residuos, junto al modo. */}
+                  {treatingBusinessRole && (
+                    <UnloadToleranceField
+                      organizationId={organization.id}
+                      businessRoleId={treatingBusinessRole.id}
+                      roleLabel="Gestor"
+                      value={organization.gestor_unload_tolerance_percent}
+                      onSaved={(value) =>
+                        setOrganization((current) => (current ? { ...current, gestor_unload_tolerance_percent: value } : current))
+                      }
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Spec 015 (T014a, aclaración 10): tolerancia cuando recibe el Subgestor. */}
+              {subgestorBusinessRole && (
+                <div className="mt-2 rounded-lg border border-border p-3">
+                  <UnloadToleranceField
+                    organizationId={organization.id}
+                    businessRoleId={subgestorBusinessRole.id}
+                    roleLabel="Subgestor"
+                    value={organization.subgestor_unload_tolerance_percent}
+                    onSaved={(value) =>
+                      setOrganization((current) => (current ? { ...current, subgestor_unload_tolerance_percent: value } : current))
+                    }
+                  />
                 </div>
               )}
             </CardContent>

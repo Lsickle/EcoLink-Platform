@@ -61,13 +61,15 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
         ->and(WorkflowTransition::query()->count())->toBe($transitionsBefore);
 });
 
-test('siembra exactamente 6 transiciones (2 humanas del grafo principal + 2 automáticas de firma + 2 de cancelación)', function () {
+test('siembra exactamente 8 transiciones (2 humanas del grafo principal + 2 automáticas de firma + 2 de cancelación + 2 de anulación, spec 015)', function () {
     $version = Workflow::query()->where('code', 'MANIFEST_UNLOAD')->firstOrFail()->currentVersion;
 
     // DRAFT->GENERATED, SIGNED->CLOSED (humanas) + GENERATED->PARTIALLY_SIGNED,
     // PARTIALLY_SIGNED->SIGNED (automáticas) + GENERATED->CANCELLED,
-    // PARTIALLY_SIGNED->CANCELLED (cancelación) = 6.
-    expect($version->transitions()->count())->toBe(6);
+    // PARTIALLY_SIGNED->CANCELLED (cancelación) + GENERATED->VOIDED,
+    // PARTIALLY_SIGNED->VOIDED (automáticas, spec 015 aclaración 15) = 8.
+    expect($version->transitions()->count())->toBe(8)
+        ->and($version->transitions()->where('to_status_code', 'VOIDED')->where('is_automatic', true)->count())->toBe(2);
 });
 
 // Reparto por lado (decisión del usuario, 2026-10-12): TODAS las transiciones

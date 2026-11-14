@@ -36,6 +36,8 @@ class OrganizationBusinessRole extends Pivot
             // Fase 2 (2026-08-15): solo significa algo cuando el rol de
             // negocio tiene `can_treat_waste` -- ver la migracion.
             'operates_in_platform' => 'boolean',
+            // Spec 015 (FR-009, R5): tolerancia de peso del gestor; NULL se aplica como 0 %.
+            'unload_tolerance_percent' => 'decimal:2',
         ];
     }
 }

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 import { buildAnnouncements, CollectionRouteStopList, SCREEN_READER_INSTRUCTIONS, StartPointRow } from './CollectionRouteStopList'
-import type { EditorPickupStop, EditorStop } from './useCollectionRouteEditor'
+import type { EditorPickupStop, EditorStop, EditorUnloadStop } from './useCollectionRouteEditor'
 
 // D7 / research R10: los anuncios del arrastre para lector de pantalla van en español.
 describe('anuncios de @dnd-kit en español', () => {
@@ -288,5 +288,68 @@ describe('punto de inicio (spec 014, FR-001)', () => {
     expect(within(row).queryByRole('button', { name: 'Registrar salida' })).not.toBeInTheDocument()
     fireEvent.click(within(row).getByRole('button', { name: 'Anular salida' }))
     expect(onVoid).toHaveBeenCalled()
+  })
+})
+
+// Spec 015 (contracts §1 "Recepción en el detalle del recorrido"): cada
+// parada UNLOAD trae `reception` (null = nadie la ha abierto); la lista
+// muestra su estado y la conciliación pendiente sin abrir el panel.
+describe('estado de la recepción en el descargue (spec 015)', () => {
+  function unloadStop(reception: EditorUnloadStop['reception']): EditorStop {
+    return {
+      key: 'unload-41',
+      stop_type: 'UNLOAD',
+      stop_id: 41,
+      unload_branch: { id: 27, name: 'Planta Mosquera', organization_id: 7 },
+      planned_arrival_at: null,
+      leg_km: null,
+      execution_status: 'PENDING',
+      unload_request: null,
+      ...(reception !== undefined ? { reception } : {}),
+    }
+  }
+
+  function renderList(stops: EditorStop[]) {
+    render(
+      <CollectionRouteStopList
+        stops={stops}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    )
+  }
+
+  test.each([
+    [null, 'Recepción: Sin abrir'],
+    [{ id: 5, status: 'OPEN', mode: 'PLATFORM', requires_conciliation: false }, 'Recepción: Por declarar'],
+    [{ id: 5, status: 'DECLARED', mode: 'PLATFORM', requires_conciliation: false }, 'Recepción: Declarado'],
+    [{ id: 5, status: 'WEIGHED', mode: 'PLATFORM', requires_conciliation: false }, 'Recepción: Pesado, por firmar'],
+    [{ id: 5, status: 'CLOSED', mode: 'EXTERNAL', requires_conciliation: false }, 'Recepción: Cerrado'],
+  ] as const)('%o se muestra como "%s"', (reception, label) => {
+    renderList([unloadStop(reception as EditorUnloadStop['reception'])])
+    const row = screen.getAllByRole('listitem')[0]!
+    expect(within(row).getByText(label)).toBeInTheDocument()
+    expect(within(row).queryByText('Pendiente de conciliación')).not.toBeInTheDocument()
+  })
+
+  test('marca "Pendiente de conciliación" si la recepción lo requiere', () => {
+    renderList([unloadStop({ id: 5, status: 'CLOSED', mode: 'PLATFORM', requires_conciliation: true })])
+    const row = screen.getAllByRole('listitem')[0]!
+    expect(within(row).getByText('Recepción: Cerrado')).toBeInTheDocument()
+    expect(within(row).getByText('Pendiente de conciliación')).toBeInTheDocument()
+  })
+
+  test('sin la clave `reception` (parada nueva del editor) no muestra insignia', () => {
+    renderList([unloadStop(undefined)])
+    const row = screen.getAllByRole('listitem')[0]!
+    expect(within(row).queryByText(/^Recepción:/)).not.toBeInTheDocument()
   })
 })

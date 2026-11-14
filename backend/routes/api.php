@@ -46,6 +46,7 @@ use App\Http\Controllers\Api\Admin\TransportRouteController;
 use App\Http\Controllers\Api\Admin\TransportScheduleController;
 use App\Http\Controllers\Api\Admin\TreatmentController;
 use App\Http\Controllers\Api\Admin\UnCodeController;
+use App\Http\Controllers\Api\Admin\UnloadReceptionController;
 use App\Http\Controllers\Api\Admin\UnloadRequestController;
 use App\Http\Controllers\Api\Admin\UserManagementController;
 use App\Http\Controllers\Api\Admin\VehicleController;
@@ -302,6 +303,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('organizations/{organization}/business-roles/{businessRole}/set-primary', [OrganizationController::class, 'setPrimaryBusinessRole'])->name('organizations.business-roles.set-primary');
         // Fase 2: Gestor operativo (evalua dentro de EcoLink) vs de referencia.
         Route::post('organizations/{organization}/business-roles/{businessRole}/operating-mode', [OrganizationController::class, 'setBusinessRoleOperatingMode'])->name('organizations.business-roles.operating-mode');
+        // Spec 015 (US5, contracts §3): tolerancia de descargue del gestor.
+        Route::put('organizations/{organization}/business-roles/{businessRole}/unload-tolerance', [OrganizationController::class, 'setBusinessRoleUnloadTolerance'])->name('organizations.business-roles.unload-tolerance');
+        // Spec 015 (US5, contracts §3): tolerancia de la organización propia (ADMINISTRADOR).
+        Route::get('my-organization/unload-tolerances', [OrganizationController::class, 'myUnloadTolerances'])->name('my-organization.unload-tolerances');
 
         // Módulos de sidebar (2026-09-28): habilitación/deshabilitación POR
         // ORGANIZACIÓN INDIVIDUAL de los 7 grupos temáticos del sidebar del
@@ -630,7 +635,12 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             // Spec 013, quinta ronda: manifiesto de una recolección Recogida antes de la 013.
             Route::post('collection-routes/{route}/stops/{stop}/issue-manifest', [CollectionRouteController::class, 'issueManifest'])->name('collection-routes.stops.issue-manifest');
             Route::post('collection-routes/{route}/stops/{stop}/not-collected', [CollectionRouteController::class, 'notCollected'])->name('collection-routes.stops.not-collected');
+            // Spec 015 (FR-016, R8): retirado, responde 410; lo reemplaza la recepción del punto.
             Route::post('collection-routes/{route}/stops/{stop}/unload', [CollectionRouteController::class, 'unload'])->name('collection-routes.stops.unload');
+            // Spec 015 (US1, contracts §1): recepción del punto de descargue (transportador).
+            Route::get('collection-routes/{route}/stops/{stop}/reception', [UnloadReceptionController::class, 'show'])->name('collection-routes.stops.reception.show');
+            Route::post('collection-routes/{route}/stops/{stop}/reception/declare', [UnloadReceptionController::class, 'declare'])->name('collection-routes.stops.reception.declare');
+            Route::post('collection-routes/{route}/stops/{stop}/reception/external-close', [UnloadReceptionController::class, 'externalClose'])->name('collection-routes.stops.reception.external-close');
             // Spec 014 (US1, FR-002): marcas de llegada y salida por punto.
             Route::post('collection-routes/{route}/stops/{stop}/arrive', [CollectionRouteController::class, 'arrive'])->name('collection-routes.stops.arrive');
             Route::post('collection-routes/{route}/stops/{stop}/depart', [CollectionRouteController::class, 'depart'])->name('collection-routes.stops.depart');
@@ -788,6 +798,18 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('manifest-unloads', [ManifestUnloadController::class, 'store'])->name('manifest-unloads.store');
         Route::get('manifest-unloads/{manifestUnload}', [ManifestUnloadController::class, 'show'])->name('manifest-unloads.show');
         Route::get('manifest-unloads/{manifestUnload}/files', [ManifestUnloadController::class, 'files'])->name('manifest-unloads.files');
+        // Spec 015 (US2, contracts §2): MDE del recorrido -- firmas con trazo y PDF.
+        Route::post('manifest-unloads/{manifestUnload}/signatures', [ManifestUnloadController::class, 'storeSignature'])
+            ->middleware('throttle:manifest-signatures')->name('manifest-unloads.signatures.store');
+        Route::get('manifest-unloads/{manifestUnload}/pdf', [ManifestUnloadController::class, 'pdf'])->name('manifest-unloads.pdf');
+        // Spec 015 (US2, contracts §2): la recepción vista por la planta receptora.
+        Route::get('unload-receptions', [UnloadReceptionController::class, 'index'])->name('unload-receptions.index');
+        // Spec 015 (US4, contracts §4): antes de `{reception}`.
+        Route::get('unload-receptions/pending-unload', [UnloadReceptionController::class, 'pendingUnload'])->name('unload-receptions.pending-unload');
+        Route::get('unload-receptions/{reception}', [UnloadReceptionController::class, 'showForPlant'])->name('unload-receptions.show');
+        Route::post('unload-receptions/{reception}/weigh', [UnloadReceptionController::class, 'weigh'])->name('unload-receptions.weigh');
+        // Spec 015 (T029, aclaración 15): corregir el peso antes de las dos firmas.
+        Route::post('unload-receptions/{reception}/reweigh', [UnloadReceptionController::class, 'reweigh'])->name('unload-receptions.reweigh');
         Route::post('manifest-unloads/{manifestUnload}/inspect-items', [ManifestUnloadController::class, 'inspectItems'])->name('manifest-unloads.inspect-items');
         Route::post('manifest-unloads/{manifestUnload}/generate', [ManifestUnloadController::class, 'generate'])->name('manifest-unloads.generate');
         Route::post('manifest-unloads/{manifestUnload}/sign', [ManifestUnloadController::class, 'sign'])->name('manifest-unloads.sign');

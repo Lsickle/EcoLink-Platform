@@ -3,8 +3,11 @@
 namespace App\Policies;
 
 use App\Models\ManifestUnload;
+use App\Models\ManifestUnloadSignature;
+use App\Models\UnloadReception;
 use App\Models\UnloadRequest;
 use App\Models\User;
+use App\Services\ManifestUnloadSignatureService;
 
 /**
  * Módulo Manifiesto de Descargue, Fase 5. Acceso dual NO simétrico (punto 6
@@ -14,6 +17,13 @@ use App\Models\User;
  * gestiona/inspecciona/genera/cancela; el lado transportador (derivado de la
  * `unload_request` asociada, `carrier_organization_id` -- cubre autotransporte,
  * D-PRG-04) solo puede leer + firmar como `driver_signer_person_id`.
+ *
+ * Spec 015 (US2, T022, contracts §2): el MDE de un recorrido
+ * (`transport_route_stop_id`) se ve con `viewRouteManifest()` -- receptora
+ * (`manifest_unloads.read` o `unload_receptions.weigh`), transportador
+ * (`CollectionRoutePolicy::view`: Logística de su organización o la
+ * tripulación asignada en su ventana de la 014) y el staff -- y se firma con
+ * `recordSignature()`. El flujo de la Fase 5 no cambia.
  */
 class ManifestUnloadPolicy
 {
@@ -24,7 +34,59 @@ class ManifestUnloadPolicy
 
     public function view(User $actor, ManifestUnload $manifestUnload): bool
     {
+        if ($manifestUnload->transport_route_stop_id !== null) {
+            return $this->viewRouteManifest($actor, $manifestUnload);
+        }
+
         return $actor->hasPermission('manifest_unloads.read') && $manifestUnload->isAccessibleBy($actor);
+    }
+
+    /** Spec 015 (contracts §2 "GET manifest-unloads"): ver el docblock de la clase. */
+    public function viewRouteManifest(User $actor, ManifestUnload $manifestUnload): bool
+    {
+        if ($actor->isPlatformStaff()) {
+            return true;
+        }
+
+        if ($actor->tenant_organization_id !== null
+            && (int) $actor->tenant_organization_id === (int) $manifestUnload->receiving_organization_id
+            && ($actor->hasPermission('manifest_unloads.read') || $actor->hasPermission('unload_receptions.weigh'))) {
+            return true;
+        }
+
+        $route = ManifestUnloadSignatureService::routeOf($manifestUnload);
+
+        return $route !== null
+            && (int) $route->organization_id === (int) $actor->tenant_organization_id
+            && (new CollectionRoutePolicy)->view($actor, $route);
+    }
+
+    /**
+     * Spec 015 (T022, aclaración 6): firma en sitio del MDE de un recorrido.
+     *   - RECEIVER: la planta (`UnloadReceptionPolicy::plantSide()`).
+     *   - CARRIER: el Conductor/Auxiliar asignado (`transport_routes.execute`
+     *     + `CollectionRoutePolicy::isAssignedTo()`); Logística no firma en
+     *     sitio.
+     * El staff nunca firma.
+     */
+    public function recordSignature(User $actor, ManifestUnload $manifestUnload, string $role): bool
+    {
+        if ($actor->isPlatformStaff() || $manifestUnload->transport_route_stop_id === null) {
+            return false;
+        }
+
+        if ($role === ManifestUnloadSignature::ROLE_RECEIVER) {
+            $reception = UnloadReception::query()->where('manifest_unload_id', $manifestUnload->id)->first();
+
+            return $reception !== null && app(UnloadReceptionPolicy::class)->plantSide($actor, $reception);
+        }
+
+        $route = ManifestUnloadSignatureService::routeOf($manifestUnload);
+
+        return $role === ManifestUnloadSignature::ROLE_CARRIER
+            && $route !== null
+            && $actor->hasPermission('transport_routes.execute')
+            && CollectionRoutePolicy::isAssignedTo($actor, $route);
     }
 
     /**
@@ -49,6 +111,13 @@ class ManifestUnloadPolicy
      */
     public function manage(User $actor, ManifestUnload $manifestUnload): bool
     {
+        // Spec 015 (T029, hallazgo T1): el MDE de un recorrido no se gestiona
+        // con el flujo de la Fase 5 (se genera al pesar y se cierra con las
+        // firmas); antes podía quedar CANCELLED y la recepción atascada.
+        if ($manifestUnload->transport_route_stop_id !== null) {
+            return false;
+        }
+
         return $actor->hasPermission('manifest_unloads.update')
             && ($actor->isPlatformStaff() || $manifestUnload->receiving_organization_id === $actor->tenant_organization_id)
             && ! $manifestUnload->manifestStatus?->is_final;
@@ -74,6 +143,12 @@ class ManifestUnloadPolicy
 
     public function cancel(User $actor, ManifestUnload $manifestUnload): bool
     {
+        // Spec 015 (T029, T1; aclaración 15): la cancelación del flujo viejo
+        // no aplica al MDE de un recorrido; se corrige con `reweigh`.
+        if ($manifestUnload->transport_route_stop_id !== null) {
+            return false;
+        }
+
         return $actor->hasPermission('manifest_unloads.cancel')
             && ($actor->isPlatformStaff() || $manifestUnload->receiving_organization_id === $actor->tenant_organization_id)
             && ! $manifestUnload->manifestStatus?->is_final;

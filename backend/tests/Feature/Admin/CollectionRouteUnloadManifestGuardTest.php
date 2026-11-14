@@ -6,9 +6,10 @@ use App\Models\TransportRouteStop;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 013 (US2, FR-014, FR-015, SC-002, RN-193, research R4, P11, T047):
-// sin manifiesto firmado no hay "Descargado".
+// sin manifiesto firmado no hay "Descargado" (spec 015: no se abre la recepción del punto).
 
 beforeEach(function () {
     Notification::fake();
@@ -20,9 +21,9 @@ function guardUnload($test)
 {
     // Spec 014 (FR-006, T023): "Descargado" exige la llegada.
     ManifestLoadScenario::ensureArrived($test, $test->m->unload, $test->m->s->gestorUser);
-    $route = $test->m->route->fresh();
 
-    return $test->actingAs($test->m->s->gestorUser)->postJson("/api/admin/collection-routes/{$route->id}/stops/{$test->m->unload->id}/unload", ['expected_version' => $route->version]);
+    // Spec 015 (FR-016, T012): la exigencia la valida la apertura de la recepción del punto.
+    return UnloadReceptionScenario::receptionResponse($test, $test->m->unload, $test->m->s->gestorUser);
 }
 
 test('RN-193: con una recolección SIGNED y otra GENERATED -> 422 que nombra la que falta', function () {
@@ -32,7 +33,7 @@ test('RN-193: con una recolección SIGNED y otra GENERATED -> 422 que nombra la 
     ManifestLoadScenario::ensureArrived($this, $this->m->unload, $this->m->s->gestorUser);
     $versionBefore = $this->m->route->fresh()->version;
 
-    $response = guardUnload($this)->assertUnprocessable()->assertJsonValidationErrors('manifests');
+    $response = guardUnload($this)->assertUnprocessable()->assertJsonValidationErrors('manifests')->assertJsonPath('code', 'MANIFEST_NOT_SIGNED');
 
     expect($response->json('errors.manifests.0'))->toContain('parada 2')
         ->toContain($this->m->s->generatorB->legal_name)
@@ -71,7 +72,10 @@ test('P11: con todas SIGNED o IN_TRANSIT -> 200', function () {
     $b = $this->m->signBoth($this->m->collect($this->m->pickupB));
     $b->forceFill(['manifest_status_id' => ManifestStatus::query()->where('code', 'IN_TRANSIT')->value('id')])->save();
 
-    guardUnload($this)->assertOk()->assertJsonPath('collection_route.stops.2.execution_status', 'UNLOADED');
+    guardUnload($this)->assertOk()->assertJsonPath('reception.status', 'OPEN');
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
+
+    expect($this->m->unload->fresh()->execution_status)->toBe('UNLOADED');
 });
 
 test('US2-3: las NOT_COLLECTED no se exigen; Recogido sigue siendo posible sin firma (FR-015)', function () {

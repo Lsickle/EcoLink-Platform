@@ -100,11 +100,11 @@ En los tres endpoints (GET, POST y withdraw), quien programa debe seguir autoriz
 ```json
 { "eligible": [{ "waste_treatment_approval_id": 55, "waste": { "id": 9, "name": "Aceites usados", "code": "RES-0101" },
                  "treatment": { "name": "Incineración" }, "treatment_plant": { "id": 27, "name": "Planta Mosquera" } | null,
-                 "plant_in_route": true }],
+                 "plant_in_route": true, "unload_stop_ids": [41] }],
   "unload_stops": [{ "id": 41, "stop_sequence": 4, "branch": { "id": 27, "name": "Planta Mosquera" } }] }
 ```
 
-`treatment_plant` es `null` cuando la planta no se debe ver (cadena o delegada, D9/D10). `unload_stops` trae los descargues del recorrido válidos para el ítem (en cadena, solo los de `unloadScope`).
+`treatment_plant` es `null` cuando la planta no se debe ver (cadena o delegada, D9/D10). `unload_stops` trae los descargues del recorrido válidos para el ítem (en cadena, solo los de `unloadScope`). `unload_stop_ids` (spec 015, aclaración 16): los de `unload_stops` válidos para ese residuo, sin la planta de otro gestor.
 
 ### POST `/collection-routes/{route}/stops/{stop}/additional-wastes` (nuevo, FR-030 a FR-032)
 
@@ -114,7 +114,7 @@ En los tres endpoints (GET, POST y withdraw), quien programa debe seguir autoriz
 
 → 201 `{ collection_route, warnings: [{ code: "PLANT_NOT_TREATMENT_BRANCH", message }] }`.
 
-422 si quien programa ya no está autorizado (`CARRIER_NOT_AUTHORIZED`), si el residuo no es elegible (`NOT_ELIGIBLE`), ya está en el punto (`ALREADY_IN_STOP`), la parada tiene manifiesto (`MANIFEST_EXISTS`) o el descargue no es válido (`INVALID_UNLOAD_STOP`). Avisa a la planta por correo si su Solicitud de Descargue ya estaba aprobada (sin cambiar su estado ni su cita).
+422 si quien programa ya no está autorizado (`CARRIER_NOT_AUTHORIZED`), si el residuo no es elegible (`NOT_ELIGIBLE`), ya está en el punto (`ALREADY_IN_STOP`), la parada tiene manifiesto (`MANIFEST_EXISTS`) o el descargue no es válido (`INVALID_UNLOAD_STOP`). Spec 015 (aclaración 16): si el descargue es la planta de otro gestor, 422 `PLANT_NOT_TREATMENT_BRANCH` (ya no advertencia; ver contracts §8 de la 015). Avisa a la planta por correo si su Solicitud de Descargue ya estaba aprobada (sin cambiar su estado ni su cita).
 
 ### POST `/collection-routes/{route}/stops/{stop}/additional-wastes/{item}/withdraw` (nuevo, FR-035)
 

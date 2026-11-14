@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (US1, T013, FR-002 a FR-009, CU-037.3, CU-035.5, RN-186):
 // llegada y salida por punto, con orden estricto en cada punto (aclaración 4)
@@ -61,16 +62,18 @@ test('FR-005: una segunda llegada -> 422 ALREADY_RECORDED con la hora existente 
         ->and(TransportRouteCheckpoint::query()->where('transport_route_stop_id', $this->m->pickupA->id)->count())->toBe(1);
 });
 
-test('FR-006: collect, not-collected y unload sin llegada -> 422 ARRIVAL_REQUIRED, sin cambiar la parada', function () {
+test('FR-006: collect, not-collected y la recepción del descargue sin llegada -> 422 ARRIVAL_REQUIRED, sin cambiar la parada', function () {
     cpPost($this, $this->m->pickupA, 'collect', ['items' => $this->m->items($this->m->pickupA)])
         ->assertUnprocessable()->assertJsonPath('code', 'ARRIVAL_REQUIRED');
     cpPost($this, $this->m->pickupB, 'not-collected', ['reason' => 'Cerrado.'])
         ->assertUnprocessable()->assertJsonPath('code', 'ARRIVAL_REQUIRED');
-    cpPost($this, $this->m->unload, 'unload')
+    // Spec 015 (FR-016, T012): "Descargado" pasó a la recepción del punto, con la misma exigencia.
+    UnloadReceptionScenario::receptionResponse($this, $this->m->unload, $this->m->s->gestorUser)
         ->assertUnprocessable()->assertJsonPath('code', 'ARRIVAL_REQUIRED');
 
     expect($this->m->pickupA->fresh()->execution_status)->toBe('PENDING')
-        ->and($this->m->pickupB->fresh()->execution_status)->toBe('PENDING');
+        ->and($this->m->pickupB->fresh()->execution_status)->toBe('PENDING')
+        ->and($this->m->unload->fresh()->unloadReception)->toBeNull();
 });
 
 test('FR-007 / FR-008: depart sin llegada -> ARRIVAL_REQUIRED; sin resultado -> OUTCOME_REQUIRED; Recogido sin firmar -> MANIFEST_NOT_SIGNED; firmado -> 200', function () {
@@ -111,8 +114,10 @@ test('FR-002 / R4: llegada y salida en un descargue, sin orden obligatorio entre
     $this->m->signBoth($this->m->collect($this->m->pickupA));
 
     $this->m->arrive($this->m->unload)->assertOk();
-    $this->m->depart($this->m->unload)->assertUnprocessable()->assertJsonPath('code', 'OUTCOME_REQUIRED');
-    cpPost($this, $this->m->unload, 'unload')->assertOk();
+    // Spec 015 (aclaración 8, FR-014a): un descargue sin recepción cerrada no sale.
+    $this->m->depart($this->m->unload)->assertUnprocessable()->assertJsonPath('code', 'RECEPTION_NOT_CLOSED');
+    // Spec 015 (FR-016, T012, T023): el descargue se cierra en la recepción del punto (declarar, pesar y firmar).
+    UnloadReceptionScenario::unload($this, $this->m->unload, $this->m->s->gestorUser);
     $this->m->depart($this->m->unload)->assertOk();
 
     expect(cpActive($this->m->unload, 'ARRIVAL'))->not->toBeNull()

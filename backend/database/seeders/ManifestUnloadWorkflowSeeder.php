@@ -100,6 +100,13 @@ class ManifestUnloadWorkflowSeeder extends Seeder
             $this->createTransition($version->id, $fromStatus, 'CANCELLED', roleId: $operaciones->id, retiredRoleIds: [$logistica->id]);
         }
 
+        // Spec 015 (T029, aclaración 15): la planta vuelve a pesar antes de
+        // las dos firmas -> el MDE del recorrido se anula (automática, la
+        // dispara `UnloadReceptionService::reweigh()`).
+        foreach (['GENERATED', 'PARTIALLY_SIGNED'] as $fromStatus) {
+            $this->createTransition($version->id, $fromStatus, 'VOIDED', isAutomatic: true);
+        }
+
         WorkflowEntityBinding::query()->updateOrCreate(
             ['entity_table' => 'manifest_unloads', 'status_column' => 'manifest_status_id'],
             ['workflow_id' => $workflow->id, 'status_catalog_table' => 'manifest_statuses'],

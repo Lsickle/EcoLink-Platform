@@ -34,6 +34,11 @@ class UnloadRequestStatusSeeder extends Seeder
         // Spec 012 (research R5, D5): planta que sale de un recorrido o
         // recorrido cancelado.
         'CANCELLED' => ['Cancelada', 6, false, true],
+        // Spec 015 (T028a, aclaración 11): la UR de la planta de un gestor
+        // externo (de referencia, no usa EcoLink) no espera decisión de nadie;
+        // se cierra al cerrar la recepción con el comprobante del gestor.
+        'EXTERNAL' => ['Gestor externo, sin aprobación en EcoLink', 7, false, false],
+        'EXTERNAL_CLOSED' => ['Cerrada con el comprobante del gestor externo', 8, false, true],
     ];
 
     public function run(): void

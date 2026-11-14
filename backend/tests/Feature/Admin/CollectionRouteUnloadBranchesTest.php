@@ -110,3 +110,34 @@ test('organization_id prohibido para quien no es EcoLink', function () {
     crubList($this, $this->s->gestorUser, [], ['organization_id' => Organization::factory()->create()->id])
         ->assertUnprocessable()->assertJsonValidationErrors('organization_id');
 });
+
+/** Spec 015 (aclaración 16): el Subgestor también trata residuos (rol GESTOR activo). */
+function crubMakeSubgestorGestor($test): void
+{
+    \App\Models\OrganizationBusinessRole::query()->create([
+        'organization_id' => $test->s->subgestor->id,
+        'business_role_id' => \App\Models\BusinessRole::query()->where('code', 'GESTOR')->value('id'),
+        'assigned_at' => now(), 'is_active' => true, 'operates_in_platform' => true,
+    ]);
+}
+
+test('aclaración 16: no ofrece la planta de otro gestor para las recolecciones dadas (cadena con Subgestor que trata residuos)', function () {
+    crubMakeSubgestorGestor($this);
+
+    expect(crubIds(crubList($this, $this->s->subgestorUser, [$this->s->requestC->id])))
+        ->toEqualCanonicalizing([$this->s->plant1->id]);
+});
+
+test('aclaración 16: una planta se ofrece si sirve al menos a una de las recolecciones (la delegada con planta del Subgestor)', function () {
+    crubMakeSubgestorGestor($this);
+
+    expect(crubIds(crubList($this, $this->s->subgestorUser, [$this->s->requestC->id, $this->s->requestCDelegated->id])))
+        ->toContain($this->s->subgestorPlant->id, $this->s->subgestorBase->id, $this->s->plant1->id);
+});
+
+test('aclaración 16: sin recolecciones no hay contexto y se listan las sedes propias (el 422 queda al guardar)', function () {
+    crubMakeSubgestorGestor($this);
+
+    expect(crubIds(crubList($this, $this->s->subgestorUser)))
+        ->toEqualCanonicalizing([$this->s->subgestorPlant->id, $this->s->subgestorBase->id]);
+});

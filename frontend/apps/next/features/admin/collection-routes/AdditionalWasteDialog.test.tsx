@@ -114,6 +114,61 @@ describe('AdditionalWasteDialog', () => {
     expect(props.onDone).toHaveBeenCalledWith(result)
   })
 
+  // Spec 015 (aclaración 16, contracts 014 §3 `unload_stop_ids`): el
+  // descargue que no es válido para el residuo elegido queda deshabilitado.
+  test('deshabilita los descargues no válidos para el residuo y propone el único válido', async () => {
+    listMock.mockResolvedValue(
+      options({
+        eligible: [eligible({ unload_stop_ids: [906] }), eligible({ waste_treatment_approval_id: 56, waste: { id: 10, name: 'Baterías', code: null }, treatment: { name: 'Aprovechamiento' }, unload_stop_ids: [905, 906] })],
+        unload_stops: [
+          { id: 905, stop_sequence: 2, branch: { id: 27, name: 'Planta Mosquera' } },
+          { id: 906, stop_sequence: 3, branch: { id: 30, name: 'Planta Funza' } },
+        ],
+      })
+    )
+    renderDialog()
+    fireEvent.click(await screen.findByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Aceites usados (RES-0101) · Incineración' }))
+    const unloadCombo = screen.getByRole('combobox', { name: /Punto de descargue/ })
+    expect(unloadCombo).toHaveTextContent('Parada 3 · Planta Funza')
+    fireEvent.click(unloadCombo)
+    const invalid = await screen.findByRole('option', { name: /Parada 2 · Planta Mosquera/ })
+    expect(invalid).toHaveAttribute('aria-disabled', 'true')
+    expect(invalid).toHaveTextContent('no válido para este residuo')
+    expect(screen.getByRole('option', { name: 'Parada 3 · Planta Funza' })).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('al cambiar a un residuo para el que el descargue elegido no es válido, lo limpia', async () => {
+    listMock.mockResolvedValue(
+      options({
+        eligible: [eligible({ unload_stop_ids: [905, 906] }), eligible({ waste_treatment_approval_id: 56, waste: { id: 10, name: 'Baterías', code: null }, treatment: { name: 'Aprovechamiento' }, unload_stop_ids: [906] })],
+        unload_stops: [
+          { id: 905, stop_sequence: 2, branch: { id: 27, name: 'Planta Mosquera' } },
+          { id: 906, stop_sequence: 3, branch: { id: 30, name: 'Planta Funza' } },
+        ],
+      })
+    )
+    renderDialog()
+    fireEvent.click(await screen.findByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Aceites usados (RES-0101) · Incineración' }))
+    fireEvent.click(screen.getByRole('combobox', { name: /Punto de descargue/ }))
+    await pick(await screen.findByRole('option', { name: 'Parada 2 · Planta Mosquera' }))
+    expect(screen.getByRole('combobox', { name: /Punto de descargue/ })).toHaveTextContent('Parada 2 · Planta Mosquera')
+    fireEvent.click(screen.getByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Baterías · Aprovechamiento' }))
+    expect(screen.getByRole('combobox', { name: /Punto de descargue/ })).toHaveTextContent('Parada 3 · Planta Funza')
+  })
+
+  test('sin descargue válido para el residuo elegido lo avisa y no deja agregar', async () => {
+    listMock.mockResolvedValue(options({ eligible: [eligible({ unload_stop_ids: [] })] }))
+    renderDialog()
+    fireEvent.click(await screen.findByRole('combobox', { name: /Residuo/ }))
+    await pick(await screen.findByRole('option', { name: 'Aceites usados (RES-0101) · Incineración' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Ningún punto de descargue del recorrido es válido para este residuo')
+    expect(screen.queryByRole('combobox', { name: /Punto de descargue/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Agregar residuo' })).toBeDisabled()
+  })
+
   test('exige elegir el residuo', async () => {
     listMock.mockResolvedValue(options())
     renderDialog()

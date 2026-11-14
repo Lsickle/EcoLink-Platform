@@ -5,13 +5,7 @@ namespace App\Services;
 use App\Models\File;
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadSignature;
-use Barryvdh\DomPDF\Facade\Pdf;
-use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\File as Filesystem;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use InvalidArgumentException;
-use Throwable;
 
 /**
  * Spec 013 (research R1, R9; FR-008, FR-009, FR-010): arma el PDF del
@@ -35,6 +29,10 @@ use Throwable;
  * Todas las horas, firmas incluidas, en hora de Bogotá: se ignora el
  * `timezone` de la instantánea (aclaración 11).
  *
+ * Spec 015 (T006): dompdf, "Página X de Y", el guardado con huella y la
+ * verificación de bytes viven en `PdfDocumentRenderer`, común con el
+ * manifiesto de descargue; esta clase conserva la plantilla del cargue.
+ *
  * Aclaración 41 (T061a, M5): en un manifiesto de reemplazo esa fila se
  * rotula "Hora de recolección" (`$isReplacement`): conserva la hora de la
  * recolección original, no la de su generación. La instantánea no cambia.
@@ -46,7 +44,7 @@ final class ManifestLoadPdfRenderer
     public const CATEGORY_SIGNATURE = 'SIGNATURE';
 
     /** Spec 014 (FR-027, aclaración 11). */
-    public const DISPLAY_TIMEZONE = 'America/Bogota';
+    public const DISPLAY_TIMEZONE = PdfDocumentRenderer::DISPLAY_TIMEZONE;
 
     private const ROLE_LABELS = [
         ManifestLoadSignature::ROLE_REPRESENTATIVE => 'Encargado del Generador',
@@ -108,31 +106,15 @@ final class ManifestLoadPdfRenderer
     }
 
     /**
+     * Spec 015 (T006): la hoja carta y el "Página X de Y" los pone
+     * `PdfDocumentRenderer`, común con el manifiesto de descargue.
+     *
      * @param  array<string, mixed>  $snapshot
      * @param  list<array<string, mixed>>  $signatures
      */
     public static function renderPdf(array $snapshot, array $signatures, string $documentHash, bool $isReplacement = false): string
     {
-        Filesystem::ensureDirectoryExists(storage_path('fonts'));
-        Filesystem::ensureDirectoryExists(storage_path('app/dompdf-tmp'));
-
-        $pdf = Pdf::loadHTML(self::renderHtml($snapshot, $signatures, $documentHash, $isReplacement))->setPaper('letter');
-        $pdf->render();
-
-        // v2: "Página X de Y". El total no existe en CSS para dompdf (counter(pages)
-        // sale en 0); page_text lo sustituye cuando ya están todas las páginas.
-        // Va a la derecha de la segunda línea del pie (márgenes del @page: 14 mm a
-        // los lados, 22 mm abajo; pie a 16 mm bajo el contenido, 12 mm de alto).
-        $dompdf = $pdf->getDomPDF();
-        $canvas = $dompdf->getCanvas();
-        $font = $dompdf->getFontMetrics()->getFont('DejaVu Sans');
-        $size = 7.5;
-        $millimetre = 72 / 25.4;
-        $widest = $dompdf->getFontMetrics()->getTextWidth('Página 999 de 999', $font, $size);
-        $footerTop = $canvas->get_height() - 22 * $millimetre + 16 * $millimetre - 12 * $millimetre;
-        $canvas->page_text($canvas->get_width() - 14 * $millimetre - $widest, $footerTop + 4 + $size * 1.15, 'Página {PAGE_NUM} de {PAGE_COUNT}', $font, $size, [0.29, 0.333, 0.388]);
-
-        return $pdf->output();
+        return PdfDocumentRenderer::renderPdf(self::renderHtml($snapshot, $signatures, $documentHash, $isReplacement));
     }
 
     /**
@@ -161,79 +143,44 @@ final class ManifestLoadPdfRenderer
      */
     public static function verifiedBytes(ManifestLoad $manifest): ?string
     {
-        $file = $manifest->pdfFile;
-
-        if ($file === null || $manifest->pdf_sha256 === null) {
-            return null;
-        }
-
-        $bytes = Storage::disk($file->storage_provider)->get($file->storage_path);
-
-        if ($bytes === null) {
-            return null;
-        }
-
-        $hash = hash('sha256', $bytes);
-
-        return hash_equals((string) $manifest->pdf_sha256, $hash) && hash_equals((string) $file->file_hash_sha256, $hash) ? $bytes : null;
+        return PdfDocumentRenderer::verifiedBytes($manifest->pdfFile, $manifest->pdf_sha256);
     }
 
     /** Borra un archivo escrito cuya transacción se revirtió (R1.1). */
     public static function deleteWritten(string $path): void
     {
-        try {
-            Storage::disk(self::disk())->delete($path);
-        } catch (Throwable $exception) {
-            report($exception);
-        }
+        PdfDocumentRenderer::deleteWritten($path);
     }
 
     public static function disk(): string
     {
-        return (string) config('filesystems.manifests_disk', 'manifests');
+        return PdfDocumentRenderer::disk();
     }
 
     /**
      * Ruta siempre generada por el servidor (R9):
-     * `manifests/{org}/{yyyy}/{manifest_uuid}/{prefijo}-{uuid}.{ext}`.
+     * `manifests/{org}/{yyyy}/{manifest_uuid}/{prefijo}-{uuid}.{ext}`, con la
+     * carpeta de la transportadora. Spec 015 (T006): lo hace `PdfDocumentRenderer`.
      *
      * @param  array<string, mixed>  $metadata
      */
     private static function storeArtifact(ManifestLoad $manifest, string $category, string $bytes, string $prefix, string $extension, string $mime, string $originalName, array $metadata): File
     {
-        $uuid = (string) Str::uuid();
-        $year = ($manifest->created_at ?? Carbon::now())->format('Y');
-        $storedFilename = "{$prefix}-{$uuid}.{$extension}";
-        $path = "manifests/{$manifest->carrier_organization_id}/{$year}/{$manifest->uuid}/{$storedFilename}";
-        $disk = self::disk();
-
-        Storage::disk($disk)->put($path, $bytes);
-
-        try {
-            return File::query()->create([
-                'tenant_organization_id' => $manifest->tenant_organization_id,
-                'entity_type' => 'MANIFEST_LOAD',
-                'entity_id' => $manifest->id,
-                'file_category' => $category,
-                'original_filename' => $originalName,
-                'stored_filename' => $storedFilename,
-                'file_extension' => $extension,
-                'mime_type' => $mime,
-                'file_size_bytes' => strlen($bytes),
-                'file_hash_sha256' => hash('sha256', $bytes),
-                'storage_provider' => $disk,
-                'storage_path' => $path,
-                'visibility_level' => 'INTERNAL',
-                'version_number' => 1,
-                'uploaded_at' => now(),
-                'is_active' => true,
-                'metadata' => $metadata,
-            ]);
-        } catch (Throwable $exception) {
-            self::deleteWritten($path);
-
-            throw $exception;
-        }
+        return PdfDocumentRenderer::store(
+            entityType: 'MANIFEST_LOAD',
+            entityId: $manifest->id,
+            tenantOrganizationId: $manifest->tenant_organization_id,
+            folderOrganizationId: $manifest->carrier_organization_id,
+            documentUuid: $manifest->uuid,
+            documentCreatedAt: $manifest->created_at,
+            category: $category,
+            bytes: $bytes,
+            prefix: $prefix,
+            extension: $extension,
+            mime: $mime,
+            originalName: $originalName,
+            metadata: $metadata,
+        );
     }
 
     /**
@@ -258,10 +205,6 @@ final class ManifestLoadPdfRenderer
     /** Spec 014 (FR-027): siempre en hora de Bogotá; "—" sin valor. */
     private static function local(mixed $value): string
     {
-        if ($value === null || $value === '') {
-            return '—';
-        }
-
-        return Carbon::parse($value)->setTimezone(self::DISPLAY_TIMEZONE)->format('d/m/Y H:i');
+        return PdfDocumentRenderer::local($value);
     }
 }

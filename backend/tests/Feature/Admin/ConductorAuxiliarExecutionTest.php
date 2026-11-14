@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 014 (US3, T033, FR-022, FR-022b, FR-023, research R7): el
 // Conductor/Auxiliar ejecuta en el punto SOLO su recorrido y firma o ve
@@ -81,7 +82,8 @@ test('FR-022 / FR-022b: en su recorrido el conductor llega, marca Recogido con c
     caePost($this, $this->auxiliar, $m->pickupB, 'depart')->assertOk();
 
     caePost($this, $this->conductor, $m->unload, 'arrive')->assertOk();
-    caePost($this, $this->conductor, $m->unload, 'unload')->assertOk();
+    // Spec 015 (FR-016, T012): el conductor abre la recepción del punto y la cierra.
+    UnloadReceptionScenario::unload($this, $m->unload, $this->conductor);
     caePost($this, $this->conductor, $m->unload, 'depart')->assertOk()->assertJsonPath('collection_route.status.code', 'FIN');
 });
 
@@ -95,6 +97,7 @@ test('FR-022: las mismas acciones en un recorrido no asignado de su organizació
     caePost($this, $this->outsider, $m->pickupA, 'not-collected', ['reason' => 'Sede cerrada'])->assertForbidden();
     caePost($this, $this->outsider, $m->pickupA, 'depart')->assertForbidden();
     caePost($this, $this->outsider, $m->unload, 'unload')->assertForbidden();
+    UnloadReceptionScenario::receptionResponse($this, $m->unload, $this->outsider)->assertForbidden();
 });
 
 test('FR-023: un conductor de otra organización -> 403 en ejecución y en el manifiesto', function () {

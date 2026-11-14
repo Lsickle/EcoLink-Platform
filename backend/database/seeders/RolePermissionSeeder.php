@@ -68,6 +68,11 @@ class RolePermissionSeeder extends Seeder
         'plant_reception_schedules.read', 'plant_reception_schedules.manage',
         'gestor_carrier_authorizations.read', 'gestor_carrier_authorizations.create', 'gestor_carrier_authorizations.revoke',
         'manifest_unloads.read', 'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.sign', 'manifest_unloads.cancel',
+        // Spec 015 (data-model §8, R9): registrar el peso recibido en la planta y firmar como receptor.
+        'unload_receptions.weigh',
+        // Spec 015 (US5, contracts §3): tolerancia de descargue de la propia
+        // organización (T029, T9: antes `organizations.update`).
+        'organizations.update_unload_tolerance',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
     ];
@@ -208,6 +213,12 @@ class RolePermissionSeeder extends Seeder
      * Consecuencia: si alguien reasigna uno de estos 4 a LOGÍSTICA desde la
      * UI, el siguiente `db:seed` lo vuelve a retirar.
      */
+    private const ADMINISTRADOR_RETIRED_PERMISSION_CODES = [
+        // Spec 015, T029 (hallazgo T9): renombrado a
+        // `organizations.update_unload_tolerance`.
+        'organizations.update',
+    ];
+
     private const LOGISTICA_RETIRED_PERMISSION_CODES = [
         'unload_requests.decide',
         'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.cancel',
@@ -287,6 +298,9 @@ class RolePermissionSeeder extends Seeder
         // Completo: crea, inspecciona, genera, firma como receptor, cierra y
         // cancela el manifiesto de descargue.
         'manifest_unloads.read', 'manifest_unloads.create', 'manifest_unloads.update', 'manifest_unloads.sign', 'manifest_unloads.cancel',
+        // Spec 015 (data-model §8, R9, FR-005): la planta registra el peso
+        // recibido de cada grupo y firma el manifiesto MDE como receptor.
+        'unload_receptions.weigh',
         // El selector de `receiver_person_id` (firmante receptor) usa
         // ContactSearchSelect -- misma omisión que ya causó un bug en
         // LOGÍSTICA (ver su `contacts.read`).
@@ -359,6 +373,7 @@ class RolePermissionSeeder extends Seeder
     {
         $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
         $this->assignPermissions($administrador, self::ADMINISTRADOR_PERMISSION_CODES);
+        $this->retirePermissions($administrador, self::ADMINISTRADOR_RETIRED_PERMISSION_CODES);
 
         $logistica = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
         $this->assignPermissions($logistica, self::LOGISTICA_PERMISSION_CODES);

@@ -21,11 +21,26 @@ import {
   uploadFile,
   type AdminFile,
   type AdminManifestUnloadDetail,
+  type RouteManifestUnload,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { FileDownloadButton } from '../FileDownloadButton'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { RouteManifestUnloadDetail } from './RouteManifestUnloadDetail'
+
+const MANIFEST_UNLOAD_VIEW_PERMISSIONS = [
+  'manifest_unloads.read',
+  'unload_receptions.weigh',
+  'transport_routes.execute',
+  'transport_routes.read_assigned',
+  'transport_schedules.read',
+]
+
+/** Spec 015: un MDE de recorrido trae `content` (instantánea) y `signatures`. */
+function isRouteManifestUnload(value: AdminManifestUnloadDetail | RouteManifestUnload): value is RouteManifestUnload {
+  return 'content' in value && 'signatures' in value
+}
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -131,9 +146,12 @@ type ItemDraft = {
  */
 export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloadId: number | string }) {
   const { user } = useAuth()
-  const { isAuthorized } = useRequireAuth('manifest_unloads.read')
+  // Spec 015 (T033): el MDE de un recorrido lo abren también la planta
+  // (`unload_receptions.weigh`), la tripulación y Logística; el backend decide (403).
+  const { isAuthorized } = useRequireAuth(MANIFEST_UNLOAD_VIEW_PERMISSIONS)
 
   const [detail, setDetail] = useState<AdminManifestUnloadDetail | null>(null)
+  const [routeManifest, setRouteManifest] = useState<RouteManifestUnload | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -155,7 +173,14 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
 
   function reload() {
     return fetchManifestUnload(manifestUnloadId).then((result) => {
-      setDetail(result.manifest_unload)
+      const loaded = result.manifest_unload as AdminManifestUnloadDetail | RouteManifestUnload
+      if (isRouteManifestUnload(loaded)) {
+        setRouteManifest(loaded)
+        setDetail(null)
+      } else {
+        setDetail(loaded)
+        setRouteManifest(null)
+      }
       setLoadError(null)
     })
   }
@@ -177,8 +202,10 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthorized, manifestUnloadId])
 
+  // Evidencias fotográficas: solo del flujo de la Fase 5 (el MDE de recorrido no las usa).
+  const isLegacyManifest = detail !== null
   useEffect(() => {
-    if (!isAuthorized) return
+    if (!isAuthorized || !isLegacyManifest) return
     let cancelled = false
     fetchManifestUnloadFiles(manifestUnloadId)
       .then((result) => {
@@ -190,7 +217,7 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, manifestUnloadId])
+  }, [isAuthorized, isLegacyManifest, manifestUnloadId])
 
   useEffect(() => {
     if (!detail) return
@@ -322,6 +349,18 @@ export function ManifestUnloadDetailScreen({ manifestUnloadId }: { manifestUnloa
   if (!isAuthorized || isLoading) {
     return (
       <EcoLinkSpinner />
+    )
+  }
+
+  if (routeManifest) {
+    return (
+      <RouteManifestUnloadDetail
+        manifest={routeManifest}
+        onChange={setRouteManifest}
+        onReload={() => {
+          void reload().catch((error) => setLoadError(error instanceof Error ? error.message : 'Error inesperado.'))
+        }}
+      />
     )
   }
 

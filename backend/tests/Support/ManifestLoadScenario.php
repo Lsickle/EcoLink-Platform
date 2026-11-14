@@ -84,6 +84,15 @@ final class ManifestLoadScenario
     }
 
     /**
+     * Spec 015 (T025a, aclaración 9): delegada del Subgestor con descargue en
+     * `$plant` (p. ej. la sede del tratamiento del gestor de referencia).
+     */
+    public function withDelegatedFlowTo(\App\Models\Branch $plant): self
+    {
+        return $this->subgestorRoute($this->s->requestCDelegated, $plant);
+    }
+
+    /**
      * @param  list<float|int>|float  $quantities  una por ítem, o un factor sobre lo programado
      */
     public function collect(TransportRouteStop $stop, array|float $quantities = 1.0, ?User $actor = null): ManifestLoad

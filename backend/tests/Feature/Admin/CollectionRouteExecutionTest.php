@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CollectionRouteScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\UnloadReceptionScenario;
 
 // Spec 012 US6 (FR-027 a FR-030, research R6, T063): ejecución desde la web.
 
@@ -109,13 +110,17 @@ test('FR-029: Descargado solo con sus recolecciones resueltas; la UR toma las ca
     ceAct($this, 'start')->assertOk();
     ceAct($this, "stops/{$this->pickupA->id}/collect", ['items' => ceItems($this->pickupA, 0.5)])->assertOk();
 
-    $response = ceAct($this, "stops/{$this->unload->id}/unload")->assertUnprocessable();
+    // Spec 015 (FR-016, T012): las exigencias del "Descargado" las valida ahora la recepción del punto.
+    ManifestLoadScenario::ensureArrived($this, $this->unload, $this->s->gestorUser);
+    $response = UnloadReceptionScenario::receptionResponse($this, $this->unload, $this->s->gestorUser)->assertUnprocessable();
     expect($response->json('errors.stops.0'))->toContain('2');
 
     ceAct($this, "stops/{$this->pickupB->id}/not-collected", ['reason' => 'Sin residuos.'])->assertOk();
     // Spec 013 (RN-193): el descargue exige el manifiesto firmado.
     ManifestLoadScenario::signCollected($this, $this->pickupA, $this->s->gestorUser);
-    ceAct($this, "stops/{$this->unload->id}/unload")->assertOk()->assertJsonPath('collection_route.stops.2.execution_status', 'UNLOADED');
+    UnloadReceptionScenario::unload($this, $this->unload, $this->s->gestorUser);
+    $this->actingAs($this->s->gestorUser)->getJson("/api/admin/collection-routes/{$this->route->id}")->assertOk()
+        ->assertJsonPath('collection_route.stops.2.execution_status', 'UNLOADED');
 
     $lines = UnloadRequest::query()->where('transport_route_id', $this->route->id)->sole()->items()->where('is_active', true)->get();
     expect($lines)->toHaveCount(1)
@@ -133,7 +138,7 @@ test('FR-030 / spec 014 FR-010: no finaliza mientras falte la salida de algún p
     // Spec 013 (RN-193): el descargue exige los manifiestos firmados.
     ManifestLoadScenario::signCollected($this, $this->pickupA, $this->s->gestorUser);
     ManifestLoadScenario::signCollected($this, $this->pickupB, $this->s->gestorUser);
-    ceAct($this, "stops/{$this->unload->id}/unload")->assertOk();
+    UnloadReceptionScenario::unload($this, $this->unload, $this->s->gestorUser);
     // Todas resueltas pero sin salidas: sigue En ruta.
     expect($this->route->fresh()->statusCode())->toBe('EJEC');
     ManifestLoadScenario::departAll($this, $this->s->gestorUser, $this->pickupA, $this->pickupB)->assertJsonPath('collection_route.status.code', 'EJEC');
@@ -154,6 +159,7 @@ test('403 a quien no programa; 409 por versión; una parada de otro recorrido ->
     $foreignStop = TransportRouteStop::factory()->unload($this->s->plant1)->create(['transport_route_id' => $other->id, 'stop_sequence' => 1]);
 
     ceAct($this, "stops/{$foreignStop->id}/unload")->assertNotFound();
+    $this->actingAs($this->s->gestorUser)->getJson("/api/admin/collection-routes/{$this->route->id}/stops/{$foreignStop->id}/reception")->assertNotFound();
 });
 
 test('FR-027: En ruta exige al menos una recolección activa; el recorrido Confirmado que quedó vacío sigue Confirmado', function () {

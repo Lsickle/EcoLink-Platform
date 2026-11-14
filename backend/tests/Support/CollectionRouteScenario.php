@@ -27,6 +27,7 @@ use Database\Seeders\CancellationReasonSeeder;
 use Database\Seeders\CarteraStatusSeeder;
 use Database\Seeders\ManifestLoadWorkflowSeeder;
 use Database\Seeders\ManifestStatusSeeder;
+use Database\Seeders\ManifestUnloadWorkflowSeeder;
 use Database\Seeders\MeasurementUnitSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -151,6 +152,8 @@ final class CollectionRouteScenario
             TransportRouteWorkflowSeeder::class, UnloadRequestStatusSeeder::class, UnloadRequestWorkflowSeeder::class,
             // Spec 013: "Recogido" genera el manifiesto de cargue.
             ManifestStatusSeeder::class, ManifestLoadWorkflowSeeder::class,
+            // Spec 015 (US2): pesar genera el manifiesto de descargue y las firmas lo avanzan.
+            ManifestUnloadWorkflowSeeder::class,
         ] as $seeder) {
             $test->seed($seeder);
         }

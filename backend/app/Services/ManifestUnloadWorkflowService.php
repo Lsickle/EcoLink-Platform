@@ -34,7 +34,16 @@ use Illuminate\Validation\ValidationException;
  */
 class ManifestUnloadWorkflowService
 {
-    public static function transition(ManifestUnload $manifestUnload, User $actor, string $toCode): ManifestUnload
+    /**
+     * Spec 015 (T021, T022): `$authorizeActor = false` y `$attributes` para
+     * las transiciones que dispara un servicio (emisión al pesar y firmas del
+     * manifiesto del recorrido), igual que `ManifestLoadWorkflowService`: el
+     * permiso ya lo validó su política y los atributos se guardan en la misma
+     * escritura que el estado.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public static function transition(ManifestUnload $manifestUnload, User $actor, string $toCode, bool $authorizeActor = true, array $attributes = []): ManifestUnload
     {
         $manifestUnload->loadMissing('manifestStatus');
         $fromCode = $manifestUnload->manifestStatus?->code;
@@ -58,12 +67,14 @@ class ManifestUnloadWorkflowService
             ]);
         }
 
-        self::assertActorAuthorizedForTransition($actor, $transition);
+        if ($authorizeActor) {
+            self::assertActorAuthorizedForTransition($actor, $transition);
+        }
 
         $statusId = self::resolveManifestStatusId($toCode);
 
-        return DB::transaction(function () use ($manifestUnload, $actor, $fromCode, $toCode, $statusId) {
-            $attributes = ['manifest_status_id' => $statusId];
+        return DB::transaction(function () use ($manifestUnload, $actor, $fromCode, $toCode, $statusId, $attributes) {
+            $attributes = [...$attributes, 'manifest_status_id' => $statusId];
 
             // Mismo criterio EXACTO que `ManifestLoadWorkflowService`: apaga
             // `is_active` SOLO al llegar a `CANCELLED` (libera el
@@ -72,7 +83,8 @@ class ManifestUnloadWorkflowService
             // Deliberadamente NO se hace lo mismo al llegar a `CLOSED` -- es
             // el cierre exitoso del ciclo, no debe liberar la unicidad para
             // un segundo manifiesto sobre la misma solicitud de descargue.
-            if ($toCode === 'CANCELLED') {
+            // Spec 015 (aclaración 15): VOIDED también, para el MDE de reemplazo.
+            if ($toCode === 'CANCELLED' || $toCode === 'VOIDED') {
                 $attributes['is_active'] = false;
             }
 

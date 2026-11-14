@@ -68,8 +68,10 @@ class CollectionStopAdditionalWaste
         // D9/D10 (P1): la planta del tratamiento solo en el flujo directo.
         $plantVisible = ManifestLoadIssuer::flowIsDirect($stop->transportSchedule?->wasteServiceRequest);
 
+        $serviceRequest = $stop->transportSchedule?->wasteServiceRequest;
+
         return [
-            'eligible' => self::eligibleApprovals($stop)->map(function (WasteTreatmentApproval $approval) use ($plantVisible, $routePlantIds) {
+            'eligible' => self::eligibleApprovals($stop)->map(function (WasteTreatmentApproval $approval) use ($plantVisible, $routePlantIds, $route, $serviceRequest, $unloadStops) {
                 $plant = $approval->branchTreatment?->branch;
 
                 return [
@@ -78,6 +80,10 @@ class CollectionStopAdditionalWaste
                     'treatment' => ['name' => $approval->branchTreatment?->treatment?->name],
                     'treatment_plant' => $plantVisible && $plant !== null ? ['id' => $plant->id, 'name' => $plant->name] : null,
                     'plant_in_route' => $plant !== null && in_array((int) $plant->id, $routePlantIds, true),
+                    // Spec 015 (aclaración 16): descargues de `unload_stops` válidos para ESTE residuo (sin la planta de otro gestor).
+                    'unload_stop_ids' => $unloadStops
+                        ->reject(fn (TransportRouteStop $unload) => self::isPlantOfOtherGestor($route, $serviceRequest, $approval, $unload))
+                        ->pluck('id')->values()->all(),
                 ];
             })->values()->all(),
             'unload_stops' => $unloadStops->map(fn (TransportRouteStop $unload) => [
@@ -114,6 +120,11 @@ class CollectionStopAdditionalWaste
 
             if ($unloadStop === null) {
                 throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::INVALID_UNLOAD_STOP, 'unload_stop_id', 'El punto de descargue indicado no es válido para esta recolección.');
+            }
+
+            // Spec 015 (aclaración 16): la planta de otro gestor bloquea; el resto de diferencias sigue como advertencia.
+            if (self::isPlantOfOtherGestor($locked, $serviceRequest, $approval, $unloadStop)) {
+                throw CollectionRouteCheckpointRejected::because(CollectionRouteEditor::PLANT_NOT_TREATMENT_BRANCH, 'unload_stop_id', CollectionRouteEditor::PLANT_OF_OTHER_GESTOR_MESSAGE);
             }
 
             $unloadRequest = UnloadRequest::query()->whereKey($unloadStop->unload_request_id)->lockForUpdate()->firstOrFail();
@@ -329,6 +340,23 @@ class CollectionStopAdditionalWaste
         $treatmentBranchId = $approval->branchTreatment?->branch_id;
 
         return $treatmentBranchId !== null && (int) $treatmentBranchId !== (int) $unloadStop->unload_branch_id;
+    }
+
+    /**
+     * Spec 015 (aclaración 16, hallazgo N4): mismo criterio que al planificar
+     * (`CollectionRouteEditor::isPlantOfOtherGestor()`), con el gestor del
+     * tratamiento del residuo que se agrega.
+     */
+    private static function isPlantOfOtherGestor(TransportRoute $route, ?WasteServiceRequest $serviceRequest, WasteTreatmentApproval $approval, TransportRouteStop $unloadStop): bool
+    {
+        $gestorId = $approval->branchTreatment?->organization_id;
+
+        return CollectionRouteEditor::isPlantOfOtherGestor(
+            $unloadStop->unloadBranch,
+            $gestorId === null ? [] : [(int) $gestorId],
+            $serviceRequest,
+            (int) $route->organization_id,
+        );
     }
 
     /** FR-030: instantáneas como en `ServiceRequestController::store()`. */

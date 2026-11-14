@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 // esquema-bd (manifest_unloads) + Módulo Manifiesto de Descargue, Fase 5 --
@@ -22,6 +23,12 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 // deliberadamente del $fillable -- mismo criterio que `ManifestLoad`: solo
 // deben cambiar vía `ManifestUnloadWorkflowService::transition()`/
 // `ManifestUnloadSignatureService::sign()` (forceFill()).
+//
+// Spec 015 (data-model §4, R6): `transport_route_stop_id`, la instantánea,
+// las huellas, la plantilla, `signed_at`, `retention_until` y `version`
+// tampoco van en $fillable -- los fija `ManifestUnloadIssuer`/el servicio de
+// firmas con forceFill, y el trigger `manifest_unloads_immutable_documents`
+// los protege una vez fijados.
 //
 // `receiving_branch_id`/`receiving_organization_id`/`vehicle_id`/
 // `transport_personnel_id` SÍ están en el $fillable -- se pueblan
@@ -56,6 +63,13 @@ class ManifestUnload extends Model
             'driver_signed_at' => 'datetime',
             'device_captured_at' => 'datetime',
             'is_active' => 'boolean',
+            // Spec 015 (data-model §4).
+            'content_snapshot' => 'array',
+            'signed_at' => 'datetime',
+            'retention_until' => 'date',
+            'version' => 'integer',
+            // Spec 015 (T029, aclaración 15).
+            'voided_at' => 'datetime',
         ];
     }
 
@@ -117,6 +131,41 @@ class ManifestUnload extends Model
     public function items(): HasMany
     {
         return $this->hasMany(ManifestUnloadItem::class);
+    }
+
+    /** Spec 015 (aclaración 6): firmas RECEIVER y CARRIER, solo inserción. */
+    public function signatures(): HasMany
+    {
+        return $this->hasMany(ManifestUnloadSignature::class);
+    }
+
+    /** Spec 015 (R1): recepción del recorrido que generó este manifiesto (NULL en el flujo de la Fase 5). */
+    public function reception(): HasOne
+    {
+        return $this->hasOne(UnloadReception::class);
+    }
+
+    /** Spec 015 (aclaración 15): el manifiesto que reemplazó a este al volver a pesar. */
+    public function replacedBy(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'replaced_by_manifest_unload_id');
+    }
+
+    /** Spec 015 (aclaración 15): el manifiesto anulado al que este reemplaza. */
+    public function replaces(): HasOne
+    {
+        return $this->hasOne(self::class, 'replaced_by_manifest_unload_id');
+    }
+
+    public function voidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by');
+    }
+
+    /** Spec 015 (R6): parada de descargue del recorrido (NULL en el flujo de la Fase 5). */
+    public function routeStop(): BelongsTo
+    {
+        return $this->belongsTo(TransportRouteStop::class, 'transport_route_stop_id');
     }
 
     /**
