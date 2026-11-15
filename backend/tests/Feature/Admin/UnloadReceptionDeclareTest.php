@@ -202,3 +202,77 @@ test('con la recepción OPEN, correct-quantities sigue permitido y la siguiente 
 
     $this->r->openReception($this->m->unload)->assertOk()->assertJsonPath('reception.groups.0.loaded_weight_kg', '90.000');
 });
+
+test('revisión spec 015 (hallazgo 2): declarar exige el recorrido En ruta -> 422 ROUTE_NOT_EXECUTING y sigue OPEN', function () {
+    $this->r->loadOnlyA(100);
+    $this->r->openReception($this->m->unload)->assertOk();
+    $group = urdGroup($this);
+    $this->m->route->forceFill(['transport_status_id' => App\Models\TransportStatus::query()->where('code', 'FIN')->value('id')])->save();
+
+    // Logística (la tripulación deja de ver un recorrido FIN sin hora de fin).
+    urdPost($this, [['id' => $group->id, 'declared_unload_kg' => 100]], null, $this->s->gestorUser)
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'ROUTE_NOT_EXECUTING')
+        ->assertJsonValidationErrors('status');
+
+    expect($this->r->receptionFor($this->m->unload)->status)->toBe('OPEN');
+});
+
+test('revisión spec 015 (hallazgo 2): declarar exige la parada pendiente -> 422 STOP_NOT_PENDING', function () {
+    $this->r->loadOnlyA(100);
+    $this->r->openReception($this->m->unload)->assertOk();
+    $group = urdGroup($this);
+    $this->m->unload->forceFill(['execution_status' => App\Models\TransportRouteStop::STATUS_SKIPPED])->save();
+
+    urdPost($this, [['id' => $group->id, 'declared_unload_kg' => 100]])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'STOP_NOT_PENDING')
+        ->assertJsonValidationErrors('stop');
+
+    expect($this->r->receptionFor($this->m->unload)->status)->toBe('OPEN');
+});
+
+/** Recoge A (120 kg) y B (300 kg + un residuo sin peso), firma, sale y llega al descargue. */
+function urdLoadWithMissingWeight($test): void
+{
+    foreach ([[$test->m->pickupA, [120]], [$test->m->pickupB, [300, null]]] as [$stop, $weights]) {
+        $test->m->collect($stop);
+        $items = App\Models\TransportScheduleItem::query()->where('transport_schedule_id', $stop->transport_schedule_id)->where('is_active', true)->orderBy('id')->get();
+        foreach ($items as $index => $item) {
+            $item->forceFill(['actual_weight_kg' => $weights[$index]])->save();
+        }
+        $test->m->signBoth($test->m->manifestFor($stop));
+        Tests\Support\ManifestLoadScenario::departAll($test, $test->s->gestorUser, $stop);
+    }
+
+    Tests\Support\ManifestLoadScenario::ensureArrived($test, $test->m->unload, $test->s->driverUser);
+}
+
+test('revisión spec 015 (hallazgo 3): con residuos sin peso en el grupo (missing_weight_count > 0) se puede declarar más de lo cargado con peso', function () {
+    urdLoadWithMissingWeight($this);
+    $this->r->openReception($this->m->unload)->assertOk();
+    $group = urdGroup($this);
+    expect($group->missing_weight_count)->toBe(1)
+        ->and((string) $group->loaded_weight_kg)->toBe('420.000');
+
+    urdPost($this, [['id' => $group->id, 'declared_unload_kg' => 450]])->assertOk()
+        ->assertJsonPath('reception.status', 'DECLARED')
+        ->assertJsonPath('reception.groups.0.declared_unload_kg', '450.000')
+        ->assertJsonPath('reception.groups.0.remaining_kg', '0.000')
+        ->assertJsonPath('reception.groups.0.partial_reason', null);
+
+    // Los ítems con peso bajan completos (ninguno pasa de lo suyo); el sin peso queda en NULL.
+    $items = urdGroup($this)->items()->orderBy('id')->get();
+    foreach ($items as $item) {
+        expect($item->unloaded_weight_kg === null ? null : (string) $item->unloaded_weight_kg)
+            ->toBe($item->loaded_weight_kg === null ? null : (string) $item->loaded_weight_kg);
+    }
+});
+
+test('revisión spec 015 (hallazgo 3): con missing_weight_count > 0, declarar menos de lo cargado sigue exigiendo motivo', function () {
+    urdLoadWithMissingWeight($this);
+    $this->r->openReception($this->m->unload)->assertOk();
+
+    urdPost($this, [['id' => urdGroup($this)->id, 'declared_unload_kg' => 400]])
+        ->assertUnprocessable()->assertJsonPath('code', 'PARTIAL_REASON_REQUIRED');
+});

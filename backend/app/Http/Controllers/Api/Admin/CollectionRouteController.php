@@ -28,6 +28,7 @@ use App\Services\CollectionRouteMissingManifests;
 use App\Services\ManifestLoadVersionConflict;
 use App\Services\CollectionRouteVersionConflict;
 use App\Services\CollectionStopAdditionalWaste;
+use App\Services\UnloadTolerance;
 use App\Services\Geo\Contracts\RouteOptimizer;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\Exceptions\GeoException;
@@ -608,11 +609,13 @@ class CollectionRouteController extends Controller
         // Spec 015 (aclaración 16): no se ofrece una planta que sea de otro
         // gestor para TODAS las recolecciones dadas (si sirve a alguna, se
         // lista: la lista es una sola para el editor). Sin solicitudes no hay
-        // contexto y el bloqueo queda al guardar/confirmar.
+        // contexto y el bloqueo queda al guardar/confirmar. Revisión spec 015
+        // (hallazgo 6): quién trata residuos se calcula una vez (`whereIn`).
         if ($serviceRequests->isNotEmpty()) {
             $gestorIds = $serviceRequests->mapWithKeys(fn (WasteServiceRequest $serviceRequest) => [$serviceRequest->id => CollectionRouteEditor::requestTreatmentGestorIds($serviceRequest)]);
+            $treatingOrganizationIds = UnloadTolerance::treatingOrganizationIds($branches->pluck('organization_id'));
             $branches = $branches->reject(fn (Branch $branch) => $serviceRequests->every(
-                fn (WasteServiceRequest $serviceRequest) => CollectionRouteEditor::isPlantOfOtherGestor($branch, $gestorIds[$serviceRequest->id], $serviceRequest, $organizationId),
+                fn (WasteServiceRequest $serviceRequest) => CollectionRouteEditor::isPlantOfOtherGestor($branch, $gestorIds[$serviceRequest->id], $serviceRequest, $organizationId, $treatingOrganizationIds),
             ));
         }
 

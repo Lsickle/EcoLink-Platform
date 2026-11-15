@@ -32,6 +32,11 @@ import {
   groupTitle,
   receptionStatusLabel,
   toNumber,
+  parseDecimalInput,
+  DECIMAL_INPUT_PROPS,
+  INVALID_DECIMAL_MESSAGE,
+  isInvalidDecimalInput,
+  kgInputValue,
 } from './receptionFormat'
 
 const CONFLICT_MESSAGE = 'La recepción cambió mientras la editaba. Se cargó la versión vigente; revise y vuelva a intentar.'
@@ -100,7 +105,11 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
   const editing = canWeigh || (canReweigh && reweighing)
 
   function collectGroups() {
-    const groups = current.groups.map((group) => ({ id: group.id, received_weight_kg: toNumber(weights[group.id]) }))
+    if (current.groups.some((group) => isInvalidDecimalInput(weights[group.id]))) {
+      setFormError(INVALID_DECIMAL_MESSAGE)
+      return null
+    }
+    const groups = current.groups.map((group) => ({ id: group.id, received_weight_kg: parseDecimalInput(weights[group.id]) }))
     if (groups.some((group) => group.received_weight_kg === null || group.received_weight_kg < 0)) {
       setFormError('Escriba los kg recibidos de cada grupo.')
       return null
@@ -233,10 +242,7 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
                             </Label>
                             <Input
                               id={`weigh-${group.id}`}
-                              type="number"
-                              inputMode="decimal"
-                              min={0}
-                              step="any"
+                              {...DECIMAL_INPUT_PROPS}
                               className="w-32 text-right"
                               aria-required="true"
                               placeholder="kg"
@@ -296,7 +302,16 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
               </Button>
             )}
             {canReweigh && !reweighing && (
-              <Button type="button" variant="outline" disabled={isWorking} onClick={() => setReweighing(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isWorking}
+                onClick={() => {
+                  // T038b (M3): se corrige partiendo del peso recibido vigente.
+                  setWeights(Object.fromEntries(current.groups.map((group) => [group.id, kgInputValue(group.received_weight_kg)])))
+                  setReweighing(true)
+                }}
+              >
                 Corregir peso
               </Button>
             )}
@@ -308,6 +323,7 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
                   disabled={isWorking}
                   onClick={() => {
                     setReweighing(false)
+                    setWeights({})
                     setFormError(null)
                     setReasonError(null)
                   }}

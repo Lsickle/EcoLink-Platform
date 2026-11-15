@@ -11,6 +11,7 @@ use App\Models\UnloadReceptionGroup;
 use App\Models\User;
 use App\Policies\UnloadReceptionPolicy;
 use App\Services\UnloadReceptionBuilder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 
 /**
@@ -125,29 +126,17 @@ final class UnloadReceptionResource
      * que va para otras plantas), sin residuos ni paradas de los Generadores
      * (de los sin peso, solo el conteo).
      *
+     * @param  array{treatments: Collection<int, string>, organizations: Collection<int, string>, arrivals: Collection<int, string>}|null  $context  `plantContext()`; NULL = se calcula para esta sola recepción
      * @return array<string, mixed>
      */
-    public static function presentForPlant(UnloadReception $reception, User $actor): array
+    public static function presentForPlant(UnloadReception $reception, User $actor, ?array $context = null): array
     {
-        $reception->loadMissing([
-            'receivingBranch:id,name',
-            'receivingOrganization:id,legal_name',
-            'route:id,route_code,organization_id,vehicle_id,transport_personnel_id',
-            'route.organization:id,legal_name',
-            'route.vehicle:id,plate_number',
-            'route.driver.person:id,full_name',
-            'manifestUnload.manifestStatus:id,code,name',
-            'groups' => fn ($query) => $query->orderBy('id'),
-        ]);
-        $treatments = Treatment::query()->whereIn('id', $reception->groups->pluck('treatment_id')->unique()->all())->pluck('name', 'id');
-        $organizations = Organization::query()->whereIn('id', $reception->groups->pluck('gestor_organization_id')->unique()->all())->pluck('legal_name', 'id');
+        $context ??= self::plantContext(new EloquentCollection([$reception]));
+        $treatments = $context['treatments'];
+        $organizations = $context['organizations'];
         $manifest = $reception->manifestUnload;
         $policy = app(UnloadReceptionPolicy::class);
-        $arrival = \App\Models\TransportRouteCheckpoint::query()
-            ->where('transport_route_stop_id', $reception->transport_route_stop_id)
-            ->where('checkpoint_type', \App\Models\TransportRouteCheckpoint::TYPE_ARRIVAL)
-            ->active()
-            ->value('recorded_at');
+        $arrival = $context['arrivals'][$reception->transport_route_stop_id] ?? null;
 
         return [
             'id' => $reception->id,
@@ -205,16 +194,84 @@ final class UnloadReceptionResource
      * planta (sin "sigue a bordo") más el recorrido y la parada, con los
      * permisos del transportador.
      *
+     * @param  array{treatments: Collection<int, string>, organizations: Collection<int, string>, arrivals: Collection<int, string>}|null  $context
      * @return array<string, mixed>
      */
-    public static function presentForCarrierList(UnloadReception $reception, User $actor): array
+    public static function presentForCarrierList(UnloadReception $reception, User $actor, ?array $context = null): array
     {
-        $presented = self::presentForPlant($reception, $actor);
+        $presented = self::presentForPlant($reception, $actor, $context);
         $presented['route'] = ['id' => $reception->transport_route_id, ...$presented['route']];
         $presented['stop_id'] = $reception->transport_route_stop_id;
         $presented['permissions'] = app(UnloadReceptionPolicy::class)->permissionsFor($actor, $reception);
 
         return $presented;
+    }
+
+    /** Relaciones de la vista de planta (también la fila del transportador). */
+    private const PLANT_RELATIONS = [
+        'receivingBranch:id,name',
+        'receivingOrganization:id,legal_name',
+        'route',
+        'route.transportStatus',
+        'route.organization:id,legal_name',
+        'route.vehicle:id,plate_number',
+        'route.driver.person:id,full_name',
+        'manifestUnload.manifestStatus:id,code,name',
+        'unloadRequest.unloadRequestStatus',
+        'unloadRequest.receivingBranch',
+    ];
+
+    /**
+     * Revisión de código spec 015 (hallazgo 5): lo que la vista de planta
+     * necesita de varias recepciones, en consultas por lote (relaciones,
+     * nombres de tratamientos y gestores, llegada vigente de cada parada) --
+     * los listados no hacen N+1.
+     *
+     * @param  EloquentCollection<int, UnloadReception>  $receptions
+     * @return array{treatments: Collection<int, string>, organizations: Collection<int, string>, arrivals: Collection<int, string>}
+     */
+    public static function plantContext(EloquentCollection $receptions): array
+    {
+        $receptions->loadMissing([...self::PLANT_RELATIONS, 'groups' => fn ($query) => $query->orderBy('id')]);
+        $groups = $receptions->flatMap(fn (UnloadReception $reception) => $reception->groups);
+
+        return [
+            'treatments' => Treatment::query()->whereIn('id', $groups->pluck('treatment_id')->unique()->all())->pluck('name', 'id'),
+            'organizations' => Organization::query()->whereIn('id', $groups->pluck('gestor_organization_id')->unique()->all())->pluck('legal_name', 'id'),
+            'arrivals' => \App\Models\TransportRouteCheckpoint::query()
+                ->whereIn('transport_route_stop_id', $receptions->pluck('transport_route_stop_id')->unique()->all())
+                ->where('checkpoint_type', \App\Models\TransportRouteCheckpoint::TYPE_ARRIVAL)
+                ->active()
+                ->pluck('recorded_at', 'transport_route_stop_id'),
+        ];
+    }
+
+    /**
+     * Hallazgo 5: filas del listado de la planta con el contexto por lote.
+     *
+     * @param  EloquentCollection<int, UnloadReception>  $receptions
+     * @return list<array<string, mixed>>
+     */
+    public static function presentPlantList(EloquentCollection $receptions, User $actor): array
+    {
+        $context = self::plantContext($receptions);
+
+        return $actor->rememberingPermissions(fn () => $receptions
+            ->map(fn (UnloadReception $reception) => self::presentForPlant($reception, $actor, $context))->values()->all());
+    }
+
+    /**
+     * Hallazgo 5: filas del listado del transportador con el contexto por lote.
+     *
+     * @param  EloquentCollection<int, UnloadReception>  $receptions
+     * @return list<array<string, mixed>>
+     */
+    public static function presentCarrierList(EloquentCollection $receptions, User $actor): array
+    {
+        $context = self::plantContext($receptions);
+
+        return $actor->rememberingPermissions(fn () => $receptions
+            ->map(fn (UnloadReception $reception) => self::presentForCarrierList($reception, $actor, $context))->values()->all());
     }
 
     /** T029 (N3): quién registró el peso recibido según el modo: `CARRIER` (EXTERNAL) o `PLANT` (PLATFORM). */

@@ -129,15 +129,28 @@ final class UnloadReceptionBuilder
      */
     public static function hasOfferableRemainder(TransportRouteStop $unloadStop): bool
     {
-        $receivingOrganizationId = (int) Branch::query()->whereKey($unloadStop->unload_branch_id)->value('organization_id');
+        return self::offerableRemainders($unloadStop) !== [];
+    }
 
-        foreach (self::remainders((int) $unloadStop->transport_route_id, (int) $unloadStop->stop_sequence) as $remainder) {
+    /**
+     * Spec 015 (T038a, aclaración 18): el remanente que se ofrece en U, por
+     * ítem (`transport_schedule_item_id` => kg pendientes): el de parciales
+     * anteriores del recorrido cuya receptora es la dueña de la planta de U.
+     *
+     * @return array<int, string>
+     */
+    public static function offerableRemainders(TransportRouteStop $unloadStop): array
+    {
+        $receivingOrganizationId = (int) Branch::query()->whereKey($unloadStop->unload_branch_id)->value('organization_id');
+        $offerable = [];
+
+        foreach (self::remainders((int) $unloadStop->transport_route_id, (int) $unloadStop->stop_sequence) as $itemId => $remainder) {
             if ($remainder['receiving_organization_id'] === $receivingOrganizationId) {
-                return true;
+                $offerable[$itemId] = $remainder['remaining_kg'];
             }
         }
 
-        return false;
+        return $offerable;
     }
 
     /**

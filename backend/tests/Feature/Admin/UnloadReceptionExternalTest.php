@@ -173,3 +173,27 @@ test('R7: en una recepción PLATFORM no se suben comprobantes (403)', function (
 
     $this->r->uploadReceipt($this->r->receptionFor($this->m->unload))->assertForbidden();
 });
+
+test('revisión spec 015 (hallazgo 2): cerrar en externo exige el recorrido En ruta -> 422 ROUTE_NOT_EXECUTING y sigue DECLARED', function () {
+    $reception = urxDeclared($this);
+    $this->r->uploadReceipt($reception)->assertCreated();
+    $this->m->route->forceFill(['transport_status_id' => App\Models\TransportStatus::query()->where('code', 'FIN')->value('id')])->save();
+
+    $this->r->externalClose($this->m->unload, 1.0, $this->s->gestorUser)->assertUnprocessable()
+        ->assertJsonPath('code', 'ROUTE_NOT_EXECUTING')
+        ->assertJsonValidationErrors('status');
+
+    expect($reception->fresh()->status)->toBe(UnloadReception::STATUS_DECLARED);
+});
+
+test('revisión spec 015 (hallazgo 2): cerrar en externo exige la parada pendiente -> 422 STOP_NOT_PENDING', function () {
+    $reception = urxDeclared($this);
+    $this->r->uploadReceipt($reception)->assertCreated();
+    $this->m->unload->forceFill(['execution_status' => TransportRouteStop::STATUS_SKIPPED])->save();
+
+    $this->r->externalClose($this->m->unload)->assertUnprocessable()
+        ->assertJsonPath('code', 'STOP_NOT_PENDING')
+        ->assertJsonValidationErrors('stop');
+
+    expect($reception->fresh()->status)->toBe(UnloadReception::STATUS_DECLARED);
+});

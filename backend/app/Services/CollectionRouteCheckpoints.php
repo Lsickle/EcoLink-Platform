@@ -107,7 +107,11 @@ class CollectionRouteCheckpoints
             }
 
             if (! $closedAfterArrival && ! in_array($stop->execution_status, self::OUTCOME_STATUSES, true)) {
-                throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::OUTCOME_REQUIRED, 'stop', 'Marque Recogido, No recogido o Descargado antes de registrar la salida.');
+                // Revisión spec 015 (hallazgo 9): en un descargue ya no hay
+                // "Descargado"; se registra la recepción (FR-016).
+                throw CollectionRouteCheckpointRejected::because(CollectionRouteCheckpointRejected::OUTCOME_REQUIRED, 'stop', $stop->stop_type === TransportRouteStop::TYPE_UNLOAD
+                    ? 'Registre el descargue (recepción) de este punto antes de registrar la salida.'
+                    : 'Marque Recogido o No recogido antes de registrar la salida.');
             }
 
             if ($stop->isPickup() && $stop->execution_status === TransportRouteStop::STATUS_COLLECTED) {
@@ -254,7 +258,6 @@ class CollectionRouteCheckpoints
         }
     }
 
-    /** FR-006: Recogido, No recogido y Descargado exigen la llegada vigente. */
     /**
      * Spec 015 (aclaración 8, FR-014a, contracts §1 "Salida del punto"): 422
      * RECEPTION_NOT_CLOSED con el estado de la recepción y lo que falta:
@@ -286,6 +289,10 @@ class CollectionRouteCheckpoints
         );
     }
 
+    /**
+     * FR-006: Recogido, No recogido y Descargado exigen la llegada vigente
+     * (spec 015: en un descargue, la recepción).
+     */
     public static function assertArrived(TransportRouteStop $stop): void
     {
         if (! self::hasActiveArrival($stop)) {

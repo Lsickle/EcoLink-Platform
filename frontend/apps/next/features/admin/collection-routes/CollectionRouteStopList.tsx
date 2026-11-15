@@ -279,8 +279,11 @@ export interface CollectionRouteStopListProps {
   /**
    * Spec 015 (T031, FR-016): panel de la recepción por totales de un
    * descargue con llegada; reemplaza a "Marcar descargado" (410).
+   * T038b (M4): fuera de ejecución (recorrido finalizado) se pide en solo
+   * lectura para consultar la recepción y su MDE. Sin esta prop (sin permiso
+   * de ejecutar recorridos) no se ofrece.
    */
-  renderUnloadReception?: (stop: EditorUnloadStop) => ReactNode
+  renderUnloadReception?: (stop: EditorUnloadStop, options: { readOnly: boolean }) => ReactNode
   /** Spec 013 (T076): retomar la firma del manifiesto de una recolección recogida. */
   onSignManifest?: (stop: EditorPickupStop) => void
   /** `manifest_loads.sign` (o personal de EcoLink); el backend decide igual (403). */
@@ -458,12 +461,15 @@ function SortableStopRow({
   // puede consultar después de cerrada).
   const [receptionOpen, setReceptionOpen] = useState(false)
   const canOpenReception =
-    executing &&
-    stop.stop_type === 'UNLOAD' &&
-    stop.stop_id !== null &&
-    hasArrival &&
-    Boolean(renderUnloadReception) &&
-    (stop.execution_status === 'PENDING' || stop.execution_status === 'UNLOADED')
+    (executing &&
+      stop.stop_type === 'UNLOAD' &&
+      stop.stop_id !== null &&
+      hasArrival &&
+      Boolean(renderUnloadReception) &&
+      (stop.execution_status === 'PENDING' || stop.execution_status === 'UNLOADED')) ||
+    // T038b (M4): recorrido finalizado: "Ver descargue" con la recepción ya
+    // abierta abre el panel en solo lectura (trae el enlace al MDE).
+    (!executing && stop.stop_type === 'UNLOAD' && stop.stop_id !== null && Boolean(stop.reception) && Boolean(renderUnloadReception))
   const canAddWaste = stop.stop_type === 'PICKUP' && Boolean(stopPermissions?.can_add_additional_waste) && Boolean(onAddAdditionalWaste)
   const showTimes =
     checkpoints !== undefined && (executing || checkpoints.arrival !== null || checkpoints.departure !== null || checkpoints.voided.length > 0)
@@ -875,7 +881,7 @@ function SortableStopRow({
         </div>
       )}
 
-      {receptionOpen && canOpenReception && stop.stop_type === 'UNLOAD' && renderUnloadReception?.(stop)}
+      {receptionOpen && canOpenReception && stop.stop_type === 'UNLOAD' && renderUnloadReception?.(stop, { readOnly: !executing })}
 
       {errors.length > 0 && (
         <ul className="flex flex-col gap-0.5 text-sm text-destructive" role="alert">

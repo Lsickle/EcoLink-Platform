@@ -41,6 +41,7 @@ use Illuminate\Database\Seeder;
  *                      -> INTERMEDIARY_APPROVED -> APPROVED   (spec 009, dos pasos)
  *                                               -> REJECTED
  *                      <-> EXTERNAL -> EXTERNAL_CLOSED        (spec 015, aclaración 11)
+ *   SUBMITTED / INTERMEDIARY_APPROVED / APPROVED -> RECEIVED  (spec 015 T038a, aclaración 17)
  *
  * Roles -- REPARTO POR LADO (decisión del usuario, 2026-10-12: LOGÍSTICA =
  * lado transportador, OPERACIONES = lado planta receptora; CIERRA el FLAG
@@ -142,6 +143,14 @@ class UnloadRequestWorkflowSeeder extends Seeder
         $this->createTransition($version->id, 'EXTERNAL', 'SUBMITTED', roleId: $logistica->id, extraRoleIds: $admin);
         $this->createTransition($version->id, 'EXTERNAL', 'CANCELLED', roleId: $logistica->id, extraRoleIds: $admin);
         $this->createTransition($version->id, 'EXTERNAL', 'EXTERNAL_CLOSED', isAutomatic: true);
+
+        // Spec 015 (T038a, aclaración 17): planta que opera en EcoLink. Al
+        // cerrarse todas sus recepciones del recorrido la UR queda Recibida
+        // (automática, sin rol: la cierra la última firma del MDE), esté
+        // Enviada, a medio aprobar o Aprobada.
+        foreach (['SUBMITTED', 'INTERMEDIARY_APPROVED', 'APPROVED'] as $from) {
+            $this->createTransition($version->id, $from, 'RECEIVED', isAutomatic: true);
+        }
 
         WorkflowEntityBinding::query()->updateOrCreate(
             ['entity_table' => 'unload_requests', 'status_column' => 'unload_request_status_id'],

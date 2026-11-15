@@ -48,6 +48,9 @@ Estado verificado en el código el 2026-11-14:
 14. **Tolerancia**: se mantiene como está: se lee al pesar y los cambios quedan auditados.
 15. **Corregir el manifiesto de descargue**: mientras no esté firmado por las dos partes, la planta puede volver a pesar con motivo; el manifiesto se anula y se genera otro, como el "Corregir" del de cargue. Firmado, ya no se corrige: cualquier diferencia va a conciliación. La cancelación del flujo viejo no aplica a los manifiestos de recorrido.
 16. **Planta de otro gestor**: al planificar, no se puede asignar a una planta residuos cuyo tratamiento aprobado es de otro gestor (pasa de advertencia a bloqueo), salvo la delegada con planta del Subgestor.
+    - *Precisión (2026-11-14, revisión de código):* "otro gestor" es otra organización que trata residuos (las sedes de un transportador autorizado y la planta propia del Subgestor siguen con advertencia). En una recolección con residuos de varios gestores, la planta es válida si es de cualquiera de ellos; para los residuos de los demás gestores queda la advertencia. Si no es de ninguno, se bloquea.
+17. **Solicitud de Descargue de una planta de EcoLink** (2026-11-14, prueba en navegador): cuando se cierran todas las recepciones de esa planta en el recorrido, pasa a un estado final "Recibida", sin que la planta tenga que aprobarla antes.
+18. **Descargue que solo recibe un remanente**: si un descargue no tiene recolecciones propias pero recibe un remanente, se crea su Solicitud de Descargue al abrir la recepción (con las líneas del remanente), para que la planta pueda entrar a pesar.
 
 ## User Scenarios & Testing *(mandatory)*
 

@@ -576,13 +576,162 @@ class UnloadRequestAutomationService
         UnloadRequestWorkflowService::transition($unloadRequest, $actor, self::STATUS_EXTERNAL_CLOSED, authorizeActor: false);
     }
 
+    /**
+     * Spec 015 (T038a, B1, aclaración 18): el descargue U no tiene
+     * recolecciones propias pero recibe un remanente de un parcial anterior
+     * (`UnloadReceptionBuilder::offerableRemainders()`). Se asegura la UR de
+     * esa planta y recorrido como la crearía `syncForRoute()` (mismo número,
+     * cabecera y estado inicial: EXTERNAL si la planta es de un gestor de
+     * referencia, si no SUBMITTED) o, si ya existe (índice único por planta y
+     * recorrido), se reutiliza; en las dos se agregan las líneas del
+     * remanente que falten (en kg, lo pendiente) y la parada queda ligada.
+     * Sin remanente no hace nada. Corre dentro de la transacción del llamador
+     * (`UnloadReceptionService::open()`, con el recorrido bloqueado).
+     */
+    public static function ensureForRemainder(TransportRoute $route, TransportRouteStop $unloadStop, User $actor): ?UnloadRequest
+    {
+        $remainders = UnloadReceptionBuilder::offerableRemainders($unloadStop);
+
+        if ($remainders === []) {
+            return null;
+        }
+
+        $unloadRequest = UnloadRequest::query()
+            ->where('transport_route_id', $route->id)
+            ->where('receiving_branch_id', $unloadStop->unload_branch_id)
+            ->where('is_active', true)
+            ->lockForUpdate()
+            ->first();
+
+        $lines = self::remainderLines($remainders);
+
+        if ($unloadRequest === null) {
+            $desired = self::desiredForPlant($route, (int) $unloadStop->unload_branch_id, [], $unloadStop);
+            $unloadRequest = self::createForPlant($route, [...$desired, 'lines' => $lines], $actor, self::isExternalPlant((int) $unloadStop->unload_branch_id));
+        } else {
+            self::appendLines($unloadRequest, $lines, $actor);
+        }
+
+        TransportRouteStop::query()->whereKey($unloadStop->id)->update(['unload_request_id' => $unloadRequest->id]);
+        $unloadStop->unload_request_id = $unloadRequest->id;
+
+        return $unloadRequest;
+    }
+
+    /**
+     * Líneas del remanente con los datos del ítem de la programación (residuo,
+     * embalaje, sede y Generador de origen); la cantidad es lo pendiente en kg.
+     *
+     * @param  array<int, string>  $remainders
+     * @return list<array<string, mixed>>
+     */
+    private static function remainderLines(array $remainders): array
+    {
+        return \App\Models\TransportScheduleItem::query()
+            ->whereKey(array_keys($remainders))
+            ->with('transportSchedule.sourceBranch:id,organization_id')
+            ->orderBy('id')
+            ->get()
+            ->map(fn ($scheduleItem) => [
+                'transport_schedule_item_id' => $scheduleItem->id,
+                'waste_id' => $scheduleItem->waste_id,
+                'requested_quantity' => (float) $remainders[$scheduleItem->id],
+                'unit_of_measure' => 'KG',
+                'packaging_type' => $scheduleItem->packaging_type,
+                'origin_branch_id' => $scheduleItem->transportSchedule?->source_branch_id,
+                'generator_organization_id' => $scheduleItem->transportSchedule?->sourceBranch?->organization_id,
+            ])
+            ->all();
+    }
+
+    /**
+     * Agrega a una UR existente las líneas que no tenga activas (por
+     * `transport_schedule_item_id`), sin tocar ni desactivar las demás.
+     *
+     * @param  list<array<string, mixed>>  $lines
+     */
+    private static function appendLines(UnloadRequest $unloadRequest, array $lines, User $actor): void
+    {
+        $present = $unloadRequest->items()->where('is_active', true)->pluck('transport_schedule_item_id')->map(fn ($id) => (int) $id)->all();
+        $lineNumber = (int) $unloadRequest->items()->max('line_number');
+
+        foreach ($lines as $line) {
+            if (in_array((int) $line['transport_schedule_item_id'], $present, true)) {
+                continue;
+            }
+
+            (new UnloadRequestItem)->forceFill([
+                'tenant_organization_id' => $unloadRequest->tenant_organization_id,
+                'unload_request_id' => $unloadRequest->id,
+                'transport_schedule_item_id' => $line['transport_schedule_item_id'],
+                'origin_branch_id' => $line['origin_branch_id'],
+                'generator_organization_id' => $line['generator_organization_id'],
+                'waste_id' => $line['waste_id'],
+                'requested_quantity' => $line['requested_quantity'],
+                'unit_of_measure' => $line['unit_of_measure'],
+                'packaging_type' => $line['packaging_type'],
+                'line_number' => ++$lineNumber,
+                'is_active' => true,
+                'created_by' => $actor->id,
+                'updated_by' => $actor->id,
+            ])->save();
+        }
+    }
+
+    /**
+     * Spec 015 (T038a, aclaración 17): al cerrar una recepción en una planta
+     * que opera en EcoLink, la UR de esa planta pasa a RECEIVED ("Recibida")
+     * cuando ya no le queda ningún descargue pendiente en el recorrido (dos
+     * descargues en la misma planta comparten UR), sin exigir que la planta
+     * la haya aprobado. Efecto automático de la última firma del MDE.
+     */
+    public static function closeReceivedForStop(TransportRouteStop $unloadStop, User $actor): void
+    {
+        self::receiveWhenSettled($unloadStop, $actor);
+    }
+
+    /**
+     * Spec 015 (T038a, aclaración 17, caso borde): la UR pasa a RECEIVED
+     * cuando no le queda ningún descargue PENDING en el recorrido y al menos
+     * uno se cerró (UNLOADED). Se re-evalúa también cuando un descargue queda
+     * SKIPPED (p. ej. su recolección no se recogió o se canceló) después de
+     * cerrarse los demás. Si ninguno se cerró (todos saltados) no pasa a
+     * RECEIVED: queda en su estado (en la práctica se cancela al quedarse sin
+     * líneas activas, `CollectionRouteExecution::skipUnloadWithoutCollections`).
+     * Solo aplica a estados recibibles; la UR externa tiene su propio cierre.
+     */
+    public static function receiveWhenSettled(TransportRouteStop $unloadStop, User $actor): void
+    {
+        $unloadRequest = $unloadStop->unload_request_id === null ? null : UnloadRequest::query()->with('unloadRequestStatus')->find($unloadStop->unload_request_id);
+
+        if ($unloadRequest === null || ! $unloadRequest->is_active || ! in_array($unloadRequest->unloadRequestStatus?->code, self::RECEIVABLE_STATUSES, true)) {
+            return;
+        }
+
+        $unloadStops = TransportRouteStop::query()
+            ->where('unload_request_id', $unloadRequest->id)
+            ->where('stop_type', TransportRouteStop::TYPE_UNLOAD);
+
+        $pending = (clone $unloadStops)->where('execution_status', TransportRouteStop::STATUS_PENDING)->exists();
+        $unloaded = (clone $unloadStops)->where('execution_status', TransportRouteStop::STATUS_UNLOADED)->exists();
+
+        if (! $pending && $unloaded) {
+            UnloadRequestWorkflowService::transition($unloadRequest, $actor, self::STATUS_RECEIVED, authorizeActor: false);
+        }
+    }
+
+    /** Spec 015 (T038a, aclaración 17). */
+    public const STATUS_RECEIVED = 'RECEIVED';
+
+    private const RECEIVABLE_STATUSES = ['SUBMITTED', 'INTERMEDIARY_APPROVED', 'APPROVED'];
+
     /** Spec 015 (T028a, aclaración 11). */
     public const STATUS_EXTERNAL = 'EXTERNAL';
 
     public const STATUS_EXTERNAL_CLOSED = 'EXTERNAL_CLOSED';
 
     /** Estados que la sincronización del recorrido no toca (ni actualiza ni cancela). */
-    private const UNTOUCHABLE_STATUSES = ['REJECTED', self::STATUS_EXTERNAL_CLOSED];
+    private const UNTOUCHABLE_STATUSES = ['REJECTED', self::STATUS_EXTERNAL_CLOSED, self::STATUS_RECEIVED];
 
     private static function statusIdFor(string $code): int
     {

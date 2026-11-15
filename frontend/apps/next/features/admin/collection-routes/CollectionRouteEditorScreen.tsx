@@ -1152,15 +1152,19 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             isBusy={isWorking}
             onCollect={(stop) => setExecution({ mode: 'collect', stop })}
             onNotCollected={(stop) => setExecution({ mode: 'not_collected', stop })}
-            renderUnloadReception={(stop) =>
-              stop.stop_id === null ? null : (
-                <UnloadReceptionPanel
-                  routeId={current.id}
-                  stopId={stop.stop_id}
-                  onChanged={() => void load()}
-                  onMissingManifests={(message, list) => setMissingManifests({ message, list })}
-                />
-              )
+            renderUnloadReception={
+              canExecuteRoutes
+                ? (stop, { readOnly }) =>
+                    stop.stop_id === null ? null : (
+                      <UnloadReceptionPanel
+                        routeId={current.id}
+                        stopId={stop.stop_id}
+                        readOnly={readOnly}
+                        onChanged={() => void load()}
+                        onMissingManifests={(message, list) => setMissingManifests({ message, list })}
+                      />
+                    )
+                : undefined
             }
             canSignManifests={canSignManifests}
             onSignManifest={(stop) => stop.manifest_load && setSigningManifestId(stop.manifest_load.id)}

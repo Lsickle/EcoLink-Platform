@@ -112,6 +112,10 @@ export function UnloadReceptionsListScreen() {
             checked={onlyConciliation}
             onCheckedChange={(checked) => {
               setOnlyConciliation(checked === true)
+              // T038b (M2): una recepción por pesar nunca está en conciliación
+              // (la diferencia sale al pesar): desde "Por pesar" el estado pasa a
+              // "Todas"; "Pesadas" o "Cerradas" se conservan.
+              if (checked === true && status === 'DECLARED') setStatus(ALL)
               setPage(1)
             }}
           />

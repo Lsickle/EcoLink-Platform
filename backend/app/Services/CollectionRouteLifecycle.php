@@ -314,6 +314,8 @@ class CollectionRouteLifecycle
         }
 
         $errors = [];
+        // Revisión spec 015 (hallazgo 6): quién trata residuos, una sola vez.
+        $treatingOrganizationIds = UnloadTolerance::treatingOrganizationIds($stops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->map(fn (TransportRouteStop $stop) => $stop->unloadBranch?->organization_id));
 
         foreach ($stops->values() as $index => $stop) {
             if (! $stop->isPickup()) {
@@ -327,6 +329,7 @@ class CollectionRouteLifecycle
                 CollectionRouteEditor::treatmentGestorIds((int) $stop->transport_schedule_id),
                 $stop->transportSchedule?->wasteServiceRequest,
                 $organizationId,
+                $treatingOrganizationIds,
             )) {
                 // Spec 015 (T029, aclaración 16): se revalida al confirmar.
                 $errors["stops.{$index}.unload_stop_id"] = [CollectionRouteEditor::PLANT_OF_OTHER_GESTOR_MESSAGE];

@@ -16,6 +16,28 @@ export function toNumber(value: string | number | null | undefined): number | nu
   return Number.isFinite(parsed) ? parsed : null
 }
 
+/**
+ * Revisión de código spec 015 (hallazgo 9): número que escribe el usuario.
+ * Acepta la coma decimal de es-CO ("1250,5" y "1.250,5", con punto de miles)
+ * y también el punto decimal ("1250.5"). Los valores del backend se leen con
+ * `toNumber` (siempre con punto).
+ */
+export function parseDecimalInput(raw: string | null | undefined): number | null {
+  const value = (raw ?? '').trim()
+  if (value === '') return null
+  // Con coma: la coma es decimal y los puntos son de miles. Sin coma, un texto
+  // con forma de miles ("1.250", "12.500.000") se lee como miles (es-CO); el
+  // resto ("12.5", "1.25") como punto decimal.
+  const normalized = value.includes(',')
+    ? value.replace(/\./g, '').replace(',', '.')
+    : /^-?\d{1,3}(\.\d{3})+$/.test(value)
+      ? value.replace(/\./g, '')
+      : value
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) return null
+  const parsed = Number(normalized)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 /** "340 kg", "1.234,5 kg"; sin valor, "—". */
 export function formatKg(value: string | number | null | undefined): string {
   const parsed = toNumber(value)
@@ -110,8 +132,26 @@ export function receiptFileError(file: File): string | null {
 export const TEXTAREA_CLASS =
   'min-h-20 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive'
 
-/** Texto de un número de kg para un `<input type="number">` ("340.000" -> "340"). */
+/**
+ * Texto de un número del backend para precargar un campo decimal, con la coma
+ * de es-CO y sin separador de miles ("340.000" -> "340", "350.250" -> "350,25").
+ * T038b (I1): se lee de vuelta con `parseDecimalInput`.
+ */
 export function kgInputValue(value: string | number | null | undefined): string {
   const parsed = toNumber(value)
-  return parsed === null ? '' : String(parsed)
+  return parsed === null ? '' : String(parsed).replace('.', ',')
+}
+
+/**
+ * T038b (I1): Chromium en es-CO/es-419 descarta la coma de un
+ * `<input type="number">` ("2,5" -> 25). Los campos de kg, cantidades y
+ * porcentajes van en texto con teclado decimal y se leen con `parseDecimalInput`.
+ */
+export const DECIMAL_INPUT_PROPS = { type: 'text', inputMode: 'decimal', autoComplete: 'off' } as const
+
+export const INVALID_DECIMAL_MESSAGE = 'Escriba un número válido, por ejemplo 1250,5.'
+
+/** Texto no vacío que no es un número (para dar un error distinto de "falta el dato"). */
+export function isInvalidDecimalInput(raw: string | null | undefined): boolean {
+  return (raw ?? '').trim() !== '' && parseDecimalInput(raw) === null
 }

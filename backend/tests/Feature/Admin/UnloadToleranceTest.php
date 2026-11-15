@@ -78,6 +78,14 @@ test('US5-4: valores fuera de 0-100 o no numéricos -> 422', function (mixed $va
         ->assertJsonValidationErrors('unload_tolerance_percent');
 })->with([-0.01, 100.01, 'abc']);
 
+test('T038a M1: el 422 nombra el atributo en español ("porcentaje de tolerancia")', function () {
+    $message = $this->actingAs($this->s->staffUser())->putJson(utUri($this->s->gestor, $this->gestorRole), ['unload_tolerance_percent' => 100.01])
+        ->assertUnprocessable()
+        ->json('errors.unload_tolerance_percent.0');
+
+    expect($message)->toContain('porcentaje de tolerancia')->not->toContain('unload tolerance percent');
+});
+
 test('los extremos 0 y 100 se aceptan', function () {
     $this->actingAs($this->s->staffUser())->putJson(utUri($this->s->gestor, $this->gestorRole), ['unload_tolerance_percent' => 0])->assertOk();
     expect(utStored($this->s->gestor, $this->gestorRole))->toBe('0.00');
@@ -236,4 +244,22 @@ test('US5 (tolerancia propia): sin organizations.update_unload_tolerance o siend
     $this->actingAs(actorWithSeededRoles(['ADMINISTRADOR'], $this->s->gestor->id))->getJson('/api/admin/my-organization/unload-tolerances')
         ->assertOk()
         ->assertJsonCount(0, 'data');
+});
+
+test('revisión spec 015 (hallazgo 8): configuredFor() hace una sola consulta si la organización trata residuos, y forGroup() memoiza por organización', function () {
+    $this->r->setTolerance($this->s->gestor, '2.50');
+    $group = UnloadReceptionGroup::factory()->make(['gestor_organization_id' => $this->s->gestor->id]);
+
+    Illuminate\Support\Facades\DB::flushQueryLog();
+    Illuminate\Support\Facades\DB::enableQueryLog();
+    expect(UnloadTolerance::configuredFor($this->s->gestor->id))->toBe('2.50');
+    expect(Illuminate\Support\Facades\DB::getQueryLog())->toHaveCount(1);
+
+    Illuminate\Support\Facades\DB::flushQueryLog();
+    $memo = [];
+    foreach (range(1, 3) as $ignored) {
+        expect(UnloadTolerance::forGroup($group, $this->s->gestor->id, $memo)['tolerance_percent'])->toBe('2.50');
+    }
+    expect(Illuminate\Support\Facades\DB::getQueryLog())->toHaveCount(1);
+    Illuminate\Support\Facades\DB::disableQueryLog();
 });

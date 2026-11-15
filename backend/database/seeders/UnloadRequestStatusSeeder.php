@@ -39,6 +39,10 @@ class UnloadRequestStatusSeeder extends Seeder
         // se cierra al cerrar la recepción con el comprobante del gestor.
         'EXTERNAL' => ['Gestor externo, sin aprobación en EcoLink', 7, false, false],
         'EXTERNAL_CLOSED' => ['Cerrada con el comprobante del gestor externo', 8, false, true],
+        // Spec 015 (T038a, aclaración 17): la UR de una planta que opera en
+        // EcoLink se cierra al cerrarse todas sus recepciones del recorrido,
+        // sin exigir que la planta la haya aprobado antes.
+        'RECEIVED' => ['Recibida', 9, false, true],
     ];
 
     public function run(): void

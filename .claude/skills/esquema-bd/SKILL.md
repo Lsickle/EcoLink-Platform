@@ -323,7 +323,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -1248,6 +1248,86 @@ CREATE TABLE manifest_unloads (
   -- FK receiver_person_id -> people.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??  -- corregido (era persons, inexistente; diccionario ya lo tenía correcto)
   -- FK driver_signer_person_id -> people.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??  -- corregido (era persons, inexistente; diccionario ya lo tenía correcto)
   -- FK pdf_file_id -> files.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- Spec 015 (migraciones 2026_11_14_000004, 000006, 000008): manifiesto de descargue de RECORRIDO (planta que opera en EcoLink)
+  --   transport_route_stop_id BIGINT NULL FK transport_route_stops (NULL = flujo viejo de la Fase 5, creado desde la UR con cita)
+  --   content_snapshot JSONB NULL, content_hash CHAR(64) NULL, document_hash CHAR(64) NULL, pdf_sha256 CHAR(64) NULL,
+  --   template_version VARCHAR(20) NULL, signed_at TIMESTAMPTZ NULL, retention_until DATE NULL (5 años, supuesto; RTX-003 pendiente para el MDE),
+  --   version INTEGER NOT NULL DEFAULT 1, voided_at/voided_by/void_reason, replaced_by_manifest_unload_id FK manifest_unloads (corrección antes de firmar, aclaración 15)
+  --   receiver_person_id y driver_signer_person_id pasan a NULL-able; un CHECK las sigue exigiendo cuando transport_route_stop_id IS NULL (Fase 5)
+  --   Número MDE-{año}-{000001} por organización receptora (document_sequences, tipo MANIFEST_UNLOAD) en los de recorrido
+  --   UNIQUE INDEX manifest_unloads_active_unique (unload_request_id, COALESCE(transport_route_stop_id, 0)) WHERE is_active AND deleted_at IS NULL AND unload_request_id IS NOT NULL
+  --   TRIGGER manifest_unloads_immutable_documents: congela snapshot, hashes, PDF (con pdf_sha256), signed_at y retención una vez fijados
+  --   Estados nuevos usados: VOIDED (anulado por reweigh); los endpoints de la Fase 5 (cancel/complete/inspect/generate) no aplican a MDE de recorrido
+
+-- manifest_unload_signatures: firmas con imagen del MDE de recorrido (NUEVO spec 015, migración 2026_11_14_000003; aclaraciones 6 y 13)
+-- Mismas columnas que manifest_load_signatures (013 + 014): tenant_organization_id, manifest_unload_id, signer_role (RECEIVER | CARRIER),
+-- person_id, is_registered_contact, signer_name, signer_document_type, signer_document_number, signature_file_id, signature_sha256,
+-- signed_content_hash, signed_at, recorded_by, recorded_by_organization_id, capture_mode (solo ON_SITE), signer_capacity (CONDUCTOR | AUXILIAR en CARRIER),
+-- ip_address, user_agent, created_at. UNIQUE (manifest_unload_id, signer_role). Orden RECEIVER -> CARRIER; personas distintas (SAME_SIGNER).
+-- TRIGGER manifest_unload_signatures_append_only: BEFORE UPDATE OR DELETE -> excepción.
+
+-- unload_receptions: recepción de un punto de descargue del recorrido (NUEVO spec 015, migración 2026_11_14_000001; CU-073, RN-CNC-002/003)
+CREATE TABLE unload_receptions (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  tenant_organization_id BIGINT NOT NULL,         -- transportador (= organización del recorrido)
+  transport_route_id BIGINT NOT NULL,
+  transport_route_stop_id BIGINT NOT NULL UNIQUE, -- parada UNLOAD
+  unload_request_id BIGINT NOT NULL,              -- UR de esa planta en el recorrido (estado EXTERNAL si el gestor es de referencia)
+  receiving_branch_id BIGINT NOT NULL,
+  receiving_organization_id BIGINT NOT NULL,
+  mode VARCHAR(10) NOT NULL,                      -- PLATFORM (pesa OPERACIONES de la receptora, genera MDE) | EXTERNAL (gestor de referencia: transportador + comprobante UNLOAD_RECEIPT)
+  status VARCHAR(20) NOT NULL,                    -- OPEN -> DECLARED -> (WEIGHED, solo PLATFORM) -> CLOSED
+  declared_by BIGINT NULL, declared_at TIMESTAMPTZ NULL,
+  weighed_by BIGINT NULL, weighed_at TIMESTAMPTZ NULL,
+  closed_at TIMESTAMPTZ NULL,
+  requires_conciliation BOOLEAN NOT NULL DEFAULT false,
+  manifest_unload_id BIGINT NULL UNIQUE,          -- solo PLATFORM
+  observations TEXT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- CHECK mode/status en sus listas; status <> 'WEIGHED' OR mode = 'PLATFORM'; manifest_unload_id IS NULL OR mode = 'PLATFORM'
+  -- TRIGGER (2026_11_14_000007): con status CLOSED la fila queda congelada; DELETE solo en OPEN
+  -- FKs -> organizations, transport_routes, transport_route_stops, unload_requests, branches, users, manifest_unloads (RESTRICT)
+  -- La salida del punto (spec 014) exige status CLOSED; la parada pasa a UNLOADED al cerrar
+
+-- unload_reception_groups: grupo tratamiento + gestor de una recepción (NUEVO spec 015, migración 2026_11_14_000002)
+CREATE TABLE unload_reception_groups (
+  id BIGINT PK AUTOINCREMENT,
+  unload_reception_id BIGINT NOT NULL,            -- FK unload_receptions ON DELETE CASCADE
+  treatment_id BIGINT NOT NULL,                   -- branch_treatments.treatment_id del tratamiento aprobado
+  gestor_organization_id BIGINT NOT NULL,         -- branch_treatments.organization_id (dueña de la sede del tratamiento)
+  waste_count INTEGER NOT NULL, generator_count INTEGER NOT NULL,
+  loaded_weight_kg DECIMAL(18,3) NOT NULL,        -- a bordo para este punto (incluye remanentes)
+  missing_weight_count INTEGER NOT NULL DEFAULT 0,
+  declared_unload_kg DECIMAL(18,3) NULL,          -- total por defecto o parcial con partial_reason
+  partial_reason TEXT NULL,
+  remaining_kg DECIMAL(18,3) NOT NULL DEFAULT 0,
+  received_weight_kg DECIMAL(18,3) NULL,
+  discrepancy_kg DECIMAL(18,3) NULL,              -- recibido - declarado
+  discrepancy_percentage DECIMAL(8,2) NULL,       -- sobre lo declarado
+  tolerance_percent DECIMAL(5,2) NULL,            -- copiada al evaluar (FR-012)
+  tolerance_source_organization_id BIGINT NULL,
+  requires_conciliation BOOLEAN NOT NULL DEFAULT false, -- |%| > tolerancia
+  pending_unload BOOLEAN NOT NULL DEFAULT false,  -- remanente sin descargar al finalizar el recorrido
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE (unload_reception_id, treatment_id, gestor_organization_id); CHECKs de rangos y motivo parcial
+  -- CHECK declared_check (2026_11_14_000009): declared_unload_kg <= loaded_weight_kg OR missing_weight_count > 0 (con residuos sin peso se puede declarar más)
+  -- CHECK remaining_check: remaining_kg = GREATEST(loaded_weight_kg - declared_unload_kg, 0)
+  -- TRIGGER: con la recepción CLOSED solo cambia pending_unload
+
+-- unload_reception_group_items: trazabilidad del grupo a los residuos (NUEVO spec 015; FR-017)
+CREATE TABLE unload_reception_group_items (
+  id BIGINT PK AUTOINCREMENT,
+  unload_reception_group_id BIGINT NOT NULL,      -- FK ON DELETE CASCADE
+  transport_schedule_item_id BIGINT NOT NULL,
+  loaded_weight_kg DECIMAL(18,3) NULL,            -- NULL = sin peso
+  unloaded_weight_kg DECIMAL(18,3) NULL,          -- ESTIMADO proporcional (mayor resto), solo para calcular el remanente; no es el reparto para certificados ("la macro")
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE (unload_reception_group_id, transport_schedule_item_id)
 
 -- manifest_statuses: Estados de manifiesto (D-MAN-01, 2026-07-10) — cierra el gap RN-111/RCP-19 (manifest_loads/manifest_unloads sin estado propio)
 CREATE TABLE manifest_statuses (
@@ -1305,6 +1385,8 @@ CREATE TABLE organization_business_roles (
   created_by BIGINT NULL,
   updated_by BIGINT NULL
 );
+  -- Spec 015 (migración 2026_11_14_000005, decisión 4, aclaración 10): unload_tolerance_percent DECIMAL(5,2) NULL, CHECK 0–100; NULL = 0 %.
+  --   En la fila del rol que trata residuos (o SUBGESTOR). La edita el ADMINISTRADOR propio (permiso organizations.update_unload_tolerance) o el staff; la de un gestor de referencia, solo el staff.
   -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK organization_id -> organizations.id  ON DELETE CASCADE  ON UPDATE CASCADE
   -- FK business_role_id -> business_roles.id  ON DELETE CASCADE  ON UPDATE CASCADE

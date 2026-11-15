@@ -97,4 +97,6 @@ Recepción EXTERNAL: OPEN --declarar--> DECLARED --pesos + comprobante (transpor
 Parada UNLOAD: PENDING --(recepción CLOSED)--> UNLOADED; la salida (spec 014) exige CLOSED
 MDE (aclaración 15): GENERATED | PARTIALLY_SIGNED --reweigh--> VOIDED (+ MDE nuevo en GENERATED)
 UR de planta externa (aclaración 11): EXTERNAL --(recepción externa CLOSED)--> EXTERNAL_CLOSED
+UR de planta de EcoLink (T038a, aclaración 17): SUBMITTED | INTERMEDIARY_APPROVED | APPROVED --(última recepción PLATFORM CLOSED)--> RECEIVED
+UR de un descargue que solo recibe remanente (T038a, aclaración 18): se crea al abrir la recepción (SUBMITTED o EXTERNAL), con líneas del remanente en kg
 ```

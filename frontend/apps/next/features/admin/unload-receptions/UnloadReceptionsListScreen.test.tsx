@@ -39,13 +39,17 @@ describe('UnloadReceptionsListScreen (spec 015, T032)', () => {
     expect(within(row).getByText('Pendiente de conciliación')).toBeInTheDocument()
   })
 
-  test('filtra por conciliación pendiente', async () => {
+  // T038b (M2): una recepción por pesar nunca está en conciliación; al marcar
+  // el filtro, el estado pasa a "Todas".
+  test('filtra por conciliación pendiente y el estado pasa a "Todas"', async () => {
     render(<UnloadReceptionsListScreen />)
     await screen.findByRole('link', { name: 'REC-2026-0007' })
     fireEvent.click(screen.getByRole('checkbox', { name: 'Solo pendientes de conciliación' }))
     await waitFor(() =>
-      expect(fetchReceptionsMock).toHaveBeenLastCalledWith({ side: 'plant', status: 'DECLARED', requiresConciliation: true, page: 1, perPage: 15 })
+      expect(fetchReceptionsMock).toHaveBeenLastCalledWith({ side: 'plant', status: undefined, requiresConciliation: true, page: 1, perPage: 15 })
     )
+    expect(fetchReceptionsMock).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'DECLARED', requiresConciliation: true }))
+    expect(screen.getByRole('combobox', { name: 'Estado' })).toHaveTextContent('Todas')
   })
 
   test('sin resultados muestra el vacío', async () => {

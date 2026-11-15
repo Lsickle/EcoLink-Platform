@@ -27,15 +27,25 @@ use Illuminate\Database\Eloquent\Builder;
  */
 final class UnloadTolerance
 {
-    /** @return array{tolerance_percent: string, tolerance_source_organization_id: int} */
-    public static function forGroup(UnloadReceptionGroup $group, int $receivingOrganizationId): array
+    /**
+     * Revisión spec 015 (hallazgo 8): `$memo` (organización => tolerancia)
+     * evita repetir la consulta por grupo dentro de una misma evaluación.
+     *
+     * @param  array<int, string|null>  $memo
+     * @return array{tolerance_percent: string, tolerance_source_organization_id: int}
+     */
+    public static function forGroup(UnloadReceptionGroup $group, int $receivingOrganizationId, array &$memo = []): array
     {
         $sourceId = $receivingOrganizationId !== (int) $group->gestor_organization_id
             ? $receivingOrganizationId
             : (int) $group->gestor_organization_id;
 
+        if (! array_key_exists($sourceId, $memo)) {
+            $memo[$sourceId] = self::configuredFor($sourceId);
+        }
+
         return [
-            'tolerance_percent' => self::configuredFor($sourceId) ?? '0.00',
+            'tolerance_percent' => $memo[$sourceId] ?? '0.00',
             'tolerance_source_organization_id' => $sourceId,
         ];
     }
@@ -43,12 +53,15 @@ final class UnloadTolerance
     /**
      * Tolerancia configurada de la organización: la del rol que trata
      * residuos; si no lo tiene, la del rol SUBGESTOR (T014a). NULL = sin
-     * configurar o sin ninguno de los dos roles.
+     * configurar o sin ninguno de los dos roles. Revisión spec 015 (hallazgo
+     * 8): una sola consulta; la del Subgestor solo si no hay fila que trate
+     * residuos (una fila con NULL sigue siendo "sin configurar").
      */
     public static function configuredFor(int $organizationId): ?string
     {
-        $value = self::treatingRoleQuery($organizationId)->exists()
-            ? self::treatingRoleQuery($organizationId)->value('unload_tolerance_percent')
+        $treating = self::treatingRoleQuery($organizationId)->first(['unload_tolerance_percent']);
+        $value = $treating !== null
+            ? $treating->unload_tolerance_percent
             : self::subgestorRoleQuery($organizationId)->value('unload_tolerance_percent');
 
         return $value === null ? null : bcadd((string) $value, '0', 2);
@@ -106,11 +119,44 @@ final class UnloadTolerance
      */
     public static function treatingRoleQuery(int $organizationId): Builder
     {
-        return OrganizationBusinessRole::query()
+        return self::treatingRolesQuery()
             ->where('organization_id', $organizationId)
-            ->where('is_active', true)
-            ->whereIn('business_role_id', BusinessRole::query()->where('can_treat_waste', true)->where('is_active', true)->select('id'))
             ->orderByDesc('is_primary_role')
             ->orderBy('business_role_id');
+    }
+
+    /**
+     * Revisión spec 015 (hallazgo 7): criterio único de "organización que
+     * trata residuos" -- fila ACTIVA de un rol activo con `can_treat_waste`.
+     */
+    public static function treatingRolesQuery(): Builder
+    {
+        return OrganizationBusinessRole::query()
+            ->where('is_active', true)
+            ->whereIn('business_role_id', BusinessRole::query()->where('can_treat_waste', true)->where('is_active', true)->select('id'));
+    }
+
+    /**
+     * Revisión spec 015 (hallazgo 6): de esas organizaciones, las que tratan
+     * residuos, en una sola consulta.
+     *
+     * @param  iterable<int|string|null>  $organizationIds
+     * @return list<int>
+     */
+    public static function treatingOrganizationIds(iterable $organizationIds): array
+    {
+        $ids = collect($organizationIds)->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+
+        if ($ids === []) {
+            return [];
+        }
+
+        return self::treatingRolesQuery()
+            ->whereIn('organization_id', $ids)
+            ->distinct()
+            ->pluck('organization_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
     }
 }

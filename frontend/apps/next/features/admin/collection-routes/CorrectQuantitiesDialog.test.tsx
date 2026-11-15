@@ -43,7 +43,7 @@ describe('CorrectQuantitiesDialog (T083, FR-011, P3, P4)', () => {
   test('avisa antes de enviar que se anula el manifiesto y se genera uno nuevo', () => {
     render(<CorrectQuantitiesDialog routeId={51} version={7} stop={stop} onClose={vi.fn()} onDone={vi.fn()} />)
     expect(screen.getByText(/anula el manifiesto vigente \(MAN-2026-000123\) y genera uno nuevo para firmar/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toHaveValue(120)
+    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toHaveValue('120')
   })
 
   test('el motivo es obligatorio', async () => {
@@ -103,5 +103,26 @@ describe('CorrectQuantitiesDialog (T083, FR-011, P3, P4)', () => {
     fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: 'Pesaje en báscula' } })
     fireEvent.click(screen.getByRole('button', { name: 'Corregir cantidades' }))
     expect(await screen.findByText('El descargue de esta recolección ya se hizo.')).toBeInTheDocument()
+  })
+})
+
+// Spec 015 T038b (I1): cantidades con coma decimal (es-CO).
+describe('CorrectQuantitiesDialog: coma decimal (T038b, I1)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  test('precarga con coma y "1250,5" se envía como 1250.5', async () => {
+    correctMock.mockResolvedValue(result)
+    const decimal = { ...stop, items: [{ ...stop.items[0]!, actual_quantity: 120.5 }] }
+    render(<CorrectQuantitiesDialog routeId={51} version={7} stop={decimal} onClose={vi.fn()} onDone={vi.fn()} />)
+    const field = screen.getByLabelText('Cantidad real de Biosanitarios (KG)')
+    expect(field).toHaveAttribute('type', 'text')
+    expect(field).toHaveAttribute('inputmode', 'decimal')
+    expect(field).toHaveValue('120,5')
+    fireEvent.change(field, { target: { value: '1250,5' } })
+    fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: 'Pesaje en báscula' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Corregir cantidades' }))
+    await waitFor(() =>
+      expect(correctMock).toHaveBeenCalledWith(51, 901, expect.objectContaining({ items: [{ transport_schedule_item_id: 7001, actual_quantity: 1250.5 }] }))
+    )
   })
 })

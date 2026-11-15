@@ -66,6 +66,8 @@ const STATUS_BADGE_VARIANT: Record<string, 'default' | 'secondary' | 'destructiv
   // Spec 015 (T028a, aclaración 11): gestor externo; no hay decisión pendiente.
   EXTERNAL: 'secondary',
   EXTERNAL_CLOSED: 'default',
+  // Spec 015 (T038b, aclaración 17): recibida en la planta de EcoLink.
+  RECEIVED: 'default',
 }
 
 // Mismo acento que el listado para "Pendiente del Gestor" (spec 009, FR-021).

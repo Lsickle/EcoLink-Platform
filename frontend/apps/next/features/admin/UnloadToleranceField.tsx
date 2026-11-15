@@ -5,9 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { setOrganizationUnloadTolerance } from 'app/features/admin/api'
-import { formatPercent, kgInputValue, toNumber } from './unload-receptions/receptionFormat'
+import { DECIMAL_INPUT_PROPS, formatPercent, kgInputValue, parseDecimalInput, toNumber } from './unload-receptions/receptionFormat'
 
-const TOLERANCE_PATTERN = /^\d{1,3}(\.\d{1,2})?$/
+// T038b (I1): admite coma o punto decimal ("2,5" o "2.5").
+const TOLERANCE_PATTERN = /^\d{1,3}([.,]\d{1,2})?$/
 
 export interface UnloadToleranceFieldProps {
   organizationId: number
@@ -40,7 +41,7 @@ export function UnloadToleranceField({ organizationId, businessRoleId, roleLabel
     const trimmed = draft.trim()
     let percent: number | null = null
     if (trimmed !== '') {
-      const parsed = toNumber(trimmed)
+      const parsed = parseDecimalInput(trimmed)
       if (parsed === null || !TOLERANCE_PATTERN.test(trimmed) || parsed < 0 || parsed > 100) {
         setError('Escriba un porcentaje entre 0 y 100, con máximo 2 decimales.')
         return
@@ -68,11 +69,7 @@ export function UnloadToleranceField({ organizationId, businessRoleId, roleLabel
       <div className="flex flex-wrap items-center gap-2">
         <Input
           id={id}
-          type="number"
-          inputMode="decimal"
-          min={0}
-          max={100}
-          step="0.01"
+          {...DECIMAL_INPUT_PROPS}
           className="w-28"
           aria-invalid={Boolean(error)}
           aria-describedby={`${id}-hint`}

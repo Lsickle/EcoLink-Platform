@@ -46,7 +46,7 @@ describe('MyUnloadTolerancesScreen', () => {
     render(<MyUnloadTolerancesScreen />)
     expect(requireAuthMock).toHaveBeenCalledWith('organizations.update_unload_tolerance')
     const input = await screen.findByLabelText('Tolerancia de descargue del Gestor (%)')
-    expect(input).toHaveValue(2.5)
+    expect(input).toHaveValue('2,5')
     fireEvent.change(input, { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar tolerancia del Gestor' }))
     await waitFor(() => expect(setToleranceMock).toHaveBeenCalledWith(7, 4, 3))

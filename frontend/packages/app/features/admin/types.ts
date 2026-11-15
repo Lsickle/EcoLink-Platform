@@ -4033,7 +4033,8 @@ export type UpdateBranchLocationPayload = {
 export type AdminUnloadRequestStatus = {
   id: number
   // Spec 012: CANCELLED. Spec 015 (T028a, aclaración 11): EXTERNAL y EXTERNAL_CLOSED.
-  code: 'DRAFT' | 'SUBMITTED' | 'INTERMEDIARY_APPROVED' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXTERNAL' | 'EXTERNAL_CLOSED'
+  // Spec 015 (T038a/T038b, aclaración 17): RECEIVED, final de la UR de una planta de EcoLink.
+  code: 'DRAFT' | 'SUBMITTED' | 'INTERMEDIARY_APPROVED' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXTERNAL' | 'EXTERNAL_CLOSED' | 'RECEIVED'
   name: string
   sort_order: number
   is_initial: boolean

@@ -61,10 +61,11 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
 // Spec 012 (R5/R17, D5): +2 de vuelta a Enviada y +3 de cancelación.
 // Spec 015 (T028a, aclaración 11): + SUBMITTED<->EXTERNAL, EXTERNAL->CANCELLED
 // y EXTERNAL->EXTERNAL_CLOSED (automática).
-test('siembra exactamente 15 transiciones (3 originales + 3 de INTERMEDIARY_APPROVED, spec 009 R3, + 5 del recorrido, spec 012, + 4 del gestor externo, spec 015)', function () {
+// Spec 015 (T038a, aclaración 17): + 3 automáticas a RECEIVED.
+test('siembra exactamente 18 transiciones (3 originales + 3 de INTERMEDIARY_APPROVED, spec 009 R3, + 5 del recorrido, spec 012, + 4 del gestor externo y 3 a RECEIVED, spec 015)', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(15);
+    expect($version->transitions()->count())->toBe(18);
 });
 
 test('spec 015 (T028a): EXTERNAL se mueve con LOGÍSTICA y ADMINISTRADOR; su cierre es automático y sin rol', function () {
@@ -144,11 +145,11 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO retira LOGÍSTIC
 
 // Spec 012 (D5, R17): desde APPROVED solo existen la vuelta a Enviada
 // (reprogramación del recorrido) y la cancelación; REJECTED sigue sin salida.
-test('no existe DRAFT->APPROVED; APPROVED solo sale a SUBMITTED o CANCELLED (spec 012 D5) y REJECTED no tiene salida', function () {
+test('no existe DRAFT->APPROVED; APPROVED solo sale a SUBMITTED o CANCELLED (spec 012 D5) o RECEIVED (spec 015 T038a, aclaración 17) y REJECTED no tiene salida', function () {
     $version = Workflow::query()->where('code', 'UNLOAD_REQUEST')->firstOrFail()->currentVersion;
 
     expect($version->transitions()->where('from_status_code', 'DRAFT')->where('to_status_code', 'APPROVED')->exists())->toBeFalse()
-        ->and($version->transitions()->where('from_status_code', 'APPROVED')->pluck('to_status_code')->sort()->values()->all())->toBe(['CANCELLED', 'SUBMITTED'])
+        ->and($version->transitions()->where('from_status_code', 'APPROVED')->pluck('to_status_code')->sort()->values()->all())->toBe(['CANCELLED', 'RECEIVED', 'SUBMITTED'])
         ->and($version->transitions()->where('from_status_code', 'REJECTED')->exists())->toBeFalse();
 });
 
@@ -195,10 +196,10 @@ test('spec 009 R3: UnloadRequestStatusSeeder es idempotente y conserva los 4 est
     $this->seed(UnloadRequestStatusSeeder::class);
     $this->seed(UnloadRequestStatusSeeder::class);
 
-    // Spec 012 (R5): + CANCELLED. Spec 015 (T028a): + EXTERNAL y EXTERNAL_CLOSED.
-    expect(UnloadRequestStatus::query()->count())->toBe(8)
+    // Spec 012 (R5): + CANCELLED. Spec 015 (T028a): + EXTERNAL y EXTERNAL_CLOSED. T038a (aclaración 17): + RECEIVED.
+    expect(UnloadRequestStatus::query()->count())->toBe(9)
         ->and(UnloadRequestStatus::query()->pluck('code')->sort()->values()->all())
-        ->toBe(['APPROVED', 'CANCELLED', 'DRAFT', 'EXTERNAL', 'EXTERNAL_CLOSED', 'INTERMEDIARY_APPROVED', 'REJECTED', 'SUBMITTED']);
+        ->toBe(['APPROVED', 'CANCELLED', 'DRAFT', 'EXTERNAL', 'EXTERNAL_CLOSED', 'INTERMEDIARY_APPROVED', 'RECEIVED', 'REJECTED', 'SUBMITTED']);
 });
 
 test('spec 009 R4: re-ejecutar el seeder no duplica las filas de ADMINISTRADOR', function () {

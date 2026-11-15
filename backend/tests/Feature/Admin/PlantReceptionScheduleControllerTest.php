@@ -429,6 +429,33 @@ test('spec 010 edge case: si la solicitud se elimina, su cita deja de mostrarse 
         ->assertOk()->assertJsonCount(0, 'data');
 });
 
+test('spec 015 T038a, aclaración 17: la cita de una solicitud que pasó a RECEIVED sigue en el calendario como histórica', function () {
+    [$unloadRequest, , , $carrierActor, $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = prsCreateDraft($unloadRequest, $receiverActor);
+    prsMarkScheduled($scheduleId);
+    DB::table('unload_requests')->where('id', $unloadRequest->id)->update([
+        'unload_request_status_id' => UnloadRequestStatus::query()->where('code', 'RECEIVED')->value('id'),
+    ]);
+    $branch = $unloadRequest->receiving_branch_id;
+
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$branch}")
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $scheduleId);
+    $this->actingAs($carrierActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$branch}")
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $scheduleId);
+});
+
+test('spec 015 T038a: la cita de una solicitud en otro estado (p. ej. REJECTED) sigue fuera del calendario', function () {
+    [$unloadRequest, , , , $receiverActor] = prsApprovedRequestFixture();
+    $scheduleId = prsCreateDraft($unloadRequest, $receiverActor);
+    prsMarkScheduled($scheduleId);
+    DB::table('unload_requests')->where('id', $unloadRequest->id)->update([
+        'unload_request_status_id' => UnloadRequestStatus::query()->where('code', 'REJECTED')->value('id'),
+    ]);
+
+    $this->actingAs($receiverActor)->getJson("/api/admin/plant-reception-schedules?receiving_branch_id={$unloadRequest->receiving_branch_id}")
+        ->assertOk()->assertJsonCount(0, 'data');
+});
+
 // ---- Representación (contracts/api.md) ----
 
 test('spec 010 contracts/api.md: la cita se presenta con la solicitud y el Generador, sin campos del flujo bilateral ni ids de usuario', function () {

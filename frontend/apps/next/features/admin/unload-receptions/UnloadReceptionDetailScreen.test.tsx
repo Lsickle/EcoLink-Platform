@@ -135,3 +135,47 @@ describe('UnloadReceptionDetailScreen (spec 015, T032)', () => {
     expect(screen.getByText(/2 residuos sin peso/)).toBeInTheDocument()
   })
 })
+
+// T038b: I1 (kg con coma decimal) y M3 (corregir con el peso vigente precargado).
+describe('UnloadReceptionDetailScreen: kg con coma y corrección precargada (T038b)', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    weighMock.mockReset()
+    reweighMock.mockReset()
+  })
+
+  test('I1: "1250,5" se registra como 1250.5; texto inválido muestra error', async () => {
+    fetchMock.mockResolvedValue({ reception: plantReception() })
+    weighMock.mockResolvedValue({ reception: weighed })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+
+    const input = await screen.findByLabelText(/Kg recibidos · Incineración · Veolia/)
+    expect(input).toHaveAttribute('type', 'text')
+    expect(input).toHaveAttribute('inputmode', 'decimal')
+    expect(input).toHaveAttribute('autocomplete', 'off')
+    fireEvent.change(input, { target: { value: '12,5,0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar peso recibido' }))
+    expect(await screen.findByText('Escriba un número válido, por ejemplo 1250,5.')).toBeInTheDocument()
+    expect(weighMock).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '1250,5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar peso recibido' }))
+    await waitFor(() => expect(weighMock).toHaveBeenCalledWith('5', { expectedVersion: 2, groups: [{ id: 11, received_weight_kg: 1250.5 }] }))
+  })
+
+  test('M3: "Corregir peso" abre los campos con el peso recibido vigente', async () => {
+    const decimal = { ...weighed, groups: [{ ...weighed.groups[0]!, received_weight_kg: '350.250' }] }
+    fetchMock.mockResolvedValue({ reception: decimal })
+    reweighMock.mockResolvedValue({ reception: decimal })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Corregir peso' }))
+    const input = screen.getByLabelText(/Kg recibidos · Incineración · Veolia/)
+    expect(input).toHaveValue('350,25')
+
+    fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: 'Báscula descalibrada' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar corrección' }))
+    await waitFor(() =>
+      expect(reweighMock).toHaveBeenCalledWith('5', { expectedVersion: 3, reason: 'Báscula descalibrada', groups: [{ id: 11, received_weight_kg: 350.25 }] })
+    )
+  })
+})

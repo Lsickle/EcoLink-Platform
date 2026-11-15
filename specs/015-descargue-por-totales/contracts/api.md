@@ -21,6 +21,8 @@ Tripulación o Logística, con la parada UNLOAD y su llegada registrada. La prim
 - recolecciones del descargue resueltas;
 - manifiestos de cargue firmados (`MANIFEST_NOT_SIGNED`, como hoy).
 
+T038a (B1, aclaración 18): si el descargue no tiene Solicitud de Descargue pero recibe un remanente de un parcial anterior de la misma receptora, al crear la recepción se crea en la misma transacción la UR de esa planta y recorrido (como `syncForRoute()`: número `SOL-…`, `SUBMITTED` o `EXTERNAL` si es gestor de referencia, `transport_route_id`, `receiving_branch_id`) con una línea por ítem del remanente (`requested_quantity` = kg pendientes, `unit_of_measure = KG`), y se liga a la parada. Si la planta ya tiene UR en el recorrido, se reutiliza y se le agregan las líneas del remanente que no tenga activas. Sin remanente ni UR sigue el 422 en `stop`.
+
 US4 (T027): cada grupo trae además `remainder_kg` (parte de lo cargado que viene del remanente de un parcial anterior), `pending_unload` y, si el grupo es parcial, `estimated_split { is_estimate: true, items[] { transport_schedule_item_id, loaded_weight_kg, unloaded_weight_kg, remaining_weight_kg } }` (reparto proporcional ESTIMADO, no es "la macro"). `still_on_board` puede traer `reason: "REMAINDER"` (remanente para otra receptora, `unload_stop_id: null`).
 
 Respuesta 200:
@@ -55,7 +57,8 @@ Tripulación o Logística, con la recepción en `OPEN`:
 
 → 200 `{ reception }` en `DECLARED`. Antes vuelve a validar las exigencias de la apertura y recalcula los grupos (conservan su id). 422:
 - `RECEPTION_NOT_OPEN` (sin recepción abierta o ya declarada);
-- `DECLARED_EXCEEDS_LOADED`;
+- `ROUTE_NOT_EXECUTING` (en `status`: el recorrido ya no está `EJEC`) y `STOP_NOT_PENDING` (en `stop`: la parada ya no está `PENDING`) -- revisión de código, hallazgo 2, igual que `weigh`;
+- `DECLARED_EXCEEDS_LOADED` (`group_id`): solo si el grupo está completo (`missing_weight_count = 0`). Revisión de código, hallazgo 3: si el grupo tiene residuos sin peso (`missing_weight_count > 0`), `loaded_weight_kg` es solo lo que tiene peso y se puede declarar más; en ese caso `remaining_kg = 0` (nunca negativo), `partial_reason` no se pide y los ítems con peso bajan completos en el reparto estimado (lo de más queda en los sin peso, `unloaded_weight_kg` NULL). Declarar menos de lo cargado sigue siendo parcial (motivo obligatorio);
 - `PARTIAL_REASON_REQUIRED`;
 - `GROUP_NOT_IN_RECEPTION`;
 - `GROUPS_MISSING` (falta algún grupo; `missing_group_ids`); un grupo repetido → 422 en `groups`.
@@ -72,7 +75,7 @@ Solo en modo `EXTERNAL`, recepción en `DECLARED`; lo hace la tripulación o Log
 { "expected_version": 2, "groups": [{ "id": 11, "received_weight_kg": 204 }] }
 ```
 
-Exige al menos un comprobante subido antes de cerrar (`RECEIPT_REQUIRED`). Con el sexto comprobante: 422 en `file`, "Este descargue ya tiene el máximo de 5 comprobantes del gestor." (T028a). Calcula la diferencia y la tolerancia, pasa la recepción a `CLOSED` y la parada a `UNLOADED`. → 200 `{ reception }` (vista del transportador). No genera MDE.
+Exige el recorrido `EJEC` (422 `ROUTE_NOT_EXECUTING` en `status`) y la parada `PENDING` (422 `STOP_NOT_PENDING` en `stop`) -- revisión de código, hallazgo 2. Exige al menos un comprobante subido antes de cerrar (`RECEIPT_REQUIRED`). Con el sexto comprobante: 422 en `file`, "Este descargue ya tiene el máximo de 5 comprobantes del gestor." (T028a). Calcula la diferencia y la tolerancia, pasa la recepción a `CLOSED` y la parada a `UNLOADED`. → 200 `{ reception }` (vista del transportador). No genera MDE.
 - En una recepción PLATFORM → 403 (FR-005).
 - 422 `RECEPTION_NOT_DECLARED` si no está en `DECLARED`; `GROUP_NOT_IN_RECEPTION` / `GROUPS_MISSING` como en `declare`; 409 con `current_version`.
 - `weighed_by`/`weighed_at` guardan quién registró lo recibido (la tripulación o Logística).
@@ -129,7 +132,7 @@ Modo `PLATFORM`, recepción en `DECLARED`:
 → 200 `{ reception }` (vista de planta). El transportador, el staff y otra organización reciben 403 (FR-005); en EXTERNAL, 403. 422 `RECEPTION_NOT_DECLARED` si no está en `DECLARED`; `GROUP_NOT_IN_RECEPTION` / `GROUPS_MISSING` como en `declare`; 409 con `current_version`.
 
 - `discrepancy_kg = recibido − declarado`; `discrepancy_percentage` sobre lo declarado, a 2 decimales. Si lo declarado es 0, el porcentaje es `null` y concilia si se recibió algo.
-- T029 (T7): exige además el recorrido `EJEC` (422 en `status`) y la parada `PENDING` (422 en `stop`).
+- T029 (T7): exige además el recorrido `EJEC` (422 en `status`) y la parada `PENDING` (422 en `stop`); desde la revisión de código (hallazgo 2) llevan `code` `ROUTE_NOT_EXECUTING` / `STOP_NOT_PENDING` (también en `reweigh`, `declare` y `external-close`).
 - `permissions` de la vista de planta: `{ can_weigh, can_reweigh }`.
 
 ### POST `/unload-receptions/{reception}/reweigh` (T029, aclaración 15)
@@ -182,7 +185,7 @@ Ver (para un manifiesto de recorrido, con la forma de arriba) y descargar (el PD
 
 ### PUT `/organizations/{organization}/business-roles/{businessRole}/unload-tolerance`
 
-Cuerpo `{ unload_tolerance_percent: 2.5 | null }`, con un valor entre 0 y 100. Solo para el rol que trata residuos o el rol SUBGESTOR (aclaración 10, T014a); otro rol → 422.
+Cuerpo `{ unload_tolerance_percent: 2.5 | null }`, con un valor entre 0 y 100 (el 422 nombra el atributo "porcentaje de tolerancia", T038a M1). Solo para el rol que trata residuos o el rol SUBGESTOR (aclaración 10, T014a); otro rol → 422.
 - Rol SUBGESTOR: su ADMINISTRADOR (`organizations.update_unload_tolerance` y misma organización) o el staff. Se aplica cuando la receptora es el Subgestor (delegada).
 - Si la organización opera en la plataforma: su ADMINISTRADOR (`organizations.update_unload_tolerance` y misma organización) o el staff.
 - T029 (T9): el permiso se llamaba `organizations.update`; se renombró y el anterior se retira de las bases ya sembradas. `PUT /organizations/{id}` sigue siendo solo del staff.
@@ -209,6 +212,7 @@ El detalle de la organización expone `gestor_unload_tolerance_percent` (rol que
 - `GET /unload-receptions?requires_conciliation=1`: transportador y receptora. Lista lo pendiente de conciliación (FR-013).
   - `side=plant` (por defecto con `unload_receptions.weigh`): la vista de la planta de §2.
   - `side=carrier` (por defecto sin ese permiso): Logística del transportador; las recepciones de los recorridos de su organización en los dos modos, con la vista de la planta más `route.id`, `stop_id` y `permissions` del transportador.
+- Revisión de código (hallazgos 4 y 5): los tres listados filtran el acceso en la consulta -- planta: receptora + Solicitud de Descargue accesible; transportador y `pending-unload`: recorridos (trip) de su organización --, así que `meta.total` y `meta.last_page` cuentan solo lo visible; y cargan las filas por lote (sin N+1).
 
 ## 5. Anular la llegada a un descargue (ajuste sobre la 014)
 
@@ -231,6 +235,15 @@ Estados nuevos del catálogo `unload_request_statuses`:
 - `EXTERNAL` no tiene decisor (`pending_decider_organization_id = null`), no sale en `?status=SUBMITTED` y `approve`/`reject` no aplican (no hay transición).
 - Al cerrar la recepción externa pasa a `EXTERNAL_CLOSED` (transición automática), cuando no le queda otro descargue pendiente del recorrido. Una UR que todavía estaba `SUBMITTED` pasa por `EXTERNAL` en el mismo cierre.
 - Transiciones sembradas: `SUBMITTED ↔ EXTERNAL` y `EXTERNAL → CANCELLED` (LOGÍSTICA y ADMINISTRADOR), `EXTERNAL → EXTERNAL_CLOSED` (automática).
+
+## 7b. Solicitud de Descargue de una planta de EcoLink: "Recibida" (T038a, aclaración 17)
+
+| Código | Nombre | Final |
+|---|---|---|
+| `RECEIVED` | Recibida | sí |
+
+- Al cerrar una recepción PLATFORM (segunda firma del MDE), la UR de esa planta pasa a `RECEIVED` (transición automática, sin rol) desde `SUBMITTED`, `INTERMEDIARY_APPROVED` o `APPROVED`, cuando no le queda otro descargue pendiente del recorrido. No exige aprobación previa.
+- `RECEIVED` no tiene decisor (`pending_decider_organization_id = null`), no sale en `?status=SUBMITTED` y `syncForRoute()` no la toca.
 
 ## 8. Planificación: planta de otro gestor (T029, aclaración 16)
 

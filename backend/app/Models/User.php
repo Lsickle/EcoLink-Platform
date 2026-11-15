@@ -155,7 +155,52 @@ class User extends Authenticatable
      * BelongsToMany -- solo expone el query builder del modelo
      * relacionado, no la relación misma.
      */
+    /**
+     * Revisión de código spec 015 (hallazgo 5): memo de `hasPermission()`
+     * activo solo dentro de `rememberingPermissions()` (un listado que evalúa
+     * permisos por fila). NULL = sin memo (cada llamada consulta).
+     *
+     * @var array<string, bool>|null
+     */
+    private ?array $permissionMemo = null;
+
+    /**
+     * Ejecuta `$callback` recordando los permisos ya consultados del usuario
+     * (los permisos no cambian dentro de una petición de listado).
+     *
+     * @template TReturn
+     *
+     * @param  callable(): TReturn  $callback
+     * @return TReturn
+     */
+    public function rememberingPermissions(callable $callback): mixed
+    {
+        $previous = $this->permissionMemo;
+        $this->permissionMemo ??= [];
+
+        try {
+            return $callback();
+        } finally {
+            $this->permissionMemo = $previous;
+        }
+    }
+
     public function hasPermission(string $code): bool
+    {
+        if ($this->permissionMemo !== null && array_key_exists($code, $this->permissionMemo)) {
+            return $this->permissionMemo[$code];
+        }
+
+        $granted = $this->queryPermission($code);
+
+        if ($this->permissionMemo !== null) {
+            $this->permissionMemo[$code] = $granted;
+        }
+
+        return $granted;
+    }
+
+    private function queryPermission(string $code): bool
     {
         return DB::table('user_roles')
             ->join('roles', 'roles.id', '=', 'user_roles.role_id')

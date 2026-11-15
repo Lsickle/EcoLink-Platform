@@ -45,8 +45,8 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
     render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={stop} onClose={vi.fn()} onDone={onDone} />)
 
     const biosanitarios = screen.getByLabelText('Cantidad real de Biosanitarios (KG)')
-    expect(biosanitarios).toHaveValue(120)
-    expect(screen.getByLabelText('Cantidad real de Cortopunzantes (LT)')).toHaveValue(5)
+    expect(biosanitarios).toHaveValue('120')
+    expect(screen.getByLabelText('Cantidad real de Cortopunzantes (LT)')).toHaveValue('5')
     fireEvent.change(biosanitarios, { target: { value: '115' } })
     fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
 
@@ -127,8 +127,8 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
     render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={withAdded} onClose={vi.fn()} onDone={vi.fn()} />)
 
     const field = screen.getByLabelText('Cantidad real de Cortopunzantes (LT)')
-    expect(field).toHaveValue(null)
-    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toHaveValue(120)
+    expect(field).toHaveValue('')
+    expect(screen.getByLabelText('Cantidad real de Biosanitarios (KG)')).toHaveValue('120')
     fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
     expect(await screen.findByText('Indique una cantidad igual o mayor que cero para cada residuo.')).toBeInTheDocument()
     expect(collectMock).not.toHaveBeenCalled()
@@ -141,6 +141,35 @@ describe('StopExecutionDialog (US6, FR-028)', () => {
         items: [
           { transport_schedule_item_id: 7001, actual_quantity: 120 },
           { transport_schedule_item_id: 7002, actual_quantity: 0 },
+        ],
+      })
+    )
+  })
+})
+
+// Spec 015 T038b (I1): cantidades con coma decimal (es-CO).
+describe('StopExecutionDialog: coma decimal (T038b, I1)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  test('"1250,5" se envía como 1250.5; texto inválido no se envía', async () => {
+    collectMock.mockResolvedValue({ collection_route: { id: 51 } })
+    render(<StopExecutionDialog mode="collect" routeId={51} version={6} stop={stop} onClose={vi.fn()} onDone={vi.fn()} />)
+    const field = screen.getByLabelText('Cantidad real de Biosanitarios (KG)')
+    expect(field).toHaveAttribute('type', 'text')
+    expect(field).toHaveAttribute('inputmode', 'decimal')
+    fireEvent.change(field, { target: { value: '12,5kg' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
+    expect(await screen.findByText('Indique una cantidad igual o mayor que cero para cada residuo.')).toBeInTheDocument()
+    expect(collectMock).not.toHaveBeenCalled()
+
+    fireEvent.change(field, { target: { value: '1250,5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar recogido' }))
+    await waitFor(() =>
+      expect(collectMock).toHaveBeenCalledWith(51, 901, {
+        expectedVersion: 6,
+        items: [
+          { transport_schedule_item_id: 7001, actual_quantity: 1250.5 },
+          { transport_schedule_item_id: 7002, actual_quantity: 5 },
         ],
       })
     )

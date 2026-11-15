@@ -265,7 +265,7 @@
   - programación del recorrido y líneas de la Solicitud de Descargue (`added_on_site: boolean`).
 - [X] T047 [US5] Verificar `CollectionRouteExecution::applyActualQuantities` y `UnloadRequestAutomationService::applyActualsForUnload` con el ítem nuevo. Si un ítem de programación activo no tiene línea de descargue, `applyActualsForUnload` debe fallar con 422 en vez de saltarlo en silencio (test en T041).
 
-- [ ] T047a [US5] ⏸ PAUSADA (2026-11-13): el usuario planteó el descargue por totales con reparto proporcional (futura spec 015), que haría innecesario este cambio. No implementar hasta que el usuario valide el análisis. Aclaración 24 (descargue por residuo). Tests primero en `B/tests/Feature/Admin/AdditionalWasteOtherUnloadTest.php`:
+- [X] T047a [US5] ✓ REEMPLAZADA por la spec 015 (2026-11-14: el residuo adicional entra a su grupo del descargue por totales). Antes: ⏸ PAUSADA (2026-11-13): el usuario planteó el descargue por totales con reparto proporcional (futura spec 015), que haría innecesario este cambio. No implementar hasta que el usuario valide el análisis. Aclaración 24 (descargue por residuo). Tests primero en `B/tests/Feature/Admin/AdditionalWasteOtherUnloadTest.php`:
   - `unload_stops` ofrece los descargues posteriores al punto y no descargados;
   - el residuo agregado a otro descargue registra su peso al descargar ESE descargue y no el del punto;
   - el descargue del punto no exige ni registra ese residuo;

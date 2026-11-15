@@ -13,6 +13,7 @@ import {
 } from 'app/features/admin/api'
 import { REASON_MAX, REASON_MIN, TEXTAREA_CLASS } from './StopExecutionDialog'
 import type { EditorPickupStop } from './useCollectionRouteEditor'
+import { DECIMAL_INPUT_PROPS, kgInputValue, parseDecimalInput } from '../unload-receptions/receptionFormat'
 
 export interface CorrectQuantitiesDialogProps {
   routeId: number
@@ -35,7 +36,7 @@ export interface CorrectQuantitiesDialogProps {
  */
 export function CorrectQuantitiesDialog({ routeId, version, stop, onClose, onDone, onConflict }: CorrectQuantitiesDialogProps) {
   const [quantities, setQuantities] = useState<Record<number, string>>(() =>
-    Object.fromEntries(stop.items.map((item) => [item.transport_schedule_item_id ?? 0, String(item.actual_quantity ?? item.scheduled_quantity)]))
+    Object.fromEntries(stop.items.map((item) => [item.transport_schedule_item_id ?? 0, kgInputValue(item.actual_quantity ?? item.scheduled_quantity)]))
   )
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -51,7 +52,8 @@ export function CorrectQuantitiesDialog({ routeId, version, stop, onClose, onDon
     }
     const items = stop.items.map((item) => ({
       transport_schedule_item_id: item.transport_schedule_item_id ?? 0,
-      actual_quantity: Number(quantities[item.transport_schedule_item_id ?? 0]),
+      // T038b (I1): admite la coma decimal de es-CO ("1250,5").
+      actual_quantity: parseDecimalInput(quantities[item.transport_schedule_item_id ?? 0]) ?? Number.NaN,
     }))
     if (items.some((item) => !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0 || quantities[item.transport_schedule_item_id] === '')) {
       setError('Indique una cantidad igual o mayor que cero para cada residuo.')
@@ -118,9 +120,7 @@ export function CorrectQuantitiesDialog({ routeId, version, stop, onClose, onDon
                   </Label>
                   <Input
                     id={`correct-${id}`}
-                    type="number"
-                    min={0}
-                    step="any"
+                    {...DECIMAL_INPUT_PROPS}
                     aria-required="true"
                     disabled={confirmation !== null}
                     value={quantities[id] ?? ''}

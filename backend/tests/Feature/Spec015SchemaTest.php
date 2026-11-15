@@ -175,6 +175,10 @@ test('data-model §2: grupos tratamiento + gestor con UNIQUE y CHECKs de lo decl
     DB::table('unload_reception_groups')->insert($fresh(['declared_unload_kg' => '100', 'remaining_kg' => '0']));
     DB::table('unload_reception_groups')->insert($fresh(['declared_unload_kg' => '60', 'remaining_kg' => '40', 'partial_reason' => 'Tambor con fuga']));
     DB::table('unload_reception_groups')->insert($fresh(['declared_unload_kg' => '0', 'remaining_kg' => '100', 'partial_reason' => 'No cumple condiciones']));
+
+    // Revisión spec 015 (hallazgo 3): con residuos sin peso se declara más de lo cargado y el remanente es 0 (nunca negativo).
+    s15Fails(fn () => DB::table('unload_reception_groups')->insert($fresh(['missing_weight_count' => 1, 'declared_unload_kg' => '120', 'remaining_kg' => '-20'])));
+    DB::table('unload_reception_groups')->insert($fresh(['missing_weight_count' => 1, 'declared_unload_kg' => '120', 'remaining_kg' => '0']));
 });
 
 test('data-model §3: ítems del grupo trazables al residuo, únicos por grupo (FR-017)', function () {

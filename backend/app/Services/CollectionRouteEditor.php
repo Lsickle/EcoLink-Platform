@@ -903,6 +903,7 @@ class CollectionRouteEditor
             ->whereIn('id', collect($persisted)->pluck('stop.unload_branch_id')->filter()->unique()->all())
             ->get()
             ->keyBy('id');
+        $treatingOrganizationIds = UnloadTolerance::treatingOrganizationIds($plants->pluck('organization_id'));
         $scopes = [];
         $otherGestorErrors = [];
 
@@ -922,10 +923,10 @@ class CollectionRouteEditor
             // al gestor del tratamiento; si solo queda la de otro gestor, se
             // asigna para devolver el 422 sobre esa parada.
             $gestorIds = self::treatmentGestorIds((int) $stop->transport_schedule_id);
-            $unload = $candidates->first(fn (array $candidate) => ! self::isPlantOfOtherGestor($plants->get($candidate['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id))
-                ?? $candidates->first();
+            $isOtherGestor = fn (array $candidate) => self::isPlantOfOtherGestor($plants->get($candidate['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id, $treatingOrganizationIds);
+            $unload = $candidates->first(fn (array $candidate) => ! $isOtherGestor($candidate)) ?? $candidates->first();
 
-            if ($unload !== null && self::isPlantOfOtherGestor($plants->get($unload['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id)) {
+            if ($unload !== null && $isOtherGestor($unload)) {
                 $otherGestorErrors["stops.{$unload['index']}.unload_branch_id"] = [self::PLANT_OF_OTHER_GESTOR_MESSAGE];
             }
 
@@ -958,9 +959,13 @@ class CollectionRouteEditor
 
     /**
      * Spec 015 (T029, aclaración 16, hallazgo N4): la planta es de OTRO
-     * gestor -- su organización trata residuos y no es la dueña de la sede del
-     * tratamiento aprobado de algún residuo de la recolección
-     * (`branch_treatments.organization_id`). Excepciones:
+     * gestor -- su organización trata residuos y no es el gestor del
+     * tratamiento aprobado (`branch_treatments.organization_id`) de NINGUNO
+     * de los residuos de la recolección. Revisión de código spec 015
+     * (hallazgo 1): basta con que sea el gestor de al menos uno; para los
+     * residuos de los otros gestores queda la advertencia
+     * PLANT_NOT_TREATMENT_BRANCH (antes, con `every()`, una recolección con
+     * residuos de dos gestores no tenía planta válida). Excepciones:
      *   - la delegada con planta del Subgestor (la organización del recorrido);
      *   - una planta de una organización que no trata residuos (transportador
      *     autorizado, Subgestor): sigue siendo solo la advertencia
@@ -968,9 +973,14 @@ class CollectionRouteEditor
      * La sede del gestor de referencia en la delegada (T025a) es del propio
      * gestor del tratamiento, así que pasa.
      *
+     * Hallazgos 6 y 7: "trata residuos" es `UnloadTolerance::treatingRolesQuery()`;
+     * quien evalúa varias plantas pasa `$treatingOrganizationIds` ya
+     * calculado (`UnloadTolerance::treatingOrganizationIds()`, un `whereIn`).
+     *
      * @param  list<int>  $gestorIds
+     * @param  list<int>|null  $treatingOrganizationIds
      */
-    public static function isPlantOfOtherGestor(?Branch $plant, array $gestorIds, ?WasteServiceRequest $serviceRequest, int $routeOrganizationId): bool
+    public static function isPlantOfOtherGestor(?Branch $plant, array $gestorIds, ?WasteServiceRequest $serviceRequest, int $routeOrganizationId, ?array $treatingOrganizationIds = null): bool
     {
         if ($plant === null || $gestorIds === []) {
             return false;
@@ -978,7 +988,7 @@ class CollectionRouteEditor
 
         $plantOrganizationId = (int) $plant->organization_id;
 
-        if (collect($gestorIds)->every(fn (int $gestorId) => $gestorId === $plantOrganizationId)) {
+        if (in_array($plantOrganizationId, array_map('intval', $gestorIds), true)) {
             return false;
         }
 
@@ -986,11 +996,9 @@ class CollectionRouteEditor
             return false;
         }
 
-        return \App\Models\OrganizationBusinessRole::query()
-            ->where('organization_id', $plantOrganizationId)
-            ->where('is_active', true)
-            ->whereIn('business_role_id', \App\Models\BusinessRole::query()->where('can_treat_waste', true)->where('is_active', true)->select('id'))
-            ->exists();
+        return $treatingOrganizationIds === null
+            ? UnloadTolerance::treatingRolesQuery()->where('organization_id', $plantOrganizationId)->exists()
+            : in_array($plantOrganizationId, $treatingOrganizationIds, true);
     }
 
     /**

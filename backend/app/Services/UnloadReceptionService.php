@@ -42,7 +42,7 @@ final class UnloadReceptionService
 {
     public static function open(TransportRoute $route, TransportRouteStop $stop, User $actor): UnloadReception
     {
-        return DB::transaction(function () use ($route, $stop) {
+        return DB::transaction(function () use ($route, $stop, $actor) {
             $locked = TransportRoute::query()->whereKey($route->id)->lockForUpdate()->firstOrFail();
             $stop = TransportRouteStop::query()->whereKey($stop->id)->where('transport_route_id', $locked->id)->first();
 
@@ -71,7 +71,7 @@ final class UnloadReceptionService
             self::assertReadyToUnload($stop);
 
             if ($reception === null) {
-                $reception = self::create($locked, $stop);
+                $reception = self::create($locked, $stop, $actor);
             }
 
             self::syncGroups($reception, $stop);
@@ -110,7 +110,9 @@ final class UnloadReceptionService
     /**
      * T020 (FR-002, decisión 2; US4 lo completa con el remanente): por cada
      * grupo, `declared_unload_kg` entre 0 y lo cargado; si es menor, motivo
-     * obligatorio y `remaining_kg` = cargado - declarado.
+     * obligatorio y `remaining_kg` = cargado - declarado. Con residuos sin peso
+     * (`missing_weight_count` > 0) no hay tope y, si se declara más, el
+     * remanente es 0 (hallazgo 3).
      *
      * @param  list<array{id: int, declared_unload_kg: float|int|string, partial_reason?: string|null}>  $groups
      */
@@ -131,6 +133,8 @@ final class UnloadReceptionService
                 throw new UnloadReceptionVersionConflict($reception);
             }
 
+            // Revisión spec 015 (hallazgo 2): como `weigh()`, recorrido En ruta y parada pendiente.
+            self::assertRouteStillUnloading($reception, 'declarar lo que se descarga');
             self::assertReadyToUnload($stop);
             self::syncGroups($reception, $stop);
 
@@ -140,7 +144,11 @@ final class UnloadReceptionService
                 $declared = self::kg($input['declared_unload_kg']);
                 $loaded = (string) $group->loaded_weight_kg;
 
-                if (bccomp($declared, $loaded, 3) === 1) {
+                // Revisión spec 015 (hallazgo 3): con residuos sin peso en el
+                // grupo (`missing_weight_count` > 0) lo cargado es solo lo que
+                // tiene peso; se puede declarar más, y el tope solo aplica al
+                // grupo completo.
+                if ((int) $group->missing_weight_count === 0 && bccomp($declared, $loaded, 3) === 1) {
                     throw CodedUnprocessable::because(self::DECLARED_EXCEEDS_LOADED, 'groups', "No puede declarar más de lo cargado en el grupo ({$loaded} kg).", ['group_id' => $id]);
                 }
 
@@ -154,7 +162,7 @@ final class UnloadReceptionService
                 $group->forceFill([
                     'declared_unload_kg' => $declared,
                     'partial_reason' => $isPartial ? $reason : null,
-                    'remaining_kg' => bcsub($loaded, $declared, 3),
+                    'remaining_kg' => $isPartial ? bcsub($loaded, $declared, 3) : '0.000',
                 ])->save();
 
                 self::splitDeclared($group, $declared);
@@ -306,6 +314,9 @@ final class UnloadReceptionService
                 throw new UnloadReceptionVersionConflict($reception);
             }
 
+            // Revisión spec 015 (hallazgo 2): como `weigh()`, recorrido En ruta y parada pendiente.
+            self::assertRouteStillUnloading($reception, 'cerrar el descargue');
+
             if (! $reception->receipts()->exists()) {
                 throw CodedUnprocessable::because(self::RECEIPT_REQUIRED, 'receipts', 'Suba el comprobante del gestor (PDF o foto) antes de cerrar el descargue.');
             }
@@ -333,12 +344,13 @@ final class UnloadReceptionService
     private static function evaluateReceived(UnloadReception $reception, array $groups): bool
     {
         $requiresConciliation = false;
+        $toleranceMemo = [];
 
         foreach (self::matchGroups($reception, $groups) as [$group, $input]) {
             $received = self::kg($input['received_weight_kg']);
             $declared = (string) $group->declared_unload_kg;
             $discrepancy = bcsub($received, $declared, 3);
-            $tolerance = UnloadTolerance::forGroup($group, (int) $reception->receiving_organization_id);
+            $tolerance = UnloadTolerance::forGroup($group, (int) $reception->receiving_organization_id, $toleranceMemo);
             $percentage = bccomp($declared, '0', 3) === 0 ? null : self::percentage($discrepancy, $declared);
             $exceeds = $percentage === null ? bccomp($received, '0', 3) !== 0 : UnloadTolerance::exceeds($percentage, $tolerance['tolerance_percent']);
 
@@ -369,7 +381,9 @@ final class UnloadReceptionService
     {
         $items = $group->items()->orderBy('id')->get();
         $total = bcmul((string) $group->loaded_weight_kg, '1000', 0);
-        $target = bcmul($declared, '1000', 0);
+        // Revisión spec 015 (hallazgo 3): lo declarado de más (residuos sin
+        // peso) no se reparte entre los ítems con peso: bajan completos.
+        $target = bcmul(bccomp($declared, (string) $group->loaded_weight_kg, 3) === 1 ? (string) $group->loaded_weight_kg : $declared, '1000', 0);
         $shares = [];
         $assigned = '0';
 
@@ -486,8 +500,11 @@ final class UnloadReceptionService
             CollectionRouteExecution::markStop($stop, TransportRouteStop::STATUS_UNLOADED, $actor);
 
             // T028a (aclaración 11): la UR de la planta externa se cierra con la recepción.
+            // T038a (aclaración 17): la de una planta de EcoLink queda Recibida.
             if (! $reception->isPlatform()) {
                 UnloadRequestAutomationService::closeExternalForStop($stop, $actor);
+            } else {
+                UnloadRequestAutomationService::closeReceivedForStop($stop, $actor);
             }
 
             $reception->forceFill([
@@ -519,17 +536,23 @@ final class UnloadReceptionService
      * recorrido está En ruta y la parada sigue pendiente; si no, el MDE
      * quedaría sobre un descargue que ya no existe en el recorrido.
      */
-    private static function assertRouteStillUnloading(UnloadReception $reception): void
+    /**
+     * El recorrido sigue En ruta y la parada pendiente. Revisión spec 015
+     * (hallazgo 2): la usan también `declare()` y `externalClose()`; el 422
+     * lleva `code` ROUTE_NOT_EXECUTING o STOP_NOT_PENDING (mismos campos
+     * `status`/`stop` de antes).
+     */
+    private static function assertRouteStillUnloading(UnloadReception $reception, string $action = 'registrar el peso'): void
     {
         $route = TransportRoute::query()->whereKey($reception->transport_route_id)->first();
         $stop = TransportRouteStop::query()->whereKey($reception->transport_route_stop_id)->first();
 
         if ($route === null || $route->statusCode() !== 'EJEC') {
-            throw ValidationException::withMessages(['status' => ['El recorrido ya no está En ruta: no se puede registrar el peso.']]);
+            throw CodedUnprocessable::because(CollectionRouteCheckpointRejected::ROUTE_NOT_EXECUTING, 'status', "El recorrido ya no está En ruta: no se puede {$action}.");
         }
 
         if ($stop === null || $stop->execution_status !== TransportRouteStop::STATUS_PENDING) {
-            throw ValidationException::withMessages(['stop' => ['Este descargue ya no está pendiente en el recorrido.']]);
+            throw CodedUnprocessable::because(CollectionRouteCheckpointRejected::STOP_NOT_PENDING, 'stop', "Este descargue ya no está pendiente en el recorrido: no se puede {$action}.");
         }
     }
 
@@ -541,8 +564,13 @@ final class UnloadReceptionService
         CollectionRouteExecution::assertManifestsSigned($stop);
     }
 
-    private static function create(TransportRoute $route, TransportRouteStop $stop): UnloadReception
+    private static function create(TransportRoute $route, TransportRouteStop $stop, User $actor): UnloadReception
     {
+        // T038a (B1, aclaración 18): el descargue que solo recibe un remanente
+        // tiene su UR desde aquí (y una UR existente recibe las líneas del
+        // remanente que le falten).
+        UnloadRequestAutomationService::ensureForRemainder($route, $stop, $actor);
+
         if ($stop->unload_request_id === null) {
             throw ValidationException::withMessages(['stop' => ['Este descargue no tiene Solicitud de Descargue. Recargue el recorrido; si persiste, comuníquese con soporte.']]);
         }

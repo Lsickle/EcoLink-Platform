@@ -78,51 +78,8 @@ class UnloadRequestController extends Controller
         $withoutReceptionSchedule = (bool) ($filters['without_reception_schedule'] ?? false);
 
         $unloadRequests = UnloadRequest::query()
-            ->when(! $actor->isPlatformStaff(), function ($query) use ($actor) {
-                // Hallazgo ALTO (especialista-seguridad, 2026-07-20): sin este guard,
-                // un actor con `tenant_organization_id=NULL` (estado legítimo, ver
-                // `ServiceRequestPolicy::view()` -- "usuarios sin tenant asignado
-                // forman su propio grupo") produce `where('carrier_organization_id',
-                // null)`, que Eloquent traduce a `IS NULL`. Como
-                // `carrier_organization_id` es NULLABLE (caso autotransporte/
-                // anticipada sin transportador asignado, D-PRG-02), ese actor vería
-                // TODAS las filas de CUALQUIER organización con ese campo en NULL --
-                // fuga cross-tenant real. Se fuerza lista vacía en vez de comparar
-                // contra NULL.
-                if ($actor->tenant_organization_id === null) {
-                    $query->whereRaw('1 = 0');
-
-                    return;
-                }
-
-                $query->where(function ($query) use ($actor) {
-                    $query->where('carrier_organization_id', $actor->tenant_organization_id)
-                        // Spec 009 (R14, FR-024): también el destinatario
-                        // escogido por el Generador y la receptora, pero solo
-                        // desde que se envía (T044c): el Borrador es del
-                        // transportador. El guard de arriba evita comparar
-                        // contra NULL (columna NULLABLE).
-                        ->orWhere(fn ($query) => $query
-                            ->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', '!=', 'DRAFT'))
-                            ->where(fn ($query) => $query
-                                ->where('target_organization_id', $actor->tenant_organization_id)
-                                ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id))
-                                // Spec 010 (decisión 16, T033f): el Generador dueño
-                                // de la sede de origen (recolección), en solo lectura.
-                                // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en
-                                // una UR de recorrido (ahí va por sus líneas).
-                                ->orWhere(fn ($query) => $query
-                                    ->whereNull('transport_route_id')
-                                    ->whereHas('originBranch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id)))
-                                // Spec 012 (D4, R16): cada Generador con una línea
-                                // activa suya en una UR agrupada de un recorrido.
-                                ->orWhere(fn ($query) => $query
-                                    ->whereNotNull('transport_route_id')
-                                    ->whereHas('items', fn ($query) => $query
-                                        ->where('is_active', true)
-                                        ->where('generator_organization_id', $actor->tenant_organization_id)))));
-                });
-            })
+            // Mismo criterio que `isAccessibleBy()` (incluye el guard de tenant NULL).
+            ->accessibleBy($actor)
             // Revisión de seguridad 2026-11-09 (BAJO 5, D9): para el Generador
             // que mira una UR de recorrido que no es del flujo directo el
             // filtro se ignora; si no, serviría para adivinar la planta.

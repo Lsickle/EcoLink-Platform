@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\UnloadRequestFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -222,6 +223,17 @@ class UnloadRequest extends Model
         }
 
         $receivingOrganizationId = $this->receivingOrganizationId();
+
+        // Revisión de código spec 015 (hallazgo 5): la receptora y el
+        // destinatario se resuelven antes que las líneas de los Generadores
+        // (una consulta): mismo resultado (es un OR), sin N+1 en los listados
+        // de la planta.
+        if ($actor->tenant_organization_id !== null && (
+            ($this->target_organization_id !== null && $this->target_organization_id === $actor->tenant_organization_id)
+            || ($receivingOrganizationId !== null && $receivingOrganizationId === $actor->tenant_organization_id))) {
+            return true;
+        }
+
         // Revisión de seguridad 2026-11-09 (ALTO 1, D9/D10): en una UR de
         // recorrido el Generador NUNCA entra por la sede de origen de la
         // cabecera (vista completa, con la planta): solo por sus líneas
@@ -248,6 +260,56 @@ class UnloadRequest extends Model
             || ($receivingOrganizationId !== null && $receivingOrganizationId === $actor->tenant_organization_id)
             || ($generatorOrganizationId !== null && $generatorOrganizationId === $actor->tenant_organization_id)
         );
+    }
+
+    /**
+     * `isAccessibleBy()` en SQL (la usan `UnloadRequestController::index()`
+     * y, revisión de código spec 015 hallazgo 4, los listados de la planta en
+     * `UnloadReceptionController`, para paginar solo lo visible).
+     *
+     * Hallazgo ALTO (especialista-seguridad, 2026-07-20): un actor con
+     * `tenant_organization_id=NULL` no compara contra NULL
+     * (`carrier_organization_id` es NULLABLE): lista vacía.
+     */
+    public function scopeAccessibleBy(Builder $query, User $actor): void
+    {
+        if ($actor->isPlatformStaff()) {
+            return;
+        }
+
+        if ($actor->tenant_organization_id === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $organizationId = $actor->tenant_organization_id;
+
+        $query->where(function ($query) use ($organizationId) {
+            $query->where('carrier_organization_id', $organizationId)
+                // Spec 009 (R14, FR-024): también el destinatario escogido por
+                // el Generador y la receptora, pero solo desde que se envía
+                // (T044c): el Borrador es del transportador.
+                ->orWhere(fn ($query) => $query
+                    ->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', '!=', 'DRAFT'))
+                    ->where(fn ($query) => $query
+                        ->where('target_organization_id', $organizationId)
+                        ->orWhereHas('receivingBranch', fn ($query) => $query->where('organization_id', $organizationId))
+                        // Spec 010 (decisión 16, T033f): el Generador dueño de
+                        // la sede de origen (recolección), en solo lectura.
+                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en
+                        // una UR de recorrido (ahí va por sus líneas).
+                        ->orWhere(fn ($query) => $query
+                            ->whereNull('transport_route_id')
+                            ->whereHas('originBranch', fn ($query) => $query->where('organization_id', $organizationId)))
+                        // Spec 012 (D4, R16): cada Generador con una línea
+                        // activa suya en una UR agrupada de un recorrido.
+                        ->orWhere(fn ($query) => $query
+                            ->whereNotNull('transport_route_id')
+                            ->whereHas('items', fn ($query) => $query
+                                ->where('is_active', true)
+                                ->where('generator_organization_id', $organizationId)))));
+        });
     }
 
     /** Spec 012 (R5): la Solicitud de Descargue la creó un recorrido (una por planta). */

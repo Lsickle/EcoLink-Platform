@@ -540,9 +540,15 @@ class CollectionRouteExecution
         $unloadRequest = $unloadStop->unload_request_id === null ? null : UnloadRequest::query()->with('unloadRequestStatus')->find($unloadStop->unload_request_id);
 
         if ($unloadRequest !== null && $unloadRequest->is_active
-            && ! in_array($unloadRequest->unloadRequestStatus?->code, ['REJECTED', UnloadRequestAutomationService::STATUS_EXTERNAL_CLOSED], true)
+            && ! in_array($unloadRequest->unloadRequestStatus?->code, ['REJECTED', UnloadRequestAutomationService::STATUS_EXTERNAL_CLOSED, UnloadRequestAutomationService::STATUS_RECEIVED], true)
             && ! $unloadRequest->items()->where('is_active', true)->exists()) {
             UnloadRequestAutomationService::cancelUnloadRequest($unloadRequest, $actor, 'No se recogió nada para esta planta.', $authorizeActor);
+
+            return;
         }
+
+        // Spec 015 (T038a, aclaración 17, caso borde): si este era el último
+        // descargue pendiente de la UR y otro ya se cerró, queda Recibida.
+        UnloadRequestAutomationService::receiveWhenSettled($unloadStop, $actor);
     }
 }

@@ -12,6 +12,7 @@ import {
 } from 'app/features/admin/api'
 import { splitRouteErrors } from './routeErrors'
 import type { EditorPickupStop } from './useCollectionRouteEditor'
+import { DECIMAL_INPUT_PROPS, kgInputValue, parseDecimalInput } from '../unload-receptions/receptionFormat'
 
 export const TEXTAREA_CLASS =
   'min-h-24 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50'
@@ -36,9 +37,9 @@ export interface StopExecutionDialogProps {
  * real (llega en 0): va vacío para exigir su peso; 0 solo si se escribe.
  */
 function initialQuantity(item: EditorPickupStop['items'][number]): string {
-  if (item.actual_quantity !== null && item.actual_quantity !== undefined) return String(item.actual_quantity)
+  if (item.actual_quantity !== null && item.actual_quantity !== undefined) return kgInputValue(item.actual_quantity)
   if (item.added_on_site) return ''
-  return String(item.scheduled_quantity)
+  return kgInputValue(item.scheduled_quantity)
 }
 
 /**
@@ -65,7 +66,8 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
 
     const items = stop.items.map((item) => ({
       transport_schedule_item_id: item.transport_schedule_item_id ?? 0,
-      actual_quantity: Number(quantities[item.transport_schedule_item_id ?? 0]),
+      // T038b (I1): admite la coma decimal de es-CO ("1250,5").
+      actual_quantity: parseDecimalInput(quantities[item.transport_schedule_item_id ?? 0]) ?? Number.NaN,
     }))
     if (mode === 'collect' && items.some((item) => !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0 || (quantities[item.transport_schedule_item_id] ?? '').trim() === '')) {
       setError('Indique una cantidad igual o mayor que cero para cada residuo.')
@@ -119,9 +121,7 @@ export function StopExecutionDialog({ mode, routeId, version, stop, onClose, onD
                   </Label>
                   <Input
                     id={`actual-${id}`}
-                    type="number"
-                    min={0}
-                    step="any"
+                    {...DECIMAL_INPUT_PROPS}
                     aria-required="true"
                     value={quantities[id] ?? ''}
                     onChange={(event) => setQuantities((current) => ({ ...current, [id]: event.target.value }))}

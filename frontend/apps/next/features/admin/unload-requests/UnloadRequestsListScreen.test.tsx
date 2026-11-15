@@ -202,4 +202,27 @@ describe('UnloadRequestsListScreen', () => {
     })
     expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'EXTERNAL_CLOSED' }))
   })
+
+  // Spec 015 T038b (aclaración 17): estado final "Recibida" de la UR de una planta de EcoLink.
+  test('el filtro incluye "Recibida" y la fila muestra su nombre', async () => {
+    const page = unloadRequestsPage()
+    page.data[0] = {
+      ...page.data[0]!,
+      unload_request_status: { id: 11, code: 'RECEIVED', name: 'Recibida', sort_order: 9, is_initial: false, is_final: true, is_active: true },
+    }
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+    render(<UnloadRequestsListScreen />)
+    const badge = await screen.findByText('Recibida')
+    expect(badge).toHaveAttribute('data-variant', 'default')
+    fetchUnloadRequestsMock.mockClear()
+    fetchUnloadRequestsMock.mockResolvedValue(page)
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+    const option = await screen.findByRole('option', { name: 'Recibida' })
+    await act(async () => {
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'RECEIVED' }))
+  })
 })

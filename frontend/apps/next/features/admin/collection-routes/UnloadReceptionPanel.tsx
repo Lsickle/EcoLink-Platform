@@ -41,6 +41,10 @@ import {
   receptionMissingStep,
   receptionStatusLabel,
   toNumber,
+  parseDecimalInput,
+  DECIMAL_INPUT_PROPS,
+  INVALID_DECIMAL_MESSAGE,
+  isInvalidDecimalInput,
 } from '../unload-receptions/receptionFormat'
 import { ConciliationBadge } from '../unload-receptions/ConciliationBadge'
 import { formatDateTime } from './collectionRouteFormat'
@@ -66,6 +70,11 @@ export interface UnloadReceptionPanelProps {
    * y generar). Sin esto, el panel enlaza cada manifiesto.
    */
   onMissingManifests?: (message: string, list: MissingManifest[]) => void
+  /**
+   * T038b (M4): recorrido finalizado. Solo consulta: sin acciones ni aviso de
+   * lo que falta para salir; muestra grupos, resultados y el enlace al MDE.
+   */
+  readOnly?: boolean
 }
 
 /**
@@ -84,7 +93,7 @@ export interface UnloadReceptionPanelProps {
  *
  * Una sola columna hasta `sm` (390 px); el servidor revalida todo.
  */
-export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingManifests }: UnloadReceptionPanelProps) {
+export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingManifests, readOnly = false }: UnloadReceptionPanelProps) {
   const [reception, setReception] = useState<UnloadReception | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [missingManifests, setMissingManifests] = useState<MissingManifest[]>([])
@@ -162,8 +171,9 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
       const draft = declareDraft(group)
       const loaded = toNumber(group.loaded_weight_kg) ?? 0
       if (!draft.partial) return { id: group.id, declared_unload_kg: loaded }
-      const kg = toNumber(draft.kg)
-      if (kg === null || kg < 0) errors[group.id] = { kg: 'Escriba los kg que se descargan.' }
+      const kg = parseDecimalInput(draft.kg)
+      if (isInvalidDecimalInput(draft.kg)) errors[group.id] = { kg: INVALID_DECIMAL_MESSAGE }
+      else if (kg === null || kg < 0) errors[group.id] = { kg: 'Escriba los kg que se descargan.' }
       else if (kg > loaded) errors[group.id] = { kg: `No puede descargar más de lo cargado (${formatKg(loaded)}).` }
       if (draft.reason.trim() === '') errors[group.id] = { ...errors[group.id], reason: 'Escriba el motivo del descargue parcial.' }
       return { id: group.id, declared_unload_kg: kg ?? 0, partial_reason: draft.reason.trim() }
@@ -175,7 +185,11 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
 
   function submitExternalClose() {
     if (!reception) return
-    const groups = reception.groups.map((group) => ({ id: group.id, received_weight_kg: toNumber(receivedDrafts[group.id]) }))
+    if (reception.groups.some((group) => isInvalidDecimalInput(receivedDrafts[group.id]))) {
+      setReceivedError(INVALID_DECIMAL_MESSAGE)
+      return
+    }
+    const groups = reception.groups.map((group) => ({ id: group.id, received_weight_kg: parseDecimalInput(receivedDrafts[group.id]) }))
     if (groups.some((group) => group.received_weight_kg === null || group.received_weight_kg < 0)) {
       setReceivedError('Escriba los kg recibidos de cada grupo.')
       return
@@ -264,10 +278,10 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
   }
 
   const { status, mode, permissions } = reception
-  const canDeclare = status === 'OPEN' && permissions.can_declare
+  const canDeclare = !readOnly && status === 'OPEN' && permissions.can_declare
   const isExternalPending = mode === 'EXTERNAL' && status === 'DECLARED'
-  const canClose = isExternalPending && permissions.can_close
-  const canUploadReceipt = permissions.can_upload_receipt && status !== 'CLOSED'
+  const canClose = !readOnly && isExternalPending && permissions.can_close
+  const canUploadReceipt = !readOnly && permissions.can_upload_receipt && status !== 'CLOSED'
   const missingStep = receptionMissingStep(status, mode)
   const showResults = status === 'WEIGHED' || status === 'CLOSED'
   const manifest = reception.manifest_unload
@@ -291,14 +305,16 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
         </div>
       </header>
 
-      <p
-        role="status"
-        className={missingStep ? 'rounded-md border border-amber-500/60 bg-amber-500/10 p-2' : 'rounded-md border border-emerald-600/40 bg-emerald-600/10 p-2'}
-      >
-        {missingStep
-          ? `Para salir de este punto falta: ${RECEPTION_MISSING_LABEL[missingStep]}.`
-          : 'Descargue cerrado. Ya puede registrar la salida del punto.'}
-      </p>
+      {!readOnly && (
+        <p
+          role="status"
+          className={missingStep ? 'rounded-md border border-amber-500/60 bg-amber-500/10 p-2' : 'rounded-md border border-emerald-600/40 bg-emerald-600/10 p-2'}
+        >
+          {missingStep
+            ? `Para salir de este punto falta: ${RECEPTION_MISSING_LABEL[missingStep]}.`
+            : 'Descargue cerrado. Ya puede registrar la salida del punto.'}
+        </p>
+      )}
 
       {reception.groups.length === 0 && <p className="text-muted-foreground">No hay carga a bordo para esta planta.</p>}
 
@@ -361,10 +377,7 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
                           </Label>
                           <Input
                             id={`declared-${group.id}`}
-                            type="number"
-                            inputMode="decimal"
-                            min={0}
-                            step="any"
+                            {...DECIMAL_INPUT_PROPS}
                             aria-required="true"
                             aria-invalid={Boolean(errors.kg)}
                             value={draft.kg}
@@ -431,10 +444,7 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
                     </Label>
                     <Input
                       id={`received-${group.id}`}
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      step="any"
+                      {...DECIMAL_INPUT_PROPS}
                       className="sm:w-40"
                       aria-required="true"
                       value={receivedDrafts[group.id] ?? ''}

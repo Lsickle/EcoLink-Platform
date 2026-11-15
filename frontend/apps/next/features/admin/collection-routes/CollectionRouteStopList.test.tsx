@@ -353,3 +353,75 @@ describe('estado de la recepción en el descargue (spec 015)', () => {
     expect(within(row).queryByText(/^Recepción:/)).not.toBeInTheDocument()
   })
 })
+
+// T038b (M4): en un recorrido finalizado el punto de descargue enlaza su
+// recepción (panel de solo lectura, que trae el MDE).
+describe('"Ver descargue" en un recorrido finalizado (T038b, M4)', () => {
+  function unloadStop(reception: EditorUnloadStop['reception'], overrides: Partial<EditorUnloadStop> = {}): EditorStop {
+    return {
+      key: 'unload-41',
+      stop_type: 'UNLOAD',
+      stop_id: 41,
+      unload_branch: { id: 27, name: 'Planta Mosquera', organization_id: 7 },
+      planned_arrival_at: null,
+      leg_km: null,
+      execution_status: 'UNLOADED',
+      unload_request: null,
+      reception,
+      ...overrides,
+    }
+  }
+
+  function renderList(stops: EditorStop[], renderUnloadReception = vi.fn(() => <p>panel de recepción</p>)) {
+    render(
+      <CollectionRouteStopList
+        stops={stops}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+        renderUnloadReception={renderUnloadReception}
+      />
+    )
+    return { row: screen.getAllByRole('listitem').find((item) => item.hasAttribute('data-stop-key'))!, renderUnloadReception }
+  }
+
+  test('con la recepción cerrada abre el panel en solo lectura', () => {
+    const { row, renderUnloadReception } = renderList([unloadStop({ id: 5, status: 'CLOSED', mode: 'PLATFORM', requires_conciliation: false })])
+    const button = within(row).getByRole('button', { name: 'Ver descargue' })
+    fireEvent.click(button)
+    expect(screen.getByText('panel de recepción')).toBeInTheDocument()
+    expect(renderUnloadReception).toHaveBeenCalledWith(expect.objectContaining({ stop_id: 41 }), { readOnly: true })
+    expect(within(row).getByRole('button', { name: 'Ocultar descargue' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  test('sin recepción no ofrece "Ver descargue"', () => {
+    const { row } = renderList([unloadStop(null, { execution_status: 'PENDING' })])
+    expect(within(row).queryByRole('button', { name: 'Ver descargue' })).not.toBeInTheDocument()
+  })
+
+  test('sin renderUnloadReception (sin permiso de ejecutar) no ofrece "Ver descargue"', () => {
+    render(
+      <CollectionRouteStopList
+        stops={[unloadStop({ id: 5, status: 'CLOSED', mode: 'PLATFORM', requires_conciliation: false })]}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Ver descargue' })).not.toBeInTheDocument()
+  })
+})

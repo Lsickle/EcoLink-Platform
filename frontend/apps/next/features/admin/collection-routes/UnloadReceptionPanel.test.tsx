@@ -250,3 +250,88 @@ describe('UnloadReceptionPanel (spec 015, T031)', () => {
     expect(screen.getByText('Dentro de la tolerancia')).toBeInTheDocument()
   })
 })
+
+// T038b (I1): Chromium en es-CO descarta la coma de un `type="number"`
+// ("2,5" → 25). Los kg van en texto con teclado decimal y `parseDecimalInput`.
+describe('UnloadReceptionPanel: kg con coma decimal (T038b, I1)', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    declareMock.mockReset()
+    externalCloseMock.mockReset()
+  })
+
+  test('declarar una parte con "250,5" envía 250.5; texto inválido muestra error', async () => {
+    fetchMock.mockResolvedValue({ reception: carrierReception() })
+    declareMock.mockResolvedValue({ reception: carrierReception({ status: 'DECLARED' }) })
+    renderPanel()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Descargar solo una parte' }))
+    const kg = screen.getByLabelText(/Kg a descargar/)
+    expect(kg).toHaveAttribute('type', 'text')
+    expect(kg).toHaveAttribute('inputmode', 'decimal')
+    expect(kg).toHaveAttribute('autocomplete', 'off')
+    fireEvent.change(screen.getByLabelText(/Motivo del descargue parcial/), { target: { value: 'Tambor con fuga' } })
+
+    fireEvent.change(kg, { target: { value: '25O' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Declarar descargue' }))
+    expect(await screen.findByText('Escriba un número válido, por ejemplo 1250,5.')).toBeInTheDocument()
+    expect(declareMock).not.toHaveBeenCalled()
+
+    fireEvent.change(kg, { target: { value: '250,5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Declarar descargue' }))
+    await waitFor(() =>
+      expect(declareMock).toHaveBeenCalledWith(9, 31, {
+        expectedVersion: 1,
+        groups: [{ id: 11, declared_unload_kg: 250.5, partial_reason: 'Tambor con fuga' }],
+      })
+    )
+  })
+
+  test('EXTERNAL: "1250,5" recibidos se envían como 1250.5', async () => {
+    fetchMock.mockResolvedValue({
+      reception: carrierReception({
+        status: 'DECLARED',
+        version: 2,
+        mode: 'EXTERNAL',
+        groups: [carrierGroup({ declared_unload_kg: '340.000' })],
+        receipts: [{ id: 90, original_filename: 'a.pdf', mime_type: 'application/pdf', file_size_bytes: 10, uploaded_at: null }],
+        permissions: { can_declare: false, can_weigh: false, can_upload_receipt: true, can_close: true },
+      }),
+    })
+    externalCloseMock.mockResolvedValue({ reception: carrierReception({ status: 'CLOSED', mode: 'EXTERNAL' }) })
+    renderPanel()
+
+    const received = await screen.findByLabelText(/Kg recibidos según el comprobante · Incineración · Veolia/)
+    expect(received).toHaveAttribute('type', 'text')
+    expect(received).toHaveAttribute('inputmode', 'decimal')
+    fireEvent.change(received, { target: { value: 'abc' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar descargue' }))
+    expect(await screen.findByText('Escriba un número válido, por ejemplo 1250,5.')).toBeInTheDocument()
+    expect(externalCloseMock).not.toHaveBeenCalled()
+
+    fireEvent.change(received, { target: { value: '1250,5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar descargue' }))
+    await waitFor(() =>
+      expect(externalCloseMock).toHaveBeenCalledWith(9, 31, { expectedVersion: 2, groups: [{ id: 11, received_weight_kg: 1250.5 }] })
+    )
+  })
+
+  // T038b (M4): en un recorrido finalizado el panel es de consulta.
+  test('readOnly: sin acciones ni aviso de salida, con el enlace al MDE', async () => {
+    fetchMock.mockResolvedValue({
+      reception: carrierReception({
+        status: 'CLOSED',
+        groups: [carrierGroup({ declared_unload_kg: '340.000', received_weight_kg: '338.000' })],
+        manifest_unload: { id: 3, manifest_number: 'MDE-2026-000001', status: { code: 'SIGNED', name: 'Firmado' } },
+        permissions: { can_declare: true, can_weigh: false, can_upload_receipt: true, can_close: true },
+      }),
+    })
+    renderPanel({ readOnly: true })
+    expect(await screen.findByRole('link', { name: 'MDE-2026-000001' })).toHaveAttribute('href', '/admin/manifest-unloads/3')
+    expect(screen.queryByText(/Para salir de este punto/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Ya puede registrar la salida/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Comprobante del gestor/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Declarar descargue' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cerrar descargue' })).not.toBeInTheDocument()
+  })
+})

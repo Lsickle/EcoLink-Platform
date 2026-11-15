@@ -311,6 +311,8 @@ return [
         'carrier_organization_id' => 'organización transportadora',
         'destination_branch_id' => 'sede de destino',
         'source_branch_id' => 'sede de origen',
+        // Spec 015 (T038a, M1): tolerancia de descargue por gestor.
+        'unload_tolerance_percent' => 'porcentaje de tolerancia',
 
         // Fechas y archivos
         'date' => 'fecha',

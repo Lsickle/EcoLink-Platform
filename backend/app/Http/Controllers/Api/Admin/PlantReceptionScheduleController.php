@@ -77,7 +77,9 @@ class PlantReceptionScheduleController extends Controller
 
         $schedules = PlantReceptionSchedule::query()
             ->where('receiving_branch_id', $data['receiving_branch_id'])
-            ->whereHas('unloadRequest', fn (Builder $query) => $query->whereHas('unloadRequestStatus', fn (Builder $query) => $query->where('code', 'APPROVED')))
+            // Spec 015 (T038a, aclaración 17): la cita de una UR ya Recibida
+            // sigue visible como histórica de la cita cumplida.
+            ->whereHas('unloadRequest', fn (Builder $query) => $query->whereHas('unloadRequestStatus', fn (Builder $query) => $query->whereIn('code', ['APPROVED', 'RECEIVED'])))
             ->when(
                 $status === PlantReceptionSchedule::STATUS_CANCELLED,
                 fn (Builder $query) => $query->where('status', PlantReceptionSchedule::STATUS_CANCELLED),

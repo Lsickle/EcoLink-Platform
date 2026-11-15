@@ -193,11 +193,13 @@
 
 ## Phase 10: Cierre
 
-- [ ] T036 Suites completas de backend y frontend, más el chequeo de tipos.
-- [ ] T037 `/code-review` y cierre de los hallazgos.
-- [ ] T038 Prueba en el navegador con los escenarios 1–10 de quickstart (Chromium del scratchpad si el MCP de Playwright no arranca).
-- [ ] T039 Reflejar las tablas y columnas nuevas en `esquema-bd` (este repo y el repo de documentación, con permiso del usuario).
-- [ ] T040 Commit y memoria `project_spec015_descargue_totalizado`. Cerrar T047a de la 014 como reemplazada.
+- [X] T036 Suites completas de backend y frontend, más el chequeo de tipos.
+- [X] T037 `/code-review` y cierre de los hallazgos.
+- [X] T038 Prueba en el navegador con los escenarios 1–10 de quickstart (Chromium del scratchpad si el MCP de Playwright no arranca).
+- [X] T039 Reflejar las tablas y columnas nuevas en `esquema-bd` (este repo y el repo de documentación, con permiso del usuario).
+- [X] T038a Hallazgos del navegador, backend: B1 (aclaración 18: crear la UR de la planta al abrir una recepción que solo recibe remanente); aclaración 17 (UR de planta de EcoLink → estado final "Recibida" al cerrar todas sus recepciones del recorrido); M1 (nombre del atributo de tolerancia en español en el 422). Tests primero.
+- [X] T038b Hallazgos del navegador, web: I1 (campos de kg y tolerancia como `type="text" inputMode="decimal"` con `parseDecimalInput`); M2 (filtro de conciliación de la planta pasa el estado a "Todas"); M3 ("Corregir peso" con el peso vigente precargado); M4 (enlace a la recepción y al MDE desde el punto de descargue en un recorrido finalizado); estado "Recibida" de la UR. Tests primero.
+- [X] T040 Commit y memoria `project_spec015_descargue_totalizado`. Cerrar T047a de la 014 como reemplazada.
 
 ---
 
