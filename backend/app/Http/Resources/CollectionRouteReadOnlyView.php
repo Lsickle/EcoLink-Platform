@@ -60,6 +60,7 @@ class CollectionRouteReadOnlyView
             'id' => $route->id,
             'route_code' => $route->route_code,
             'read_only' => true,
+            'view' => CollectionRouteResource::VIEW_CHAIN,
             'status' => $route->transportStatus === null ? null : ['code' => $route->transportStatus->code, 'name' => $route->transportStatus->name],
             'route_date' => $route->route_date?->toDateString(),
             'departure_at' => $route->departure_at?->toJSON(),

@@ -97,6 +97,12 @@ class TransportRoute extends Model
         return $this->hasMany(TransportRouteCheckpoint::class);
     }
 
+    /** Spec 016 (R1, FR-011): tramos del recorrido, en orden; el vigente es el último. */
+    public function segments(): HasMany
+    {
+        return $this->hasMany(TransportRouteSegment::class)->orderBy('sequence');
+    }
+
     public function transportStatus(): BelongsTo
     {
         return $this->belongsTo(TransportStatus::class);

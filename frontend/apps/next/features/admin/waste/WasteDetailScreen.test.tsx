@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError } from 'app/features/admin/api'
 import { WasteDetailScreen } from './WasteDetailScreen'
@@ -295,6 +295,7 @@ describe('WasteDetailScreen', () => {
   })
 
   afterEach(() => {
+    cleanup()
     fetchWasteMock.mockReset()
     fetchWasteFilesMock.mockReset()
     fetchWasteActivityMock.mockReset()

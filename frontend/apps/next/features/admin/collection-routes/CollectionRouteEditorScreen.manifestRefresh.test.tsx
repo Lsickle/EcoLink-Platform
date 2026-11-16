@@ -64,6 +64,7 @@ function route(manifestStatus: { code: string; name: string }, version = 6) {
     route_code: 'RUTA-31-AB12CD34',
     version,
     read_only: false,
+    view: 'full',
     status: { code: 'EJEC', name: 'En ejecución' },
     route_date: '2026-11-12',
     departure_at: '2026-11-12T12:00:00Z',

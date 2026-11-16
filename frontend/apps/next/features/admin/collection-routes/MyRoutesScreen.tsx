@@ -5,17 +5,29 @@ import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
-import { fetchCollectionRoutes, type CollectionRouteListRow } from 'app/features/admin/api'
+import { collectionRouteView, fetchCollectionRoutes, type CollectionRouteListRow } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
 import { formatTime, ROUTE_STATUS_BADGE, routeStatusLabel } from './collectionRouteFormat'
 
-type OwnRow = Extract<CollectionRouteListRow, { read_only: false }>
+// Spec 016 (aclaración 7, contracts/api.md): con `scope=assigned` todas las
+// filas son resúmenes (con `version`); `view: "past_crew"` = ya no está
+// asignado (solo lectura).
+type OwnRow = Extract<CollectionRouteListRow, { version: number }>
 
 // Lo que se está ejecutando primero; el resto en el orden del backend.
 
 function plural(count: number, singular: string, pluralWord: string) {
   return `${count} ${count === 1 ? singular : pluralWord}`
+}
+
+/**
+ * Spec 016 (aclaración 7, contracts/api.md): la fila `past_crew` trae los
+ * conteos en `null` (quien salió no ve los totales del recorrido): se omiten.
+ */
+function countsLabel(row: OwnRow): string | null {
+  if (row.pickup_count === null || row.unload_count === null) return null
+  return `${plural(row.pickup_count, 'recolección', 'recolecciones')}, ${plural(row.unload_count, 'descargue', 'descargues')}`
 }
 
 /**
@@ -41,7 +53,7 @@ export function MyRoutesScreen() {
     fetchCollectionRoutes({ scope: 'assigned', perPage: 50 })
       .then((page) => {
         if (cancelled) return
-        const own = page.data.filter((row): row is OwnRow => !row.read_only)
+        const own = page.data.filter((row): row is OwnRow => 'version' in row)
         setRows(own)
         setTotal(page.meta.total)
         setUnlinked(Boolean(page.meta.unlinked))
@@ -89,11 +101,13 @@ export function MyRoutesScreen() {
                 </Link>
                 <Badge variant={ROUTE_STATUS_BADGE[row.status?.code ?? ''] ?? 'outline'}>{routeStatusLabel(row.status)}</Badge>
                 {row.route_date && <span className="text-sm">{formatDate(row.route_date)}</span>}
+                {/* Spec 016 (T025, aclaración 7): ya no está asignado. */}
+                {collectionRouteView(row) === 'past_crew' && <Badge variant="outline">Solo lectura: ya no estás asignado a este recorrido</Badge>}
                 <span className="w-full text-xs text-muted-foreground">
                   {[
                     `Salida ${formatTime(row.departure_at)}`,
                     row.vehicle?.plate_number,
-                    `${plural(row.pickup_count, 'recolección', 'recolecciones')}, ${plural(row.unload_count, 'descargue', 'descargues')}`,
+                    countsLabel(row),
                   ]
                     .filter(Boolean)
                     .join(' · ')}

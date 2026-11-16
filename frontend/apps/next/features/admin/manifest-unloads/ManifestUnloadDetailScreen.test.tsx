@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ManifestUnloadDetailScreen } from './ManifestUnloadDetailScreen'
 import { routeManifest } from '../unload-receptions/receptionTestFixtures'
@@ -130,6 +130,7 @@ describe('ManifestUnloadDetailScreen', () => {
   })
 
   afterEach(() => {
+    cleanup()
     fetchManifestUnloadMock.mockReset()
     fetchManifestUnloadFilesMock.mockReset()
     generateManifestUnloadMock.mockReset()
@@ -324,6 +325,7 @@ describe('ManifestUnloadDetailScreen -- Inspección de Ítems', () => {
   })
 
   afterEach(() => {
+    cleanup()
     fetchManifestUnloadMock.mockReset()
     fetchManifestUnloadFilesMock.mockReset()
     inspectManifestUnloadItemsMock.mockReset()
@@ -392,6 +394,7 @@ describe('ManifestUnloadDetailScreen -- Evidencias Fotográficas', () => {
   })
 
   afterEach(() => {
+    cleanup()
     fetchManifestUnloadMock.mockReset()
     fetchManifestUnloadFilesMock.mockReset()
     uploadFileMock.mockReset()

@@ -131,6 +131,7 @@ function detail(overrides: Record<string, unknown> = {}) {
     route_code: 'RUTA-31-AB12CD34',
     version: 3,
     read_only: false,
+    view: 'full',
     status: { code: 'BOR', name: 'Borrador' },
     route_date: '2026-11-12',
     departure_at: '2026-11-12T12:00:00Z',

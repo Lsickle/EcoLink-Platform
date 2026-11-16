@@ -622,6 +622,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('collection-routes/{route}/confirm', [CollectionRouteController::class, 'confirm'])->name('collection-routes.confirm');
         Route::post('collection-routes/{route}/cancel', [CollectionRouteController::class, 'cancel'])->name('collection-routes.cancel');
         Route::post('collection-routes/{route}/start', [CollectionRouteController::class, 'start'])->name('collection-routes.start');
+        // Spec 016 (US1, US4): reasignación rápida de vehículo y tripulación.
+        Route::post('collection-routes/{route}/reassign', [CollectionRouteController::class, 'reassign'])->name('collection-routes.reassign');
+        // Spec 016 (US2): traspaso de recolecciones pendientes a otro recorrido.
+        Route::post('collection-routes/{route}/transfer-stops', [CollectionRouteController::class, 'transferStops'])->name('collection-routes.transfer-stops');
         // Spec 014 (FR-010): retirado, responde 410.
         Route::post('collection-routes/{route}/finish', [CollectionRouteController::class, 'finish'])->name('collection-routes.finish');
         // Spec 012b (US2, US4): km reales y "Sugerir orden".

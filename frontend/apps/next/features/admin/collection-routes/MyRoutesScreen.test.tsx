@@ -37,6 +37,7 @@ function row(overrides: Record<string, unknown> = {}) {
     vehicle: { id: 4, plate_number: 'TSX123' },
     route_date: '2026-11-12',
     read_only: false,
+    view: 'full',
     ...overrides,
   }
 }
@@ -80,6 +81,35 @@ describe('MyRoutesScreen', () => {
       .getAllByRole('link')
       .map((link) => link.textContent)
     expect(codes).toEqual(['RUTA-EN-RUTA', 'RUTA-CONFIRMADA', 'RUTA-FINALIZADA'])
+  })
+
+  // Spec 016 (T025, aclaración 7): los recorridos de los que salió siguen en
+  // la lista, con el distintivo de solo lectura.
+  test('el recorrido del que salió se lista con el distintivo de solo lectura', async () => {
+    fetchRoutesMock.mockResolvedValue({
+      data: [row(), row({ id: 53, route_code: 'RUTA-SALIDA', read_only: true, view: 'past_crew' })],
+      meta: { current_page: 1, last_page: 1, total: 2, unlinked: false },
+    })
+    render(<MyRoutesScreen />)
+    const items = within(await screen.findByRole('list', { name: 'Mis recorridos' })).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(within(items[0]!).queryByText(/Solo lectura/)).not.toBeInTheDocument()
+    expect(within(items[1]!).getByRole('link', { name: 'RUTA-SALIDA' })).toHaveAttribute('href', '/admin/collection-routes/53')
+    expect(within(items[1]!).getByText('Solo lectura: ya no estás asignado a este recorrido')).toBeInTheDocument()
+  })
+
+  // Spec 016 (aclaración 7, contracts/api.md): la fila `past_crew` trae en
+  // `null` los conteos, los km y la carga máxima; no se muestran "0" ni "null".
+  test('la fila del que salió no muestra conteos ni totales en null', async () => {
+    fetchRoutesMock.mockResolvedValue({
+      data: [
+        row({ id: 53, route_code: 'RUTA-SALIDA', read_only: true, view: 'past_crew', pickup_count: null, unload_count: null, total_km: null, max_load_kg: null, max_load_m3: null }),
+      ],
+      meta: { current_page: 1, last_page: 1, total: 1, unlinked: false },
+    })
+    render(<MyRoutesScreen />)
+    const [item] = within(await screen.findByRole('list', { name: 'Mis recorridos' })).getAllByRole('listitem')
+    expect(item).not.toHaveTextContent(/recolecci|descargue|null|NaN|\b0\b/)
   })
 
   test('sin ficha ligada: aviso y ningún recorrido', async () => {

@@ -411,7 +411,9 @@ describe('ManifestSigningPanel: firma del transportador (spec 014, US6)', () => 
   })
 
   test('422 REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED se muestra como aviso general', async () => {
-    const message = 'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección.'
+    // Spec 016 (aclaraciones 5 y 18): mensaje de `ManifestLoadSignatureService` tras la 016.
+    const message =
+      'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección o que quedó pendiente al reasignar el recorrido (transbordo o cambio de tripulación). Este manifiesto lo firma en el punto el conductor o el auxiliar del recorrido.'
     createSignatureMock.mockRejectedValue(new ApiValidationError('Datos inválidos.', { role: [message] }, { code: 'REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED', errors: { role: [message] } }))
     render(<ManifestSigningPanel manifest={replacementForLogistics} onSigned={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Guardar firma' }))

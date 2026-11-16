@@ -2,6 +2,7 @@
 
 use App\Models\ManifestUnload;
 use App\Models\UnloadReception;
+use App\Services\ManifestUnloadIssuer;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CollectionRouteScenario;
@@ -110,7 +111,7 @@ test('FR-010, FR-012, R5: pesar registra recibido, diferencia y tolerancia copia
         ->and($manifest->transport_personnel_id)->toBe($this->s->driver->id)
         ->and($manifest->receiver_person_id)->toBeNull()
         ->and($manifest->content_hash)->toHaveLength(64)
-        ->and($manifest->template_version)->toBe('v1')
+        ->and($manifest->template_version)->toBe(ManifestUnloadIssuer::TEMPLATE_VERSION)
         ->and($manifest->received_total_weight_kg)->toBe('98.500')
         ->and($manifest->content_snapshot['manifest_number'])->toBe("MDE-{$year}-000001")
         ->and($manifest->content_snapshot['timezone'])->toBe('America/Bogota')

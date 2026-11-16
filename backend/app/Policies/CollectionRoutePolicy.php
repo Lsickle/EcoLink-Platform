@@ -2,10 +2,15 @@
 
 namespace App\Policies;
 
+use App\Models\ManifestLoad;
+use App\Models\ManifestLoadSignature;
+use App\Models\ManifestUnload;
+use App\Models\ManifestUnloadSignature;
 use App\Models\Organization;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\TransportSchedule;
+use App\Models\UnloadReception;
 use App\Models\User;
 use App\Models\WasteServiceRequest;
 use Carbon\CarbonInterface;
@@ -90,6 +95,11 @@ class CollectionRoutePolicy
      * Vista completa: la organización que programa o EcoLink. Spec 014 (US3,
      * FR-021, research R7): o el Conductor/Auxiliar
      * (`transport_routes.read_assigned`) asignado al recorrido.
+     *
+     * Spec 016 (T020, revisión de seguridad M1, aclaración 20): quien SALIÓ
+     * del recorrido no entra por aquí -- de esta vista heredan las
+     * recepciones, sus comprobantes, el MDE y los km --; su solo lectura es
+     * `viewAsPastCrew()`, que solo aceptan el detalle y el listado.
      */
     public function view(User $actor, TransportRoute $route): bool
     {
@@ -102,6 +112,42 @@ class CollectionRoutePolicy
         }
 
         return $actor->hasPermission('transport_routes.read_assigned') && self::isAssignedTo($actor, $route);
+    }
+
+    /**
+     * Spec 016 (aclaraciones 7 y 20, FR-012, R7; T020, M1): solo lectura de
+     * quien salió del recorrido (`isPastCrewOf()`). La aceptan explícitamente
+     * el detalle (`show`, con sus paradas) y "Mis recorridos" (`index`); el
+     * MDE que firmó (`ManifestUnloadPolicy`) y la recepción que cerró
+     * (`UnloadReceptionPolicy`) la combinan con su propia condición. Nada
+     * más: ni km ni recepciones o comprobantes ajenos.
+     */
+    public function viewAsPastCrew(User $actor, TransportRoute $route): bool
+    {
+        return $route->isTrip()
+            && $actor->hasPermission('transport_routes.read_assigned')
+            && self::isPastCrewOf($actor, $route);
+    }
+
+    /**
+     * Spec 016 (aclaración 7, FR-012, research R7): el actor salió del
+     * recorrido -- no es la tripulación vigente -- y tiene algo propio en él
+     * (aclaración 27, ver `wherePastCrew()`); aparecer solo en un tramo no basta.
+     * Mismos estados y ventana de 30 días que `isAssignedTo()`. Solo da
+     * lectura: `execute()` y la firma siguen exigiendo `isAssignedTo()`.
+     */
+    public static function isPastCrewOf(User $actor, TransportRoute $route): bool
+    {
+        $personnel = self::assignablePersonnel($actor);
+
+        return $personnel !== null
+            && $route->isTrip()
+            && (int) $route->organization_id === (int) $personnel->organization_id
+            && ! in_array((int) $personnel->id, array_map('intval', array_filter([$route->transport_personnel_id, $route->assistant_personnel_id])), true)
+            && self::crewWindowRoutes((int) $personnel->organization_id)
+                ->whereKey($route->id)
+                ->where(fn (Builder $query) => self::wherePastCrew($query, $personnel, $actor))
+                ->exists();
     }
 
     /**
@@ -168,18 +214,80 @@ class CollectionRoutePolicy
      */
     public static function assignedRoutes(TransportPersonnel $personnel): Builder
     {
+        return self::crewWindowRoutes((int) $personnel->organization_id)
+            ->where(fn (Builder $query) => $query
+                ->where('transport_personnel_id', $personnel->id)
+                ->orWhere('assistant_personnel_id', $personnel->id));
+    }
+
+    /**
+     * Spec 016 (aclaración 7, R7): "Mis recorridos" -- los asignados
+     * (`assignedRoutes()`) más aquellos de los que la ficha salió
+     * (`isPastCrewOf()`), estos en solo lectura. Una sola consulta.
+     */
+    public static function crewVisibleRoutes(TransportPersonnel $personnel, User $actor): Builder
+    {
+        return self::crewWindowRoutes((int) $personnel->organization_id)
+            ->where(fn (Builder $query) => $query
+                ->where('transport_personnel_id', $personnel->id)
+                ->orWhere('assistant_personnel_id', $personnel->id)
+                ->orWhere(fn (Builder $query) => self::wherePastCrew($query, $personnel, $actor)));
+    }
+
+    /**
+     * Recorridos (TRIP) de la organización en CONF, EJEC o FIN (aclaración
+     * 22 de la 014); los FIN, finalizados en los últimos 30 días (aclaración
+     * 27). La ventana que comparten la tripulación vigente y la que salió.
+     */
+    public static function crewWindowRoutes(int $organizationId): Builder
+    {
         $notFinished = array_values(array_diff(self::ASSIGNED_VISIBLE_STATUSES, ['FIN']));
 
         return TransportRoute::query()
             ->trips()
-            ->where('organization_id', $personnel->organization_id)
+            ->where('organization_id', $organizationId)
             ->whereHas('transportStatus', fn (Builder $query) => $query->whereIn('code', self::ASSIGNED_VISIBLE_STATUSES))
             ->where(fn (Builder $query) => $query
                 ->whereHas('transportStatus', fn (Builder $query) => $query->whereIn('code', $notFinished))
-                ->orWhere('finished_at', '>=', self::assignedFinishedCutoff()))
-            ->where(fn (Builder $query) => $query
-                ->where('transport_personnel_id', $personnel->id)
-                ->orWhere('assistant_personnel_id', $personnel->id));
+                ->orWhere('finished_at', '>=', self::assignedFinishedCutoff()));
+    }
+
+    /**
+     * Spec 016 (R7; aclaración 27): el actor tiene algo propio en el
+     * recorrido -- aparecer en un tramo (`transport_route_segments`) ya no
+     * basta --:
+     *   - una parada ejecutada por él: marca vigente (`recorded_by`) o
+     *     `transport_route_stops.executed_by` (incluye el de la parada de
+     *     descargue, que cubre la recepción que cerró);
+     *   - su firma en un manifiesto de cargue de una parada del recorrido
+     *     (DRIVER en sitio, mismo criterio que `ManifestLoadPolicy::signedAsPastCrew()`)
+     *     o en un MDE (CARRIER, como `ManifestUnloadPolicy`), por la persona
+     *     de su ficha;
+     *   - una recepción que declaró (`unload_receptions.declared_by`).
+     * Subconsultas correlacionadas: una sola consulta, sin N+1 en el listado.
+     */
+    private static function wherePastCrew(Builder $query, TransportPersonnel $personnel, User $actor): Builder
+    {
+        return $query
+            ->whereHas('checkpoints', fn (Builder $query) => $query->active()->where('recorded_by', $actor->id))
+            ->orWhereHas('stops', fn (Builder $query) => $query->where(fn (Builder $query) => $query
+                ->where('executed_by', $actor->id)
+                ->orWhereIn('transport_route_stops.id', ManifestLoad::query()
+                    ->select('manifest_loads.transport_route_stop_id')
+                    ->whereNotNull('manifest_loads.transport_route_stop_id')
+                    ->whereHas('signatures', fn (Builder $query) => $query
+                        ->where('signer_role', ManifestLoadSignature::ROLE_DRIVER)
+                        ->whereNotNull('signer_capacity')
+                        ->where('person_id', $personnel->person_id)))
+                ->orWhereIn('transport_route_stops.id', ManifestUnload::query()
+                    ->select('manifest_unloads.transport_route_stop_id')
+                    ->whereNotNull('manifest_unloads.transport_route_stop_id')
+                    ->whereHas('signatures', fn (Builder $query) => $query
+                        ->where('signer_role', ManifestUnloadSignature::ROLE_CARRIER)
+                        ->where('person_id', $personnel->person_id)))))
+            ->orWhereIn('transport_routes.id', UnloadReception::query()
+                ->select('unload_receptions.transport_route_id')
+                ->where('declared_by', $actor->id));
     }
 
     /**

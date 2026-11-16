@@ -25,10 +25,10 @@ use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLifecycle;
 use App\Services\CollectionRouteMissingManifests;
-use App\Services\ManifestLoadVersionConflict;
+use App\Services\CollectionRouteReassignment;
+use App\Services\CollectionRouteStopTransfer;
 use App\Services\CollectionRouteVersionConflict;
 use App\Services\CollectionStopAdditionalWaste;
-use App\Services\UnloadTolerance;
 use App\Services\Geo\Contracts\RouteOptimizer;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\Exceptions\GeoException;
@@ -38,10 +38,12 @@ use App\Services\Geo\GeoCapabilities;
 use App\Services\Geo\GeoCircuitBreaker;
 use App\Services\Geo\GeoDailyQuota;
 use App\Services\LoadMeasurementService;
+use App\Services\ManifestLoadVersionConflict;
 use App\Services\RouteKmService;
 use App\Services\RouteOrderSuggester;
 use App\Services\SchedulingAuthorization;
 use App\Services\SuggestOrderRejected;
+use App\Services\UnloadTolerance;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Builder;
@@ -74,6 +76,23 @@ class CollectionRouteController extends Controller
 {
     use DetectsConcurrencyErrors;
     use LogsSecurityEvents;
+
+    /**
+     * Spec 016 (aclaración 20, M1): campos de `summary()` que se ocultan en
+     * la fila `past_crew` de "Mis recorridos".
+     *
+     * @var array<string, mixed>
+     */
+    private const PAST_CREW_HIDDEN_SUMMARY = [
+        'pickup_count' => null,
+        'unload_count' => null,
+        'total_km' => null,
+        'km_is_partial' => false,
+        'max_load_kg' => null,
+        'max_load_m3' => null,
+        'has_missing_weight' => false,
+        'has_missing_volume' => false,
+    ];
 
     /** Hallazgo 3: valor de `scope` para "Mis recorridos". */
     public const SCOPE_ASSIGNED = 'assigned';
@@ -131,7 +150,7 @@ class CollectionRouteController extends Controller
 
         $data = $routes->getCollection()->map(function (TransportRoute $route) use ($actor) {
             if ($actor->isPlatformStaff() || $route->organization_id === $actor->tenant_organization_id) {
-                return [...self::summary($route), 'vehicle' => $route->vehicle?->only(['id', 'plate_number']), 'route_date' => $route->route_date?->toDateString(), 'read_only' => false];
+                return [...self::summary($route), 'vehicle' => $route->vehicle?->only(['id', 'plate_number']), 'route_date' => $route->route_date?->toDateString(), 'read_only' => false, 'view' => CollectionRouteResource::VIEW_FULL];
             }
 
             return CollectionRouteReadOnlyView::present($route, (int) $actor->tenant_organization_id);
@@ -164,7 +183,8 @@ class CollectionRouteController extends Controller
             return response()->json(['data' => [], 'meta' => ['current_page' => 1, 'last_page' => 1, 'total' => 0, 'unlinked' => true]]);
         }
 
-        $routes = CollectionRoutePolicy::assignedRoutes($personnel)
+        // Spec 016 (aclaración 7, R7): también los recorridos de los que salió, en solo lectura.
+        $routes = CollectionRoutePolicy::crewVisibleRoutes($personnel, $actor)
             ->when($filters['date_from'] ?? null, fn (Builder $query, $date) => $query->whereDate('route_date', '>=', $date))
             ->when($filters['date_to'] ?? null, fn (Builder $query, $date) => $query->whereDate('route_date', '<=', $date))
             ->when($filters['status'] ?? null, fn (Builder $query, $code) => $query->whereHas('transportStatus', fn ($query) => $query->where('code', $code)))
@@ -174,9 +194,19 @@ class CollectionRouteController extends Controller
             ->when($executionOrder, fn (Builder $query) => self::orderForExecution($query), fn (Builder $query) => $query->orderByDesc('departure_at'))
             ->paginate($filters['per_page'] ?? 15);
 
-        $data = $routes->getCollection()->map(fn (TransportRoute $route) => [
-            ...self::summary($route), 'vehicle' => $route->vehicle?->only(['id', 'plate_number']), 'route_date' => $route->route_date?->toDateString(), 'read_only' => false,
-        ])->values();
+        $data = $routes->getCollection()->map(function (TransportRoute $route) use ($personnel) {
+            $readOnly = ! in_array((int) $personnel->id, [(int) $route->transport_personnel_id, (int) $route->assistant_personnel_id], true);
+
+            return [
+                ...self::summary($route),
+                // Spec 016 (aclaración 20, M1): a quien salió, sin totales globales ni conteos del recorrido completo (igual que `CollectionRouteResource::present`).
+                ...($readOnly ? self::PAST_CREW_HIDDEN_SUMMARY : []),
+                'vehicle' => $route->vehicle?->only(['id', 'plate_number']), 'route_date' => $route->route_date?->toDateString(),
+                'read_only' => $readOnly,
+                // Spec 016: vista explícita; quien salió, `past_crew`.
+                'view' => $readOnly ? CollectionRouteResource::VIEW_PAST_CREW : CollectionRouteResource::VIEW_FULL,
+            ];
+        })->values();
 
         return response()->json([
             'data' => $data,
@@ -206,7 +236,8 @@ class CollectionRouteController extends Controller
     {
         $actor = $request->user();
 
-        if ($this->policy->view($actor, $route)) {
+        // Spec 016 (T020, M1): la solo lectura de quien salió se acepta aquí, explícitamente.
+        if ($this->policy->view($actor, $route) || $this->policy->viewAsPastCrew($actor, $route)) {
             return response()->json(['collection_route' => CollectionRouteResource::present($route, self::exposesOrganization())]);
         }
 
@@ -873,7 +904,8 @@ class CollectionRouteController extends Controller
     /**
      * Spec 012b (research R4, contracts "GET /collection-routes/{id}/km"):
      * estado liviano para el polling del editor. Solo la vista completa: el
-     * Gestor de la cadena no ve km (403).
+     * Gestor de la cadena no ve km (403). Spec 016 (T020, M1, aclaración
+     * 20): quien salió del recorrido tampoco (`view()` ya no lo acepta).
      */
     public function kmStatus(Request $request, TransportRoute $route): JsonResponse
     {
@@ -923,6 +955,75 @@ class CollectionRouteController extends Controller
             ]);
 
             return response()->json(['collection_route' => CollectionRouteResource::present($cancelled, self::exposesOrganization())]);
+        });
+    }
+
+    /**
+     * Spec 016 (US1, US4; contracts "POST /collection-routes/{route}/reassign",
+     * research R2, R9): cambia vehículo, conductor o auxiliar de un recorrido
+     * Confirmado o En ruta. Logística o ADMINISTRADOR del transportador
+     * (`transport_schedules.update`) y el personal de EcoLink (aclaración 26
+     * de la 014); el Conductor/Auxiliar recibe 403. Los 422 con `code`
+     * (`NOTHING_TO_CHANGE`, `ROUTE_NOT_REASSIGNABLE`, `CREW_ACCOUNT_REQUIRED`)
+     * se renderizan solos.
+     */
+    public function reassign(Request $request, TransportRoute $route): JsonResponse
+    {
+        $actor = $request->user();
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
+
+        return $this->withVersionConflict(function () use ($request, $route, $actor) {
+            $result = CollectionRouteReassignment::reassign($route, $request->only(['expected_version', ...CollectionRouteReassignment::RESOURCE_FIELDS, 'reason']), $actor);
+            $reassigned = $result['route'];
+
+            // FR-016, RN-100: quién, cuándo (occurred_at), qué y por qué.
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_REASSIGNED', 'SUCCESS', "Recorrido '{$reassigned->route_code}': recursos reasignados.", $actor, [
+                'transport_route_id' => $reassigned->id, 'organization_id' => $reassigned->organization_id,
+                'status' => $reassigned->statusCode(),
+                'before' => $result['before'], 'after' => $result['after'], 'reason' => $result['reason'],
+                'segment_id' => $result['segment']?->id, 'segment_kind' => $result['segment']?->kind,
+            ]);
+
+            return response()->json([
+                'collection_route' => CollectionRouteResource::present($reassigned, self::exposesOrganization()),
+                'warnings' => $result['warnings'],
+            ]);
+        });
+    }
+
+    /**
+     * Spec 016 (US2, decisión 1, aclaraciones 6 y 8; contracts "POST
+     * /collection-routes/{route}/transfer-stops", research R4, R9): pasa
+     * recolecciones pendientes a otro recorrido de la misma organización.
+     * Mismo actor que `reassign()` (`CollectionRoutePolicy::manage` sobre el
+     * origen; el destino se valida en el servicio con la misma política y,
+     * si no está disponible, es 422 `TARGET_NOT_AVAILABLE`, sin filtrar si
+     * existe). 409 por la versión de cualquiera de los dos.
+     */
+    public function transferStops(Request $request, TransportRoute $route): JsonResponse
+    {
+        $actor = $request->user();
+        $this->authorizeRouteAction($actor, $route, $this->policy->manage($actor, $route));
+
+        return $this->withVersionConflict(function () use ($request, $route, $actor) {
+            $result = CollectionRouteStopTransfer::transfer($route, $request->only(CollectionRouteStopTransfer::INPUT_FIELDS), $actor);
+            $source = $result['source'];
+            $target = $result['target'];
+
+            // R9, FR-016, RN-100: quién, cuándo (occurred_at), qué y por qué.
+            $this->logSecurityEvent($request, 'COLLECTION_ROUTE_STOPS_TRANSFERRED', 'SUCCESS', "Recolecciones traspasadas del recorrido '{$source->route_code}' al '{$target->route_code}'.", $actor, [
+                'organization_id' => $source->organization_id,
+                'source_route_id' => $source->id, 'source_status' => $result['source_status'], 'source_version' => $source->version,
+                'target_route_id' => $target->id, 'target_status' => $result['target_status'], 'target_version' => $target->version,
+                'stop_ids' => $result['stop_ids'], 'schedule_ids' => $result['schedule_ids'],
+                'reason' => $result['reason'],
+            ]);
+
+            return response()->json([
+                'source_route' => CollectionRouteResource::present($source, self::exposesOrganization()),
+                'target_route' => CollectionRouteResource::present($target, self::exposesOrganization()),
+                'warnings' => $result['warnings'],
+            ]);
         });
     }
 
@@ -1210,7 +1311,7 @@ class CollectionRouteController extends Controller
             return;
         }
 
-        $visible = $this->policy->view($actor, $route) || $this->policy->viewAsChainGestor($actor, $route);
+        $visible = $this->policy->view($actor, $route) || $this->policy->viewAsPastCrew($actor, $route) || $this->policy->viewAsChainGestor($actor, $route);
 
         abort(403, $visible ? 'No tiene permiso para esta acción.' : 'No tiene acceso a este recorrido.');
     }

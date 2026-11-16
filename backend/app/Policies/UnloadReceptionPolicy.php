@@ -3,6 +3,7 @@
 namespace App\Policies;
 
 use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
 use App\Models\UnloadReception;
 use App\Models\User;
 
@@ -78,7 +79,9 @@ class UnloadReceptionPolicy
      * (`UNLOAD_RECEPTION` / `UNLOAD_RECEIPT`) contra esta policy. Ver y
      * descargar: quien ve la recepción -- la tripulación asignada o Logística
      * (`execute`), quien ve el recorrido (`CollectionRoutePolicy::view`) o la
-     * planta (`viewAsPlant`, solo PLATFORM). Otra organización, no.
+     * planta (`viewAsPlant`, solo PLATFORM). Otra organización, no. Spec 016
+     * (T020, M1; aclaración 23): quien salió del recorrido, solo la que
+     * declaró o la del descargue que cerró.
      */
     public function view(User $actor, UnloadReception $reception): bool
     {
@@ -88,7 +91,24 @@ class UnloadReceptionPolicy
 
         $route = $reception->relationLoaded('route') ? $reception->route : $reception->route()->first();
 
-        return $route !== null && $this->routes->view($actor, $route);
+        if ($route === null) {
+            return false;
+        }
+
+        // Spec 016 (T020, M1, aclaraciones 20 y 23): quien salió del
+        // recorrido solo ve la recepción en la que participó -- la que
+        // declaró (`unload_receptions.declared_by`) o la del descargue que
+        // cerró (`executed_by` de la parada: firmó el MDE como transportador
+        // o cerró en externo) --, aunque la haya terminado la tripulación nueva.
+        return $this->routes->view($actor, $route)
+            || ($this->routes->viewAsPastCrew($actor, $route) && $this->participatedIn($actor, $reception));
+    }
+
+    /** Spec 016 (aclaración 23): el actor declaró la recepción o cerró su descargue. */
+    private function participatedIn(User $actor, UnloadReception $reception): bool
+    {
+        return (int) $reception->declared_by === (int) $actor->id
+            || TransportRouteStop::query()->whereKey($reception->transport_route_stop_id)->where('executed_by', $actor->id)->exists();
     }
 
     /** R7: subir (o quitar) un comprobante = `uploadReceipt()`. */

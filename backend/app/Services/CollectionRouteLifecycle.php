@@ -35,8 +35,11 @@ class CollectionRouteLifecycle
 {
     use AssertsTransportPersonnelIsAssignable;
 
-    /** Cambios de una recolección que le importan al Generador (R13). */
-    private const GENERATOR_RELEVANT_CHANGES = [
+    /**
+     * Cambios de una recolección que le importan al Generador (R13). Spec 016
+     * (R8): también los etiquetan los avisos `REASSIGNED`.
+     */
+    public const GENERATOR_RELEVANT_CHANGES = [
         'scheduled_pickup_at' => 'Fecha y hora de recolección',
         'pickup_window_start' => 'Franja de recolección',
         'pickup_window_end' => 'Franja de recolección',
@@ -441,6 +444,28 @@ class CollectionRouteLifecycle
      */
     public static function notifyGenerator(?TransportSchedule $schedule, string $event, array $extra = []): ?int
     {
+        $resolved = self::generatorDetails($schedule, $event, $extra);
+
+        if ($resolved === null) {
+            return null;
+        }
+
+        OrganizationNotifier::notify($resolved['organization_id'], 'service_requests.read', new CollectionScheduleNotification($event, $resolved['details']));
+
+        return $resolved['organization_id'];
+    }
+
+    /**
+     * Datos del aviso al Generador de una programación, sin enviarlo: la
+     * organización destinataria (D9/D10) y el detalle ya resuelto. Spec 016
+     * (aclaración 28): `CollectionRouteReassignmentNotifier` los agrupa por
+     * Generador en un solo correo.
+     *
+     * @param  array<string, mixed>  $extra
+     * @return array{organization_id: int, details: array<string, mixed>}|null
+     */
+    public static function generatorDetails(?TransportSchedule $schedule, string $event, array $extra = []): ?array
+    {
         if ($schedule === null) {
             return null;
         }
@@ -465,13 +490,13 @@ class CollectionRouteLifecycle
         $start = $schedule->pickup_window_start ?? $schedule->scheduled_pickup_at;
         $end = $schedule->pickup_window_end;
         $items = $schedule->items
-            ->filter(fn (TransportScheduleItem $item) => ! in_array($event, [CollectionScheduleNotification::EVENT_CONFIRMED, CollectionScheduleNotification::EVENT_UPDATED], true)
+            ->filter(fn (TransportScheduleItem $item) => ! in_array($event, [CollectionScheduleNotification::EVENT_CONFIRMED, CollectionScheduleNotification::EVENT_UPDATED, CollectionScheduleNotification::EVENT_REASSIGNED], true)
                 || ($item->is_active && $item->deleted_at === null))
             ->map(fn (TransportScheduleItem $item) => sprintf('%s: %s %s', $item->waste?->name ?? 'Residuo', rtrim(rtrim(number_format((float) $item->scheduled_quantity, 3, ',', '.'), '0'), ','), $item->measurementUnit?->code ?? ''))
             ->values()
             ->all();
 
-        OrganizationNotifier::notify((int) $serviceRequest->organization_id, 'service_requests.read', new CollectionScheduleNotification($event, [
+        return ['organization_id' => (int) $serviceRequest->organization_id, 'details' => [
             'service_request_id' => $serviceRequest->id,
             'request_code' => $serviceRequest->request_code,
             'carrier_name' => $schedule->organization?->legal_name ?? '',
@@ -481,8 +506,6 @@ class CollectionRouteLifecycle
             'driver' => $schedule->transportPersonnel?->person?->full_name,
             'items' => $items,
             ...$extra,
-        ]));
-
-        return (int) $serviceRequest->organization_id;
+        ]];
     }
 }

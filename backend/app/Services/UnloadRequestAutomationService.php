@@ -2,10 +2,13 @@
 
 namespace App\Services;
 
+use App\Models\Branch;
 use App\Models\ManifestLoad;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
+use App\Models\TransportScheduleItem;
+use App\Models\UnloadReception;
 use App\Models\UnloadRequest;
 use App\Models\UnloadRequestItem;
 use App\Models\UnloadRequestStatus;
@@ -13,6 +16,7 @@ use App\Models\User;
 use App\Models\Waste;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -226,12 +230,16 @@ class UnloadRequestAutomationService
             $plants[$branchId][] = $stop;
         }
 
-        $existing = UnloadRequest::query()
+        // Spec 016 (aclaración 22): una planta puede tener en el recorrido una
+        // UR cerrada (Rechazada, Recibida, Cerrada externa) y otra abierta
+        // (la que abrió un traspaso); se trabaja sobre la abierta.
+        $active = UnloadRequest::query()
             ->where('transport_route_id', $route->id)
             ->where('is_active', true)
             ->with(['unloadRequestStatus', 'items'])
-            ->get()
-            ->keyBy('receiving_branch_id');
+            ->orderBy('id')
+            ->get();
+        $existing = self::preferOpenPerPlant($active);
 
         foreach ($plants as $branchId => $pickups) {
             $plantUnloadStops = $unloadStops->where('unload_branch_id', $branchId);
@@ -240,10 +248,41 @@ class UnloadRequestAutomationService
 
             $external = self::isExternalPlant($branchId);
 
+            // Spec 016 (aclaraciones 24 y 25): las UR cerradas de la planta
+            // conservan sus líneas; la abierta solo lleva lo que no está en
+            // una línea activa de una cerrada.
+            $closedForPlant = $active
+                ->where('receiving_branch_id', $branchId)
+                ->filter(fn (UnloadRequest $candidate) => $candidate->isClosed());
+
+            if ($closedForPlant->isNotEmpty()) {
+                $inClosed = $closedForPlant->flatMap(fn (UnloadRequest $candidate) => $candidate->items->where('is_active', true)->pluck('transport_schedule_item_id'))
+                    ->map(fn ($id) => (int) $id)->all();
+                $desired['lines'] = array_values(array_filter($desired['lines'], fn (array $line) => ! in_array((int) $line['transport_schedule_item_id'], $inClosed, true)));
+                $onlyClosed = $unloadRequest === null || $unloadRequest->isClosed();
+
+                // Aclaración 24: sin nada propio que bajar, la abierta se
+                // cancela (como una planta que sale) y los descargues vuelven
+                // a la cerrada.
+                if ($desired['lines'] === [] && ! $onlyClosed) {
+                    $result['cancelled'][] = self::cancelUnloadRequest($unloadRequest, $actor, 'La planta no tiene recolecciones fuera de la Solicitud de Descargue cerrada.', $authorizeActor);
+                    TransportRouteStop::query()->whereIn('id', $plantUnloadStops->keys())->where(fn ($query) => $query->whereNull('execution_status')->orWhere('execution_status', TransportRouteStop::STATUS_PENDING))->update(['unload_request_id' => $closedForPlant->first()->id]);
+
+                    continue;
+                }
+
+                // Aclaración 25: si la única UR de la planta está cerrada y
+                // queda algo fuera de ella, se abre una nueva (como un
+                // remanente, aclaración 22); si no queda nada, no se abre.
+                if ($desired['lines'] !== [] && $onlyClosed) {
+                    $unloadRequest = null;
+                }
+            }
+
             if ($unloadRequest === null) {
                 $unloadRequest = self::createForPlant($route, $desired, $actor, $external);
                 $result['created'][] = $unloadRequest;
-            } elseif (! in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true) && self::signature($unloadRequest) !== self::desiredSignature($desired)) {
+            } elseif (! $unloadRequest->isClosed() && self::signature($unloadRequest) !== self::desiredSignature($desired)) {
                 if (in_array($unloadRequest->unloadRequestStatus?->code, ['APPROVED', 'INTERMEDIARY_APPROVED'], true)) {
                     // D5 (R17): la planta vuelve a revisar y reagendar.
                     $unloadRequest = UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'SUBMITTED', attributes: [
@@ -260,11 +299,14 @@ class UnloadRequestAutomationService
 
             $unloadRequest = self::syncExternalStatus($unloadRequest, $external, $actor, $authorizeActor);
 
-            TransportRouteStop::query()->whereIn('id', $plantUnloadStops->keys())->update(['unload_request_id' => $unloadRequest->id]);
+            // Revisión de seguridad N2: solo se vuelven a ligar los descargues
+            // PENDING (o sin estado, que cuenta como pendiente); uno ya
+            // ejecutado conserva la UR contra la que se hizo.
+            TransportRouteStop::query()->whereIn('id', $plantUnloadStops->keys())->where(fn ($query) => $query->whereNull('execution_status')->orWhere('execution_status', TransportRouteStop::STATUS_PENDING))->update(['unload_request_id' => $unloadRequest->id]);
         }
 
         foreach ($existing as $branchId => $unloadRequest) {
-            if (! isset($plants[$branchId]) && ! in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true)) {
+            if (! isset($plants[$branchId]) && ! $unloadRequest->isClosed()) {
                 $result['cancelled'][] = self::cancelUnloadRequest($unloadRequest, $actor, 'La planta salió del recorrido de recolección.', $authorizeActor);
             }
         }
@@ -280,7 +322,7 @@ class UnloadRequestAutomationService
             ->where('is_active', true)
             ->with('unloadRequestStatus')
             ->get()
-            ->reject(fn (UnloadRequest $unloadRequest) => in_array($unloadRequest->unloadRequestStatus?->code, self::UNTOUCHABLE_STATUSES, true))
+            ->reject(fn (UnloadRequest $unloadRequest) => $unloadRequest->isClosed())
             ->each(fn (UnloadRequest $unloadRequest) => self::cancelUnloadRequest($unloadRequest, $actor, $reason));
     }
 
@@ -340,18 +382,67 @@ class UnloadRequestAutomationService
         }
     }
 
-    /** Spec 012 (US6): una recolección No recogida ya no baja: sus líneas se desactivan. */
+    /**
+     * Spec 012 (US6): una recolección No recogida ya no baja: sus líneas se
+     * desactivan. Spec 016 (aclaraciones 22 y 24, revisión de código): solo
+     * en UR abiertas; las cerradas (`UnloadRequest::CLOSED_STATUSES`) no se
+     * modifican.
+     */
     public static function deactivateLinesForSchedule(TransportSchedule $schedule): void
     {
         UnloadRequestItem::query()
-            ->whereIn('transport_schedule_item_id', $schedule->items()->withTrashed()->pluck('id'))
+            ->whereIn('transport_schedule_item_id', $schedule->items()->withTrashed()->select('id'))
+            ->whereHas('unloadRequest', fn ($query) => $query
+                ->where('is_active', true)
+                ->whereHas('unloadRequestStatus', fn ($query) => $query->whereNotIn('code', UnloadRequest::CLOSED_STATUSES)))
             ->update(['is_active' => false]);
     }
 
-    public static function cancelUnloadRequest(UnloadRequest $unloadRequest, User $actor, string $reason, bool $authorizeActor = true): UnloadRequest
+    /**
+     * Spec 016 (aclaración 13): las Solicitudes de Descargue activas del
+     * recorrido que se quedaron sin líneas activas se cancelan por el camino
+     * normal (`cancelUnloadRequest()`, que libera su cita). No toca las
+     * Rechazadas, Cerradas externas ni Recibidas. Corre dentro de la
+     * transacción del llamador.
+     *
+     * T020 (revisión de seguridad, B2): solo entre `$unloadRequestIds`, las UR
+     * de las que el llamador (el traspaso) acaba de quitar líneas; otra UR
+     * vacía del recorrido no es efecto de esta acción y no se cancela.
+     *
+     * Aclaración 28: `$silencedGeneratorsByUnloadRequest` (UR => Generadores)
+     * pasa a `voidForUnloadRequestReset()` los Generadores que ya reciben la
+     * cita cancelada en el correo del traspaso.
+     *
+     * @param  list<int>  $unloadRequestIds
+     * @param  array<int, list<int>>  $silencedGeneratorsByUnloadRequest
+     * @return list<UnloadRequest> las canceladas (para el aviso a la planta, T017-T018)
+     */
+    public static function cancelEmptyForRoute(TransportRoute $route, array $unloadRequestIds, User $actor, string $reason, bool $authorizeActor = true, array $silencedGeneratorsByUnloadRequest = []): array
+    {
+        if ($unloadRequestIds === []) {
+            return [];
+        }
+
+        return UnloadRequest::query()
+            ->whereKey($unloadRequestIds)
+            ->where('transport_route_id', $route->id)
+            ->where('is_active', true)
+            ->whereDoesntHave('items', fn ($query) => $query->where('is_active', true))
+            ->with('unloadRequestStatus')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->reject(fn (UnloadRequest $unloadRequest) => $unloadRequest->isClosed())
+            ->map(fn (UnloadRequest $unloadRequest) => self::cancelUnloadRequest($unloadRequest, $actor, $reason, $authorizeActor, $silencedGeneratorsByUnloadRequest[(int) $unloadRequest->id] ?? []))
+            ->values()
+            ->all();
+    }
+
+    /** @param  list<int>  $silencedGeneratorOrganizationIds  ver `PlantReceptionScheduleService::voidForUnloadRequestReset()` */
+    public static function cancelUnloadRequest(UnloadRequest $unloadRequest, User $actor, string $reason, bool $authorizeActor = true, array $silencedGeneratorOrganizationIds = []): UnloadRequest
     {
         $cancelled = UnloadRequestWorkflowService::transition($unloadRequest, $actor, 'CANCELLED', attributes: ['is_active' => false], authorizeActor: $authorizeActor);
-        PlantReceptionScheduleService::voidForUnloadRequestReset($cancelled, $actor, $reason);
+        PlantReceptionScheduleService::voidForUnloadRequestReset($cancelled, $actor, $reason, $silencedGeneratorOrganizationIds);
 
         return $cancelled;
     }
@@ -515,9 +606,9 @@ class UnloadRequestAutomationService
      */
     public static function isExternalPlant(int $branchId): bool
     {
-        $organization = \App\Models\Branch::query()->with('organization')->find($branchId)?->organization;
+        $organization = Branch::query()->with('organization')->find($branchId)?->organization;
 
-        return $organization !== null && UnloadReceptionService::modeFor($organization) === \App\Models\UnloadReception::MODE_EXTERNAL;
+        return $organization !== null && UnloadReceptionService::modeFor($organization) === UnloadReception::MODE_EXTERNAL;
     }
 
     /**
@@ -596,12 +687,19 @@ class UnloadRequestAutomationService
             return null;
         }
 
-        $unloadRequest = UnloadRequest::query()
+        // Spec 016 (aclaración 22): con una UR cerrada y otra abierta de la
+        // planta, la abierta (la de la parada primero); si solo hay cerradas,
+        // se reutiliza la más antigua, como en la 015.
+        $candidates = UnloadRequest::query()
             ->where('transport_route_id', $route->id)
             ->where('receiving_branch_id', $unloadStop->unload_branch_id)
             ->where('is_active', true)
+            ->with('unloadRequestStatus')
+            ->orderBy('id')
             ->lockForUpdate()
-            ->first();
+            ->get();
+        $open = $candidates->reject(fn (UnloadRequest $candidate) => $candidate->isClosed());
+        $unloadRequest = $open->firstWhere('id', $unloadStop->unload_request_id) ?? $open->first() ?? $candidates->first();
 
         $lines = self::remainderLines($remainders);
 
@@ -619,6 +717,57 @@ class UnloadRequestAutomationService
     }
 
     /**
+     * Spec 016 (US2, research R3 y R4, aclaración 8): una recolección
+     * traspasada a este recorrido (Confirmado o En ruta) entra a la UR de la
+     * planta de su descargue: si hay una vigente, se le agregan sus líneas
+     * (`appendLines()`), sin devolver la aprobación ni anular la cita; si
+     * falta, se crea como la crearía `syncForRoute()` (`createForPlant()`).
+     * Corre dentro de la transacción del llamador, con los dos recorridos
+     * bloqueados.
+     *
+     * T020 (revisión de seguridad, M4): la UR se elige de forma determinista
+     * -- primero la de la parada de descargue elegida (`unload_request_id`),
+     * si sigue vigente, es de este recorrido y planta y no está Rechazada,
+     * Cerrada externa ni Recibida; si no, la activa más antigua de la planta
+     * fuera de esos estados. Aclaración 22: si no hay ninguna abierta (la de
+     * la planta está en uno de esos estados), se abre una UR nueva para la
+     * planta en este recorrido, como un remanente; la cerrada no se toca
+     * (la unicidad por planta y recorrido cuenta solo las abiertas,
+     * migración `2026_11_15_000004`). Solo se vuelve a ligar la parada de
+     * descargue elegida.
+     */
+    public static function appendPickupToRoute(TransportRoute $route, TransportRouteStop $pickup, TransportRouteStop $unloadStop, User $actor): UnloadRequest
+    {
+        $pickup->load(['transportSchedule.sourceBranch:id,organization_id', 'transportSchedule.items.measurementUnit:id,code']);
+        $branchId = (int) $unloadStop->unload_branch_id;
+        $desired = self::desiredForPlant($route, $branchId, [$pickup], $unloadStop);
+
+        $candidates = UnloadRequest::query()
+            ->where('transport_route_id', $route->id)
+            ->where('receiving_branch_id', $branchId)
+            ->where('is_active', true)
+            ->with('unloadRequestStatus')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+        $open = $candidates->reject(fn (UnloadRequest $unloadRequest) => $unloadRequest->isClosed());
+        $unloadRequest = $open->firstWhere('id', $unloadStop->unload_request_id) ?? $open->first();
+
+        if ($unloadRequest === null) {
+            $unloadRequest = self::createForPlant($route, $desired, $actor, self::isExternalPlant($branchId));
+        } else {
+            self::appendLines($unloadRequest, $desired['lines'], $actor);
+        }
+
+        TransportRouteStop::query()->whereKey($unloadStop->id)->update(['unload_request_id' => $unloadRequest->id]);
+        // El traspaso reutiliza la instancia de la parada en su bucle.
+        $unloadStop->unload_request_id = $unloadRequest->id;
+        $unloadStop->syncOriginalAttribute('unload_request_id');
+
+        return $unloadRequest;
+    }
+
+    /**
      * Líneas del remanente con los datos del ítem de la programación (residuo,
      * embalaje, sede y Generador de origen); la cantidad es lo pendiente en kg.
      *
@@ -627,7 +776,7 @@ class UnloadRequestAutomationService
      */
     private static function remainderLines(array $remainders): array
     {
-        return \App\Models\TransportScheduleItem::query()
+        return TransportScheduleItem::query()
             ->whereKey(array_keys($remainders))
             ->with('transportSchedule.sourceBranch:id,organization_id')
             ->orderBy('id')
@@ -730,8 +879,19 @@ class UnloadRequestAutomationService
 
     public const STATUS_EXTERNAL_CLOSED = 'EXTERNAL_CLOSED';
 
-    /** Estados que la sincronización del recorrido no toca (ni actualiza ni cancela). */
-    private const UNTOUCHABLE_STATUSES = ['REJECTED', self::STATUS_EXTERNAL_CLOSED, self::STATUS_RECEIVED];
+    /**
+     * Spec 016 (aclaración 22): una UR por planta -- la abierta más antigua
+     * si hay; si no, la cerrada más antigua. Espera las UR ordenadas por id.
+     *
+     * @param  Collection<int, UnloadRequest>  $unloadRequests
+     * @return Collection<int, UnloadRequest>
+     */
+    private static function preferOpenPerPlant(Collection $unloadRequests): Collection
+    {
+        return $unloadRequests
+            ->groupBy('receiving_branch_id')
+            ->map(fn (Collection $forPlant) => $forPlant->first(fn (UnloadRequest $unloadRequest) => ! $unloadRequest->isClosed()) ?? $forPlant->first());
+    }
 
     private static function statusIdFor(string $code): int
     {

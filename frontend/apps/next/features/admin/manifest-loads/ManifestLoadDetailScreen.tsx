@@ -293,6 +293,26 @@ export function ManifestLoadDetailScreen({ manifestLoadId }: { manifestLoadId: n
         </CardContent>
       </Card>
 
+      {/* Spec 016 (T024, decisión 2, FR-007, aclaración 10): anexo trazable, sin motivo. */}
+      {detail.transfers && detail.transfers.length > 0 && (
+        <section aria-label="Transbordo" className="flex flex-col gap-2 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+          <h3 className="font-semibold">Transbordo</h3>
+          <ul className="flex flex-col gap-1">
+            {detail.transfers.map((transfer, index) => (
+              <li key={`${transfer.at ?? ''}-${index}`}>
+                {`De ${transfer.from_plate ?? '—'} a ${transfer.to_plate ?? '—'}, el ${formatDateTime(transfer.at)}`}
+                {transfer.new_driver_name ? ` · Conductor: ${transfer.new_driver_name}` : ''}
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">
+            {statusCode === 'SIGNED' || statusCode === 'IN_TRANSIT'
+              ? 'La carga de este manifiesto pasó al vehículo nuevo después de su generación. El manifiesto firmado no cambia: conserva el vehículo y el conductor con los que se recogió.'
+              : 'Este manifiesto se generó antes del transbordo; conserva el vehículo con el que se recogió.'}
+          </p>
+        </section>
+      )}
+
       <ManifestSignaturesCard signatures={detail.signatures} nextSigner={detail.next_signer} />
 
       <Card>

@@ -14,6 +14,12 @@ import type {
   CollectionRouteResources,
   CollectionRouteUnloadBranch,
   CollectionRouteUpdateResult,
+  CollectionRouteReadOnly,
+  CollectionRouteView,
+  ReassignCollectionRouteParams,
+  ReassignCollectionRouteResult,
+  TransferCollectionRouteStopsParams,
+  TransferCollectionRouteStopsResult,
   UpdateCollectionRoutePayload,
 } from './collectionRouteTypes'
 import type {
@@ -3355,6 +3361,63 @@ export async function notCollectedCollectionRouteStop(
     expected_version: params.expectedVersion,
     reason: params.reason,
   })
+}
+
+// ---- Spec 016 (contracts/api.md): reasignación rápida y traspaso -----------
+
+// POST /collection-routes/{id}/reassign (US1, US3, US4). Solo se envían los
+// recursos que cambian; `assistantPersonnelId: null` quita el auxiliar. En
+// ruta el motivo es obligatorio (422 en `reason`); en Confirmado, opcional.
+// 422 con `code`: `NOTHING_TO_CHANGE`, `ROUTE_NOT_REASSIGNABLE`,
+// `CREW_ACCOUNT_REQUIRED` (con `missing_crew`); 409 por versión.
+export async function reassignCollectionRoute(
+  id: number | string,
+  params: ReassignCollectionRouteParams
+): Promise<ReassignCollectionRouteResult> {
+  const body: Record<string, unknown> = { expected_version: params.expectedVersion }
+  if (params.vehicleId !== undefined) body.vehicle_id = params.vehicleId
+  if (params.transportPersonnelId !== undefined) body.transport_personnel_id = params.transportPersonnelId
+  if (params.assistantPersonnelId !== undefined) body.assistant_personnel_id = params.assistantPersonnelId
+  const reason = params.reason?.trim()
+  if (reason) body.reason = reason
+  return postRouteAction(`${id}/reassign`, body)
+}
+
+// POST /collection-routes/{id}/transfer-stops (US2). 422 con `code`
+// (`STOP_NOT_TRANSFERABLE`, `TARGET_NOT_AVAILABLE`, `NO_PENDING_COMPATIBLE_UNLOAD`,
+// `PICKUP_WINDOW_DATE_MISMATCH`, `PLANT_NOT_TREATMENT_BRANCH`, con `stop_ids`)
+// o de validación en `stop_ids` (servicio exclusivo); 409 si cualquiera de
+// las dos versiones no coincide.
+export async function transferCollectionRouteStops(
+  id: number | string,
+  params: TransferCollectionRouteStopsParams
+): Promise<TransferCollectionRouteStopsResult> {
+  return postRouteAction(`${id}/transfer-stops`, {
+    expected_version: params.expectedVersion,
+    target_route_id: params.targetRouteId,
+    target_expected_version: params.targetExpectedVersion,
+    stop_ids: params.stopIds,
+    reason: params.reason.trim(),
+  })
+}
+
+/**
+ * Spec 016 (aclaraciones 7 y 20, contracts/api.md): el backend marca cada
+ * recorrido (detalle y filas del listado) con `view`:
+ * - `full`: quien programa, el staff y la tripulación vigente;
+ * - `chain`: el Gestor de la cadena (`CollectionRouteReadOnlyView`);
+ * - `past_crew`: quien salió del recorrido (solo lectura, sin acciones).
+ */
+export function collectionRouteView(route: { view?: CollectionRouteView; read_only?: boolean }): CollectionRouteView {
+  if (route.view === 'full' || route.view === 'chain' || route.view === 'past_crew') return route.view
+  // Respaldo de compatibilidad para respuestas o mocks anteriores a `view`:
+  // `read_only: true` sin `version` era la vista de la cadena; todo lo demás
+  // se trata como `full`.
+  return route.read_only === true && !('version' in route) ? 'chain' : 'full'
+}
+
+export function isChainReadOnlyView(route: CollectionRouteAny): route is CollectionRouteReadOnly {
+  return collectionRouteView(route) === 'chain'
 }
 
 // Spec 015 (FR-016): `unloadCollectionRouteStop` ("Descargado") se retiró;

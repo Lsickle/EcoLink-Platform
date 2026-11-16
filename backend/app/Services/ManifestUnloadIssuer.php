@@ -6,9 +6,10 @@ use App\Models\Branch;
 use App\Models\ManifestStatus;
 use App\Models\ManifestUnload;
 use App\Models\Organization;
-use App\Models\Treatment;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteCheckpoint;
+use App\Models\TransportRouteSegment;
+use App\Models\Treatment;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
 use App\Models\User;
@@ -36,7 +37,11 @@ use LogicException;
  */
 final class ManifestUnloadIssuer
 {
-    public const TEMPLATE_VERSION = 'v1';
+    /**
+     * v2 (spec 016, aclaración 10): el anexo `transfers` va sin el motivo. Los
+     * MDE ya emitidos conservan su `template_version`.
+     */
+    public const TEMPLATE_VERSION = 'v2';
 
     public const SNAPSHOT_TIMEZONE = 'America/Bogota';
 
@@ -124,6 +129,13 @@ final class ManifestUnloadIssuer
                 'document_number' => $person?->document_number,
             ],
             'route' => ['route_code' => $route->route_code],
+            // Spec 016 (decisión 2, R5): menciona los transbordos del recorrido
+            // (todos los tramos TRANSFER); vacío si no hubo. Sin el motivo
+            // (aclaración 10): la planta es un tercero.
+            'transfers' => array_map(
+                fn (array $transfer) => [...$transfer, 'at' => ManifestLoadCanonical::utc($transfer['at'])],
+                TransportRouteSegment::transfersOf((int) $route->id),
+            ),
             // T029 (aclaración 13): la receptora es la misma organización transportadora.
             'receiver_is_carrier' => (int) $reception->receiving_organization_id === (int) $route->organization_id,
             'arrived_at' => ManifestLoadCanonical::utc($arrivedAt),

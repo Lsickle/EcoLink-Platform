@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreManifestLoadSignatureRequest;
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadDeliveryRecipient;
+use App\Models\ManifestLoadSignature;
 use App\Models\TransportRoute;
 use App\Models\TransportSchedule;
 use App\Policies\ManifestLoadPolicy;
@@ -241,7 +242,7 @@ class ManifestLoadController extends Controller
         abort_unless((new ManifestLoadPolicy)->view($actor, $manifestLoad), 403, 'No tiene acceso a este manifiesto de cargue.');
 
         try {
-            $signed = ManifestLoadSignatureService::record($manifestLoad, $actor, $request->validated(), $request->ip(), $request->userAgent());
+            $outcome = ManifestLoadSignatureService::record($manifestLoad, $actor, $request->validated(), $request->ip(), $request->userAgent());
         } catch (ManifestLoadVersionConflict $conflict) {
             return response()->json([
                 'message' => $conflict->getMessage(),
@@ -255,11 +256,26 @@ class ManifestLoadController extends Controller
             ], 409);
         }
 
+        $role = $request->validated('role');
+        $signed = $outcome->manifestLoad;
+        // Spec 016 (aclaración 18, T020; revisión de seguridad N1): el modo es
+        // el de la firma guardada y lo que habilitó la remota (un reemplazo
+        // o el tramo de reasignación) lo decidió el servicio dentro de la
+        // transacción; no se recalcula tras el commit.
+        $metadata = ['manifest_load_id' => $signed->id, 'signer_role' => $role, 'capture_mode' => $outcome->signature->capture_mode, 'status' => $signed->statusCode()];
+
+        if ($outcome->remoteEnabledBy !== null) {
+            $metadata['remote_enabled_by'] = $outcome->remoteEnabledBy;
+        }
+
+        if ($outcome->remoteEnabledBySegmentId !== null) {
+            $metadata['remote_enabled_by_segment_id'] = $outcome->remoteEnabledBySegmentId;
+        }
+
         // Sin la imagen ni el documento completo del firmante.
         $this->logSecurityEvent(
             $request, 'MANIFEST_LOAD_SIGNED', 'SUCCESS',
-            "Manifiesto de cargue '{$signed->manifest_number}' firmado ({$request->validated('role')}).", $actor,
-            ['manifest_load_id' => $signed->id, 'signer_role' => $request->validated('role'), 'capture_mode' => $manifestLoad->captureModeFor($actor, $request->validated('role')), 'status' => $signed->statusCode()],
+            "Manifiesto de cargue '{$signed->manifest_number}' firmado ({$role}).", $actor, $metadata,
         );
 
         return response()->json(['manifest_load' => ManifestLoadPresenter::for($signed->fresh(), $actor)]);

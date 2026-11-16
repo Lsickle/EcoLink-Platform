@@ -292,8 +292,15 @@ class PlantReceptionScheduleService
      * actor es el transportador, no la planta (lo autoriza
      * `CollectionRoutePolicy` en el llamador); queda en `workflow_logs`.
      * Corre en la transacción del llamador; los correos, después del commit.
+     *
+     * Spec 016 (aclaración 28): `$silencedGeneratorOrganizationIds` son los
+     * Generadores que ya reciben la cancelación de la cita dentro del correo
+     * del traspaso; no se les manda además el correo aparte (sí al conductor
+     * y a los demás Generadores de la UR). Queda en el `workflow_log`.
+     *
+     * @param  list<int>  $silencedGeneratorOrganizationIds
      */
-    public static function voidForUnloadRequestReset(UnloadRequest $unloadRequest, User $actor, string $reason): ?PlantReceptionSchedule
+    public static function voidForUnloadRequestReset(UnloadRequest $unloadRequest, User $actor, string $reason, array $silencedGeneratorOrganizationIds = []): ?PlantReceptionSchedule
     {
         $schedule = PlantReceptionSchedule::query()
             ->where('unload_request_id', $unloadRequest->id)
@@ -316,6 +323,17 @@ class PlantReceptionScheduleService
         }
 
         $recipients = ReceptionScheduleRecipientResolver::resolve($unloadRequest, includeFormerGenerators: true);
+        $silenced = $silencedGeneratorOrganizationIds === [] ? 0 : $recipients
+            ->filter(fn (array $recipient) => in_array((int) ($recipient['recipient_organization_id'] ?? 0), $silencedGeneratorOrganizationIds, true))
+            ->count();
+
+        if ($silenced > 0) {
+            $recipients = $recipients
+                ->reject(fn (array $recipient) => in_array((int) ($recipient['recipient_organization_id'] ?? 0), $silencedGeneratorOrganizationIds, true))
+                ->values();
+            $reason .= " ({$silenced} destinatario(s) de los Generadores avisados en el correo del traspaso)";
+        }
+
         $notification = $recipients->isEmpty() ? null : self::recordNotification(
             $schedule, $unloadRequest, $actor, $recipients, PlantReceptionScheduleNotification::KIND_CANCELLED,
             $schedule->last_notified_start_at ?? $schedule->scheduled_start_at,

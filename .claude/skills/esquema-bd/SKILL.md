@@ -279,7 +279,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Permisos** (R12): se reutilizan `plant_reception_schedules.read`/`.manage`; el nombre visible de `.manage` pasa a «Programar y notificar citas de recepción en planta». Los roles no cambian.
 
 22. **Spec 012 — Programación de recorridos de recolección** (2026-11-10, `specs/012-programacion-recorridos/data-model.md`, research R1–R17, decisiones del usuario D3/D4/D5/D9/D10). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_10_000001` a `000008` (000007 y 000008 son migraciones de datos, `down()` vacío). `transport_routes`, `transport_route_stops`, `transport_schedules`, `transport_schedule_items`, `vehicles` y `waste_service_requests` ya están actualizadas en sus bloques `CREATE TABLE`; los workflows y estados nuevos, en la nota encima de `waste_service_requests`. Aquí lo que solo vive en prosa:
-    - **`unload_requests.transport_route_id`** `BIGINT NULL FK transport_routes.id ON DELETE SET NULL` -- UR creada por un recorrido (`transport_schedule_id` queda NULL en ellas). UNIQUE parcial `unload_requests_route_branch_active_unique (transport_route_id, receiving_branch_id) WHERE deleted_at IS NULL AND is_active = true AND transport_route_id IS NOT NULL` -- una UR activa por planta y recorrido (SC-006).
+    - **`unload_requests.transport_route_id`** `BIGINT NULL FK transport_routes.id ON DELETE SET NULL` -- UR creada por un recorrido (`transport_schedule_id` queda NULL en ellas). UNIQUE parcial `unload_requests_route_branch_active_unique (transport_route_id, receiving_branch_id) WHERE deleted_at IS NULL AND is_active = true AND transport_route_id IS NOT NULL` -- una UR activa por planta y recorrido (SC-006). **Spec 016 (migración 2026_11_15_000004, aclaraciones 22, 24 y 25)**: el UNIQUE se reemplaza por el INDEX no único `unload_requests_route_branch_active_index` (mismo filtro) más el TRIGGER `unload_requests_route_branch_open_unique` (con `pg_advisory_xact_lock` por recorrido y planta, SQLSTATE 23505): una sola UR **abierta** por planta y recorrido; las cerradas (`UnloadRequest::CLOSED_STATUSES`: REJECTED, EXTERNAL_CLOSED, RECEIVED, CANCELLED) pueden convivir con una abierta. No es índice parcial por estado porque el estado es FK a un catálogo por organización.
     - **`unload_requests.origin_branch_id` siempre NULL en las UR de recorrido** (D9, revisión de seguridad 2026-11-09): cada línea lleva su sede. La migración 000008 limpia las que se crearon con la sede del primer Generador.
     - **`unload_request_items`** -- columnas nuevas, todas NULL (R16, D4):
       - `transport_schedule_item_id BIGINT NULL FK transport_schedule_items.id ON DELETE SET NULL` -- trazabilidad por residuo; cantidades reales al Descargado.
@@ -323,7 +323,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -1902,6 +1902,43 @@ CREATE TABLE transport_route_checkpoints (
   -- FK recorded_by, voided_by -> users.id  ON DELETE RESTRICT
   -- Spec 014 además: rol de sistema CONDUCTOR_AUXILIAR (roles, tenant NULL) y permisos transport_routes.execute,
   -- transport_routes.read_assigned y transport_routes.void_checkpoint (datos sembrados, no DDL).
+
+-- transport_route_segments: Tramos del recorrido (NUEVO spec 016, migraciones 2026_11_15_000001, backfill 000002 y guard 000003;
+-- research R1, FR-011, decisiones 2 y 3). Cada fila es un período con un vehículo y una tripulación: START al salir del inicio
+-- (misma transacción que la salida de la spec 014), TRANSFER (transbordo: cambia el vehículo) o CREW_CHANGE (cambia conductor/auxiliar).
+-- El tramo vigente es el de mayor sequence; las columnas de transport_routes siguen siendo los recursos vigentes.
+-- Habilita la firma remota de Logística en manifiestos generados antes del tramo (aclaraciones 5 y 18) y la solo lectura de quien sale (R7).
+-- El motivo solo lo ven Logística/Administrador del transportador y la auditoría (aclaraciones 10 y 19).
+CREATE TABLE transport_route_segments (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NOT NULL,         -- = transport_routes.organization_id (transportador)
+  transport_route_id BIGINT NOT NULL,
+  sequence INTEGER NOT NULL,
+  kind VARCHAR(20) NOT NULL,                      -- START | TRANSFER | CREW_CHANGE
+  vehicle_id BIGINT NOT NULL,
+  transport_personnel_id BIGINT NOT NULL,         -- conductor del tramo
+  assistant_personnel_id BIGINT NULL,             -- auxiliar del tramo
+  started_at TIMESTAMPTZ NOT NULL,                -- hora del servidor (en START, la salida del inicio)
+  recorded_by BIGINT NULL,                        -- NULL solo con source = BACKFILL
+  reason TEXT NULL,                               -- obligatorio salvo en START
+  source VARCHAR(20) NOT NULL DEFAULT 'USER',     -- USER | BACKFILL (START de recorridos EJEC/FIN previos, recursos actuales)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at ni deleted_at
+);
+  -- CHECK transport_route_segments_kind_check: kind IN ('START','TRANSFER','CREW_CHANGE')
+  -- CHECK transport_route_segments_source_check: source IN ('USER','BACKFILL')
+  -- CHECK transport_route_segments_reason_check: kind = 'START' OR reason IS NOT NULL
+  -- CHECK transport_route_segments_recorded_by_check: source = 'BACKFILL' OR recorded_by IS NOT NULL
+  -- CHECK transport_route_segments_assistant_differs_check: assistant_personnel_id IS NULL OR assistant_personnel_id <> transport_personnel_id
+  -- UNIQUE (transport_route_id, sequence)
+  -- TRIGGER transport_route_segments_append_only: BEFORE UPDATE OR DELETE (FOR EACH ROW) y BEFORE TRUNCATE (FOR EACH STATEMENT, 000003) -> excepción (sin anulación)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK transport_route_id -> transport_routes.id  ON DELETE RESTRICT
+  -- FK vehicle_id -> vehicles.id  ON DELETE RESTRICT
+  -- FK transport_personnel_id, assistant_personnel_id -> transport_personnel.id  ON DELETE RESTRICT
+  -- FK recorded_by -> users.id  ON DELETE RESTRICT
+  -- Spec 016 además (datos sembrados, no DDL): TransportScheduleWorkflowSeeder agrega CONF->BOR, EJEC->BOR y EJEC->CONF automáticas
+  -- en el workflow de programación; solo las aplica el traspaso de paradas (aclaración 11, guard TRANSFER_ONLY_TRANSITIONS).
 
 -- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
 -- Migraciones 2026_07_20_000016 (base), 2026_11_10_000001 (spec 012, R1) y 2026_11_11_000004/000005 (spec 012b). Filas anteriores: GROUP.

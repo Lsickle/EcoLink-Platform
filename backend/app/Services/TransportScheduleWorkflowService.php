@@ -31,11 +31,28 @@ use Illuminate\Validation\ValidationException;
 class TransportScheduleWorkflowService
 {
     /**
+     * Spec 016 (aclaración 11; T020, revisión de seguridad B1, y revisión de
+     * código): aristas hacia atrás `[from, to]` que solo aplica el traspaso
+     * de recolecciones (`CollectionRouteStopTransfer`). Se identifican por
+     * código de estado y no por `is_automatic`: una organización puede marcar
+     * `is_automatic` en cualquier arista de su workflow clonado, y eso no
+     * debe romper confirmar, salir ni "Recogido".
+     *
+     * @var list<array{0: string, 1: string}>
+     */
+    public const TRANSFER_ONLY_TRANSITIONS = [['CONF', 'BOR'], ['EJEC', 'BOR'], ['EJEC', 'CONF']];
+
+    /**
      * Público y reutilizado por `TransportScheduleController::submit()`/
      * `confirm()`/`cancel()` -- evita duplicar la resolución del motor de
      * Workflow en el controller.
+     *
+     * Spec 016 (B1): las aristas de `TRANSFER_ONLY_TRANSITIONS` solo las
+     * aplica quien las pide como automáticas (`$automatic = true`, hoy solo
+     * el traspaso); al resto se le responde 422, aunque el workflow no las
+     * marque `is_automatic`. Las demás aristas no cambian de comportamiento.
      */
-    public static function transition(TransportSchedule $schedule, User $actor, string $toCode, bool $authorizeActor = true): TransportSchedule
+    public static function transition(TransportSchedule $schedule, User $actor, string $toCode, bool $authorizeActor = true, bool $automatic = false): TransportSchedule
     {
         $schedule->loadMissing('transportStatus');
         $fromCode = $schedule->transportStatus?->code;
@@ -44,18 +61,17 @@ class TransportScheduleWorkflowService
             return $schedule;
         }
 
-        $workflow = self::resolveWorkflow($schedule->organization_id);
-
-        $transition = $workflow?->currentVersion
-            ?->transitions()
-            ->where('from_status_code', $fromCode)
-            ->where('to_status_code', $toCode)
-            ->with(['roles.role', 'roles.businessRole'])
-            ->first();
+        $transition = self::findTransition($schedule, $toCode);
 
         if ($transition === null) {
             throw ValidationException::withMessages([
                 'transport_status' => ["No existe una transición configurada de {$fromCode} a {$toCode} para esta programación."],
+            ]);
+        }
+
+        if (! $automatic && in_array([$fromCode, $toCode], self::TRANSFER_ONLY_TRANSITIONS, true)) {
+            throw ValidationException::withMessages([
+                'transport_status' => ["La transición de {$fromCode} a {$toCode} es automática: solo la aplica el sistema al traspasar la recolección a otro recorrido."],
             ]);
         }
 
@@ -97,6 +113,24 @@ class TransportScheduleWorkflowService
 
             return $schedule->fresh();
         });
+    }
+
+    /**
+     * Transición configurada en el workflow vigente desde el estado actual
+     * de la programación hacia `$toCode`, o null. Spec 016 (T020, B1): el
+     * traspaso la consulta antes para responder un 422 claro si el workflow
+     * de la organización (p. ej. un clon) no tiene la arista.
+     */
+    public static function findTransition(TransportSchedule $schedule, string $toCode): ?WorkflowTransition
+    {
+        $schedule->loadMissing('transportStatus');
+
+        return self::resolveWorkflow($schedule->organization_id)?->currentVersion
+            ?->transitions()
+            ->where('from_status_code', $schedule->transportStatus?->code)
+            ->where('to_status_code', $toCode)
+            ->with(['roles.role', 'roles.businessRole'])
+            ->first();
     }
 
     /**

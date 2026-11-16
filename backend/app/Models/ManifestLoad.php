@@ -3,12 +3,12 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasUuid;
-use Database\Factories\ManifestLoadFactory;
-use Carbon\CarbonImmutable;
-use Illuminate\Database\Eloquent\Attributes\Fillable;
 use App\Policies\CollectionRoutePolicy;
 use App\Policies\ManifestLoadActorContext;
 use App\Policies\ManifestLoadPolicy;
+use Carbon\CarbonImmutable;
+use Database\Factories\ManifestLoadFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -289,7 +289,18 @@ class ManifestLoad extends Model
                 ->where(fn (Builder $query) => $query
                     ->whereNull('manifest_loads.signed_at')
                     ->orWhere('manifest_loads.signed_at', '>=', CollectionRoutePolicy::assignedFinishedCutoff()))
-                ->whereIn('manifest_loads.transport_schedule_id', CollectionRoutePolicy::assignedLooseSchedules($personnel)->select('transport_schedules.id'))));
+                ->whereIn('manifest_loads.transport_schedule_id', CollectionRoutePolicy::assignedLooseSchedules($personnel)->select('transport_schedules.id')))
+            // Spec 016 (aclaración 7, R7): los que firmó como transportador en
+            // un recorrido del que ya salió, con la misma ventana.
+            ->orWhere(fn (Builder $query) => $query
+                ->whereIn('manifest_loads.transport_route_stop_id', TransportRouteStop::query()
+                    ->whereIn('transport_route_id', CollectionRoutePolicy::crewWindowRoutes((int) $personnel->organization_id)->select('transport_routes.id'))
+                    ->select('transport_route_stops.id'))
+                ->whereExists(fn ($sub) => $sub->selectRaw('1')->from('manifest_load_signatures')
+                    ->whereColumn('manifest_load_signatures.manifest_load_id', 'manifest_loads.id')
+                    ->where('manifest_load_signatures.signer_role', ManifestLoadSignature::ROLE_DRIVER)
+                    ->whereNotNull('manifest_load_signatures.signer_capacity')
+                    ->where('manifest_load_signatures.person_id', $personnel->person_id))));
     }
 
     /**
@@ -337,7 +348,8 @@ class ManifestLoad extends Model
      * Spec 014 (US6, T068, aclaración 32): transportador (`DRIVER`) en un
      * manifiesto de recorrido: REMOTE si lo registra un usuario de la
      * transportadora sin alcance por asignación (Logística o ADMINISTRADOR;
-     * la política exige además que sea un reemplazo); el Conductor/Auxiliar
+     * la política exige además `allowsRemoteCarrierSignature()`: reemplazo o,
+     * spec 016 aclaración 5, generado antes de un tramo de reasignación); el Conductor/Auxiliar
      * siempre firma ON_SITE. En el flujo sin recorrido no cambia (ON_SITE).
      */
     public function captureModeFor(User $actor, ?string $role = null, ?ManifestLoadActorContext $context = null): string
@@ -379,6 +391,53 @@ class ManifestLoad extends Model
         // Revisión de código (hallazgo 8): la relación `replaces()`, sin
         // consultar de nuevo si ya viene cargada (p. ej. en el detalle).
         return $this->relationLoaded('replaces') ? $this->replaces !== null : $this->replaces()->exists();
+    }
+
+    /**
+     * Spec 016 (aclaración 5, FR-012a, research R6): Logística o ADMINISTRADOR
+     * del transportador pueden registrar la firma del transportador de forma
+     * remota si el manifiesto es un reemplazo (aclaración 32 de la spec 014)
+     * o si se generó antes de un tramo de reasignación del recorrido
+     * (transbordo `TRANSFER` o cambio de tripulación `CREW_CHANGE`) con
+     * `started_at` posterior a su `created_at`. El tramo `START` no cuenta:
+     * es la salida del inicio, no una reasignación.
+     *
+     * Comparación estricta (`>`): las dos columnas van al segundo, así que un
+     * manifiesto generado en el mismo segundo del tramo no se habilita
+     * (falla cerrado).
+     */
+    public function allowsRemoteCarrierSignature(): bool
+    {
+        return $this->isReplacement() || $this->generatedBeforeReassignmentSegment();
+    }
+
+    /** Aclaración 5: hay un tramo TRANSFER o CREW_CHANGE posterior a la generación. */
+    public function generatedBeforeReassignmentSegment(): bool
+    {
+        return $this->reassignmentSegmentsAfterGeneration()?->exists() ?? false;
+    }
+
+    /**
+     * Spec 016 (aclaración 18, T020): el tramo que habilita la firma remota
+     * del transportador -- el primer TRANSFER o CREW_CHANGE posterior a la
+     * generación --, o null. Se registra en la auditoría de la firma.
+     */
+    public function reassignmentSegmentEnablingRemoteSignature(): ?TransportRouteSegment
+    {
+        return $this->reassignmentSegmentsAfterGeneration()?->orderBy('started_at')->orderBy('sequence')->first();
+    }
+
+    /** @return Builder<TransportRouteSegment>|null */
+    private function reassignmentSegmentsAfterGeneration(): ?Builder
+    {
+        if ($this->transport_route_stop_id === null || $this->created_at === null) {
+            return null;
+        }
+
+        return TransportRouteSegment::query()
+            ->whereIn('transport_route_id', TransportRouteStop::query()->whereKey($this->transport_route_stop_id)->select('transport_route_id'))
+            ->whereIn('kind', [TransportRouteSegment::KIND_TRANSFER, TransportRouteSegment::KIND_CREW_CHANGE])
+            ->where('started_at', '>', $this->created_at);
     }
 
     /**

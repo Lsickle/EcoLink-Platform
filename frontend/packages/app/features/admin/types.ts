@@ -3877,6 +3877,14 @@ export type ManifestLoadSignerDefaults = {
   signer_document_number: string | null
 }
 
+/** Spec 016 (`ManifestLoadPresenter::transfersAfterGeneration()`). */
+export type ManifestLoadTransfer = {
+  from_plate: string | null
+  to_plate: string | null
+  at: string | null
+  new_driver_name: string | null
+}
+
 // `GET /manifest-loads/{id}` (`ManifestLoadPresenter::for()`).
 export type ManifestLoadDetail = {
   id: number
@@ -3918,6 +3926,13 @@ export type ManifestLoadDetail = {
   // Spec 014 (aclaración 41, T061a M5): el manifiesto es un reemplazo por
   // corrección. Opcional: puede no llegar todavía (se cae a `replaces`).
   is_replacement?: boolean
+  /**
+   * Spec 016 (decisión 2, FR-007, aclaración 10): transbordos del recorrido
+   * posteriores a la generación, como anexo fuera del contenido firmado
+   * (la huella y el PDF no cambian). Nunca trae el motivo. Opcional:
+   * respuestas anteriores a la 016.
+   */
+  transfers?: ManifestLoadTransfer[]
   deliveries: ManifestLoadDelivery[]
   signer_defaults: ManifestLoadSignerDefaults | null
   // Quinta ronda: modo de firma del usuario actual; null = no puede firmar.

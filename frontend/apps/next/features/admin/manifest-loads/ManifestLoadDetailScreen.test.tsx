@@ -467,4 +467,36 @@ describe('ManifestLoadDetailScreen: firmas del transportador (spec 014, US6)', (
     expect(screen.queryByRole('button', { name: /Firmar/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/firmar de forma remota/i)).not.toBeInTheDocument()
   })
+
+  // Spec 016 (T024, decisión 2, FR-007, aclaración 10): anexo "Transbordo"
+  // fuera del contenido firmado, sin motivo para ningún actor.
+  test('con `transfers` muestra el anexo "Transbordo": hora, placas y conductor nuevo', async () => {
+    await renderDetail(
+      signedManifest({
+        transfers: [{ from_plate: 'TSX123', to_plate: 'WPN456', at: '2026-11-15T15:30:00Z', new_driver_name: 'Pedro Ruiz' }],
+      })
+    )
+    const annex = screen.getByRole('region', { name: 'Transbordo' })
+    expect(annex).toHaveTextContent('De TSX123 a WPN456')
+    expect(annex).toHaveTextContent('15/11/2026, 10:30')
+    expect(annex).toHaveTextContent('Conductor: Pedro Ruiz')
+    expect(annex).toHaveTextContent('El manifiesto firmado no cambia')
+    expect(annex).not.toHaveTextContent(/Motivo/)
+  })
+
+  test('con `transfers` y el manifiesto aún sin firmar (Generado): no dice "firmado"', async () => {
+    await renderDetail(
+      manifestDetail({
+        transfers: [{ from_plate: 'TSX123', to_plate: 'WPN456', at: '2026-11-15T15:30:00Z', new_driver_name: null }],
+      })
+    )
+    const annex = screen.getByRole('region', { name: 'Transbordo' })
+    expect(annex).toHaveTextContent('Este manifiesto se generó antes del transbordo; conserva el vehículo con el que se recogió.')
+    expect(annex).not.toHaveTextContent(/firmado/i)
+  })
+
+  test('sin `transfers` (o vacío) no hay anexo', async () => {
+    await renderDetail(signedManifest({ transfers: [] }))
+    expect(screen.queryByRole('region', { name: 'Transbordo' })).not.toBeInTheDocument()
+  })
 })

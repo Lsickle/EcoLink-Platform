@@ -8,6 +8,8 @@ use App\Models\ManifestLoadDelivery;
 use App\Models\ManifestLoadDeliveryRecipient;
 use App\Models\ManifestLoadSignature;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
+use App\Models\TransportRouteSegment;
+use App\Models\TransportRouteStop;
 use App\Models\User;
 use App\Policies\ManifestLoadActorContext;
 use App\Policies\ManifestLoadPolicy;
@@ -148,6 +150,9 @@ final class ManifestLoadPresenter
             'replaces' => self::link($manifest->replaces),
             // T061a (M5, aclaración 41): la web rotula la hora como "Hora de recolección".
             'is_replacement' => $manifest->replaces !== null,
+            // Spec 016 (decisión 2, R5): transbordos posteriores a su generación,
+            // como anexo trazable fuera de `content_snapshot` (huella y PDF no cambian).
+            'transfers' => self::transfersAfterGeneration($manifest),
             'deliveries' => $manifest->deliveries->sortBy('requested_at')->values()->map(fn (ManifestLoadDelivery $delivery) => self::delivery($delivery, $isStaff || $generatorSide || self::isGeneratorOrganization($manifest, $actor)))->all(),
             // Quinta ronda: cómo firmaría el usuario actual (null si no firma ningún rol).
             // Spec 014 (T067/T068): el modo depende del rol (el del siguiente firmante si puede firmarlo).
@@ -162,6 +167,30 @@ final class ManifestLoadPresenter
                 'can_download' => $pdfAvailable && $policy->view($actor, $manifest, $context),
             ],
         ];
+    }
+
+    /**
+     * Spec 016 (decisión 2, R5; contracts "Cambios en respuestas existentes"):
+     * los tramos `TRANSFER` del recorrido del manifiesto con `started_at`
+     * posterior a su `created_at`. Vacío sin recorrido.
+     *
+     * Aclaración 10 (2026-11-15): sin el motivo, para todos los actores; el
+     * transportador lo ve en `segments` del recorrido.
+     *
+     * @return list<array{from_plate: string|null, to_plate: string|null, at: string|null, new_driver_name: string|null}>
+     */
+    public static function transfersAfterGeneration(ManifestLoad $manifest): array
+    {
+        if ($manifest->transport_route_stop_id === null || $manifest->created_at === null) {
+            return [];
+        }
+
+        $routeId = TransportRouteStop::query()->whereKey($manifest->transport_route_stop_id)->value('transport_route_id');
+
+        return $routeId === null ? [] : array_map(
+            fn (array $transfer) => [...$transfer, 'at' => $transfer['at']?->toJSON()],
+            TransportRouteSegment::transfersOf((int) $routeId, $manifest->created_at),
+        );
     }
 
     /**

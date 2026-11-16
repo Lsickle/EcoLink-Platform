@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import {
+  collectionRouteView,
+  isChainReadOnlyView,
   fetchCollectionRoute,
   fetchCollectionRouteBoard,
   fetchCollectionRoutes,
@@ -100,7 +102,8 @@ export function CollectionRouteBoardScreen({ initialDate }: { initialDate?: stri
       .then(([boardResult, routesResult]) => {
         if (cancelled) return
         setBoard(boardResult)
-        setReadOnlyRoutes((routesResult.data as CollectionRouteListRow[]).filter((row): row is CollectionRouteReadOnly => row.read_only === true))
+        // Spec 016 (contracts/api.md): las filas `view: "chain"` son las de la cadena.
+        setReadOnlyRoutes((routesResult.data as CollectionRouteListRow[]).filter((row): row is CollectionRouteReadOnly => collectionRouteView(row) === 'chain'))
         setLoadError(null)
       })
       .catch((error) => {
@@ -139,7 +142,7 @@ export function CollectionRouteBoardScreen({ initialDate }: { initialDate?: stri
     setIsWorking(true)
     try {
       const { collection_route: route } = await fetchCollectionRoute(routeId)
-      if (route.read_only) throw new Error('No puede modificar este recorrido.')
+      if (isChainReadOnlyView(route) || collectionRouteView(route) !== 'full') throw new Error('No puede modificar este recorrido.')
       const stops = addPickupsFromPending(stopsFromDetail(route), requests, itemIds)
       await updateCollectionRoute(routeId, {
         ...headerPayloadFromDetail(route),
@@ -347,7 +350,8 @@ function RouteBlock({ route, vehicle }: { route: CollectionRouteSummary; vehicle
       </div>
       <span className="text-sm">{`${formatTime(route.departure_at)} – ${formatTime(route.planned_end_at)}`}</span>
       <span className="text-xs text-muted-foreground">
-        {`${plural(route.pickup_count, 'recolección', 'recolecciones')} · ${plural(route.unload_count, 'descargue', 'descargues')}`}
+        {/* Spec 016: los conteos solo vienen en `null` en la fila `past_crew` de "Mis recorridos"; aquí, por tipo. */}
+        {`${plural(route.pickup_count ?? 0, 'recolección', 'recolecciones')} · ${plural(route.unload_count ?? 0, 'descargue', 'descargues')}`}
       </span>
       <span className="text-xs text-muted-foreground">
         {route.total_km === null ? 'Sin km' : `${formatKm(route.total_km)}${route.km_is_partial ? ' (parcial)' : ''}`}

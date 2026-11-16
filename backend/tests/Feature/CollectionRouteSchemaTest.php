@@ -85,11 +85,17 @@ test('spec 012: la Solicitud de Descargue se liga al recorrido con una por plant
         ->and(Schema::hasColumns('unload_request_items', ['transport_schedule_item_id', 'origin_branch_id', 'generator_organization_id']))->toBeTrue()
         ->and(Schema::hasColumn('plant_reception_schedule_notification_recipients', 'recipient_organization_id'))->toBeTrue();
 
-    $definition = crsIndexDefinition('unload_requests_route_branch_active_unique');
+    // Spec 016 (aclaración 22, migración 2026_11_15_000004): la unicidad por
+    // planta y recorrido cuenta solo las UR abiertas y la aplica un trigger;
+    // el índice queda como no único para las búsquedas.
+    expect(crsIndexDefinition('unload_requests_route_branch_active_unique'))->toBeNull();
+    $definition = crsIndexDefinition('unload_requests_route_branch_active_index');
     expect($definition)->not->toBeNull()
+        ->and($definition)->not->toContain('UNIQUE')
         ->and($definition)->toContain('transport_route_id')
         ->and($definition)->toContain('receiving_branch_id')
-        ->and($definition)->toContain('is_active');
+        ->and($definition)->toContain('is_active')
+        ->and(DB::selectOne("SELECT 1 AS present FROM pg_trigger WHERE tgname = 'unload_requests_route_branch_open_unique' AND NOT tgisinternal"))->not->toBeNull();
 
     expect(crsIndexDefinition('unload_request_items_generator_organization_id_index'))->not->toBeNull();
 });

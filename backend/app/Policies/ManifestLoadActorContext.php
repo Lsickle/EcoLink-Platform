@@ -9,7 +9,8 @@ use App\Models\User;
  * Revisión de código spec 014 (hallazgo 6): lo que la autorización de un
  * manifiesto pregunta del actor -- permisos, alcance por asignación
  * (`seesOnlyAssigned`, ficha asignada al recorrido o a la programación
- * suelta), tripulación, Logística y si el manifiesto es un reemplazo --
+ * suelta), tripulación, Logística y si el manifiesto es un reemplazo o
+ * admite la firma remota del transportador (spec 016, aclaración 5) --
  * calculado una sola vez por petición. `ManifestLoadPresenter` crea uno y lo
  * pasa a `ManifestLoadPolicy`, `ManifestLoad::captureModeFor()` y
  * `ManifestLoadSignatureService::carrierSignerPreview()`; sin él, cada
@@ -60,6 +61,17 @@ final class ManifestLoadActorContext
         return ! $this->seesOnlyAssigned() || $this->isAssigned();
     }
 
+    /**
+     * Spec 016 (aclaración 7, R7): lectura -- `withinAssignment()` o, para
+     * quien ve solo lo asignado, un manifiesto que firmó como transportador
+     * (`ManifestLoadPolicy::signedAsPastCrew()`). No sirve para firmar.
+     */
+    public function withinReadScope(): bool
+    {
+        return $this->withinAssignment()
+            || $this->remember('signed_as_past_crew', fn () => ManifestLoadPolicy::signedAsPastCrew($this->actor, $this->manifest));
+    }
+
     /** `ManifestLoadPolicy::isCrewOf()`. */
     public function isCrew(): bool
     {
@@ -76,6 +88,12 @@ final class ManifestLoadActorContext
     public function isReplacement(): bool
     {
         return $this->remember('replacement', fn () => $this->manifest->isReplacement());
+    }
+
+    /** Spec 016 (aclaración 5, R6): `ManifestLoad::allowsRemoteCarrierSignature()`. */
+    public function allowsRemoteCarrierSignature(): bool
+    {
+        return $this->remember('remote_carrier_signature', fn () => $this->isReplacement() || $this->manifest->generatedBeforeReassignmentSegment());
     }
 
     /**

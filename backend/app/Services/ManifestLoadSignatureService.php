@@ -6,6 +6,8 @@ use App\Exceptions\CodedUnprocessable;
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadSignature;
 use App\Models\Person;
+use App\Models\TransportRoute;
+use App\Models\TransportRouteStop;
 use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
 use App\Policies\ManifestLoadActorContext;
@@ -54,18 +56,24 @@ final class ManifestLoadSignatureService
     public const REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED = 'REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED';
 
     /**
+     * Spec 016 (revisión de seguridad N1): devuelve también, decidido dentro
+     * de la transacción, qué habilitó la firma remota del transportador
+     * (`ManifestLoadSignatureOutcome`), para la auditoría.
+     *
      * @param  array{role: string, expected_version: int, signature_png: string, person_id?: int|null, signer_name?: string|null, signer_document_type?: string|null, signer_document_number?: string|null, content_hash?: string|null}  $data
      */
-    public static function record(ManifestLoad $manifest, User $actor, array $data, ?string $ipAddress = null, ?string $userAgent = null): ManifestLoad
+    public static function record(ManifestLoad $manifest, User $actor, array $data, ?string $ipAddress = null, ?string $userAgent = null): ManifestLoadSignatureOutcome
     {
         $role = $data['role'];
 
-        // Spec 014 (US6, T068, aclaración 32): el original siempre se firma en sitio.
+        // Spec 014 (US6, T068, aclaración 32): el original siempre se firma en
+        // sitio. Spec 016 (aclaración 5): salvo si se generó antes de un
+        // transbordo o de un cambio de tripulación del recorrido.
         if (ManifestLoadPolicy::remoteCarrierSignatureOnOriginal($actor, $manifest, $role)) {
             throw CodedUnprocessable::because(
                 self::REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED,
                 'role',
-                'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección. Este manifiesto lo firma en el punto el conductor o el auxiliar del recorrido.',
+                'La firma remota del transportador solo se permite en un manifiesto que se volvió a generar por una corrección o que quedó pendiente al reasignar el recorrido (transbordo o cambio de tripulación). Este manifiesto lo firma en el punto el conductor o el auxiliar del recorrido.',
             );
         }
 
@@ -87,6 +95,16 @@ final class ManifestLoadSignatureService
 
         try {
             return DB::transaction(function () use ($manifest, $actor, $data, $role, $image, $captureMode, $ipAddress, $userAgent, &$written) {
+                // Spec 016 (T020, revisión de seguridad B4; decisión 3): en
+                // sitio, con el recorrido bloqueado (mismo orden que la
+                // reasignación y la recolección: recorrido y luego
+                // manifiesto), quien firma debe seguir siendo la tripulación
+                // vigente; si una reasignación se confirmó entre la
+                // autorización y este punto, 403.
+                if ($captureMode === ManifestLoadSignature::CAPTURE_ON_SITE && $manifest->transport_route_stop_id !== null) {
+                    self::assertStillCrew($manifest, $actor);
+                }
+
                 $locked = ManifestLoad::query()->whereKey($manifest->id)->lockForUpdate()->firstOrFail();
 
                 if ((int) $data['expected_version'] !== (int) $locked->version) {
@@ -141,17 +159,23 @@ final class ManifestLoadSignatureService
                     'user_agent' => $userAgent === null ? null : Str::limit($userAgent, self::USER_AGENT_MAX, ''),
                 ])->save();
 
+                // Spec 016 (aclaración 18, N1): qué habilitó la firma remota
+                // del transportador, con el manifiesto bloqueado. Un reemplazo
+                // (aclaración 32 de la 014) tiene prioridad, como en
+                // `allowsRemoteCarrierSignature()`; si no, el tramo.
+                [$enabledBy, $enabledBySegmentId] = self::remoteEnablement($locked, $role, $captureMode);
+
                 $cache = $role === ManifestLoadSignature::ROLE_REPRESENTATIVE
                     ? ['generator_signed_at' => $signedAt, 'generator_signer_person_id' => $signer['person_id']]
                     : ['driver_signed_at' => $signedAt];
 
-                if ($role === ManifestLoadSignature::ROLE_REPRESENTATIVE) {
-                    return ManifestLoadWorkflowService::transition($locked, $actor, ManifestLoad::STATUS_PARTIALLY_SIGNED, authorizeActor: false, attributes: [
+                $result = $role === ManifestLoadSignature::ROLE_REPRESENTATIVE
+                    ? ManifestLoadWorkflowService::transition($locked, $actor, ManifestLoad::STATUS_PARTIALLY_SIGNED, authorizeActor: false, attributes: [
                         ...$cache, 'version' => $locked->version + 1,
-                    ]);
-                }
+                    ])
+                    : self::complete($locked, $actor, $cache, $signedAt, $written);
 
-                return self::complete($locked, $actor, $cache, $signedAt, $written);
+                return new ManifestLoadSignatureOutcome($result, $signature, $enabledBy, $enabledBySegmentId);
             });
         } catch (Throwable $exception) {
             foreach ($written as $path) {
@@ -160,6 +184,39 @@ final class ManifestLoadSignatureService
 
             throw $exception;
         }
+    }
+
+    /**
+     * Spec 016 (aclaración 18, T020, N1): `[remote_enabled_by, segment_id]`
+     * de la firma remota del transportador; `[null, null]` en otro caso.
+     *
+     * @return array{0: string|null, 1: int|null}
+     */
+    private static function remoteEnablement(ManifestLoad $locked, string $role, string $captureMode): array
+    {
+        if ($role !== ManifestLoadSignature::ROLE_DRIVER || $captureMode !== ManifestLoadSignature::CAPTURE_REMOTE) {
+            return [null, null];
+        }
+
+        if ($locked->isReplacement()) {
+            return [ManifestLoadSignatureOutcome::ENABLED_BY_REPLACEMENT, null];
+        }
+
+        $segment = $locked->reassignmentSegmentEnablingRemoteSignature();
+
+        return $segment === null ? [null, null] : [ManifestLoadSignatureOutcome::ENABLED_BY_SEGMENT, (int) $segment->id];
+    }
+
+    /**
+     * Spec 016 (T020, B4): bloquea el recorrido del manifiesto y exige que el
+     * actor siga asignado (`CollectionRoutePolicy::isAssignedTo()`).
+     */
+    private static function assertStillCrew(ManifestLoad $manifest, User $actor): void
+    {
+        $routeId = TransportRouteStop::query()->whereKey($manifest->transport_route_stop_id)->value('transport_route_id');
+        $route = $routeId === null ? null : TransportRoute::query()->whereKey($routeId)->lockForUpdate()->first();
+
+        abort_unless($route !== null && CollectionRoutePolicy::isAssignedTo($actor, $route), 403, 'Ya no es la tripulación de este recorrido: la firma la registra en el punto el conductor o el auxiliar vigente.');
     }
 
     /**

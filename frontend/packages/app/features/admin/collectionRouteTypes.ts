@@ -48,8 +48,13 @@ export type CollectionRouteSummary = {
   status: CollectionRouteStatus | null
   departure_at: string | null
   planned_end_at: string | null
-  pickup_count: number
-  unload_count: number
+  /**
+   * Spec 016 (aclaración 7): `null` en la fila `past_crew` de "Mis
+   * recorridos" (quien salió no ve los totales), igual que `total_km`,
+   * `max_load_kg` y `max_load_m3`.
+   */
+  pickup_count: number | null
+  unload_count: number | null
   total_km: number | null
   km_is_partial: boolean
   max_load_kg: number | null
@@ -246,6 +251,14 @@ type CollectionRouteStopBase = {
   // Spec 014 (FR-024, contracts §2). Opcionales: respuestas anteriores a la 014.
   checkpoints?: CollectionRouteStopCheckpoints
   permissions?: CollectionRouteStopPermissions
+  /**
+   * Spec 016 (contracts/api.md, "Cambios en respuestas existentes"): la
+   * parada se puede traspasar (`CollectionRouteStopTransfer::eligibleStopIds()`).
+   * Solo `true` en la vista `full` de quien gestiona, con el recorrido
+   * Confirmado o En ruta. Guía de interfaz: el traspaso revalida todo.
+   * Opcional: respuestas anteriores a la 016.
+   */
+  transferable?: boolean
 }
 
 export type CollectionRoutePickupStop = CollectionRouteStopBase & {
@@ -285,6 +298,11 @@ export type CollectionRouteStopManifest = {
   manifest_number: string
   status: { code: string; name: string } | null
   signatures_done: number
+  /**
+   * Spec 016 (vista `past_crew`): `false` cuando quien consulta no puede abrir
+   * el manifiesto (no lo firmó); el backend respondería 403. Ausente = se puede.
+   */
+  can_view?: boolean
 }
 
 export type CollectionRouteUnloadStop = CollectionRouteStopBase & {
@@ -318,7 +336,14 @@ export type CollectionRouteDetail = {
   organization_id?: number
   route_code: string
   version: number
-  read_only: false
+  /**
+   * Spec 016 (aclaración 7, R7): `true` para el conductor o auxiliar que
+   * salió del recorrido (solo sus paradas, sin acciones). La vista se
+   * decide con `view` (`collectionRouteView()`), no con este campo.
+   */
+  read_only: boolean
+  /** Spec 016 (contracts/api.md): `full` o `past_crew` (quien salió). */
+  view: 'full' | 'past_crew'
   status: CollectionRouteStatus | null
   route_date: string | null
   departure_at: string | null
@@ -373,7 +398,59 @@ export type CollectionRouteDetail = {
   start_departure?: CollectionRouteCheckpoint | null
   finished_at: string | null
   cancelled_at: string | null
+  /** Spec 016 (R1, FR-011): historia de tramos. Opcional: respuestas anteriores a la 016. */
+  segments?: CollectionRouteSegment[]
   stops: CollectionRouteStop[]
+  warnings: CollectionRouteWarning[]
+}
+
+// ---- Spec 016 (contracts/api.md): reasignación y traspaso -------------------
+
+export type CollectionRouteSegmentKind = 'START' | 'TRANSFER' | 'CREW_CHANGE'
+
+/**
+ * Tramo del recorrido (FR-011): vehículo y tripulación desde `started_at`.
+ * `reason` solo llega a Logística/Administrador (aclaración 19, Ley 1581):
+ * para la tripulación viene vacío o ausente.
+ */
+export type CollectionRouteSegment = {
+  sequence: number
+  kind: CollectionRouteSegmentKind | (string & {})
+  vehicle: { id: number; plate_number: string | null } | null
+  driver: { id: number; name: string | null } | null
+  assistant: { id: number; name: string | null } | null
+  started_at: string
+  recorded_by: { name: string | null } | null
+  reason?: string | null
+  source: 'USER' | 'BACKFILL' | (string & {})
+}
+
+/** POST /collection-routes/{id}/reassign. Lo que no se envía no cambia; `null` quita el auxiliar. */
+export type ReassignCollectionRouteParams = {
+  expectedVersion: number
+  vehicleId?: number
+  transportPersonnelId?: number
+  assistantPersonnelId?: number | null
+  reason?: string | null
+}
+
+export type ReassignCollectionRouteResult = {
+  collection_route: CollectionRouteDetail
+  /** `CAPACITY_EXCEEDED_KG`, `CAPACITY_EXCEEDED_M3`, `RESOURCE_OVERLAP` (no bloquean). */
+  warnings: CollectionRouteWarning[]
+}
+
+export type TransferCollectionRouteStopsParams = {
+  expectedVersion: number
+  targetRouteId: number
+  targetExpectedVersion: number
+  stopIds: number[]
+  reason: string
+}
+
+export type TransferCollectionRouteStopsResult = {
+  source_route: CollectionRouteDetail
+  target_route: CollectionRouteDetail
   warnings: CollectionRouteWarning[]
 }
 
@@ -411,6 +488,8 @@ export type CollectionRouteReadOnly = {
   id: number
   route_code: string
   read_only: true
+  /** Spec 016 (contracts/api.md): vista del Gestor de la cadena. */
+  view: 'chain'
   status: CollectionRouteStatus | null
   route_date: string | null
   departure_at: string | null
@@ -422,13 +501,19 @@ export type CollectionRouteReadOnly = {
 
 export type CollectionRouteAny = CollectionRouteDetail | CollectionRouteReadOnly
 
+/** Spec 016 (contracts/api.md): marca explícita de la vista recibida. */
+export type CollectionRouteView = 'full' | 'chain' | 'past_crew'
+
 // Fila de `GET /collection-routes`: la propia (resumen) o la del Gestor de
 // la cadena (vista de solo lectura).
 export type CollectionRouteListRow =
   | (CollectionRouteSummary & {
       vehicle: { id: number; plate_number: string } | null
       route_date: string | null
-      read_only: false
+      /** Spec 016 (aclaración 7): en "Mis recorridos", `true` = ya no está asignado (solo lectura). */
+      read_only: boolean
+      /** Spec 016 (contracts/api.md): `full` (propio) o `past_crew` (ya no está asignado). */
+      view: 'full' | 'past_crew'
     })
   | CollectionRouteReadOnly
 
@@ -548,6 +633,14 @@ export type CollectionRouteRejectionCode =
   | 'NOT_ADDED_ON_SITE'
   | 'ALREADY_WITHDRAWN'
   | 'CREW_ACCOUNT_REQUIRED'
+  // Spec 016 (contracts/api.md): reasignación y traspaso.
+  | 'NOTHING_TO_CHANGE'
+  | 'ROUTE_NOT_REASSIGNABLE'
+  | 'STOP_NOT_TRANSFERABLE'
+  | 'TARGET_NOT_AVAILABLE'
+  | 'NO_PENDING_COMPATIBLE_UNLOAD'
+  | 'PLANT_NOT_TREATMENT_BRANCH'
+  | 'PICKUP_WINDOW_DATE_MISMATCH'
 
 /**
  * Spec 014 (US6, T066, aclaración 30): miembro de la tripulación sin cuenta
@@ -571,4 +664,6 @@ export type CollectionRouteRejection = {
   later_checkpoint?: { id: number; checkpoint_type: string; transport_route_stop_id: number | null; recorded_at: string }
   /** `CREW_ACCOUNT_REQUIRED` (confirmar o "Registrar salida" del inicio): quién falta. */
   missing_crew?: CollectionRouteMissingCrew[]
+  /** Spec 016 (traspaso): paradas afectadas por el 422. */
+  stop_ids?: number[]
 }

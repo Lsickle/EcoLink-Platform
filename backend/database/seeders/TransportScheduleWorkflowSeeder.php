@@ -131,6 +131,17 @@ class TransportScheduleWorkflowSeeder extends Seeder
             $this->createTransition($version->id, $fromStatus, 'CANC', roleId: $administrador->id);
         }
 
+        // Spec 016 (US2, research R4; aclaración 11, confirmada por el usuario
+        // el 2026-11-15): al traspasar una recolección pendiente a otro
+        // recorrido, su programación toma el estado del destino (Borrador,
+        // Confirmado o En ruta), incluso hacia atrás. Las aristas hacia atrás
+        // son automáticas y solo las usa el traspaso, que ya autorizó al actor
+        // (Logística o Administrador, `CollectionRoutePolicy::manage`).
+        foreach ([['CONF', 'BOR'], ['EJEC', 'BOR'], ['EJEC', 'CONF']] as [$from, $to]) {
+            $this->createTransition($version->id, $from, $to, roleId: $logistica->id, isAutomatic: true);
+            $this->createTransition($version->id, $from, $to, roleId: $administrador->id, isAutomatic: true);
+        }
+
         WorkflowEntityBinding::query()->updateOrCreate(
             ['entity_table' => 'transport_schedules', 'status_column' => 'transport_status_id'],
             ['workflow_id' => $workflow->id, 'status_catalog_table' => 'transport_statuses'],

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\CodedUnprocessable;
 use App\Models\ManifestUnload;
 use App\Models\ManifestUnloadSignature;
 use App\Models\Person;
@@ -173,12 +174,25 @@ class ManifestUnloadSignatureService
             ? 'La firma del transportador la registra en la planta el conductor o el auxiliar del recorrido.'
             : 'La firma de quien recibe la registra el personal de la planta que recibe.');
 
-        $signer = self::routeSigner($manifest, $actor, $role);
         $image = SignatureImageValidator::validate($data['signature_png']);
         $written = [];
 
         try {
-            return DB::transaction(function () use ($manifest, $actor, $data, $role, $signer, $image, $ipAddress, $userAgent, &$written) {
+            return DB::transaction(function () use ($manifest, $actor, $data, $role, $image, $ipAddress, $userAgent, &$written) {
+                // Spec 016 (T020, revisión de seguridad B4; decisión 3): la
+                // firma del transportador vuelve a comprobar, con el recorrido
+                // bloqueado (antes que el MDE: mismo orden que la
+                // reasignación), que el actor sigue siendo la tripulación
+                // vigente; el firmante y su calidad se resuelven después.
+                if ($role === ManifestUnloadSignature::ROLE_CARRIER) {
+                    $route = self::routeOf($manifest);
+                    $lockedRoute = $route === null ? null : TransportRoute::query()->whereKey($route->id)->lockForUpdate()->first();
+
+                    abort_unless($lockedRoute !== null && CollectionRoutePolicy::isAssignedTo($actor, $lockedRoute), 403, 'Ya no es la tripulación de este recorrido: la firma del transportador la registra el conductor o el auxiliar vigente.');
+                    $manifest->routeStop?->setRelation('transportRoute', $lockedRoute);
+                }
+
+                $signer = self::routeSigner($manifest, $actor, $role);
                 $locked = ManifestUnload::query()->whereKey($manifest->id)->lockForUpdate()->firstOrFail();
 
                 if ((int) $data['expected_version'] !== (int) $locked->version) {
@@ -206,7 +220,7 @@ class ManifestUnloadSignatureService
                 // es la misma organización transportadora.
                 if ($role === ManifestUnloadSignature::ROLE_CARRIER
                     && (int) $locked->signatures()->where('signer_role', ManifestUnloadSignature::ROLE_RECEIVER)->value('person_id') === (int) $signer['person']->id) {
-                    throw \App\Exceptions\CodedUnprocessable::because(self::SAME_SIGNER, 'role', 'Quien firma como transportador no puede ser la misma persona que firmó como receptor. Debe firmar el otro integrante de la tripulación.');
+                    throw CodedUnprocessable::because(self::SAME_SIGNER, 'role', 'Quien firma como transportador no puede ser la misma persona que firmó como receptor. Debe firmar el otro integrante de la tripulación.');
                 }
 
                 $file = ManifestUnloadPdfRenderer::storeSignature($locked, $role, $image['bytes']);
@@ -271,7 +285,8 @@ class ManifestUnloadSignatureService
 
         $bytes = ManifestUnloadPdfRenderer::renderPdf($manifest->content_snapshot, self::pdfSignatures($signatures), $documentHash);
         $pdf = ManifestUnloadPdfRenderer::store($manifest, $bytes, [
-            'template_version' => ManifestUnloadIssuer::TEMPLATE_VERSION,
+            // Spec 016 (aclaración 10): la del propio MDE, no la vigente.
+            'template_version' => $manifest->template_version ?? ManifestUnloadIssuer::TEMPLATE_VERSION,
             'document_hash' => $documentHash,
             'content_hash' => $manifest->content_hash,
         ]);
@@ -323,7 +338,7 @@ class ManifestUnloadSignatureService
         $linked = $actor->transportPersonnel()->first();
 
         if ($linked !== null && TransportPersonnelUserLink::personMismatch($linked, $actor)) {
-            throw \App\Exceptions\CodedUnprocessable::because(TransportPersonnelUserLink::PERSON_MISMATCH, 'role', 'Su cuenta está ligada a la ficha de otra persona: no puede firmar a nombre de esa ficha. Pida al administrador que corrija el vínculo.');
+            throw CodedUnprocessable::because(TransportPersonnelUserLink::PERSON_MISMATCH, 'role', 'Su cuenta está ligada a la ficha de otra persona: no puede firmar a nombre de esa ficha. Pida al administrador que corrija el vínculo.');
         }
 
         $route = self::routeOf($manifest);

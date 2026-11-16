@@ -51,7 +51,9 @@ final class ManifestUnloadPdfRenderer
             'arrivedAt' => PdfDocumentRenderer::local($snapshot['arrived_at'] ?? null),
             'weighedAt' => PdfDocumentRenderer::local($snapshot['weighed_at'] ?? null),
             'logoPath' => 'file://'.resource_path('pdf/ecolink-360-logo.png'),
-            'templateVersion' => ManifestUnloadIssuer::TEMPLATE_VERSION,
+            // Spec 016 (aclaración 10): la versión del propio MDE; los ya
+            // emitidos conservan la suya.
+            'templateVersion' => $snapshot['template_version'] ?? ManifestUnloadIssuer::TEMPLATE_VERSION,
             'totals' => self::totals($snapshot['groups'] ?? []),
         ])->render();
     }

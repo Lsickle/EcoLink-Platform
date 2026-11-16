@@ -33,6 +33,8 @@ import {
   rejectionOf,
   startCollectionRoute,
   issueCollectionRouteStopManifest,
+  collectionRouteView,
+  isChainReadOnlyView,
   updateCollectionRoute,
   type MissingManifest,
   type CollectionRouteResourceVehicle,
@@ -40,6 +42,7 @@ import {
   type CollectionRouteCheckpoint,
   type CollectionRouteDetail,
   type CollectionRouteRejection,
+  type CollectionRouteWarning,
 } from 'app/features/admin/api'
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
@@ -49,6 +52,9 @@ import { CollectionRouteStopList, StartPointRow } from './CollectionRouteStopLis
 import { CrewAccountBlock, MISSING_CREW_NOTICE_ID, MissingCrewNotice } from './CrewAccountBlock'
 import { AdditionalWasteDialog, WithdrawAdditionalWasteDialog } from './AdditionalWasteDialog'
 import { CheckpointVoidDialog } from './CheckpointVoidDialog'
+import { ReassignResourcesDialog } from './ReassignResourcesDialog'
+import { RouteSegmentsCard } from './RouteSegmentsCard'
+import { TransferStopsDialog } from './TransferStopsDialog'
 import { CorrectQuantitiesDialog } from './CorrectQuantitiesDialog'
 import { ManifestSigningDialog } from '../manifest-loads/ManifestSigningDialog'
 import { manifestStatusLabel } from '../manifest-loads/manifestFormat'
@@ -212,11 +218,11 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const canUpdate = permissions.includes('transport_schedules.update')
   const canCancel = permissions.includes('transport_schedules.cancel')
   // Spec 014 (research R7, FR-022): ejecutar en el punto -- Logística o el Conductor/Auxiliar.
-  const canExecuteRoutes = canUpdate || permissions.includes('transport_routes.execute')
+  const canExecuteAnyRoute = canUpdate || permissions.includes('transport_routes.execute')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
   // Spec 013 (FR-020, cuarta ronda M1): firma el transportador con
   // `manifest_loads.sign`; el personal de EcoLink no firma.
-  const canSignManifests = !isPlatformStaff && permissions.includes('manifest_loads.sign')
+  const canSignAnyManifest = !isPlatformStaff && permissions.includes('manifest_loads.sign')
   // Organización dueña del recorrido: para la compatibilidad de plantas en el
   // editor (lógica local, nunca se manda al backend por sí sola).
   const tenantOrganizationId = isPlatformStaff ? null : (user?.tenant_organization_id ?? null)
@@ -267,6 +273,14 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const [voidTarget, setVoidTarget] = useState<VoidTarget>(null)
   const [additionalTarget, setAdditionalTarget] = useState<EditorPickupStop | null>(null)
   const [withdrawTarget, setWithdrawTarget] = useState<{ stop: EditorPickupStop; item: EditorItem } | null>(null)
+  // Spec 016 (T022, T023): reasignación rápida y traspaso, con su resultado.
+  const [reassignOpen, setReassignOpen] = useState(false)
+  const [transferOpen, setTransferOpen] = useState(false)
+  const [quickResult, setQuickResult] = useState<{
+    message: string
+    target?: { id: number; route_code: string }
+    warnings: CollectionRouteWarning[]
+  } | null>(null)
 
   // Spec 012b: origen del km de regreso, parada resaltada (mapa <-> lista),
   // polling de km, sede a confirmar y propuesta de "Sugerir orden".
@@ -280,8 +294,17 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const [suggestError, setSuggestError] = useState<string | null>(null)
   const [isSuggesting, setIsSuggesting] = useState(false)
 
-  const detail = route && !route.read_only ? route : null
+  // Spec 016 (aclaración 7, R7, contracts/api.md): `view` decide. `chain`
+  // (Gestor de la cadena) va aparte; `past_crew` es la vista completa de quien
+  // salió del recorrido, solo lectura y sin acciones; `full`, la normal.
+  const detail = route && !isChainReadOnlyView(route) ? route : null
   const statusCode = detail?.status?.code ?? null
+  // Spec 016 (T025, aclaraciones 7 y 20): quien salió solo consulta lo suyo.
+  const crewReadOnly = detail !== null && collectionRouteView(detail) === 'past_crew'
+  const canExecuteRoutes = canExecuteAnyRoute && !crewReadOnly
+  const canSignManifests = canSignAnyManifest && !crewReadOnly
+  // Spec 016 (T022, T023, contracts): Logística, Administrador o staff (`transport_schedules.update`), en CONF y EJEC.
+  const canReassign = canUpdate && !crewReadOnly && (statusCode === 'CONF' || statusCode === 'EJEC')
   // Spec 014 (T072, aclaraciones 30 y 36): aviso previo de tripulación sin cuenta activa.
   const missingCrew = detail?.missing_crew ?? []
   const crewMissing = missingCrew.length > 0 && (statusCode === 'BOR' || statusCode === 'CONF')
@@ -323,7 +346,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const applyRoute = useCallback(
     (next: CollectionRouteAny) => {
       setRoute(next)
-      if (!next.read_only) {
+      if (!isChainReadOnlyView(next)) {
         setHeader(headerFromDetail(next))
         setReturnLegKm(next.return_leg_km === null ? '' : String(next.return_leg_km))
         setReturnLegKmSource(next.return_leg_km_source ?? null)
@@ -368,7 +391,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   const applyKmStatus = useCallback((data: CollectionRouteKmStatus, version: number) => {
     const status = editorRef.current.applyKm(data, version)
     setRoute((current) => {
-      if (!current || current.read_only) return current
+      if (!current || isChainReadOnlyView(current)) return current
       const calculation = { ...(current.km_calculation ?? { requested_at: null }), ...data.km_calculation }
       if (status !== 'applied') return { ...current, km_calculation: calculation }
       return {
@@ -670,7 +693,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   // manifiesto. 409 con `manifest_load` = ya existía, se va a él; 409 sin
   // él = versión vieja (aviso de recarga); 422 en `stop` = el mensaje.
   async function issueManifest(stopId: number | null) {
-    if (!route || route.read_only || stopId === null) return
+    if (!route || isChainReadOnlyView(route) || stopId === null) return
     setActionError(null)
     setNotices([])
     setIssuedManifest(null)
@@ -796,7 +819,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   }
   if (!route) return null
 
-  if (route.read_only) return <CollectionRouteReadOnlyView route={route} />
+  if (isChainReadOnlyView(route)) return <CollectionRouteReadOnlyView route={route} />
   const current = route
 
   const errors = { ...clientErrors, ...(serverErrors?.fields ?? {}) }
@@ -830,6 +853,33 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         )}
       </div>
 
+      {crewReadOnly && (
+        <div role="status" aria-label="Solo lectura" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/50 p-3 text-sm">
+          <Badge variant="outline">Solo lectura</Badge>
+          <span>Solo lectura: ya no estás asignado a este recorrido. Ves los puntos que ejecutaste; no puedes registrar marcas ni firmar.</span>
+        </div>
+      )}
+      {quickResult && (
+        <div role="status" aria-label="Resultado de la reasignación" className="flex flex-col gap-1 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+          <span>
+            {quickResult.message}
+            {quickResult.target && (
+              <>
+                {' '}
+                <Link href={`/admin/collection-routes/${quickResult.target.id}`} className="font-medium text-blue-700 underline-offset-4 hover:underline dark:text-blue-400">
+                  {quickResult.target.route_code}
+                </Link>
+                .
+              </>
+            )}
+          </span>
+          {quickResult.warnings.map((warning, index) => (
+            <span key={`${warning.code}-${index}`} className="text-amber-800 dark:text-amber-300">
+              {warning.message}
+            </span>
+          ))}
+        </div>
+      )}
       {hasConflict && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive bg-destructive/5 p-3 text-sm">
           <span>{CONFLICT_MESSAGE}</span>
@@ -936,6 +986,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           <Badge variant={ROUTE_STATUS_BADGE[statusCode ?? ''] ?? 'outline'}>{routeStatusLabel(current.status)}</Badge>
           {current.route_date && <span className="text-sm text-muted-foreground">{formatDate(current.route_date)}</span>}
           {isExclusive && <Badge>Servicio exclusivo</Badge>}
+          {crewReadOnly && <Badge variant="outline">Solo lectura</Badge>}
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {resources.error && (
@@ -971,6 +1022,9 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           )}
         </CardContent>
       </Card>
+
+      {/* Spec 016 (T024, US3-5, FR-011): vehículo y tripulación por tramo. */}
+      <RouteSegmentsCard segments={current.segments ?? []} />
 
       {current.warnings.length > 0 && (
         <section aria-label="Advertencias" className="rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
@@ -1015,7 +1069,12 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
           </CardTitle>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm">
-              {editor.km.total === null ? 'Total: sin km' : `Total: ${formatKm(editor.km.total)}${editor.km.isPartial ? ' (parcial)' : ''}`}
+              {/* Spec 016 (aclaración 7): a quien salió le llega `total_km: null` y solo sus paradas; sumarlas daría un total falso. */}
+              {crewReadOnly
+                ? 'Total: —'
+                : editor.km.total === null
+                  ? 'Total: sin km'
+                  : `Total: ${formatKm(editor.km.total)}${editor.km.isPartial ? ' (parcial)' : ''}`}
             </span>
             {canCalculateKm && (
               <Button type="button" size="sm" variant="outline" disabled={!routingAvailable || isDirty || isWorking || kmPending} onClick={() => void calculateKm()}>
@@ -1120,7 +1179,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               describedBy={crewMissing ? MISSING_CREW_NOTICE_ID : undefined}
               isBusy={isWorking}
               onVoid={
-                current.start_departure?.can_void
+                current.start_departure?.can_void && !crewReadOnly
                   ? () => current.start_departure && setVoidTarget({ checkpoint: current.start_departure, description: 'Salida del punto de inicio' })
                   : undefined
               }
@@ -1146,6 +1205,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             onRecalculateLeg={editor.recalculateLeg}
             routingAvailable={routingAvailable}
             kmPending={kmPending}
+            showKm={!crewReadOnly}
             selectedKey={selectedStopKey}
             onSelect={setSelectedStopKey}
             executing={executing}
@@ -1172,10 +1232,14 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             onGenerateManifest={canUpdate ? (stop) => void issueManifest(stop.stop_id) : undefined}
             onArrive={executing ? arriveAt : undefined}
             onDepart={executing ? departFrom : undefined}
-            onVoidCheckpoint={(stop, type, checkpoint) => {
-              const position = editor.stops.findIndex((candidate) => candidate.key === stop.key) + 1
-              setVoidTarget({ checkpoint, description: `${type === 'ARRIVAL' ? 'Llegada a' : 'Salida de'} ${stopDescription(stop, position)}` })
-            }}
+            onVoidCheckpoint={
+              crewReadOnly
+                ? undefined
+                : (stop, type, checkpoint) => {
+                    const position = editor.stops.findIndex((candidate) => candidate.key === stop.key) + 1
+                    setVoidTarget({ checkpoint, description: `${type === 'ARRIVAL' ? 'Llegada a' : 'Salida de'} ${stopDescription(stop, position)}` })
+                  }
+            }
             onAddAdditionalWaste={canUpdate && executing ? setAdditionalTarget : undefined}
             onWithdrawAdditionalWaste={canUpdate && executing ? (stop, item) => setWithdrawTarget({ stop, item }) : undefined}
           />
@@ -1316,13 +1380,44 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
         {/* Spec 014 (FR-001, FR-010): "Poner en ruta" pasó a "Registrar salida" del
             punto de inicio y "Finalizar recorrido" se retiró (la salida del
             último punto finaliza el recorrido). */}
+        {/* Spec 016 (T022, T023): acciones rápidas sin abrir el editor completo. */}
+        {canReassign && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isWorking || isDirty}
+              onClick={() => {
+                setQuickResult(null)
+                setReassignOpen(true)
+              }}
+            >
+              Reasignar
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isWorking || isDirty}
+              onClick={() => {
+                setQuickResult(null)
+                setTransferOpen(true)
+              }}
+            >
+              Traspasar recolecciones
+            </Button>
+          </>
+        )}
         {canCancel && (statusCode === 'BOR' || statusCode === 'CONF') && (
           <Button type="button" variant="destructive" disabled={isWorking} onClick={() => setCancelOpen(true)}>
             Cancelar recorrido
           </Button>
         )}
         {isDirty && canUpdate && (statusCode === 'BOR' || statusCode === 'CONF') && (
-          <span className="self-center text-xs text-muted-foreground">Guarde los cambios antes de confirmar o registrar la salida.</span>
+          <span className="self-center text-xs text-muted-foreground">
+            {statusCode === 'CONF'
+              ? 'Guarde los cambios antes de registrar la salida, reasignar o traspasar.'
+              : 'Guarde los cambios antes de confirmar o registrar la salida.'}
+          </span>
         )}
       </div>
 
@@ -1458,6 +1553,56 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
               const manifest = collected && collected.stop_type === 'PICKUP' ? collected.manifest_load : null
               if (manifest) setSigningManifestId(manifest.id)
             }
+          }}
+        />
+      )}
+
+      {reassignOpen && (
+        <ReassignResourcesDialog
+          route={current}
+          resources={resources}
+          onClose={() => setReassignOpen(false)}
+          onConflict={() => {
+            setReassignOpen(false)
+            setHasConflict(true)
+          }}
+          onDone={(result) => {
+            setReassignOpen(false)
+            const vehicleChanged = result.collection_route.vehicle?.id !== current.vehicle?.id
+            applyRoute(result.collection_route)
+            setNotices([])
+            setQuickResult({
+              message:
+                statusCode === 'EJEC'
+                  ? vehicleChanged
+                    ? 'Transbordo registrado. Desde ahora ejecutan y firman el vehículo y la tripulación nuevos.'
+                    : 'Cambio de tripulación registrado. Desde ahora ejecuta y firma la tripulación nueva.'
+                  : 'Recursos reasignados. Se actualizaron las Solicitudes de Descargue y se avisó a los afectados.',
+              warnings: result.warnings,
+            })
+          }}
+        />
+      )}
+
+      {transferOpen && (
+        <TransferStopsDialog
+          route={current}
+          organizationId={staffRouteOrganizationId}
+          onClose={() => setTransferOpen(false)}
+          onConflict={() => {
+            setTransferOpen(false)
+            setHasConflict(true)
+          }}
+          onDone={(result, stopIds) => {
+            setTransferOpen(false)
+            const moved = stopIds.length
+            applyRoute(result.source_route)
+            setNotices([])
+            setQuickResult({
+              message: `Se ${moved === 1 ? 'traspasó 1 recolección' : `traspasaron ${moved} recolecciones`} a`,
+              target: { id: result.target_route.id, route_code: result.target_route.route_code },
+              warnings: result.warnings,
+            })
           }}
         />
       )}

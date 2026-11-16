@@ -44,6 +44,31 @@ class UnloadRequest extends Model
 
     public const MODALITY_COLLECTION = 'COLLECTION';
 
+    /**
+     * Spec 016 (aclaraciones 8, 22, 24 y 25; revisión de código): estados
+     * finales de la UR -- Rechazada, Cerrada (externa), Recibida y Cancelada.
+     * Una UR cerrada no se toca (ni líneas, ni cabecera, ni se cancela), no
+     * recibe líneas nuevas y no cuenta para la unicidad "una UR abierta por
+     * planta y recorrido". Única fuente en PHP: el trigger SQL de la
+     * migración `2026_11_15_000004` repite la lista y apunta aquí.
+     *
+     * Revisión de código: unifica `CollectionRouteReassignment::
+     * UNTOUCHED_UNLOAD_REQUEST_STATUSES` y la lista privada de
+     * `UnloadRequestAutomationService`, que no tenía CANCELLED. No fue
+     * intencional y no cambia el comportamiento: ese servicio solo consulta
+     * UR con `is_active = true`, y una Cancelada siempre queda inactiva
+     * (`UnloadRequestAutomationService::cancelUnloadRequest()`).
+     *
+     * @var list<string>
+     */
+    public const CLOSED_STATUSES = ['REJECTED', 'EXTERNAL_CLOSED', 'RECEIVED', 'CANCELLED'];
+
+    /** Spec 016: ¿está la UR en un estado final? Requiere `unloadRequestStatus` cargado (o lo carga). */
+    public function isClosed(): bool
+    {
+        return in_array($this->unloadRequestStatus?->code, self::CLOSED_STATUSES, true);
+    }
+
     public const MODALITY_SELF_TRANSPORT = 'SELF_TRANSPORT';
 
     /** Spec 009 (decisión 14): lado que pide la cita (transportador y, en la US3, el Subgestor). */

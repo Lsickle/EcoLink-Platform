@@ -425,3 +425,56 @@ describe('"Ver descargue" en un recorrido finalizado (T038b, M4)', () => {
     expect(screen.queryByRole('button', { name: 'Ver descargue' })).not.toBeInTheDocument()
   })
 })
+
+// Spec 016 (vista `past_crew`): quien salió del recorrido no siempre puede
+// abrir el manifiesto de una parada; con `can_view: false` solo se ve el código.
+describe('enlace al manifiesto de la parada (spec 016, can_view)', () => {
+  function collectedPickup(manifest: Record<string, unknown>): EditorPickupStop {
+    return {
+      key: 'pickup-1',
+      stop_type: 'PICKUP',
+      stop_id: 901,
+      transport_schedule_id: 1,
+      service_request: { id: 1, request_code: 'SOL-1', flow_type: 'DIRECT', is_exclusive_service: false },
+      gestor_organization_id: null,
+      generator: { id: 77, legal_name: 'Clínica Norte' },
+      branch: null,
+      pickup_window_start: null,
+      pickup_window_end: null,
+      leg_km: null,
+      execution_status: 'COLLECTED',
+      not_collected_reason: null,
+      items: [],
+      manifest_load: { id: 77, manifest_number: 'MAN-2026-000123', status: { code: 'SIGNED', name: 'Firmado' }, signatures_done: 2, ...manifest },
+    }
+  }
+
+  function renderList(stops: EditorStop[]) {
+    render(
+      <CollectionRouteStopList
+        stops={stops}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    )
+  }
+
+  test('sin `can_view` (respuesta anterior) enlaza al manifiesto', () => {
+    renderList([collectedPickup({})])
+    expect(screen.getByRole('link', { name: 'Manifiesto MAN-2026-000123' })).toHaveAttribute('href', '/admin/manifest-loads/77')
+  })
+
+  test('con `can_view: false` muestra el código sin enlace', () => {
+    renderList([collectedPickup({ can_view: false })])
+    expect(screen.queryByRole('link', { name: /MAN-2026-000123/ })).not.toBeInTheDocument()
+    expect(screen.getByText('MAN-2026-000123')).toBeInTheDocument()
+  })
+})

@@ -4,6 +4,7 @@ namespace App\Policies;
 
 use App\Models\ManifestLoad;
 use App\Models\ManifestLoadSignature;
+use App\Models\TransportRouteStop;
 use App\Models\TransportSchedule;
 use App\Models\User;
 
@@ -34,9 +35,39 @@ class ManifestLoadPolicy
     {
         $context = ManifestLoadActorContext::for($actor, $manifestLoad, $context);
 
+        // Spec 016 (aclaración 7, R7): o un manifiesto que firmó y del que ya salió.
         return $context->hasPermission('manifest_loads.read')
             && $manifestLoad->isAccessibleBy($actor)
-            && $context->withinAssignment();
+            && $context->withinReadScope();
+    }
+
+    /**
+     * Spec 016 (aclaración 7, FR-012, research R7): manifiesto de un
+     * recorrido con la firma del transportador (`DRIVER`, en sitio con
+     * `signer_capacity` CONDUCTOR | AUXILIAR) de la persona del actor --
+     * la de su ficha ligada (`CollectionRoutePolicy::assignablePersonnel()`,
+     * misma persona que la cuenta) --, con el recorrido dentro de la ventana
+     * de la tripulación (CONF, EJEC o FIN de los últimos 30 días). Solo da
+     * lectura. No mira permisos.
+     */
+    public static function signedAsPastCrew(User $actor, ManifestLoad $manifestLoad): bool
+    {
+        if ($manifestLoad->transport_route_stop_id === null) {
+            return false;
+        }
+
+        $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
+
+        return $personnel !== null
+            && $manifestLoad->signatures()
+                ->where('signer_role', ManifestLoadSignature::ROLE_DRIVER)
+                ->whereNotNull('signer_capacity')
+                ->where('person_id', $personnel->person_id)
+                ->exists()
+            && TransportRouteStop::query()
+                ->whereKey($manifestLoad->transport_route_stop_id)
+                ->whereIn('transport_route_id', CollectionRoutePolicy::crewWindowRoutes((int) $personnel->organization_id)->select('transport_routes.id'))
+                ->exists();
     }
 
     /**
@@ -130,7 +161,8 @@ class ManifestLoadPolicy
      *   - en sitio: SOLO el Conductor/Auxiliar asignado al recorrido, los dos
      *     roles; Logística y ADMINISTRADOR ya no firman en sitio;
      *   - remota del transportador: SOLO ADMINISTRADOR o LOGÍSTICA del
-     *     transportador y SOLO en un manifiesto de reemplazo;
+     *     transportador y SOLO en un manifiesto de reemplazo o (spec 016,
+     *     aclaración 5) generado antes de un tramo de reasignación;
      *   - remota del encargado: sin cambios (usuario del Generador).
      * T070 (aclaración 34): los manifiestos sin recorrido siguen la misma
      * regla con el conductor o el auxiliar de la programación suelta.
@@ -182,9 +214,11 @@ class ManifestLoadPolicy
             // transportador, de forma remota y solo en un reemplazo. Un
             // manifiesto sin recorrido nunca es reemplazo (la corrección
             // `voidAndReplace` es de recorrido), así que ahí Logística -> 403.
+            // Spec 016 (aclaración 5, R6): o en uno generado antes de un
+            // transbordo o de un cambio de tripulación del recorrido.
             return $role === ManifestLoadSignature::ROLE_DRIVER
                 && $context->isCarrierManager()
-                && $context->isReplacement();
+                && $context->allowsRemoteCarrierSignature();
         }
 
         return $role === ManifestLoadSignature::ROLE_REPRESENTATIVE
@@ -195,7 +229,8 @@ class ManifestLoadPolicy
     /**
      * Spec 014 (US6, T068): Logística o ADMINISTRADOR del transportador que
      * intenta la firma remota del transportador en un manifiesto ORIGINAL de
-     * recorrido. El servicio responde 422 `REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED`
+     * recorrido (spec 016, aclaración 5: que tampoco se generó antes de un
+     * transbordo o cambio de tripulación). El servicio responde 422 `REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED`
      * (en vez del 403 genérico) para que la web explique por qué.
      */
     public static function remoteCarrierSignatureOnOriginal(User $actor, ManifestLoad $manifestLoad, string $role, ?ManifestLoadActorContext $context = null): bool
@@ -210,7 +245,8 @@ class ManifestLoadPolicy
             && $manifestLoad->transport_route_stop_id !== null
             && ! $context->seesOnlyAssigned()
             && $context->isCarrierManager()
-            && ! $context->isReplacement()
+            // Spec 016 (aclaración 5, R6): ni reemplazo ni generado antes de un tramo de reasignación.
+            && ! $context->allowsRemoteCarrierSignature()
             // T073 (aclaración 39): si es la tripulación del manifiesto, firma en sitio.
             && ! $context->isCrew();
     }

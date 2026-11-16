@@ -75,6 +75,19 @@
         <tr><td class="label">Conductor</td><td>{{ $snapshot['driver']['full_name'] ?? '' }} · {{ $snapshot['driver']['document_type'] ?? '' }} {{ $snapshot['driver']['document_number'] ?? '' }}</td></tr>
     </table>
 
+    {{-- Spec 016 (decisión 2, R5): transbordos del recorrido; el descargue lo hace el vehículo nuevo. Sin el motivo (aclaración 10). --}}
+    @if (! empty($snapshot['transfers']))
+        <h2>Transbordo</h2>
+        <table class="data">
+            @foreach ($snapshot['transfers'] as $transfer)
+                <tr>
+                    <td class="label">{{ \App\Services\PdfDocumentRenderer::local($transfer['at'] ?? null) }}</td>
+                    <td>De {{ $transfer['from_plate'] ?? '—' }} a {{ $transfer['to_plate'] ?? '—' }} · Conductor: {{ $transfer['new_driver_name'] ?? '—' }}</td>
+                </tr>
+            @endforeach
+        </table>
+    @endif
+
     <h2>Descargue por tratamiento y gestor</h2>
     <table class="lines">
         <thead>

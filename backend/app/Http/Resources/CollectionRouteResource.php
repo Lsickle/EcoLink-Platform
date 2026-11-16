@@ -2,18 +2,23 @@
 
 namespace App\Http\Resources;
 
+use App\Models\ManifestLoad;
 use App\Models\Person;
 use App\Models\TransportPersonnel;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteCheckpoint;
+use App\Models\TransportRouteSegment;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
+use App\Models\UnloadReception;
 use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
+use App\Policies\ManifestLoadPolicy;
 use App\Services\CollectionRouteCrew;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
 use App\Services\CollectionRouteLoadCalculator;
+use App\Services\CollectionRouteStopTransfer;
 use App\Services\CollectionStopAdditionalWaste;
 use App\Services\Geo\Contracts\RoutingService;
 use App\Services\Geo\GeoCapabilities;
@@ -70,6 +75,17 @@ class CollectionRouteResource
         'unloadRequest.unloadRequestStatus:id,code,name',
     ];
 
+    /**
+     * Spec 016 (contracts "Cambios en respuestas existentes"): qué vista del
+     * recorrido recibe el actor, en el detalle y en los listados. `read_only`
+     * se mantiene: es `true` en `chain` y `past_crew`.
+     */
+    public const VIEW_FULL = 'full';
+
+    public const VIEW_CHAIN = 'chain';
+
+    public const VIEW_PAST_CREW = 'past_crew';
+
     /** Hallazgo 7: estados en que se calcula `missing_crew` (antes de confirmar y de poner en ruta). */
     public const CREW_CHECK_STATUSES = ['BOR', 'CONF'];
 
@@ -111,6 +127,32 @@ class CollectionRouteResource
         ];
         $startDeparture = self::activeOf($context['checkpoints']->get(0, collect()), TransportRouteCheckpoint::TYPE_DEPARTURE);
 
+        // Spec 016 (aclaración 7, R7): quien salió del recorrido lo ve en solo
+        // lectura y solo con las paradas que ejecutó (marca vigente suya o
+        // `executed_by`); `CollectionRoutePolicy::view` ya lo dejó entrar.
+        $readOnly = $actor !== null && $assignedPersonnelId !== null && ! CollectionRoutePolicy::isAssignedTo($actor, $route);
+        $visibleStops = $readOnly ? self::ownStops($stops, $checkpoints, (int) $actor->id) : $stops;
+
+        // Spec 016 (aclaración 20, M1): a `past_crew`, sin km ni trazado por parada.
+        $context['past_crew'] = $readOnly;
+        // Ajuste de la prueba en navegador (aclaración 20): en `past_crew`,
+        // qué manifiestos de sus paradas puede abrir (`ManifestLoadPolicy::view`;
+        // p. ej., no el de una parada suya que firmó otro). En las demás vistas, todos.
+        $context['viewable_manifest_ids'] = $readOnly ? self::viewableManifestIds($visibleStops, $actor) : null;
+
+        if ($readOnly && $startDeparture?->recorded_by !== $actor->id) {
+            $startDeparture = null;
+        }
+
+        // Spec 016 (R4, contracts "Cambios en respuestas existentes"): qué
+        // recolecciones se pueden traspasar, con la MISMA regla del servicio
+        // (`CollectionRouteStopTransfer::eligibleStopIds()`, consultas
+        // acotadas). Solo en la vista `full` de quien gestiona y con el
+        // origen Confirmado o En ruta; a la tripulación y a `past_crew`, false.
+        $context['transferable_ids'] = ! $readOnly && $context['can_manage'] && in_array($route->transportStatus?->code, CollectionRouteStopTransfer::SOURCE_STATUSES, true)
+            ? array_flip(CollectionRouteStopTransfer::eligibleStopIds($stops))
+            : [];
+
         $capacityKg = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityKg($route->vehicle);
         $capacityM3 = $route->vehicle === null ? null : LoadMeasurementService::vehicleCapacityM3($route->vehicle);
         $totals = CollectionRouteLoadCalculator::calculate($route, $stops, $capacityKg, $capacityM3, $route->startBranch?->hasConfirmedLocation() ?? false);
@@ -125,7 +167,9 @@ class CollectionRouteResource
             'id' => $route->id,
             'route_code' => $route->route_code,
             'version' => $route->version,
-            'read_only' => false,
+            'read_only' => $readOnly,
+            // Spec 016: vista explícita (`full` | `chain` | `past_crew`); la de la cadena la arma `CollectionRouteReadOnlyView`.
+            'view' => $readOnly ? self::VIEW_PAST_CREW : self::VIEW_FULL,
             'status' => $route->transportStatus === null ? null : ['code' => $route->transportStatus->code, 'name' => $route->transportStatus->name],
             'route_date' => $route->route_date?->toDateString(),
             'departure_at' => $route->departure_at?->toJSON(),
@@ -149,24 +193,26 @@ class CollectionRouteResource
             // exigen); en EJEC, FIN y CANC, `[]`.
             'missing_crew' => ! $context['can_manage'] ? null : (in_array($route->transportStatus?->code, self::CREW_CHECK_STATUSES, true) ? CollectionRouteCrew::missingAccounts($route) : []),
             'start_branch' => $route->startBranch === null ? null : ['id' => $route->startBranch->id, 'name' => $route->startBranch->name, 'location' => $route->startBranch->locationPayload()],
-            'observations' => $route->observations,
-            'return_leg_km' => self::number($route->return_leg_km),
-            'return_leg_km_source' => $route->return_leg_km_source,
-            'return_leg_duration_seconds' => $route->return_leg_duration_seconds,
-            'return_leg_geometry' => $route->return_leg_geometry,
-            'total_km' => $totals['total_km'],
-            'km_is_partial' => $totals['km_is_partial'],
-            'total_duration_seconds' => $route->total_duration_seconds,
+            'observations' => $readOnly ? null : $route->observations,
+            // Spec 016 (T020, M1, aclaración 20): a quien salió, sin totales
+            // globales ni trazado del recorrido completo.
+            'return_leg_km' => $readOnly ? null : self::number($route->return_leg_km),
+            'return_leg_km_source' => $readOnly ? null : $route->return_leg_km_source,
+            'return_leg_duration_seconds' => $readOnly ? null : $route->return_leg_duration_seconds,
+            'return_leg_geometry' => $readOnly ? null : $route->return_leg_geometry,
+            'total_km' => $readOnly ? null : $totals['total_km'],
+            'km_is_partial' => $readOnly ? false : $totals['km_is_partial'],
+            'total_duration_seconds' => $readOnly ? null : $route->total_duration_seconds,
             'km_calculation' => self::kmCalculation($route),
             'branch_location_changed_at' => $route->branch_location_changed_at?->toJSON(),
             'capabilities' => self::capabilities($route, $stops, $capabilities),
-            'missing_locations' => $km->missingLocations($plan, request()->user()),
-            'pickup_count' => $stops->where('stop_type', TransportRouteStop::TYPE_PICKUP)->count(),
-            'unload_count' => $stops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->count(),
-            'max_load_kg' => $totals['max_kg'],
-            'max_load_m3' => $totals['max_m3'],
-            'has_missing_weight' => $totals['has_missing_weight'],
-            'has_missing_volume' => $totals['has_missing_volume'],
+            'missing_locations' => $readOnly ? [] : $km->missingLocations($plan, request()->user()),
+            'pickup_count' => $visibleStops->where('stop_type', TransportRouteStop::TYPE_PICKUP)->count(),
+            'unload_count' => $visibleStops->where('stop_type', TransportRouteStop::TYPE_UNLOAD)->count(),
+            'max_load_kg' => $readOnly ? null : $totals['max_kg'],
+            'max_load_m3' => $readOnly ? null : $totals['max_m3'],
+            'has_missing_weight' => $readOnly ? false : $totals['has_missing_weight'],
+            'has_missing_volume' => $readOnly ? false : $totals['has_missing_volume'],
             'is_exclusive' => self::isExclusive($stops),
             'cancellation_reason' => $route->cancellation_reason,
             'confirmed_at' => $route->confirmed_at?->toJSON(),
@@ -174,11 +220,34 @@ class CollectionRouteResource
             'start_departure' => self::checkpoint($startDeparture, self::canVoid($startDeparture, null, $context)),
             'finished_at' => $route->finished_at?->toJSON(),
             'cancelled_at' => $route->cancelled_at?->toJSON(),
-            'stops' => $stops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null, $route, $context))->values()->all(),
-            'warnings' => [...CollectionRouteEditor::warnings($route, $stops, $totals), ...self::locationChangedWarnings($route)],
+            // Spec 016 (R1, FR-011, contracts): historia de tramos (vehículo y tripulación por período).
+            // Aclaración 19 (T020, M3, Ley 1581): la tripulación (vigente o que
+            // salió) ve los tramos sin el motivo.
+            'segments' => self::segments($route, withReason: $assignedPersonnelId === null),
+            'stops' => $visibleStops->map(fn (TransportRouteStop $stop) => self::stop($stop, $totals['stops'][$stop->id] ?? null, $route, $context))->values()->all(),
+            'warnings' => $readOnly ? [] : [...CollectionRouteEditor::warnings($route, $stops, $totals), ...self::locationChangedWarnings($route)],
         ];
 
         return $withOrganization ? ['organization_id' => (int) $route->organization_id, ...$presented] : $presented;
+    }
+
+    /**
+     * Spec 016 (aclaración 7, R7): paradas con una marca vigente del usuario
+     * o cuyo resultado registró (`executed_by`). Sin consultas: usa las
+     * paradas y las marcas ya cargadas.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     * @param  Collection<int, TransportRouteCheckpoint>  $checkpoints
+     * @return Collection<int, TransportRouteStop>
+     */
+    private static function ownStops(Collection $stops, Collection $checkpoints, int $userId): Collection
+    {
+        $marked = $checkpoints
+            ->filter(fn (TransportRouteCheckpoint $checkpoint) => $checkpoint->transport_route_stop_id !== null && ! $checkpoint->isVoided() && (int) $checkpoint->recorded_by === $userId)
+            ->map(fn (TransportRouteCheckpoint $checkpoint) => (int) $checkpoint->transport_route_stop_id)
+            ->all();
+
+        return $stops->filter(fn (TransportRouteStop $stop) => (int) $stop->executed_by === $userId || in_array((int) $stop->id, $marked, true))->values();
     }
 
     /**
@@ -265,7 +334,7 @@ class CollectionRouteResource
 
     /**
      * @param  array<string, mixed>|null  $computed
-     * @param  array{checkpoints: Collection<int, Collection<int, TransportRouteCheckpoint>>, executing: bool, can_execute: bool, can_manage: bool, can_void: bool, last_active_id: int|null}  $context
+     * @param  array{checkpoints: Collection<int, Collection<int, TransportRouteCheckpoint>>, executing: bool, can_execute: bool, can_manage: bool, can_void: bool, last_active_id: int|null, transferable_ids: array<int, int>, past_crew?: bool, viewable_manifest_ids?: array<int, true>|null}  $context
      * @return array<string, mixed>
      */
     private static function stop(TransportRouteStop $stop, ?array $computed, TransportRoute $route, array $context): array
@@ -273,18 +342,21 @@ class CollectionRouteResource
         $stopCheckpoints = $context['checkpoints']->get($stop->id, collect());
         $arrival = self::activeOf($stopCheckpoints, TransportRouteCheckpoint::TYPE_ARRIVAL);
         $departure = self::activeOf($stopCheckpoints, TransportRouteCheckpoint::TYPE_DEPARTURE);
+        $hideKm = $context['past_crew'] ?? false;
 
         $base = [
             'id' => $stop->id,
             'stop_sequence' => $stop->stop_sequence,
             'stop_type' => $stop->stop_type,
             'execution_status' => $stop->execution_status,
-            'leg_km' => self::number($stop->leg_km),
-            'leg_km_source' => $stop->leg_km_source,
-            'leg_duration_seconds' => $stop->leg_duration_seconds,
-            'leg_geometry' => $stop->leg_geometry,
-            'cumulative_km' => $computed['cumulative_km'] ?? null,
-            'load_after' => $computed['load_after'] ?? null,
+            // Spec 016 (aclaración 20, M1): a quien salió, sin km, acumulado ni
+            // trazado del tramo -- el acumulado revelaría el `total_km` oculto.
+            'leg_km' => $hideKm ? null : self::number($stop->leg_km),
+            'leg_km_source' => $hideKm ? null : $stop->leg_km_source,
+            'leg_duration_seconds' => $hideKm ? null : $stop->leg_duration_seconds,
+            'leg_geometry' => $hideKm ? null : $stop->leg_geometry,
+            'cumulative_km' => $hideKm ? null : ($computed['cumulative_km'] ?? null),
+            'load_after' => $hideKm ? null : ($computed['load_after'] ?? null),
             'executed_at' => $stop->executed_at?->toJSON(),
             // Spec 014 (FR-024, FR-015, contracts §2).
             'checkpoints' => [
@@ -302,6 +374,7 @@ class CollectionRouteResource
                 ])->values()->all(),
             ],
             'permissions' => self::stopPermissions($stop, $arrival, $departure, $context),
+            'transferable' => isset($context['transferable_ids'][$stop->id]),
         ];
 
         if (! $stop->isPickup()) {
@@ -370,7 +443,7 @@ class CollectionRouteResource
             'missing_weight' => $computed['stop_missing_weight'] ?? false,
             'missing_volume' => $computed['stop_missing_volume'] ?? false,
             'not_collected_reason' => $stop->not_collected_reason,
-            'manifest_load' => self::manifestLoad($schedule),
+            'manifest_load' => self::manifestLoad($schedule, $context['viewable_manifest_ids'] ?? null),
             // Spec 013, quinta ronda: Recogida antes de la 013 y sin manifiesto -> botón "Generar manifiesto".
             'can_generate_manifest' => CollectionRouteExecution::canGenerateManifest($route, $stop),
         ];
@@ -408,7 +481,7 @@ class CollectionRouteResource
      * el punto no tiene manifiesto vigente ni resultado. Guía de interfaz:
      * `CollectionRouteCheckpoints::void()` revalida todo.
      *
-     * @param  array{can_void: bool, last_active_id: int|null}  $context
+     * @param  array{can_void: bool, last_active_id: int|null, transferable_ids: array<int, int>, past_crew?: bool}  $context
      */
     private static function canVoid(?TransportRouteCheckpoint $checkpoint, ?TransportRouteStop $stop, array $context): bool
     {
@@ -425,7 +498,7 @@ class CollectionRouteResource
 
         // Spec 015 (ajuste): un descargue con la recepción ya declarada tampoco.
         $receptionDeclared = ! $stop->isPickup() && $stop->relationLoaded('unloadReception')
-            && $stop->unloadReception !== null && $stop->unloadReception->status !== \App\Models\UnloadReception::STATUS_OPEN;
+            && $stop->unloadReception !== null && $stop->unloadReception->status !== UnloadReception::STATUS_OPEN;
 
         return ! $hasManifest && ! $receptionDeclared && ! in_array($stop->execution_status, [TransportRouteStop::STATUS_COLLECTED, TransportRouteStop::STATUS_NOT_COLLECTED, TransportRouteStop::STATUS_UNLOADED], true);
     }
@@ -458,6 +531,34 @@ class CollectionRouteResource
         ];
     }
 
+    /**
+     * Spec 016 (contracts "Cambios en respuestas"): tramos del recorrido en
+     * orden, en una consulta con sus recursos y autor.
+     *
+     * @return list<array{sequence: int, kind: string, vehicle: array{id: int, plate_number: string|null}|null, driver: array{id: int, name: string|null}|null, assistant: array{id: int, name: string|null}|null, started_at: string, recorded_by: array{name: string|null}|null, reason: string|null, source: string}>
+     */
+    private static function segments(TransportRoute $route, bool $withReason): array
+    {
+        $crew = fn (?TransportPersonnel $personnel) => $personnel === null ? null : ['id' => $personnel->id, 'name' => $personnel->person?->full_name];
+
+        return $route->segments()
+            ->with(['vehicle:id,plate_number', 'driver:id,person_id', 'driver.person:id,full_name', 'assistant:id,person_id', 'assistant.person:id,full_name', 'recordedBy:id,username,person_id', 'recordedBy.person:id,full_name'])
+            ->get()
+            ->map(fn (TransportRouteSegment $segment) => [
+                'sequence' => $segment->sequence,
+                'kind' => $segment->kind,
+                'vehicle' => $segment->vehicle === null ? null : ['id' => $segment->vehicle->id, 'plate_number' => $segment->vehicle->plate_number],
+                'driver' => $crew($segment->driver),
+                'assistant' => $crew($segment->assistant),
+                'started_at' => $segment->started_at->toJSON(),
+                'recorded_by' => $segment->recordedBy === null ? null : ['name' => $segment->recordedBy->person?->full_name ?? $segment->recordedBy->username],
+                'reason' => $withReason ? $segment->reason : null,
+                'source' => $segment->source,
+            ])
+            ->values()
+            ->all();
+    }
+
     /** @return array{id: int, name: string|null}|null */
     private static function checkpointUser(?User $user): ?array
     {
@@ -469,7 +570,13 @@ class CollectionRouteResource
      *
      * @return array{id: int, manifest_number: string, status: array{code: string, name: string}|null, signatures_done: int}|null
      */
-    private static function manifestLoad(mixed $schedule): ?array
+    /**
+     * `can_view` (spec 016, ajuste de la prueba en navegador): en `past_crew`,
+     * si `ManifestLoadPolicy::view` lo deja abrir; en las demás vistas, true.
+     *
+     * @param  array<int, true>|null  $viewableIds  null = todas las vistas salvo `past_crew`
+     */
+    private static function manifestLoad(mixed $schedule, ?array $viewableIds = null): ?array
     {
         $manifest = $schedule?->relationLoaded('activeManifestLoad') ? $schedule->activeManifestLoad : null;
 
@@ -482,7 +589,33 @@ class CollectionRouteResource
             'manifest_number' => $manifest->manifest_number,
             'status' => $manifest->manifestStatus?->only(['code', 'name']),
             'signatures_done' => (int) ($manifest->signatures_count ?? 0),
+            'can_view' => $viewableIds === null || isset($viewableIds[(int) $manifest->id]),
         ];
+    }
+
+    /**
+     * Manifiestos vigentes de las paradas visibles que el actor puede abrir
+     * (`ManifestLoadPolicy::view`). Solo para `past_crew`, que ve pocas
+     * paradas (las suyas); se cargan completos porque la Policy mira la
+     * organización transportadora y el Generador.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     * @return array<int, true>
+     */
+    private static function viewableManifestIds(Collection $stops, User $actor): array
+    {
+        $ids = $stops->map(fn (TransportRouteStop $stop) => $stop->transportSchedule?->activeManifestLoad?->id)->filter()->values()->all();
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $policy = app(ManifestLoadPolicy::class);
+
+        return ManifestLoad::query()->whereKey($ids)->get()
+            ->filter(fn (ManifestLoad $manifest) => $policy->view($actor, $manifest))
+            ->mapWithKeys(fn (ManifestLoad $manifest) => [(int) $manifest->id => true])
+            ->all();
     }
 
     /**

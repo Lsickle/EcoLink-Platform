@@ -196,6 +196,7 @@ describe('CollectionRouteBoardScreen (US2, R10)', () => {
           id: 70,
           route_code: 'RUTA-S-1',
           read_only: true,
+          view: 'chain',
           status: { code: 'CONF', name: 'Confirmada' },
           route_date: '2026-11-12',
           departure_at: '2026-11-12T13:00:00Z',

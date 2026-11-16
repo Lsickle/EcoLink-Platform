@@ -150,6 +150,9 @@ export interface ManifestSigningPanelProps {
  *   según `signer_capacity`). Logística firma como transportador solo de forma
  *   remota y solo en un reemplazo (`carrier_signer.capture_mode = REMOTE`); en
  *   un original, 422 `REMOTE_CARRIER_SIGNATURE_NOT_ALLOWED` (aviso general).
+ *   Spec 016 (aclaraciones 5 y 18): también tras un tramo (transbordo o cambio
+ *   de tripulación) posterior a la generación; lo decide el servidor con
+ *   `carrier_signer.capture_mode`.
  *
  * La autorización la decide el backend (403); aquí solo se ofrece lo que
  * `permissions.signable_roles` permite.

@@ -23,7 +23,8 @@ use App\Services\ManifestUnloadSignatureService;
  * (`manifest_unloads.read` o `unload_receptions.weigh`), transportador
  * (`CollectionRoutePolicy::view`: Logística de su organización o la
  * tripulación asignada en su ventana de la 014) y el staff -- y se firma con
- * `recordSignature()`. El flujo de la Fase 5 no cambia.
+ * `recordSignature()`. Spec 016 (T020, M1, aclaración 20): quien salió del
+ * recorrido ve solo el MDE con su firma CARRIER. El flujo de la Fase 5 no cambia.
  */
 class ManifestUnloadPolicy
 {
@@ -56,9 +57,30 @@ class ManifestUnloadPolicy
 
         $route = ManifestUnloadSignatureService::routeOf($manifestUnload);
 
-        return $route !== null
-            && (int) $route->organization_id === (int) $actor->tenant_organization_id
-            && (new CollectionRoutePolicy)->view($actor, $route);
+        if ($route === null || (int) $route->organization_id !== (int) $actor->tenant_organization_id) {
+            return false;
+        }
+
+        $routes = new CollectionRoutePolicy;
+
+        // Spec 016 (T020, M1, aclaración 20): quien salió del recorrido ve
+        // solo el MDE que firmó como transportador (firma CARRIER de la
+        // persona de su ficha).
+        return $routes->view($actor, $route)
+            || ($routes->viewAsPastCrew($actor, $route) && self::signedAsCarrier($actor, $manifestUnload));
+    }
+
+    /** Spec 016 (T020, M1): hay una firma CARRIER de la persona de la ficha del actor. */
+    private static function signedAsCarrier(User $actor, ManifestUnload $manifestUnload): bool
+    {
+        $personnel = CollectionRoutePolicy::assignablePersonnel($actor);
+
+        return $personnel !== null
+            && ManifestUnloadSignature::query()
+                ->where('manifest_unload_id', $manifestUnload->id)
+                ->where('signer_role', ManifestUnloadSignature::ROLE_CARRIER)
+                ->where('person_id', $personnel->person_id)
+                ->exists();
     }
 
     /**

@@ -77,9 +77,18 @@ final class CollectionRouteCrew
     }
 
     /**
+     * Spec 016 (T006): contexto del mensaje; `code` y `missing_crew` no cambian.
+     */
+    public const CONTEXT_CONFIRM = 'confirm';
+
+    public const CONTEXT_REASSIGN = 'reassign';
+
+    /**
+     * @param  self::CONTEXT_*  $context  `reassign`: al reasignar (spec 016) el mensaje no habla de confirmar ni poner en ruta.
+     *
      * @throws CodedUnprocessable 422 `CREW_ACCOUNT_REQUIRED`
      */
-    public static function assertReady(TransportRoute|TransportSchedule $route): void
+    public static function assertReady(TransportRoute|TransportSchedule $route, string $context = self::CONTEXT_CONFIRM): void
     {
         $missing = self::missingAccounts($route);
 
@@ -92,7 +101,11 @@ final class CollectionRouteCrew
         throw CodedUnprocessable::because(
             self::CREW_ACCOUNT_REQUIRED,
             'crew',
-            ($route instanceof TransportSchedule ? 'No se puede confirmar la programación' : 'No se puede confirmar ni poner en ruta').": {$who} no tiene una cuenta activa de EcoLink ligada a su ficha. Créela desde la ficha de personal.",
+            match (true) {
+                $context === self::CONTEXT_REASSIGN => "La tripulación asignada necesita cuenta activa de EcoLink: {$who} no la tiene ligada a su ficha. Créela desde la ficha de personal o elija a otra persona.",
+                $route instanceof TransportSchedule => "No se puede confirmar la programación: {$who} no tiene una cuenta activa de EcoLink ligada a su ficha. Créela desde la ficha de personal.",
+                default => "No se puede confirmar ni poner en ruta: {$who} no tiene una cuenta activa de EcoLink ligada a su ficha. Créela desde la ficha de personal.",
+            },
             ['missing_crew' => $missing],
         );
     }

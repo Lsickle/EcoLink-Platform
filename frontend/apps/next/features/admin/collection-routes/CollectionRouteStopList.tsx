@@ -309,6 +309,12 @@ export interface CollectionRouteStopListProps {
   routingAvailable?: boolean
   /** El cálculo de km está en curso (km_calculation.status = PENDING). */
   kmPending?: boolean
+  /**
+   * Spec 016 (aclaración 7): `false` en la vista `past_crew`. El backend manda
+   * `leg_km`/`cumulative_km` en null y un acumulado con solo las paradas
+   * visibles sería falso, así que no se muestran el km del tramo ni el acumulado.
+   */
+  showKm?: boolean
   /** Spec 012b (US3-3): parada resaltada, sincronizada con el mapa. */
   selectedKey?: string | null
   onSelect?: (key: string) => void
@@ -397,6 +403,7 @@ function SortableStopRow({
   onRecalculateLeg,
   routingAvailable = false,
   kmPending = false,
+  showKm = true,
   selectedKey = null,
   onSelect,
 }: CollectionRouteStopListProps & { stop: EditorStop; index: number }) {
@@ -731,54 +738,63 @@ function SortableStopRow({
             />
           </div>
         )}
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`leg-km-${stop.key}`} className="text-xs">
-            Km del tramo
-          </Label>
-          <Input
-            id={`leg-km-${stop.key}`}
-            type="number"
-            min={0}
-            step="any"
-            aria-label={`Km del tramo, parada ${position}`}
-            className="h-8 w-24"
-            disabled={!editable}
-            value={stop.leg_km ?? ''}
-            onChange={(event) =>
-              onLegKmChange ? onLegKmChange(stop.key, parseKm(event.target.value)) : onUpdate(stop.key, { leg_km: parseKm(event.target.value) })
-            }
-          />
-        </div>
-        {legLabel && <span className="pb-1 text-xs text-muted-foreground">{legLabel}</span>}
-        {editable && routingAvailable && legSource === 'MANUAL' && onRecalculateLeg && (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-7 px-2 text-xs"
-            aria-label={`Recalcular este tramo, parada ${position}`}
-            onClick={() => onRecalculateLeg(stop.key)}
-          >
-            Recalcular
-          </Button>
+        {showKm && (
+          <>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={`leg-km-${stop.key}`} className="text-xs">
+              Km del tramo
+            </Label>
+            <Input
+              id={`leg-km-${stop.key}`}
+              type="number"
+              min={0}
+              step="any"
+              aria-label={`Km del tramo, parada ${position}`}
+              className="h-8 w-24"
+              disabled={!editable}
+              value={stop.leg_km ?? ''}
+              onChange={(event) =>
+                onLegKmChange ? onLegKmChange(stop.key, parseKm(event.target.value)) : onUpdate(stop.key, { leg_km: parseKm(event.target.value) })
+              }
+            />
+          </div>
+          {legLabel && <span className="pb-1 text-xs text-muted-foreground">{legLabel}</span>}
+          {editable && routingAvailable && legSource === 'MANUAL' && onRecalculateLeg && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              aria-label={`Recalcular este tramo, parada ${position}`}
+              onClick={() => onRecalculateLeg(stop.key)}
+            >
+              Recalcular
+            </Button>
+          )}
+          <span className="pb-1 text-xs text-muted-foreground">
+            {cumulativeKm[stop.key] === null || cumulativeKm[stop.key] === undefined
+              ? 'Acumulado: sin dato del tramo'
+              : `Acumulado: ${formatKm(cumulativeKm[stop.key])}`}
+          </span>
+          </>
         )}
-        <span className="pb-1 text-xs text-muted-foreground">
-          {cumulativeKm[stop.key] === null || cumulativeKm[stop.key] === undefined
-            ? 'Acumulado: sin dato del tramo'
-            : `Acumulado: ${formatKm(cumulativeKm[stop.key])}`}
-        </span>
 
         {stop.stop_type === 'PICKUP' && stop.execution_status === 'COLLECTED' && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {manifest ? (
               <>
-                <Link
-                  href={`/admin/manifest-loads/${manifest.id}`}
-                  aria-label={`Manifiesto ${manifest.manifest_number}`}
-                  className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  {manifest.manifest_number}
-                </Link>
+                {/* Spec 016 (`past_crew`): sin permiso de abrirlo, solo el código. */}
+                {manifest.can_view === false ? (
+                  <span className="text-sm font-medium">{manifest.manifest_number}</span>
+                ) : (
+                  <Link
+                    href={`/admin/manifest-loads/${manifest.id}`}
+                    aria-label={`Manifiesto ${manifest.manifest_number}`}
+                    className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    {manifest.manifest_number}
+                  </Link>
+                )}
                 <Badge variant={manifest.status?.code === 'SIGNED' || manifest.status?.code === 'IN_TRANSIT' ? 'default' : 'outline'}>
                   {manifest.status?.name ?? '—'}
                 </Badge>

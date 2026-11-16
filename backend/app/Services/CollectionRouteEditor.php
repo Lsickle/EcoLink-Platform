@@ -61,6 +61,15 @@ class CollectionRouteEditor
     /** Cambios hechos al guardar, para avisos y Solicitudes de Descargue (US5). */
     private array $changes = [];
 
+    /**
+     * Spec 016 (revisión de código): recolecciones cuyo descargue elegido por
+     * `assignUnloads()` es planta de otro gestor; el traspaso las devuelve
+     * como `stop_ids` del 422 `PLANT_NOT_TREATMENT_BRANCH`.
+     *
+     * @var list<int>
+     */
+    public array $otherGestorPickupIds = [];
+
     private mixed $extra = null;
 
     /**
@@ -219,6 +228,35 @@ class CollectionRouteEditor
      */
     private function validatedHeader(?TransportRoute $route, array $data, int $organizationId): Vehicle
     {
+        ['errors' => $errors, 'vehicle' => $vehicle] = $this->resourceErrors($route, $data, $organizationId);
+
+        $startBranchId = self::startBranchId($route, $data, $vehicle);
+        $startBranch = $startBranchId === null ? null : Branch::query()->find($startBranchId);
+
+        if ($startBranch === null) {
+            $errors['start_branch_id'] = ['Indique el punto de partida: el vehículo no tiene una sede asociada.'];
+        } elseif ((int) $startBranch->organization_id !== $organizationId) {
+            $errors['start_branch_id'] = ['El punto de partida debe ser una sede de su organización.'];
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        return $vehicle;
+    }
+
+    /**
+     * Vehículo, conductor y auxiliar de la organización que programa (R7).
+     * Spec 016 (R2, FR-002): también la usa la reasignación rápida
+     * (`CollectionRouteReassignment`), con las mismas reglas: solo se exige
+     * vigente lo que CAMBIA respecto de `$route`.
+     *
+     * @param  array{vehicle_id: int|string, transport_personnel_id: int|string, assistant_personnel_id?: int|string|null}  $data
+     * @return array{errors: array<string, list<string>>, vehicle: Vehicle|null}
+     */
+    public function resourceErrors(?TransportRoute $route, array $data, int $organizationId): array
+    {
         $errors = [];
         $vehicle = Vehicle::query()->find($data['vehicle_id']);
 
@@ -246,20 +284,7 @@ class CollectionRouteEditor
             $errors['assistant_personnel_id'] = ['El auxiliar debe ser una persona distinta del conductor.'];
         }
 
-        $startBranchId = self::startBranchId($route, $data, $vehicle);
-        $startBranch = $startBranchId === null ? null : Branch::query()->find($startBranchId);
-
-        if ($startBranch === null) {
-            $errors['start_branch_id'] = ['Indique el punto de partida: el vehículo no tiene una sede asociada.'];
-        } elseif ((int) $startBranch->organization_id !== $organizationId) {
-            $errors['start_branch_id'] = ['El punto de partida debe ser una sede de su organización.'];
-        }
-
-        if ($errors !== []) {
-            throw ValidationException::withMessages($errors);
-        }
-
-        return $vehicle;
+        return ['errors' => $errors, 'vehicle' => $vehicle];
     }
 
     /**
@@ -895,14 +920,16 @@ class CollectionRouteEditor
      * /code-review 2026-11-09 (rendimiento): `unloadScope()` se calcula una
      * vez por solicitud y la programación es la que ya se guardó.
      *
-     * @param  list<array{stop: TransportRouteStop, schedule: TransportSchedule|null, service_request: WasteServiceRequest|null}>  $persisted
+     * Spec 016 (US2, research R4): público para el traspaso de recolecciones
+     * a un recorrido Borrador o Confirmado (`CollectionRouteStopTransfer`),
+     * con el mismo comportamiento; la elección de cada descargue está en
+     * `chooseUnload()`, que también usa el traspaso a un recorrido En ruta.
+     *
+     * @param  list<array{stop: TransportRouteStop, schedule: TransportSchedule|null, service_request: WasteServiceRequest|null, data: array<string, mixed>, index: int}>  $persisted
      */
-    private function assignUnloads(TransportRoute $route, array $persisted): void
+    public function assignUnloads(TransportRoute $route, array $persisted): void
     {
-        $plants = Branch::query()
-            ->whereIn('id', collect($persisted)->pluck('stop.unload_branch_id')->filter()->unique()->all())
-            ->get()
-            ->keyBy('id');
+        $plants = self::plantsFor(collect($persisted)->pluck('stop'));
         $treatingOrganizationIds = UnloadTolerance::treatingOrganizationIds($plants->pluck('organization_id'));
         $scopes = [];
         $otherGestorErrors = [];
@@ -916,18 +943,11 @@ class CollectionRouteEditor
 
             $scopeKey = (int) $entry['service_request']?->id;
             $scope = $scopes[$scopeKey] ??= self::unloadScope((int) $route->organization_id, [$entry['service_request']], self::itemIdsByRequest([$entry]));
-            $candidates = collect($persisted)->slice($position + 1)->filter(fn (array $candidate) => ! $candidate['stop']->isPickup()
-                && self::isUnloadableBranch($plants->get($candidate['stop']->unload_branch_id), $scope));
+            ['unload' => $unload, 'other_gestor' => $isOtherGestor] = self::chooseUnload($route, $stop, $entry['service_request'], $scope, collect($persisted)->slice($position + 1), $plants, $treatingOrganizationIds);
 
-            // Spec 015 (T029, aclaración 16): primero una planta que corresponda
-            // al gestor del tratamiento; si solo queda la de otro gestor, se
-            // asigna para devolver el 422 sobre esa parada.
-            $gestorIds = self::treatmentGestorIds((int) $stop->transport_schedule_id);
-            $isOtherGestor = fn (array $candidate) => self::isPlantOfOtherGestor($plants->get($candidate['stop']->unload_branch_id), $gestorIds, $entry['service_request'], (int) $route->organization_id, $treatingOrganizationIds);
-            $unload = $candidates->first(fn (array $candidate) => ! $isOtherGestor($candidate)) ?? $candidates->first();
-
-            if ($unload !== null && $isOtherGestor($unload)) {
+            if ($isOtherGestor) {
                 $otherGestorErrors["stops.{$unload['index']}.unload_branch_id"] = [self::PLANT_OF_OTHER_GESTOR_MESSAGE];
+                $this->otherGestorPickupIds[] = (int) $stop->id;
             }
 
             $unloadStop = $unload['stop'] ?? null;
@@ -950,6 +970,45 @@ class CollectionRouteEditor
 
             throw $exception;
         }
+    }
+
+    /**
+     * Plantas (sedes) de los descargues de una lista de paradas, por id.
+     *
+     * @param  Collection<int, TransportRouteStop>  $stops
+     * @return Collection<int, Branch>
+     */
+    public static function plantsFor(Collection $stops): Collection
+    {
+        return Branch::query()
+            ->whereIn('id', $stops->pluck('unload_branch_id')->filter()->unique()->all())
+            ->get()
+            ->keyBy('id');
+    }
+
+    /**
+     * FR-004 y spec 015 (T029, aclaración 16): de los `$candidates` (paradas
+     * en orden, como `['stop' => …]`), el primer descargue compatible con la
+     * recolección; primero una planta que corresponda al gestor del
+     * tratamiento y, si solo queda la de otro gestor, esa (`other_gestor`),
+     * para que el llamador devuelva el 422 PLANT_NOT_TREATMENT_BRANCH.
+     *
+     * @param  array{organization_ids: list<int>, branch_ids: list<int>}  $scope
+     * @param  Collection<int, array<string, mixed>>  $candidates
+     * @param  Collection<int, Branch>  $plants
+     * @param  list<int>  $treatingOrganizationIds
+     * @return array{unload: array<string, mixed>|null, other_gestor: bool}
+     */
+    public static function chooseUnload(TransportRoute $route, TransportRouteStop $pickup, ?WasteServiceRequest $serviceRequest, array $scope, Collection $candidates, Collection $plants, array $treatingOrganizationIds): array
+    {
+        $candidates = $candidates->filter(fn (array $candidate) => ! $candidate['stop']->isPickup()
+            && self::isUnloadableBranch($plants->get($candidate['stop']->unload_branch_id), $scope));
+
+        $gestorIds = self::treatmentGestorIds((int) $pickup->transport_schedule_id);
+        $isOtherGestor = fn (array $candidate) => self::isPlantOfOtherGestor($plants->get($candidate['stop']->unload_branch_id), $gestorIds, $serviceRequest, (int) $route->organization_id, $treatingOrganizationIds);
+        $unload = $candidates->first(fn (array $candidate) => ! $isOtherGestor($candidate)) ?? $candidates->first();
+
+        return ['unload' => $unload, 'other_gestor' => $unload !== null && $isOtherGestor($unload)];
     }
 
     /** Spec 015 (T029, aclaración 16): código del 422 (antes solo advertencia). */

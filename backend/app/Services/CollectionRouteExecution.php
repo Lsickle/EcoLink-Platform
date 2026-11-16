@@ -4,10 +4,11 @@ namespace App\Services;
 
 use App\Models\ManifestLoad;
 use App\Models\TransportRoute;
+use App\Models\TransportRouteSegment;
 use App\Models\TransportRouteStop;
-use App\Models\UnloadReception;
 use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
+use App\Models\UnloadReception;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Notifications\CollectionScheduleNotification;
@@ -88,6 +89,11 @@ class CollectionRouteExecution
             TransportRouteWorkflowService::transition($locked, $actor, 'EJEC', [
                 'started_at' => $departure->recorded_at, 'started_by' => $actor->id, 'version' => $locked->version + 1,
             ]);
+
+            // Spec 016 (R1, FR-011, T005): primer tramo, con los recursos
+            // vigentes y la hora de la salida, en la misma transacción. Volver
+            // a registrar la salida anulada (arriba) no abre otro.
+            TransportRouteSegment::openFor($locked, TransportRouteSegment::KIND_START, $actor, $departure->recorded_at);
 
             return $locked->fresh();
         });

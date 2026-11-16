@@ -54,10 +54,15 @@ test('el seeder es idempotente (correr dos veces no duplica transiciones ni role
 
 // Spec 012 (research R1/R6): +2 aristas del recorrido de recolección
 // (BOR->CONF al confirmarlo, EJEC->CANC al marcar No recogido).
-test('siembra exactamente 11 transiciones (3 del grafo principal + 2 de ejecución + 4 de cancelación + 2 del recorrido, spec 012)', function () {
+// Spec 016 (aclaración 11; T020, B1): +3 aristas automáticas del traspaso
+// (CONF->BOR, EJEC->BOR, EJEC->CONF), las únicas `is_automatic`.
+test('siembra exactamente 14 transiciones (3 del grafo principal + 2 de ejecución + 4 de cancelación + 2 del recorrido, spec 012, + 3 automáticas del traspaso, spec 016)', function () {
     $version = Workflow::query()->where('code', 'TRANSPORT_SCHEDULE')->firstOrFail()->currentVersion;
 
-    expect($version->transitions()->count())->toBe(11);
+    expect($version->transitions()->count())->toBe(14)
+        ->and($version->transitions()->where('is_automatic', true)->orderBy('from_status_code')->orderBy('to_status_code')->get()
+            ->map(fn (WorkflowTransition $transition) => "{$transition->from_status_code}->{$transition->to_status_code}")->all())
+        ->toBe(['CONF->BOR', 'EJEC->BOR', 'EJEC->CONF']);
 });
 
 dataset('transiciones del grafo principal autorizadas para LOGÍSTICA', [

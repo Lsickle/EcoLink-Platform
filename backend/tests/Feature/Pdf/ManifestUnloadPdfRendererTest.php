@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\File;
+use App\Services\ManifestUnloadIssuer;
 use App\Services\ManifestUnloadPdfRenderer;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
@@ -101,4 +102,20 @@ test('T018, D9/D10: el PDF del flujo real no lleva Generadores, sus sedes ni otr
         ->not->toContain($r->m->s->generatorA->legal_name)
         ->not->toContain($r->m->s->branchA->name)
         ->not->toContain($r->m->s->plant2->name);
+});
+
+test('spec 016 (aclaración 10): un MDE ya emitido conserva su versión de plantilla en el PDF; uno nuevo sale en la vigente', function () {
+    expect(ManifestUnloadPdfRenderer::renderHtml(umpSnapshot(), [], str_repeat('ab', 32)))->toContain('Plantilla v1')
+        ->and(ManifestUnloadPdfRenderer::renderHtml([...umpSnapshot(), 'template_version' => null], [], str_repeat('ab', 32)))
+        ->toContain('Plantilla '.ManifestUnloadIssuer::TEMPLATE_VERSION);
+});
+
+test('spec 016 (aclaración 10): un snapshot v1 con motivo en el transbordo no lo imprime', function () {
+    $snapshot = [...umpSnapshot(), 'transfers' => [[
+        'from_plate' => 'ABC123', 'to_plate' => 'XYZ987', 'at' => '2026-11-12T14:00:00Z',
+        'reason' => 'Motor averiado en la vía', 'new_driver_name' => 'Ana Ruiz',
+    ]]];
+
+    expect(ManifestUnloadPdfRenderer::renderHtml($snapshot, [], str_repeat('ab', 32)))
+        ->toContain('Transbordo')->toContain('XYZ987')->not->toContain('Motor averiado en la vía');
 });
