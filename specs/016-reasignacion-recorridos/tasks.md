@@ -140,7 +140,7 @@
 - [X] T027 `/code-review` y cierre de los hallazgos.
 - [X] T028 Prueba en el navegador con los escenarios de quickstart.
 - [X] T029 `esquema-bd` (este repo y, con permiso, el repo de documentación).
-- [ ] T030 Commit y memoria `project_spec016_reasignacion`.
+- [X] T030 Commit y memoria `project_spec016_reasignacion`.
 
 ---
 
