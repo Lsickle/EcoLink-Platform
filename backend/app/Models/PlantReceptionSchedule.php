@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\PlantReceptionScheduleFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -104,6 +105,55 @@ class PlantReceptionSchedule extends Model
         'confirmed_by', 'confirmed_at', 'reschedule_reason', 'rejection_reason',
         'version_number', 'parent_schedule_id',
     ];
+
+    /**
+     * Spec 015 (T038a, aclaración 17) extraído para la spec 017 (T024): el
+     * calendario muestra las citas de solicitudes Aprobadas o ya Recibidas.
+     *
+     * @param  Builder<PlantReceptionSchedule>  $query
+     */
+    public function scopeOfAgendaRequests(Builder $query): void
+    {
+        $query->whereHas('unloadRequest', fn (Builder $query) => $query->whereHas('unloadRequestStatus', fn (Builder $query) => $query->whereIn('code', ['APPROVED', 'RECEIVED'])));
+    }
+
+    /**
+     * Spec 017 (T024): movido desde `PlantReceptionScheduleController` sin
+     * cambios, para reutilizarlo en la tarjeta "Citas de recepción de hoy".
+     *
+     * Fila por fila: la planta ve todo lo de su sede; el lado que pide solo
+     * sus solicitudes y nunca un Borrador (FR-003).
+     *
+     * Hallazgo ALTO (especialista-seguridad, 2026-07-20): un actor con
+     * `tenant_organization_id=NULL` produciría `carrier_organization_id IS
+     * NULL` (columna NULLABLE, D-PRG-02) -- fuga cross-tenant. Lista vacía.
+     */
+    public function scopeVisibleTo(Builder $query, User $actor): void
+    {
+        $tenantId = $actor->tenant_organization_id;
+
+        if ($tenantId === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->where(function (Builder $query) use ($tenantId) {
+            $query->whereHas('receivingBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))
+                ->orWhere(fn (Builder $query) => $query
+                    ->where('status', '!=', self::STATUS_DRAFT)
+                    ->whereHas('unloadRequest', fn (Builder $query) => $query->where(fn (Builder $query) => $query
+                        ->where('carrier_organization_id', $tenantId)
+                        // Spec 010 (decisión 10): el Subgestor de la cadena ve la cita.
+                        ->orWhere('target_organization_id', $tenantId)
+                        // Spec 010 (decisión 16, T033f): el Generador dueño de la
+                        // sede de origen (recolección), en solo lectura.
+                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en una UR de recorrido.
+                        ->orWhere(fn (Builder $query) => $query
+                            ->whereNull('transport_route_id')
+                            ->whereHas('originBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))))));
+        });
+    }
 
     protected function casts(): array
     {

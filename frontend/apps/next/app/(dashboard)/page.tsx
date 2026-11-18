@@ -1,5 +1,5 @@
 import { SetPageTitle } from '@/components/page-title'
-import { WelcomeScreen } from '@/features/home/WelcomeScreen'
+import { HomeScreen } from '@/features/home/HomeScreen'
 
 export default function HomePage() {
   return (
@@ -8,7 +8,8 @@ export default function HomePage() {
           volver a Inicio (p. ej. tras la redirección de las listas viejas de
           vínculos, spec 007). */}
       <SetPageTitle title="Inicio" />
-      <WelcomeScreen />
+      {/* Spec 017 (T007): resumen de pendientes por rol; reemplaza el panel provisional. */}
+      <HomeScreen />
     </>
   )
 }

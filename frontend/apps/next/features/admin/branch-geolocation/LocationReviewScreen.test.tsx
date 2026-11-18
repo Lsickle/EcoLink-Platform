@@ -219,4 +219,30 @@ describe('LocationReviewScreen', () => {
     expect(await screen.findByText('La confirmó la dueña')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Confirmar o corregir/ })).not.toBeInTheDocument()
   })
+
+  // Spec 017 (aclaración 25): las dos tarjetas de Inicio abren su pestaña con
+  // `?scope=own` / `?scope=schedulable`.
+  describe('pestaña desde la URL (spec 017)', () => {
+    test('initialScope="schedulable" abre "Clientes" y pide solo ese alcance', async () => {
+      render(<LocationReviewScreen initialScope="schedulable" />)
+
+      expect(await screen.findByRole('tab', { name: 'Clientes' })).toHaveAttribute('aria-selected', 'true')
+      await waitFor(() => expect(fetchReviewMock).toHaveBeenCalled())
+      for (const call of fetchReviewMock.mock.calls) expect(call[0]).toEqual(expect.objectContaining({ scope: 'schedulable' }))
+    })
+
+    test('initialScope="own" abre "Propias"', async () => {
+      render(<LocationReviewScreen initialScope="own" />)
+
+      expect(await screen.findByRole('tab', { name: 'Propias' })).toHaveAttribute('aria-selected', 'true')
+    })
+
+    test('una pestaña que el usuario no tiene no se impone: sin transport_schedules.update queda en "Propias"', async () => {
+      currentUser = { ...currentUser, permissions: ['branches.read', 'geography.read'] }
+      render(<LocationReviewScreen initialScope="schedulable" />)
+
+      expect(await screen.findByRole('tab', { name: 'Propias' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.queryByRole('tab', { name: 'Clientes' })).not.toBeInTheDocument()
+    })
+  })
 })

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import Link from 'next/link'
 import { CircleCheck } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
@@ -16,6 +17,11 @@ interface CatalogStatCardProps {
   /** Con `onSelect` la ficha filtra la lista; `selected` la marca como filtro activo. */
   selected?: boolean
   onSelect?: () => void
+  /**
+   * Spec 017 (T005): con `href` la ficha es un enlace a la vista donde se
+   * resuelve el pendiente (Inicio). Excluyente con `onSelect`.
+   */
+  href?: string
 }
 
 // Tarjeta KPI del patrón "Catálogos Maestros" (Figma CountriesPage /
@@ -39,10 +45,23 @@ export function CatalogStatCard({
   accentColor,
   selected = false,
   onSelect,
+  href,
 }: CatalogStatCardProps) {
   const colors = CATALOG_COLOR_CLASSES[colorVariant]
+  const interactive = Boolean(onSelect || href)
+  // Con `accentColor` (hex de un catálogo o variable CSS del módulo del menú,
+  // spec 017) el tinte y la ficha del ícono salen de ese mismo color, como en
+  // la paleta: antes la ficha quedaba en el primario.
   const accentStyle = accentColor
-    ? { borderLeftColor: accentColor, ...(selected ? { boxShadow: `0 0 0 2px ${accentColor}` } : {}) }
+    ? {
+        borderLeftColor: accentColor,
+        ...(selected
+          ? { boxShadow: `0 0 0 2px ${accentColor}` }
+          : { backgroundColor: `color-mix(in oklch, ${accentColor} 6%, transparent)` }),
+      }
+    : undefined
+  const accentIconStyle = accentColor
+    ? { color: accentColor, backgroundColor: `color-mix(in oklch, ${accentColor} 15%, transparent)` }
     : undefined
 
   const card = (
@@ -59,7 +78,7 @@ export function CatalogStatCard({
         // aplicación se ve muy blanca"); la seleccionada se distingue por el
         // anillo y la marca de check.
         !accentColor && colors.tint,
-        onSelect && 'transition-shadow group-hover:shadow-md',
+        interactive && 'transition-shadow group-hover:shadow-md',
         selected && (accentColor ? 'bg-muted/40' : ['ring-2', colors.ring, colors.tint]),
         className
       )}
@@ -83,8 +102,9 @@ export function CatalogStatCard({
             <span
               className={cn(
                 'flex size-7 shrink-0 items-center justify-center rounded-md [&>svg]:size-4',
-                accentColor ? colors.icon : colors.badge
+                !accentColor && colors.badge
               )}
+              style={accentIconStyle}
               aria-hidden="true"
             >
               {icon}
@@ -94,6 +114,17 @@ export function CatalogStatCard({
       </CardContent>
     </Card>
   )
+
+  if (href) {
+    return (
+      <Link
+        href={href}
+        className="group block rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        {card}
+      </Link>
+    )
+  }
 
   if (!onSelect) return card
 

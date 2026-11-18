@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { RECEPTION_CALENDAR_OPTIONS, formatEventTime } from './receptionCalendarOptions'
+import { RECEPTION_CALENDAR_OPTIONS, formatEventTime, initialDateOption, pickReceptionBranchId } from './receptionCalendarOptions'
 
 // Prueba en navegador (2026-11-07): la semana arrancaba en las 0 h y el eje
 // decía "0, 1, 2…". FullCalendar no se renderiza en Vitest: se prueban las
@@ -45,5 +45,53 @@ describe('RECEPTION_CALENDAR_OPTIONS', () => {
       slotEventOverlap: false,
       allDaySlot: false,
     })
+  })
+})
+
+// Spec 017 (T025, research R5): la tarjeta "Citas de recepción de hoy" de
+// Inicio enlaza con `?date=YYYY-MM-DD`; el calendario abre en esa fecha.
+describe('initialDateOption (spec 017 T025)', () => {
+  test('una fecha válida pasa como initialDate de FullCalendar', () => {
+    expect(initialDateOption('2026-11-17')).toEqual({ initialDate: '2026-11-17' })
+  })
+
+  test('sin fecha, o con una mal formada o inexistente, el calendario abre en hoy', () => {
+    expect(initialDateOption(undefined)).toEqual({})
+    expect(initialDateOption('17/11/2026')).toEqual({})
+    expect(initialDateOption('2026-13-40')).toEqual({})
+  })
+})
+
+// Spec 017 (aclaración 16): "Citas de hoy" enlaza con `?branch={id}`; el
+// calendario abre en esa planta si el usuario la tiene entre sus plantas.
+describe('pickReceptionBranchId (spec 017)', () => {
+  const branches = [
+    { id: 1, isOwn: false },
+    { id: 2, isOwn: true },
+    { id: 3, isOwn: true },
+  ]
+
+  test('sin selección, abre en la planta del enlace si está entre las del usuario', () => {
+    expect(pickReceptionBranchId(null, branches, 3)).toBe(3)
+  })
+
+  // Aclaración 23: el enlace puede ser una planta de otra organización que el
+  // calendario le deja elegir (destinataria o transportadora).
+  test('acepta una planta de otra organización si está en la lista del calendario', () => {
+    expect(pickReceptionBranchId(null, branches, 1)).toBe(1)
+  })
+
+  test('si la planta del enlace no está, comportamiento actual: la primera propia', () => {
+    expect(pickReceptionBranchId(null, branches, 99)).toBe(2)
+    expect(pickReceptionBranchId(null, branches, undefined)).toBe(2)
+  })
+
+  test('una selección vigente se conserva (el enlace solo decide al abrir)', () => {
+    expect(pickReceptionBranchId(1, branches, 3)).toBe(1)
+  })
+
+  test('sin plantas propias, la primera; sin plantas, ninguna', () => {
+    expect(pickReceptionBranchId(null, [{ id: 5, isOwn: false }], undefined)).toBe(5)
+    expect(pickReceptionBranchId(null, [], 3)).toBeNull()
   })
 })

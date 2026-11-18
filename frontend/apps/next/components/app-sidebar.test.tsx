@@ -108,8 +108,9 @@ describe('AppSidebar -- filtrado de dos capas (módulo habilitado + permiso)', (
 
     expect(screen.getByText('Administración')).toBeInTheDocument()
     expect(screen.getByText('Usuarios')).toBeInTheDocument()
-    // Solicitudes de Invitación comparte el mismo permiso `users.read`.
-    expect(screen.getByText('Solicitudes de Invitación')).toBeInTheDocument()
+    // Spec 017 (aclaración 11): Solicitudes de Invitación es solo del
+    // personal de EcoLink (`users.create` + staff, como su endpoint).
+    expect(screen.queryByText('Solicitudes de Invitación')).not.toBeInTheDocument()
     // Roles/Permisos no deben aparecer -- el usuario no tiene esos permisos.
     expect(screen.queryByText('Roles')).not.toBeInTheDocument()
   })
@@ -573,8 +574,22 @@ describe('AppSidebar -- grupo "Administración"', () => {
     expect(screen.getByText('Roles')).toBeInTheDocument()
     expect(screen.getByText('Permisos')).toBeInTheDocument()
     expect(screen.getByText('Matriz de Permisos')).toBeInTheDocument()
-    expect(screen.getByText('Solicitudes de Invitación')).toBeInTheDocument()
+    // Spec 017 (aclaración 11): un usuario de cliente no la ve.
+    expect(screen.queryByText('Solicitudes de Invitación')).not.toBeInTheDocument()
     expect(screen.getByText('Workflows')).toBeInTheDocument()
+  })
+
+  test('spec 017 aclaración 11: Solicitudes de Invitación solo para el personal de EcoLink con users.create', () => {
+    mockUser = {
+      username: 'staff',
+      email: 'staff@example.com',
+      permissions: ['users.read', 'users.create'],
+      is_platform_staff: true,
+    }
+    mockPathname = '/admin/invitation-requests'
+    renderSidebar()
+
+    expect(screen.getByText('Solicitudes de Invitación')).toBeInTheDocument()
   })
 })
 

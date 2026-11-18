@@ -11,11 +11,13 @@ use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
 use App\Policies\CollectionRoutePolicy;
 use App\Policies\UnloadReceptionPolicy;
+use App\Services\CarrierUnloadFollowUpQuery;
 use App\Services\CollectionRouteCheckpointRejected;
 use App\Services\CollectionRouteMissingManifests;
 use App\Services\UnloadReceptionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Spec 015 (US1, T011, FR-016, contracts §1): recepción del punto de
@@ -145,10 +147,17 @@ class UnloadReceptionController extends Controller
             'side' => ['sometimes', 'string', 'in:plant,carrier'],
             'status' => ['sometimes', 'string', 'in:DECLARED,WEIGHED,CLOSED'],
             'requires_conciliation' => ['sometimes', 'boolean'],
+            // Spec 017 (T012, aclaración 8): ventana de 30 días, solo lado carrier.
+            'since' => ['sometimes', 'string', 'in:'.CarrierUnloadFollowUpQuery::SINCE_CONCILIATION_WINDOW],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
         $side = $data['side'] ?? ($actor->hasPermission('unload_receptions.weigh') ? 'plant' : 'carrier');
+
+        // Revisión T036a: la ventana de conciliación es del transportador.
+        if ($side === 'plant' && array_key_exists('since', $data)) {
+            throw ValidationException::withMessages(['since' => ['La ventana de 30 días solo aplica a los descargues del transportador.']]);
+        }
 
         if ($side === 'carrier') {
             return $this->carrierIndex($actor, $data);
@@ -156,15 +165,12 @@ class UnloadReceptionController extends Controller
 
         abort_unless($actor->hasPermission('unload_receptions.weigh') && $actor->tenant_organization_id !== null && ! $actor->isPlatformStaff(), 403, 'No tiene permiso para consultar las recepciones de su planta.');
 
+        // Revisión de código spec 015 (hallazgo 4): el resto de
+        // `UnloadReceptionPolicy::viewAsPlant()` (la Solicitud de Descargue
+        // accesible) va en la consulta, para que `total` y `last_page` cuenten
+        // solo lo visible (`UnloadReception::scopeVisibleToPlant`, spec 017).
         $page = UnloadReception::query()
-            ->where('receiving_organization_id', $actor->tenant_organization_id)
-            ->where('mode', UnloadReception::MODE_PLATFORM)
-            ->where('status', '!=', UnloadReception::STATUS_OPEN)
-            // Revisión de código spec 015 (hallazgo 4): el resto de
-            // `UnloadReceptionPolicy::viewAsPlant()` (la Solicitud de
-            // Descargue accesible) va en la consulta, para que `total` y
-            // `last_page` cuenten solo lo visible.
-            ->whereHas('unloadRequest', fn ($query) => $query->accessibleBy($actor))
+            ->visibleToPlant($actor)
             ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when(array_key_exists('requires_conciliation', $data), fn ($query) => $query->where('requires_conciliation', (bool) $data['requires_conciliation']))
             ->orderByDesc('declared_at')
@@ -193,11 +199,7 @@ class UnloadReceptionController extends Controller
 
         // Revisión de código spec 015 (hallazgo 4): el filtro de acceso
         // (recorridos visibles) va en la consulta, no después de paginar.
-        $page = UnloadReceptionGroup::query()
-            ->where('pending_unload', true)
-            ->whereHas('reception', fn ($query) => $query
-                ->where('tenant_organization_id', $actor->tenant_organization_id)
-                ->whereHas('route', fn ($query) => self::scopeVisibleCarrierRoutes($query, $actor)))
+        $page = CarrierUnloadFollowUpQuery::pendingUnloadGroups($actor)
             ->with(['reception.route', 'reception.receivingBranch:id,name', 'treatment:id,name', 'gestorOrganization:id,legal_name'])
             ->orderByDesc('id')
             ->paginate((int) ($data['per_page'] ?? 15));
@@ -226,11 +228,10 @@ class UnloadReceptionController extends Controller
 
         // Revisión de código spec 015 (hallazgos 4 y 5): acceso en la
         // consulta (recorridos visibles) y filas presentadas por lote.
-        $page = UnloadReception::query()
-            ->where('tenant_organization_id', $actor->tenant_organization_id)
-            ->whereHas('route', fn ($query) => self::scopeVisibleCarrierRoutes($query, $actor))
+        $page = CarrierUnloadFollowUpQuery::receptions($actor)
             ->when($data['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when(array_key_exists('requires_conciliation', $data), fn ($query) => $query->where('requires_conciliation', (bool) $data['requires_conciliation']))
+            ->when(isset($data['since']), fn ($query) => CarrierUnloadFollowUpQuery::withinConciliationWindow($query))
             ->orderByDesc('id')
             ->paginate((int) ($data['per_page'] ?? 15));
 
@@ -238,18 +239,6 @@ class UnloadReceptionController extends Controller
             'data' => UnloadReceptionResource::presentCarrierList($page->getCollection(), $actor),
             'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
         ]);
-    }
-
-    /**
-     * Hallazgo 4: `CollectionRoutePolicy::view()` en SQL para Logística del
-     * transportador (`authorizeCarrierList()` ya exige
-     * `transport_schedules.read`, tenant y no staff): recorridos (trip) de
-     * su organización.
-     */
-    private static function scopeVisibleCarrierRoutes(\Illuminate\Database\Eloquent\Builder $query, \App\Models\User $actor): void
-    {
-        $query->where('route_kind', TransportRoute::KIND_TRIP)
-            ->where('organization_id', $actor->tenant_organization_id);
     }
 
     /** Logística del transportador (no la tripulación ni el staff). */

@@ -12,6 +12,7 @@ use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Policies\PlantReceptionSchedulePolicy;
 use App\Services\PlantReceptionSchedulePresenter;
+use App\Services\ReceptionCalendarBranches;
 use App\Services\PlantReceptionScheduleService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -79,13 +80,13 @@ class PlantReceptionScheduleController extends Controller
             ->where('receiving_branch_id', $data['receiving_branch_id'])
             // Spec 015 (T038a, aclaración 17): la cita de una UR ya Recibida
             // sigue visible como histórica de la cita cumplida.
-            ->whereHas('unloadRequest', fn (Builder $query) => $query->whereHas('unloadRequestStatus', fn (Builder $query) => $query->whereIn('code', ['APPROVED', 'RECEIVED'])))
+            ->ofAgendaRequests()
             ->when(
                 $status === PlantReceptionSchedule::STATUS_CANCELLED,
                 fn (Builder $query) => $query->where('status', PlantReceptionSchedule::STATUS_CANCELLED),
                 fn (Builder $query) => $query->where('is_active', true)->whereIn('status', $status === null ? PlantReceptionSchedule::VIGENTE_STATUSES : [$status]),
             )
-            ->when(! $actor->isPlatformStaff(), fn (Builder $query) => $this->scopeVisibleTo($query, $actor))
+            ->when(! $actor->isPlatformStaff(), fn (Builder $query) => $query->visibleTo($actor))
             ->when($data['date_from'] ?? null, fn ($query, $dateFrom) => $query->whereDate('scheduled_date', '>=', $dateFrom))
             ->when($data['date_to'] ?? null, fn ($query, $dateTo) => $query->whereDate('scheduled_date', '<=', $dateTo))
             // Code-review 3: el rango visible se filtra por SOLAPAMIENTO --
@@ -128,47 +129,7 @@ class PlantReceptionScheduleController extends Controller
             return response()->json(['branches' => []]);
         }
 
-        $canReceive = Organization::query()->find($tenantId)?->canEvaluateTreatments() ?? false;
-
-        $branches = Branch::query()
-            ->join('organizations', 'organizations.id', '=', 'branches.organization_id')
-            ->whereNull('branches.deleted_at')
-            ->where(function (Builder $query) use ($tenantId, $actor, $canReceive) {
-                // Las sedes propias solo si la organización PUEDE recibir
-                // residuos: Gestor (`can_treat_waste`) o Subgestor, el mismo
-                // criterio que `Organization::canEvaluateTreatments()`. Una
-                // planta nueva las ve; un Generador puro no las ve como
-                // receptoras.
-                $query->where(fn (Builder $query) => $query
-                    ->where('branches.organization_id', $tenantId)
-                    ->where('branches.is_active', true)
-                    ->when(! $canReceive, fn (Builder $query) => $query->whereRaw('1 = 0')));
-
-                if ($actor->isPlatformStaff()) {
-                    return;
-                }
-
-                $query->orWhereExists(fn ($query) => $query->selectRaw('1')
-                    ->from('unload_requests as u')
-                    ->join('unload_request_statuses as st', 'st.id', '=', 'u.unload_request_status_id')
-                    ->leftJoin('branches as origin', 'origin.id', '=', 'u.origin_branch_id')
-                    ->whereColumn('u.receiving_branch_id', 'branches.id')
-                    ->whereNull('u.deleted_at')
-                    ->where('st.code', 'APPROVED')
-                    ->where(fn ($query) => $query
-                        ->where('u.carrier_organization_id', $tenantId)
-                        ->orWhere('u.target_organization_id', $tenantId)
-                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en una UR de recorrido.
-                        ->orWhere(fn ($query) => $query->whereNull('u.transport_route_id')->where('origin.organization_id', $tenantId))));
-            })
-            ->select(['branches.id', 'branches.name', 'branches.organization_id', 'organizations.legal_name'])
-            ->selectRaw('(branches.organization_id = ?) as own', [$tenantId])
-            ->distinct()
-            ->orderByDesc('own')
-            ->orderBy('organizations.legal_name')
-            ->orderBy('branches.name')
-            ->toBase()
-            ->get();
+        $branches = ReceptionCalendarBranches::forTenant((int) $tenantId, $actor->isPlatformStaff());
 
         return response()->json([
             'branches' => $branches->map(fn (object $branch) => [
@@ -319,41 +280,6 @@ class PlantReceptionScheduleController extends Controller
         );
 
         return response()->noContent();
-    }
-
-    /**
-     * Fila por fila: la planta ve todo lo de su sede; el lado que pide solo
-     * sus solicitudes y nunca un Borrador (FR-003).
-     *
-     * Hallazgo ALTO (especialista-seguridad, 2026-07-20): un actor con
-     * `tenant_organization_id=NULL` produciría `carrier_organization_id IS
-     * NULL` (columna NULLABLE, D-PRG-02) -- fuga cross-tenant. Lista vacía.
-     */
-    private function scopeVisibleTo(Builder $query, User $actor): void
-    {
-        $tenantId = $actor->tenant_organization_id;
-
-        if ($tenantId === null) {
-            $query->whereRaw('1 = 0');
-
-            return;
-        }
-
-        $query->where(function (Builder $query) use ($tenantId) {
-            $query->whereHas('receivingBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))
-                ->orWhere(fn (Builder $query) => $query
-                    ->where('status', '!=', PlantReceptionSchedule::STATUS_DRAFT)
-                    ->whereHas('unloadRequest', fn (Builder $query) => $query->where(fn (Builder $query) => $query
-                        ->where('carrier_organization_id', $tenantId)
-                        // Spec 010 (decisión 10): el Subgestor de la cadena ve la cita.
-                        ->orWhere('target_organization_id', $tenantId)
-                        // Spec 010 (decisión 16, T033f): el Generador dueño de la
-                        // sede de origen (recolección), en solo lectura.
-                        // Revisión de seguridad 2026-11-09 (ALTO 1): nunca en una UR de recorrido.
-                        ->orWhere(fn (Builder $query) => $query
-                            ->whereNull('transport_route_id')
-                            ->whereHas('originBranch', fn (Builder $query) => $query->where('organization_id', $tenantId))))));
-        });
     }
 
     /**

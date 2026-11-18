@@ -262,6 +262,12 @@ class Organization extends Model
         }
     }
 
+    /** Organizaciones con el estado de código `$code` (`organization_statuses.code`). */
+    public function scopeWithStatusCode(Builder $query, string $code): Builder
+    {
+        return $query->whereHas('status', fn (Builder $query) => $query->where('code', $code));
+    }
+
     private const CAPABILITY_FLAGS = [
         'can_generate_waste', 'can_transport_waste', 'can_treat_waste',
         'can_approve_treatments', 'can_issue_manifests',

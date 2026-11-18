@@ -14,7 +14,8 @@
 // "Inicio" y "Plataforma" quedan FUERA de este mecanismo de 2 capas (ver
 // `navHomeItems`/`navPlatformItems` al final) -- comportamiento sin cambios.
 import type * as React from "react"
-import { LINKED_ORGANIZATIONS_URLS, type SidebarAudience } from "@/config/sidebar-visibility"
+import { LINKED_ORGANIZATIONS_URLS } from "@/config/linked-organization-urls"
+import type { SidebarAudience } from "@/config/sidebar-visibility"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -433,13 +434,16 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <LayoutGridIcon />,
         permission: "permissions.read",
       },
-      // Mecanismo de invitación (CU-006.1 modificado) -- mismo permiso que
-      // "Usuarios".
+      // Mecanismo de invitación (CU-006.1 modificado). Solo personal de
+      // EcoLink con `users.create`, igual que su endpoint
+      // (InvitationRequestController@index); antes pedía `users.read` y al
+      // Administrador de un cliente le daba 403 (spec 017, aclaración 11).
       {
         title: "Solicitudes de Invitación",
         url: "/admin/invitation-requests",
         icon: <MailPlusIcon />,
-        permission: "users.read",
+        permission: "users.create",
+        audience: "staff",
       },
       // CU-021 "Configurar Workflow" (D-WF-01).
       { title: "Workflows", url: "/admin/workflows", icon: <WorkflowIcon />, permission: "workflows.manage" },

@@ -43,3 +43,33 @@ export const RECEPTION_CALENDAR_OPTIONS = {
   nowIndicator: true,
   dayMaxEvents: 3,
 }
+
+/**
+ * Spec 017 (T025, research R5): `?date=YYYY-MM-DD` (tarjeta "Citas de
+ * recepción de hoy" de Inicio) como `initialDate` de FullCalendar. Una fecha
+ * mal formada o inexistente se ignora y el calendario abre en hoy, como desde
+ * el menú. La vista inicial (semana) no cambia.
+ */
+export function initialDateOption(date: string | undefined): { initialDate?: string } {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return {}
+  const [year, month, day] = date.split('-').map(Number) as [number, number, number]
+  const parsed = new Date(year, month - 1, day)
+  const isReal = parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day
+  return isReal ? { initialDate: date } : {}
+}
+
+/**
+ * Sede del calendario al cambiar las opciones: se conserva la elegida si sigue
+ * disponible; si no, la del enlace (`?branch=`, spec 017 aclaración 16) cuando
+ * está entre las del usuario; si no, la primera propia (o la primera, para el
+ * lado que pide), como antes.
+ */
+export function pickReceptionBranchId(
+  current: number | null,
+  branches: ReadonlyArray<{ id: number; isOwn: boolean }>,
+  initialBranchId: number | undefined
+): number | null {
+  if (current != null && branches.some((branch) => branch.id === current)) return current
+  if (initialBranchId != null && branches.some((branch) => branch.id === initialBranchId)) return initialBranchId
+  return (branches.find((branch) => branch.isOwn) ?? branches[0])?.id ?? null
+}

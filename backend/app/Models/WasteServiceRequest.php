@@ -508,6 +508,60 @@ class WasteServiceRequest extends Model
             ]);
     }
 
+    /** Spec 017 (T026, aclaración 15): estados que ya no están "en curso". */
+    public const NOT_IN_PROGRESS_STATUSES = ['COMPLETED', 'CANCELLED', 'REJECTED'];
+
+    /** Spec 017 (T026): `status=in_progress` -- cualquier estado no final, Borradores incluidos. */
+    public function scopeInProgress(Builder $query): Builder
+    {
+        return $query->whereHas('serviceStatus', fn (Builder $query) => $query->whereNotIn('code', self::NOT_IN_PROGRESS_STATUSES));
+    }
+
+    /** Spec 017 (T026, `own=1`): las propias del Generador (`organization_id`), no las de contraparte. */
+    public function scopeOwnedBy(Builder $query, int $organizationId): Builder
+    {
+        return $query->where('organization_id', $organizationId);
+    }
+
+    /**
+     * Spec 017 (T017, research R4): solicitudes cuyo decisor pendiente es
+     * `$organization` -- la regla de {@see self::pendingDeciderOrganizationId()}
+     * en SQL (equivalencia probada en `ServiceRequestAwaitingTest`):
+     *   - SUBMITTED/UNDER_REVIEW: el destinatario; en filas viejas sin
+     *     destinatario, el único evaluador de sus ítems;
+     *   - INTERMEDIARY_APPROVED: el Gestor, solo si hay dos pasos (destinatario
+     *     distinto del Gestor y no todos los ítems delegados por el
+     *     destinatario, {@see self::isFullyDelegatedToCounterparty()}).
+     */
+    public function scopeAwaitingDecisionBy(Builder $query, Organization $organization): Builder
+    {
+        $organizationId = $organization->id;
+        $hasStatus = fn (array $codes) => fn (Builder $query) => $query->whereIn('code', $codes);
+
+        return $query->where(fn (Builder $query) => $query
+            ->where(fn (Builder $query) => $query
+                ->whereHas('serviceStatus', $hasStatus(['SUBMITTED', 'UNDER_REVIEW']))
+                ->where(fn (Builder $query) => $query
+                    ->where('counterparty_organization_id', $organizationId)
+                    ->orWhere(fn (Builder $query) => $query
+                        ->whereNull('counterparty_organization_id')
+                        ->whereHas('items.wasteTreatmentApproval', fn (Builder $query) => $query->where('organization_id', $organizationId))
+                        ->whereDoesntHave('items.wasteTreatmentApproval', fn (Builder $query) => $query->where('organization_id', '!=', $organizationId)))))
+            ->orWhere(fn (Builder $query) => $query
+                ->whereHas('serviceStatus', $hasStatus(['INTERMEDIARY_APPROVED']))
+                ->where('gestor_organization_id', $organizationId)
+                ->whereNotNull('counterparty_organization_id')
+                ->whereColumn('counterparty_organization_id', '!=', 'gestor_organization_id')
+                // No totalmente delegada: sin ítems, o con al menos uno sin
+                // evaluación delegada por el destinatario.
+                ->where(fn (Builder $query) => $query
+                    ->whereDoesntHave('items')
+                    ->orWhereHas('items', fn (Builder $query) => $query
+                        ->whereNull('waste_treatment_approval_id')
+                        ->orWhereDoesntHave('wasteTreatmentApproval', fn (Builder $query) => $query
+                            ->whereColumn('waste_treatment_approvals.delegated_by_organization_id', 'waste_service_requests.counterparty_organization_id'))))));
+    }
+
     public function scopeVisibleTo(Builder $query, User $actor): Builder
     {
         if ($actor->isPlatformStaff()) {

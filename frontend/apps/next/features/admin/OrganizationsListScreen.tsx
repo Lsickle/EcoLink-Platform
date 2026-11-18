@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { withUrlOption } from './listUrlFilters'
 import { MoreHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,6 +31,10 @@ import { formatTaxId } from 'app/features/admin/taxId'
 import { useRequireAuth } from 'app/provider/auth'
 import { CatalogStatCard } from '@/components/catalog/CatalogStatCard'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+
+// Etiqueta del estado de la URL mientras no llegan los KPIs (aclaración 4:
+// la tarjeta de Inicio enlaza con Prospecto).
+const URL_STATUS_LABELS: Record<string, string> = { PRO: 'Prospecto' }
 
 const PER_PAGE = 15
 
@@ -63,7 +68,15 @@ function statusBadgeStyle(colorHex: string | null): React.CSSProperties {
 // Las columnas Sucursales/Contactos/Usuarios vienen de `index()`, que trae
 // por fila los mismos 3 conteos que `show()` (ver
 // `OrganizationController::summaryCounts()`).
-export function OrganizationsListScreen() {
+//
+// Spec 017 (T031, research R5): `initialStatus` / `initialInactiveOnly` vienen
+// de `?status=` / `?active=0` (tarjeta "Organizaciones por revisar" de Inicio,
+// aclaración 4). "Solo sin activar" se ve como filtro aplicado y se puede
+// quitar; desde el menú la lista abre sin filtros, como antes.
+export function OrganizationsListScreen({
+  initialStatus,
+  initialInactiveOnly = false,
+}: { initialStatus?: string; initialInactiveOnly?: boolean } = {}) {
   const router = useRouter()
   const { isAuthorized } = useRequireAuth(undefined, { requirePlatformStaff: true })
 
@@ -75,7 +88,8 @@ export function OrganizationsListScreen() {
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
   const [businessRoleFilter, setBusinessRoleFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState(initialStatus ?? 'all')
+  const [inactiveOnly, setInactiveOnly] = useState(initialInactiveOnly)
   const [departmentFilter, setDepartmentFilter] = useState('all')
   // NIT oculto por defecto para ahorrar espacio (pedido del usuario, 2026-11-03).
   const [showsTaxIds, setShowsTaxIds] = useState(false)
@@ -118,6 +132,7 @@ export function OrganizationsListScreen() {
       perPage: PER_PAGE,
       search: search || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
+      ...(inactiveOnly ? { active: false } : {}),
       businessRole: businessRoleFilter === 'all' ? undefined : businessRoleFilter,
       department: departmentFilter === 'all' ? undefined : departmentFilter,
     })
@@ -139,7 +154,7 @@ export function OrganizationsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, statusFilter, businessRoleFilter, departmentFilter])
+  }, [isAuthorized, page, search, statusFilter, inactiveOnly, businessRoleFilter, departmentFilter])
 
   if (!isAuthorized) {
     return (
@@ -155,10 +170,19 @@ export function OrganizationsListScreen() {
     setPage(1)
   }
 
-  const statusFilterOptions = [
-    { value: 'all', label: 'Todos' },
-    ...kpis.map((kpi) => ({ value: kpi.code, label: kpi.name })),
-  ]
+  function clearInactiveOnly() {
+    setInactiveOnly(false)
+    setPage(1)
+    router.replace(statusFilter === 'all' ? '/admin/organizations' : `/admin/organizations?status=${encodeURIComponent(statusFilter)}`)
+  }
+
+  // Hallazgo T036a: las opciones salen de los KPIs del listado; el estado de la
+  // URL (p. ej. PRO) tiene su opción aunque todavía no hayan llegado o fallen.
+  const statusFilterOptions = withUrlOption(
+    [{ value: 'all', label: 'Todos' }, ...kpis.map((kpi) => ({ value: kpi.code, label: kpi.name }))],
+    statusFilter,
+    URL_STATUS_LABELS
+  )
   const businessRoleFilterOptions = [
     { value: 'all', label: 'Todos' },
     ...businessRoles.map((role) => ({ value: role.code, label: role.name })),
@@ -265,6 +289,21 @@ export function OrganizationsListScreen() {
         </div>
         <Button onClick={() => router.push('/admin/organizations/new')}>+ Nueva Organización</Button>
       </div>
+
+      {inactiveOnly && (
+        <div className="flex flex-wrap items-center gap-1.5 text-sm">
+          <span className="text-muted-foreground">Filtro aplicado:</span>
+          <Badge variant="outline">Solo sin activar</Badge>
+          <button
+            type="button"
+            onClick={clearInactiveOnly}
+            aria-label='Quitar filtro "Solo sin activar"'
+            className="rounded-sm font-medium text-blue-700 underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 dark:text-blue-400"
+          >
+            Quitar filtro
+          </button>
+        </div>
+      )}
 
       {loadError && (
         <p className="text-sm text-destructive" role="alert">

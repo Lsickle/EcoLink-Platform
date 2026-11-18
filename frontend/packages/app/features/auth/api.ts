@@ -187,6 +187,10 @@ export type AuthUser = {
   // -- `is_platform_staff` bypasa ÚNICAMENTE este chequeo de módulo, no el
   // de permisos.
   organization_enabled_sidebar_modules?: string[]
+  // Hallazgo A1 (spec 007): `me()` carga solo `organization:id,legal_name`.
+  // Spec 017 (FR-001) lo usa para el saludo de Inicio; ya venía en la
+  // respuesta, esto solo lo tipa.
+  organization?: { id: number; legal_name: string } | null
   person?: AuthPerson
   roles?: AuthRole[]
 }

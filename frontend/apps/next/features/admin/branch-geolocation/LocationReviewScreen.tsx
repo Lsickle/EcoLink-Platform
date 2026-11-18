@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<GeoLocationStatus, string> = { NONE: 'Sin ubicación'
  * (hallazgo web 2026-11-10): LOGÍSTICA no tiene `geography.read`, así que no
  * se pide el catálogo. `facets` no se colapsa al filtrar.
  */
-export function LocationReviewScreen() {
+export function LocationReviewScreen({ initialScope }: { initialScope?: Scope } = {}) {
   const { isAuthorized, user } = useRequireAuth()
   const permissions = useMemo(() => user?.permissions ?? [], [user?.permissions])
   const isStaff = Boolean(user?.is_platform_staff)
@@ -63,8 +63,9 @@ export function LocationReviewScreen() {
 
   // Hallazgo navegador 012b (C): la pestaña inicial se deriva de los permisos
   // ya cargados ("Propias" si tiene `branches.read`; si no, "Clientes"). Solo
-  // se guarda la elección explícita del usuario.
-  const [chosenScope, setScope] = useState<Scope | null>(null)
+  // se guarda la elección explícita del usuario. Spec 017 (aclaración 25): la
+  // tarjeta de Inicio la trae en `?scope=`, sujeta a los mismos permisos.
+  const [chosenScope, setScope] = useState<Scope | null>(initialScope ?? null)
   const scope: Scope = (chosenScope === 'schedulable' && canSchedulable) || !canOwn ? 'schedulable' : 'own'
   const [statusFilter, setStatusFilter] = useState('open')
   const [searchInput, setSearchInput] = useState('')

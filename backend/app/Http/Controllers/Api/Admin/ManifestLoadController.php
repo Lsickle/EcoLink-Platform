@@ -92,9 +92,7 @@ class ManifestLoadController extends Controller
         ]);
 
         $manifests = ManifestLoad::query()
-            ->whereNotNull('retention_until')
-            ->where(fn (Builder $query) => $query->whereNotNull('pdf_file_id')->orWhereNotNull('voided_at'))
-            ->where('retention_until', '<', CarbonImmutable::now(ManifestLoad::RETENTION_TIMEZONE)->toDateString())
+            ->retentionExpired()
             ->when($data['organization_id'] ?? null, fn (Builder $query, $organizationId) => $query->where('carrier_organization_id', $organizationId))
             ->when($data['year'] ?? null, fn (Builder $query, $year) => $query->whereYear('retention_until', $year))
             ->with(ManifestLoadPresenter::ROW_RELATIONS)

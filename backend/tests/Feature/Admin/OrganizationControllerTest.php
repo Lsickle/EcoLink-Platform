@@ -1482,3 +1482,37 @@ test('hallazgo B: un NIT de 10 dígitos se acepta si su número base no existe (
         ->postJson('/api/admin/organizations', validNewOrganizationPayload(['tax_id' => '9001234568', 'tax_id_type' => 'NIT']))
         ->assertCreated();
 });
+
+// Spec 017 (T029, contracts/api.md, aclaración 4): `active=0` filtra las
+// organizaciones sin activar, combinable con `status=PRO` (organizaciones por
+// revisar del personal de EcoLink).
+
+test('spec 017 T029: active=0 deja solo las organizaciones sin activar y se combina con status=PRO', function () {
+    $actor = organizationTestActor();
+    $prospect = OrganizationStatus::factory()->create(['code' => 'PRO']);
+    $other = OrganizationStatus::factory()->create();
+
+    $prospectInactive = Organization::factory()->create(['organization_status_id' => $prospect->id, 'is_active' => false]);
+    $prospectActive = Organization::factory()->create(['organization_status_id' => $prospect->id, 'is_active' => true]);
+    $otherInactive = Organization::factory()->create(['organization_status_id' => $other->id, 'is_active' => false]);
+
+    $inactive = collect($this->actingAs($actor)->getJson('/api/admin/organizations?active=0&per_page=100')->assertOk()->json('data'))->pluck('id');
+    expect($inactive)->toContain($prospectInactive->id)->toContain($otherInactive->id)->not->toContain($prospectActive->id);
+
+    $this->actingAs($actor)->getJson('/api/admin/organizations?status=PRO&active=0')->assertOk()
+        ->assertJsonPath('total', 1)
+        ->assertJsonPath('data.0.id', $prospectInactive->id);
+
+    // Sin el parámetro, el listado no cambia.
+    $this->actingAs($actor)->getJson('/api/admin/organizations?status=PRO')->assertOk()->assertJsonPath('total', 2);
+});
+
+test('spec 017 T029: active solo acepta un booleano; otro valor -> 422', function () {
+    $this->actingAs(organizationTestActor())->getJson('/api/admin/organizations?active=talvez')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('active');
+});
+
+test('spec 017 T029: el parámetro no abre el listado a quien no es personal de EcoLink', function () {
+    $this->actingAs(nonPlatformOrgActor())->getJson('/api/admin/organizations?status=PRO&active=0')->assertForbidden();
+});

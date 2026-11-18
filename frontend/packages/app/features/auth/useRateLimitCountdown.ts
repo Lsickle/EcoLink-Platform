@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 /**
  * Cuenta regresiva en memoria para el rate limiting de /api/login y
@@ -26,9 +26,12 @@ export function useRateLimitCountdown() {
     return () => clearInterval(intervalId)
   }, [isRateLimited])
 
+  // Estable entre renders (spec 017: Inicio lo usa dentro de un `useCallback`).
+  const start = useCallback((seconds: number) => setSecondsRemaining(seconds), [])
+
   return {
     secondsRemaining,
     isRateLimited,
-    start: (seconds: number) => setSecondsRemaining(seconds),
+    start,
   }
 }

@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'vitest'
-import { isItemVisibleForOrganization, legacyLinkListRedirect, orderOrganizationItems } from './sidebar-visibility'
+import {
+  LINKED_ORGANIZATIONS_URLS,
+  getVisibleSidebarGroups,
+  isItemVisibleForOrganization,
+  legacyLinkListRedirect,
+  orderOrganizationItems,
+} from './sidebar-visibility'
 
 // Decisión del usuario (post spec 007): las tres listas viejas quedan solo
 // para staff; un no-staff va a la entrada equivalente de su perspectiva.
@@ -125,5 +131,59 @@ describe('orderOrganizationItems', () => {
   test('sin rol principal conocido, conserva el orden recibido', () => {
     expect(orderOrganizationItems(items, null)).toEqual(items)
     expect(orderOrganizationItems(items, 'TRANSPORTER')).toEqual(items)
+  })
+})
+
+// Spec 017 (T006, research R7): el filtro del menú vive en una función
+// compartida para que Inicio ofrezca los mismos accesos directos (FR-010).
+describe('getVisibleSidebarGroups (spec 017 T006)', () => {
+  const keys = (groups: ReturnType<typeof getVisibleSidebarGroups>) => groups.map((group) => group.key)
+  const urls = (groups: ReturnType<typeof getVisibleSidebarGroups>, key: string) =>
+    groups.find((group) => group.key === key)?.items.map((item) => item.url) ?? []
+
+  test('sin sesión no muestra ningún grupo', () => {
+    expect(getVisibleSidebarGroups(null)).toEqual([])
+  })
+
+  test('un grupo aparece solo con el módulo habilitado y algún permiso de sus ítems', () => {
+    const user = { permissions: ['transport_schedules.read', 'wastes.read'], organization_enabled_sidebar_modules: ['LOGISTICA'] }
+
+    const groups = getVisibleSidebarGroups(user)
+
+    expect(keys(groups)).toEqual(['LOGISTICA'])
+    expect(urls(groups, 'LOGISTICA')).toContain('/admin/collection-routes')
+    expect(urls(groups, 'LOGISTICA')).not.toContain('/admin/vehicles')
+    expect(groups[0]).toMatchObject({ label: 'Logística', colorVar: '--sidebar-group-logistica' })
+  })
+
+  test('respeta la audiencia: el tenant no ve ítems de staff', () => {
+    const user = { permissions: ['manifest_loads.read'], organization_enabled_sidebar_modules: ['LOGISTICA'] }
+
+    expect(urls(getVisibleSidebarGroups(user), 'LOGISTICA')).toEqual(['/admin/manifest-loads'])
+  })
+
+  test('el staff ve Plataforma y los Catálogos del Sistema de sus permisos, sin depender de los módulos', () => {
+    const user = { permissions: ['geography.read', 'users.read'], is_platform_staff: true, organization_enabled_sidebar_modules: [] }
+
+    const groups = getVisibleSidebarGroups(user)
+
+    expect(keys(groups)).toEqual(['ADMINISTRACION', 'PLATAFORMA', 'CATALOGOS_SISTEMA'])
+    expect(groups.find((group) => group.key === 'PLATAFORMA')).toMatchObject({ label: 'Plataforma', colorVar: '--sidebar-group-plataforma' })
+    expect(urls(groups, 'CATALOGOS_SISTEMA').every((url) => url.startsWith('/admin/catalogs/'))).toBe(true)
+  })
+
+  test('ordena las entradas de vínculos por el rol principal', () => {
+    const user = {
+      permissions: ['generator_gestor_relationships.read', 'generator_subgestor_relationships.read', 'subgestor_gestor_relationships.read'],
+      organization_enabled_sidebar_modules: ['ORGANIZACION'],
+      organization_business_roles: ['GENERATOR', 'GESTOR', 'SUBGESTOR'],
+      organization_primary_business_role_code: 'GESTOR',
+    }
+
+    expect(urls(getVisibleSidebarGroups(user), 'ORGANIZACION')).toEqual([
+      LINKED_ORGANIZATIONS_URLS.generadores,
+      LINKED_ORGANIZATIONS_URLS.subgestores,
+      LINKED_ORGANIZATIONS_URLS.gestores,
+    ])
   })
 })

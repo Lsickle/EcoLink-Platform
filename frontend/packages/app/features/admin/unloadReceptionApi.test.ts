@@ -75,6 +75,16 @@ describe('cliente de la recepción por totales (spec 015)', () => {
     expect(search.get('page')).toBe('2')
   })
 
+  // Spec 017 (T016, aclaración 8): ventana de 30 días de la conciliación.
+  test('spec 017: since=30d viaja solo si se pide', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [], meta: {} }))
+    await fetchUnloadReceptions({ side: 'carrier', requiresConciliation: true, since: '30d' })
+    expect(lastCall().search.get('since')).toBe('30d')
+
+    await fetchUnloadReceptions({ side: 'carrier', requiresConciliation: true })
+    expect(lastCall().search.has('since')).toBe(false)
+  })
+
   test('pendientes de descargue', async () => {
     fetchMock.mockResolvedValue(fakeResponse(200, { data: [], meta: {} }))
     await fetchPendingUnloadGroups()

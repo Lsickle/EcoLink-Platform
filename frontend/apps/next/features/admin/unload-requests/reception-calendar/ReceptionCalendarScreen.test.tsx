@@ -15,8 +15,12 @@ vi.mock('app/provider/auth', () => ({
 // FullCalendar no se renderiza en jsdom: el workspace se reemplaza por un
 // stub. Su lógica se prueba en `useReceptionCalendarState.test.ts`,
 // `PendingUnloadRequestsPanel.test.tsx` y `ReceptionEventDialog.test.tsx`.
+const workspaceMock = vi.fn()
 vi.mock('./ReceptionCalendarWorkspace', () => ({
-  ReceptionCalendarWorkspace: () => <div>workspace-stub</div>,
+  ReceptionCalendarWorkspace: (props: Record<string, unknown>) => {
+    workspaceMock(props)
+    return <div>workspace-stub</div>
+  },
 }))
 
 describe('ReceptionCalendarScreen (spec 010, T018)', () => {
@@ -34,5 +38,23 @@ describe('ReceptionCalendarScreen (spec 010, T018)', () => {
     render(<ReceptionCalendarScreen />)
 
     expect(await screen.findByText('workspace-stub')).toBeInTheDocument()
+  })
+
+  // Spec 017 (T025, research R5): `?date=` desde la tarjeta de Inicio.
+  test('pasa la fecha inicial al workspace', async () => {
+    isAuthorized = true
+    render(<ReceptionCalendarScreen initialDate="2026-11-17" />)
+
+    expect(await screen.findByText('workspace-stub')).toBeInTheDocument()
+    expect(workspaceMock).toHaveBeenLastCalledWith({ initialDate: '2026-11-17' })
+  })
+
+  // Spec 017 (aclaración 16): `?branch=` desde "Citas de hoy".
+  test('pasa la planta inicial al workspace', async () => {
+    isAuthorized = true
+    render(<ReceptionCalendarScreen initialDate="2026-11-17" initialBranchId={27} />)
+
+    expect(await screen.findByText('workspace-stub')).toBeInTheDocument()
+    expect(workspaceMock).toHaveBeenLastCalledWith({ initialDate: '2026-11-17', initialBranchId: 27 })
   })
 })

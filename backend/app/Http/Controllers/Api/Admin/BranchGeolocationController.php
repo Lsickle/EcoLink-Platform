@@ -9,6 +9,7 @@ use App\Models\Department;
 use App\Models\Municipality;
 use App\Policies\BranchGeolocationPolicy;
 use App\Services\BranchGeolocationService;
+use App\Services\BranchLocationReviewQuery;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -114,16 +115,11 @@ class BranchGeolocationController extends Controller
         if ($schedulable) {
             abort_unless($actor->hasPermission('transport_schedules.update'), 403, 'No tiene permiso para programar recolecciones.');
             abort_if($organizationId === null, 422, 'Indique la organización que programa.');
-            $base = Branch::query()
-                ->where('organization_id', '!=', $organizationId)
-                ->whereHas('organization', fn (Builder $query) => $query->withCapability('can_generate_waste'))
-                ->where(fn (Builder $query) => $query
-                    ->whereIn('id', BranchGeolocationPolicy::schedulableRequests((int) $organizationId)->select('branch_id'))
-                    ->orWhereIn('id', BranchGeolocationPolicy::activeRouteCollections((int) $organizationId)->select('source_branch_id')));
+            $base = BranchLocationReviewQuery::schedulable((int) $organizationId);
         } else {
             abort_unless($actor->hasPermission('branches.read'), 403, 'No tiene permiso para consultar sedes.');
             abort_if(! $actor->isPlatformStaff() && $organizationId === null, 403, 'No tiene una organización asignada.');
-            $base = Branch::query()->when($organizationId !== null, fn (Builder $query) => $query->where('organization_id', $organizationId));
+            $base = BranchLocationReviewQuery::own($organizationId, allOrganizations: $actor->isPlatformStaff());
         }
 
         $facets = $this->reviewFacets(clone $base);

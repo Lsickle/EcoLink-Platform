@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { PlusIcon } from 'lucide-react'
@@ -60,7 +60,14 @@ function plural(count: number, singular: string, pluralWord: string) {
  * los recorridos del Subgestor que la incluyen (FR-016); el Gestor de la
  * cadena no ve los Borradores (decisión del backend).
  */
-export function CollectionRouteBoardScreen({ initialDate }: { initialDate?: string }) {
+export function CollectionRouteBoardScreen({
+  initialDate,
+  initialPanel,
+}: {
+  initialDate?: string
+  /** Spec 017 (T015): `?panel=pending` (tarjeta "Por programar" de Inicio) lleva al panel de pendientes. */
+  initialPanel?: 'pending'
+}) {
   const router = useRouter()
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('transport_schedules.read')
@@ -118,6 +125,18 @@ export function CollectionRouteBoardScreen({ initialDate }: { initialDate?: stri
   }, [isAuthorized, needsOrganization, dateString, organizationId])
 
   useEffect(() => load(), [load, reloadKey])
+
+  // Spec 017 (T015, research R5): el panel ya está siempre abierto debajo del
+  // tablero; con `?panel=pending` la vista baja hasta él una sola vez, cuando
+  // aparece (no en cada recarga ni al cambiar de fecha).
+  const pendingSectionRef = useRef<HTMLElement | null>(null)
+  const hasScrolledToPendingRef = useRef(false)
+  useEffect(() => {
+    if (initialPanel !== 'pending' || hasScrolledToPendingRef.current || !pendingSectionRef.current) return
+    hasScrolledToPendingRef.current = true
+    pendingSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    pendingSectionRef.current.focus({ preventScroll: true })
+  }, [initialPanel, board])
 
   function changeDate(next: Date) {
     setDate(next)
@@ -257,18 +276,25 @@ export function CollectionRouteBoardScreen({ initialDate }: { initialDate?: stri
           )}
 
           {(canCreate || canUpdate) && (
-            <PendingCollectionsPanel
-              organizationId={organizationId}
-              reloadKey={reloadKey}
-              isBusy={isWorking}
-              existingRoutes={canUpdate ? editableRoutes : []}
-              onAddToNew={
-                canCreate
-                  ? (requests, itemIds) => setNewRouteFor({ vehicleId: null, stops: addPickupsFromPending([], requests, itemIds) })
-                  : undefined
-              }
-              onAddToExisting={canUpdate ? addToExisting : undefined}
-            />
+            <section
+              ref={pendingSectionRef}
+              aria-label="Recolecciones pendientes"
+              tabIndex={-1}
+              className="scroll-mt-20 rounded-xl outline-none"
+            >
+              <PendingCollectionsPanel
+                organizationId={organizationId}
+                reloadKey={reloadKey}
+                isBusy={isWorking}
+                existingRoutes={canUpdate ? editableRoutes : []}
+                onAddToNew={
+                  canCreate
+                    ? (requests, itemIds) => setNewRouteFor({ vehicleId: null, stops: addPickupsFromPending([], requests, itemIds) })
+                    : undefined
+                }
+                onAddToExisting={canUpdate ? addToExisting : undefined}
+              />
+            </section>
           )}
         </>
       )}

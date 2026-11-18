@@ -75,9 +75,20 @@ class ServiceRequestController extends Controller
         $actor = $request->user();
         abort_unless((new ServiceRequestPolicy)->viewAny($actor), 403, 'No tiene permiso para consultar solicitudes de servicio.');
 
+        // Spec 017 (T020, aclaración 6): "Esperando mi decisión".
+        // `own=1` y `status=in_progress` (T026): propias del Generador, en curso.
+        $request->validate([
+            'awaiting' => ['sometimes', 'string', 'in:me'],
+            'own' => ['sometimes', 'boolean'],
+            // Hallazgo #5 (revisión T033): `status[]=x` daba 500.
+            'status' => ['sometimes', 'nullable', 'string', 'max:30'],
+        ]);
+        $ownOnly = $request->boolean('own') && ! $actor->isPlatformStaff() && $actor->tenant_organization_id !== null;
+
         $organizationId = $request->input('organization_id');
         $search = $request->input('search');
         $statusCode = $request->input('status');
+        $awaitingMe = $request->input('awaiting') === 'me' && ! $actor->isPlatformStaff() && $actor->tenantOrganization !== null;
 
         // Spec 012 (hallazgo de navegador 2026-11-09): `schedulable=1` deja solo
         // las que el actor puede programar (`schedulableBy()`, versión en
@@ -100,10 +111,20 @@ class ServiceRequestController extends Controller
             ->visibleTo($actor)
             // T035 (hallazgo 5): el paso de cada fila sin consultas por fila.
             ->withDecisionAggregates()
+            // Spec 017 (T020): sobre `visibleTo`, sin ampliar el alcance; el staff lo ignora.
+            ->when($awaitingMe, fn ($query) => $query->awaitingDecisionBy($actor->tenantOrganization))
+            ->when($ownOnly, fn ($query) => $query->ownedBy((int) $actor->tenant_organization_id))
             // Spec 012 (FR-007): estado de programación sin consultas por fila.
             ->withSchedulingCounts()
             ->when($search, fn ($query) => $query->where('request_code', 'ILIKE', "%{$search}%"))
             ->when($statusCode, function ($query) use ($statusCode, $actor) {
+                // Spec 017 (T026): estado sintético "no final".
+                if ($statusCode === 'in_progress') {
+                    $query->inProgress();
+
+                    return;
+                }
+
                 $hasStatus = fn (string $code) => fn ($query) => $query->whereHas('serviceStatus', fn ($query) => $query->where('code', $code));
 
                 if ($actor->isPlatformStaff() || ! in_array($statusCode, ['UNDER_REVIEW', 'INTERMEDIARY_APPROVED'], true)) {

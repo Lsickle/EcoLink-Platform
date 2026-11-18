@@ -260,6 +260,57 @@ class WasteTreatmentApproval extends Model
     }
 
     /**
+     * Filas que `$organizationId` ve SOLO como dueño del residuo (ni Gestor
+     * evaluador ni Subgestor intermediario). `IS DISTINCT FROM`: las columnas
+     * del intermediario suelen ser NULL. Extraído de
+     * `WasteTreatmentApprovalController@index` para la spec 017 (T027).
+     */
+    public function scopeOwnedOnlyBy(Builder $query, int $organizationId): Builder
+    {
+        return $query
+            ->whereRaw('organization_id IS DISTINCT FROM ?', [$organizationId])
+            ->whereRaw('forwarded_by_organization_id IS DISTINCT FROM ?', [$organizationId])
+            ->whereRaw('delegated_by_organization_id IS DISTINCT FROM ?', [$organizationId])
+            ->whereHas('waste', fn (Builder $query) => $query->where('organization_id', $organizationId));
+    }
+
+    /**
+     * Spec 017 (T019, research R4): evaluaciones que esperan la respuesta
+     * técnica de `$organization` (equivalencia en `TreatmentApprovalAwaitingTest`):
+     *   - como Gestor evaluador (`organization_id`): técnica TECH_PENDING o
+     *     TECH_UNDER_REVIEW;
+     *   - como Subgestor (`delegated_by ?? forwarded_by`): su técnica pendiente,
+     *     solo con la del Gestor ya aprobada (spec 008 FR-003: el Subgestor
+     *     decide después).
+     */
+    public function scopeAwaitingTechnicalResponseBy(Builder $query, Organization $organization): Builder
+    {
+        $id = fn (string $code) => static::respelStatusIdForCode(self::TECHNICAL_PREFIX.$code);
+
+        return $query->where(fn (Builder $query) => $query
+            ->where(fn (Builder $query) => $query
+                ->where('organization_id', $organization->id)
+                ->whereIn('technical_status_id', array_filter([$id('PENDING'), $id('UNDER_REVIEW')])))
+            ->orWhere(function (Builder $query) use ($organization, $id) {
+                $approved = $id('APPROVED');
+                $pending = $id('PENDING');
+
+                // Revisión T036a: sin el estado en el catálogo, `where(col, null)`
+                // sería `IS NULL`; la rama no devuelve nada.
+                if ($approved === null || $pending === null) {
+                    $query->whereRaw('1 = 0');
+
+                    return;
+                }
+
+                $query->whereRaw('organization_id IS DISTINCT FROM ?', [$organization->id])
+                    ->whereRaw('COALESCE(delegated_by_organization_id, forwarded_by_organization_id) = ?', [$organization->id])
+                    ->where('technical_status_id', $approved)
+                    ->where('intermediary_technical_status_id', $pending);
+            }));
+    }
+
+    /**
      * Filtro por el estado técnico que VE el Generador dueño (R6): en una
      * cadena, la técnica combinada; en una directa, la del Gestor.
      */

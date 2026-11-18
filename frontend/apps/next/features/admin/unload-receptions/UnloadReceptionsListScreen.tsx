@@ -13,6 +13,7 @@ import { fetchUnloadReceptions, type PlantUnloadReception, type UnloadReceptionP
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { ConciliationBadge } from './ConciliationBadge'
+import type { UnloadReceptionUrlStatus } from './receptionUrlStatus'
 import { RECEPTION_STATUS_BADGE, formatKg, receptionStatusLabel, toNumber } from './receptionFormat'
 
 const PER_PAGE = 15
@@ -39,10 +40,13 @@ function declaredTotal(reception: PlantUnloadReception): number {
  * defecto "Por pesar". Sin frame de Figma: mismo lenguaje que los listados de
  * manifiestos (filtros arriba, tabla, badges). La planta no ve el resto del
  * recorrido (FR-018).
+ *
+ * Spec 017 (T025, research R5): `initialStatus` viene de `?status=` (tarjeta
+ * "Recepciones por registrar" de Inicio, que manda el valor por defecto).
  */
-export function UnloadReceptionsListScreen() {
+export function UnloadReceptionsListScreen({ initialStatus }: { initialStatus?: UnloadReceptionUrlStatus } = {}) {
   const { isAuthorized } = useRequireAuth('unload_receptions.weigh')
-  const [status, setStatus] = useState<StatusFilter>('DECLARED')
+  const [status, setStatus] = useState<StatusFilter>(initialStatus ?? 'DECLARED')
   const [onlyConciliation, setOnlyConciliation] = useState(false)
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<UnloadReceptionPage<PlantUnloadReception> | null>(null)

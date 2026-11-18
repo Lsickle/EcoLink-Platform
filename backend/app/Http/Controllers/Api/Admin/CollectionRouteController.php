@@ -20,6 +20,7 @@ use App\Models\Vehicle;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Policies\CollectionRoutePolicy;
+use App\Services\CollectionRouteBoardQuery;
 use App\Services\CollectionRouteCheckpoints;
 use App\Services\CollectionRouteEditor;
 use App\Services\CollectionRouteExecution;
@@ -310,11 +311,7 @@ class CollectionRouteController extends Controller
         $organizationId = $actor->isPlatformStaff() ? (int) $data['organization_id'] : $actor->tenant_organization_id;
         abort_if($organizationId === null, 403, 'No tiene una organización asignada.');
 
-        $routesByVehicle = TransportRoute::query()
-            ->trips()
-            ->where('organization_id', $organizationId)
-            ->whereDate('route_date', $data['date'])
-            ->whereHas('transportStatus', fn ($query) => $query->where('code', '!=', 'CANC'))
+        $routesByVehicle = CollectionRouteBoardQuery::routesOn($organizationId, $data['date'])
             ->with('transportStatus:id,code,name')
             ->withExists(['stops as has_exclusive_pickup' => fn (Builder $query) => $query->whereHas('transportSchedule.wasteServiceRequest', fn ($query) => $query->where('is_exclusive_service', true))])
             ->orderBy('departure_at')
@@ -1366,10 +1363,7 @@ class CollectionRouteController extends Controller
     /** Solicitudes APROBADAS con residuos aceptados sin programar que le toca programar a la organización. */
     private function pendingQuery(int $organizationId): Builder
     {
-        return WasteServiceRequest::query()
-            ->whereHas('serviceStatus', fn ($query) => $query->where('code', 'APPROVED'))
-            ->schedulableBy($organizationId)
-            ->withUnscheduledItems();
+        return CollectionRouteBoardQuery::pending($organizationId);
     }
 
     /**

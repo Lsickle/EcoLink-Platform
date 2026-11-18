@@ -18,7 +18,7 @@ import { OrganizationSearchSelect } from '../../OrganizationSearchSelect'
 import { PendingUnloadRequestsPanel } from './PendingUnloadRequestsPanel'
 import { ReceptionBranchSelect } from './ReceptionBranchSelect'
 import { ReceptionEventDialog } from './ReceptionEventDialog'
-import { RECEPTION_CALENDAR_OPTIONS } from './receptionCalendarOptions'
+import { RECEPTION_CALENDAR_OPTIONS, initialDateOption, pickReceptionBranchId } from './receptionCalendarOptions'
 import {
   RECEPTION_STATUS_STYLES,
   useReceptionBranchOptions,
@@ -50,7 +50,10 @@ const LEGEND = [
  *
  * El personal de EcoLink escoge antes la organización receptora (FR-007).
  */
-export function ReceptionCalendarWorkspace() {
+export function ReceptionCalendarWorkspace({
+  initialDate,
+  initialBranchId,
+}: { initialDate?: string; initialBranchId?: number } = {}) {
   const panelRef = useRef<HTMLUListElement>(null)
   const workspaceRootRef = useRef<HTMLDivElement>(null)
 
@@ -69,13 +72,11 @@ export function ReceptionCalendarWorkspace() {
   const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null)
 
   // Al cambiar las opciones, se conserva la sede si sigue disponible; si no,
-  // se toma la primera propia (o la primera, para el lado que pide).
+  // la del enlace de Inicio (spec 017, aclaración 16) si es una de las del
+  // usuario; si no, la primera propia (o la primera, para el lado que pide).
   useEffect(() => {
-    setSelectedBranchId((current) => {
-      if (current != null && branches.some((branch) => branch.id === current)) return current
-      return (branches.find((branch) => branch.isOwn) ?? branches[0])?.id ?? null
-    })
-  }, [branches])
+    setSelectedBranchId((current) => pickReceptionBranchId(current, branches, initialBranchId))
+  }, [branches, initialBranchId])
 
   const selectedBranch = branches.find((branch) => branch.id === selectedBranchId) ?? null
   // FR-002: solo el dueño de la sede receptora o el personal de EcoLink.
@@ -212,6 +213,7 @@ export function ReceptionCalendarWorkspace() {
           <EventCalendar
             className="min-h-[560px]"
             {...RECEPTION_CALENDAR_OPTIONS}
+            {...initialDateOption(initialDate)}
             locale={esLocale}
             editable={canManage}
             droppable={canManage}

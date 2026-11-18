@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeocodingController;
 use App\Http\Controllers\Api\Admin\GestorCarrierAuthorizationController;
+use App\Http\Controllers\Api\Admin\HomeSummaryController;
 use App\Http\Controllers\Api\Admin\HazardCharacteristicController;
 use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\LocalityController;
@@ -102,7 +103,8 @@ Route::post('/password/reset', [PasswordRecoveryController::class, 'reset'])->mi
 // 403 si la sesión pertenece a una cuenta bloqueada/inactiva -- ver
 // EnsureUserIsActive. Corre para TODO el grupo (incluye logout/me/password),
 // no solo Admin/*.
-Route::middleware(['auth:sanctum', 'active'])->group(function () {
+// Spec 017 (T034, aclaración 21): tope general de 300/min por usuario.
+Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->group(function () {
     // Cambio de contraseña obligatorio en el primer login (confirmado por
     // el usuario, 2026-08-11): estas 3 rutas quedan explícitamente
     // nombradas para que `EnsureUserIsActive` las deje pasar aunque
@@ -117,6 +119,9 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     // resto de la app (rutas de arriba) no versiona todavía; se sigue la
     // convención ya establecida en vez de introducir una inconsistencia.
     Route::prefix('admin')->name('admin.')->group(function () {
+        // Spec 017 (T003, contracts/api.md): resumen de pendientes de Inicio.
+        Route::get('home-summary', HomeSummaryController::class)->name('home-summary')->middleware('throttle:home-summary-refresh');
+
         Route::get('users', [UserManagementController::class, 'index'])->name('users.index');
         Route::post('users', [UserManagementController::class, 'store'])->name('users.store');
         Route::get('users/{user}', [UserManagementController::class, 'show'])->name('users.show');

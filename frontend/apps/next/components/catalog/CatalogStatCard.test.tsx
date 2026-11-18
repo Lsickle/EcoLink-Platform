@@ -96,4 +96,49 @@ describe('CatalogStatCard', () => {
       expect(card.style.boxShadow).toContain('#228b33')
     })
   })
+
+  // Spec 017 (T005, research R7): tarjetas de Inicio que llevan a la vista
+  // donde se resuelve el pendiente -- un enlace real (abrir en pestaña nueva,
+  // accesibilidad de enlace), con la misma presentación.
+  describe('enlace (spec 017 T005)', () => {
+    test('con href es un enlace a esa ruta, no un botón', () => {
+      render(<CatalogStatCard value={3} label="Recorridos de hoy" href="/admin/collection-routes?date=2026-11-17" />)
+
+      const link = screen.getByRole('link', { name: /Recorridos de hoy/ })
+      expect(link).toHaveAttribute('href', '/admin/collection-routes?date=2026-11-17')
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    test('conserva la barra, el tinte y el ícono de su color', () => {
+      render(
+        <CatalogStatCard value={3} label="Activos" colorVariant="blue" href="/admin/x" icon={<span data-testid="stat-icon" />} />
+      )
+
+      const card = screen.getByTestId('catalog-stat-card')
+      expect(card).toHaveClass('border-l-4', 'border-l-blue-500', 'bg-blue-500/5')
+      expect(screen.getByTestId('stat-icon').parentElement).toHaveClass('bg-blue-500/15')
+      expect(screen.getByRole('link')).toContainElement(card)
+    })
+
+    // Color del módulo del menú (variable CSS, no de la paleta): la barra,
+    // el tinte y la ficha del ícono toman ese color.
+    test('con accentColor tiñe la tarjeta y la ficha del ícono con ese color', () => {
+      render(
+        <CatalogStatCard
+          value={3}
+          label="Activos"
+          accentColor="var(--sidebar-group-logistica-to)"
+          href="/admin/x"
+          icon={<span data-testid="stat-icon" />}
+        />
+      )
+
+      const card = screen.getByTestId('catalog-stat-card')
+      expect(card.getAttribute('style')).toContain('border-left-color: var(--sidebar-group-logistica-to)')
+      expect(card.getAttribute('style')).toContain('color-mix(in oklch, var(--sidebar-group-logistica-to)')
+      const chip = screen.getByTestId('stat-icon').parentElement!
+      expect(chip.getAttribute('style')).toContain('color: var(--sidebar-group-logistica-to)')
+      expect(chip.getAttribute('style')).toContain('color-mix(in oklch, var(--sidebar-group-logistica-to)')
+    })
+  })
 })

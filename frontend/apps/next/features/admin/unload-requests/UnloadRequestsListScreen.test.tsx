@@ -4,6 +4,7 @@ import { UnloadRequestsListScreen } from './UnloadRequestsListScreen'
 
 const fetchUnloadRequestsMock = vi.fn()
 const pushMock = vi.fn()
+const replaceMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -14,10 +15,10 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
 })
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
-let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; tenant_organization_id?: number } | null = {
+let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; tenant_organization_id?: number; organization_business_roles?: string[] } | null = {
   id: 1,
   is_platform_staff: false,
   permissions: ['unload_requests.read'],
@@ -224,5 +225,103 @@ describe('UnloadRequestsListScreen', () => {
       fireEvent.click(option)
     })
     expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'RECEIVED' }))
+  })
+
+  // Spec 017 (T022, aclaración 6): la tarjeta de Inicio enlaza con
+  // `?awaiting=me`; la lista abre filtrada con "Esperando mi decisión".
+  describe('filtros desde la URL (spec 017 T022)', () => {
+    test('un Gestor abre con awaiting=me y lo ve en el filtro', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], organization_business_roles: ['GESTOR'] }
+      render(<UnloadRequestsListScreen initialAwaiting="me" />)
+      await act(async () => {})
+
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledTimes(1)
+      const params = fetchUnloadRequestsMock.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(params).toMatchObject({ awaiting: 'me', page: 1 })
+      expect(params.status ?? params.technicalStatus).toBeUndefined()
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('Esperando mi decisión')
+    })
+
+    test('la opción "Esperando mi decisión" se ofrece al Subgestor y filtra al elegirla', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], organization_business_roles: ['SUBGESTOR'] }
+      render(<UnloadRequestsListScreen />)
+      await act(async () => {})
+      fetchUnloadRequestsMock.mockClear()
+
+      fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+      const option = await screen.findByRole('option', { name: 'Esperando mi decisión' })
+      await act(async () => {
+        fireEvent.pointerDown(option)
+        fireEvent.click(option)
+      })
+
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ awaiting: 'me' }))
+    })
+
+    test('el staff y un Generador puro no ven la opción, y awaiting=me de la URL no se aplica', async () => {
+      for (const user of [
+        { id: 1, is_platform_staff: true, permissions: ['unload_requests.read'], organization_business_roles: [] },
+        { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], organization_business_roles: ['GENERATOR'] },
+      ]) {
+        currentUser = user
+        fetchUnloadRequestsMock.mockClear()
+        const { unmount } = render(<UnloadRequestsListScreen initialAwaiting="me" />)
+        await act(async () => {})
+
+        expect((fetchUnloadRequestsMock.mock.calls[0]?.[0] as Record<string, unknown>).awaiting).toBeUndefined()
+        fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado' }))
+        await screen.findAllByRole('option')
+        expect(screen.queryByRole('option', { name: 'Esperando mi decisión' })).not.toBeInTheDocument()
+        unmount()
+      }
+    })
+
+    test('abre con el ?status= de la URL, aunque sea un código que la lista no conoce', async () => {
+      render(<UnloadRequestsListScreen initialStatus="in_progress" />)
+      await act(async () => {})
+
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledTimes(1)
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'in_progress' }))
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('En curso')
+    })
+  })
+
+  // Spec 017 (aclaraciones 14–15): "Cargues/Descargues en curso" de Inicio
+  // enlazan con `?status=in_progress&own=1`; la lista lo muestra como filtro.
+  describe('solo las propias desde la URL (spec 017)', () => {
+    test('abre con en curso y solo las mías, y lo muestra', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], organization_business_roles: ['GENERATOR'] }
+      render(<UnloadRequestsListScreen initialStatus="in_progress" initialOwn />)
+      await act(async () => {})
+
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledTimes(1)
+      expect(fetchUnloadRequestsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'in_progress', own: true, page: 1 }))
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('En curso')
+      expect(screen.getByText('Solo las mías')).toBeInTheDocument()
+    })
+
+    test('"Quitar filtro" vuelve a pedir sin own, conserva el estado y limpia la URL', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['unload_requests.read'], organization_business_roles: ['GENERATOR'] }
+      render(<UnloadRequestsListScreen initialStatus="in_progress" initialOwn />)
+      await act(async () => {})
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Quitar filtro "Solo las mías"' }))
+      })
+
+      const last = fetchUnloadRequestsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+      expect(last).toMatchObject({ status: 'in_progress' })
+      expect(last.own).toBeUndefined()
+      expect(replaceMock).toHaveBeenCalledWith('/admin/unload-requests?status=in_progress')
+      expect(screen.queryByText('Solo las mías')).not.toBeInTheDocument()
+    })
+
+    test('sin el parámetro no filtra por propias', async () => {
+      render(<UnloadRequestsListScreen />)
+      await act(async () => {})
+
+      expect((fetchUnloadRequestsMock.mock.calls[0]?.[0] as Record<string, unknown>).own).toBeUndefined()
+      expect(screen.queryByText('Solo las mías')).not.toBeInTheDocument()
+    })
   })
 })

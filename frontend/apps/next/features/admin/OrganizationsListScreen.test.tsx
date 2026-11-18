@@ -6,6 +6,7 @@ const fetchOrganizationsMock = vi.fn()
 const fetchDepartmentsMock = vi.fn()
 const fetchBusinessRolesMock = vi.fn()
 const pushMock = vi.fn()
+const replaceMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -18,7 +19,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
 })
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
 const useRequireAuthMock = vi.fn<
@@ -258,6 +259,75 @@ describe('OrganizationsListScreen', () => {
       await screen.findByText('EcoRecicla S.A.S.')
 
       expect(screen.queryByText('De referencia')).not.toBeInTheDocument()
+    })
+  })
+
+  // Spec 017 (T031, research R5): la tarjeta "Organizaciones por revisar" de
+  // Inicio enlaza con `?status=PRO&active=0`; la lista abre ya filtrada y lo
+  // muestra.
+  describe('filtros desde la URL (spec 017 T031)', () => {
+    afterEach(() => {
+      replaceMock.mockReset()
+    })
+
+    test('abre con el estado y "sin activar" de la URL y los manda al listado', async () => {
+      render(<OrganizationsListScreen initialStatus="PRO" initialInactiveOnly />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      expect(fetchOrganizationsMock).toHaveBeenCalledTimes(1)
+      expect(fetchOrganizationsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'PRO', active: false, page: 1 }))
+      expect(screen.getByRole('button', { name: /PROSPECTO/ })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByText('Solo sin activar')).toBeInTheDocument()
+    })
+
+    test('"Quitar filtro" vuelve a pedir sin active, conserva el estado y limpia la URL', async () => {
+      render(<OrganizationsListScreen initialStatus="PRO" initialInactiveOnly />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Quitar filtro "Solo sin activar"' }))
+      })
+
+      const lastCall = fetchOrganizationsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+      expect(lastCall).toMatchObject({ status: 'PRO' })
+      expect(lastCall.active).toBeUndefined()
+      expect(replaceMock).toHaveBeenCalledWith('/admin/organizations?status=PRO')
+      expect(screen.queryByText('Solo sin activar')).not.toBeInTheDocument()
+    })
+
+    // Hallazgo del /code-review (T036a): el estado de la URL se ve en el
+    // select aunque los KPIs (de donde salen las opciones) no hayan llegado.
+    test('el estado de la URL tiene opción en el select aunque no lleguen los KPIs', async () => {
+      fetchOrganizationsMock.mockResolvedValue(baseResponse({ kpis: [] }))
+      render(<OrganizationsListScreen initialStatus="PRO" initialInactiveOnly />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('Prospecto')
+    })
+
+    test('si el listado falla, el select sigue mostrando el estado de la URL', async () => {
+      fetchOrganizationsMock.mockRejectedValue(new Error('Error inesperado (500).'))
+      render(<OrganizationsListScreen initialStatus="SUS" />)
+      await screen.findByRole('alert')
+
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('SUS')
+    })
+
+    test('con los KPIs, la etiqueta es la del catálogo', async () => {
+      render(<OrganizationsListScreen initialStatus="PRO" />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado' })).toHaveTextContent('PROSPECTO')
+    })
+
+    test('desde el menú (sin parámetros) no filtra ni muestra el aviso', async () => {
+      render(<OrganizationsListScreen />)
+      await screen.findByText('EcoRecicla S.A.S.')
+
+      const firstCall = fetchOrganizationsMock.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(firstCall.status).toBeUndefined()
+      expect(firstCall.active).toBeUndefined()
+      expect(screen.queryByText('Solo sin activar')).not.toBeInTheDocument()
     })
   })
 })

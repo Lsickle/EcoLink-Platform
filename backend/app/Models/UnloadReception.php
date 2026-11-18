@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\HasUuid;
 use Database\Factories\UnloadReceptionFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -47,6 +48,30 @@ class UnloadReception extends Model
         'requires_conciliation' => false,
         'version' => 1,
     ];
+
+    /**
+     * Spec 015 (contracts §2, revisión de código hallazgo 4) extraído para la
+     * spec 017 (T023, SC-002): recepciones (ya declaradas) de las plantas de
+     * la organización del usuario, en modo PLATFORM, con la Solicitud de
+     * Descargue accesible. Lo comparten `GET unload-receptions` (lado planta)
+     * y la tarjeta "Recepciones por registrar".
+     *
+     * @param  Builder<UnloadReception>  $query
+     */
+    public function scopeVisibleToPlant(Builder $query, User $actor): void
+    {
+        // Hallazgo #4 (T033): sin organización, nada.
+        if ($actor->tenant_organization_id === null) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->where('receiving_organization_id', $actor->tenant_organization_id)
+            ->where('mode', self::MODE_PLATFORM)
+            ->where('status', '!=', self::STATUS_OPEN)
+            ->whereHas('unloadRequest', fn ($query) => $query->accessibleBy($actor));
+    }
 
     protected function casts(): array
     {

@@ -19,13 +19,19 @@ const ReceptionCalendarWorkspace = dynamic(
  * "Agenda de Recepciones". Se entra con `plant_reception_schedules.read`;
  * programar, notificar y quitar exigen además `.manage` y ser del lado que
  * recibe o personal de EcoLink (FR-002), lo que resuelve el workspace.
+ *
+ * Spec 017 (T025, aclaración 16): `initialDate` e `initialBranchId` vienen de
+ * `?date=` y `?branch=` (tarjeta "Citas de hoy" de Inicio).
  */
-export function ReceptionCalendarScreen() {
+export function ReceptionCalendarScreen({
+  initialDate,
+  initialBranchId,
+}: { initialDate?: string; initialBranchId?: number } = {}) {
   const { isAuthorized } = useRequireAuth('plant_reception_schedules.read')
 
   if (!isAuthorized) {
     return <EcoLinkSpinner />
   }
 
-  return <ReceptionCalendarWorkspace />
+  return <ReceptionCalendarWorkspace initialDate={initialDate} initialBranchId={initialBranchId} />
 }

@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -38,11 +39,18 @@ function SectionHeading({ id, title, total }: { id: string; title: string; total
  *     diferencia fuera de tolerancia (`side=carrier&requires_conciliation=1`),
  *     en los dos modos; en EXTERNAL el peso lo declaró el transportador.
  * El proceso de conciliación en sí queda fuera de alcance (decisión 5).
+ *
+ * Spec 017 (T016, aclaración 8): con `initialSince="30d"` (enlace de la
+ * tarjeta "Descargues por resolver" de Inicio) la conciliación se limita a
+ * los últimos 30 días, con el aviso "Últimos 30 días · Ver todos". Los
+ * remanentes no tienen ventana (aclaración 3). Desde el menú, sin cambios.
  */
-export function CarrierUnloadFollowUpScreen() {
+export function CarrierUnloadFollowUpScreen({ initialSince }: { initialSince?: '30d' } = {}) {
+  const router = useRouter()
   const { isAuthorized } = useRequireAuth('transport_schedules.read')
   const [pending, setPending] = useState<Loaded<PendingUnloadGroup>>(null)
   const [conciliation, setConciliation] = useState<Loaded<PlantUnloadReception>>(null)
+  const [since, setSince] = useState<'30d' | undefined>(initialSince)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -54,13 +62,29 @@ export function CarrierUnloadFollowUpScreen() {
     fetchPendingUnloadGroups({ perPage: PER_PAGE })
       .then((page) => !cancelled && setPending({ rows: page.data, total: page.meta.total }))
       .catch(fail)
-    fetchUnloadReceptions({ side: 'carrier', requiresConciliation: true, perPage: PER_PAGE })
-      .then((page) => !cancelled && setConciliation({ rows: page.data, total: page.meta.total }))
-      .catch(fail)
     return () => {
       cancelled = true
     }
   }, [isAuthorized])
+
+  useEffect(() => {
+    if (!isAuthorized) return
+    let cancelled = false
+    setConciliation(null)
+    fetchUnloadReceptions({ side: 'carrier', requiresConciliation: true, ...(since ? { since } : {}), perPage: PER_PAGE })
+      .then((page) => !cancelled && setConciliation({ rows: page.data, total: page.meta.total }))
+      .catch((caught: unknown) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : 'Error inesperado.')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthorized, since])
+
+  function showAllConciliation() {
+    setSince(undefined)
+    router.replace('/admin/unload-receptions/carrier')
+  }
 
   if (!isAuthorized) return <EcoLinkSpinner />
 
@@ -120,6 +144,17 @@ export function CarrierUnloadFollowUpScreen() {
         <p className="text-sm text-muted-foreground">
           Descargues de sus recorridos con alguna diferencia mayor que la tolerancia del gestor. La conciliación se resuelve aparte.
         </p>
+        {since === '30d' && (
+          <p className="flex flex-wrap items-center gap-1.5 text-sm">
+            <Badge variant="outline">Últimos 30 días</Badge>
+            <span aria-hidden="true" className="text-muted-foreground">
+              ·
+            </span>
+            <button type="button" onClick={showAllConciliation} className={`${LINK_CLASS} rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50`}>
+              Ver todos
+            </button>
+          </p>
+        )}
         {conciliation === null ? (
           <EcoLinkSpinner />
         ) : conciliation.rows.length === 0 ? (

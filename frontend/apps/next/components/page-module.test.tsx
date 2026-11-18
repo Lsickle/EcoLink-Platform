@@ -34,3 +34,20 @@ describe('findPageModule', () => {
     expect(findPageModule('/perfil-que-no-existe')).toBeNull()
   })
 })
+
+// Spec 017 (T007/T008): las tarjetas de Inicio buscan su módulo con el `href`
+// completo, que trae filtros en la query.
+describe('findPageModule con query (spec 017)', () => {
+  test('ignora la query y el fragmento del href', () => {
+    expect(findPageModule('/admin/collection-routes?date=2026-11-17&panel=pending')?.label).toBe('Logística')
+    expect(findPageModule('/admin/unload-receptions/carrier?since=30d#x')?.label).toBe('Logística')
+  })
+
+  test('expone la clave de la sección y el ítem del menú que encontró', () => {
+    expect(findPageModule('/admin/unload-receptions?status=DECLARED')).toMatchObject({
+      sectionKey: 'OPERACIONES',
+      item: { url: '/admin/unload-receptions', permission: 'unload_receptions.weigh' },
+    })
+    expect(findPageModule('/admin/organizations')?.sectionKey).toBe('PLATAFORMA')
+  })
+})

@@ -256,6 +256,20 @@ class ManifestLoad extends Model
     }
 
     /**
+     * Spec 013 (FR-022, R6): conservación vencida -- con PDF o anulado y
+     * `retention_until` anterior a hoy en Bogotá. Lo comparten el listado
+     * `retention-expired` y la tarjeta de Inicio de la spec 017 (T030, SC-002).
+     *
+     * @param  Builder<ManifestLoad>  $query
+     */
+    public function scopeRetentionExpired(Builder $query): void
+    {
+        $query->whereNotNull('retention_until')
+            ->where(fn (Builder $query) => $query->whereNotNull('pdf_file_id')->orWhereNotNull('voided_at'))
+            ->where('retention_until', '<', CarbonImmutable::now(self::RETENTION_TIMEZONE)->toDateString());
+    }
+
+    /**
      * Spec 014 (US3, T037, R7): misma regla que
      * `ManifestLoadPolicy::withinAssignment()`, en SQL. Sin alcance por
      * asignación no filtra; con él, solo los manifiestos de paradas de los

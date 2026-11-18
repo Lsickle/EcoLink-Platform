@@ -4,6 +4,7 @@ import { TreatmentApprovalsListScreen } from './TreatmentApprovalsListScreen'
 
 const fetchTreatmentApprovalsMock = vi.fn()
 const pushMock = vi.fn()
+const replaceMock = vi.fn()
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -14,10 +15,10 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
 })
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
-let currentUser: { id: number; is_platform_staff: boolean; permissions: string[] } | null = {
+let currentUser: { id: number; is_platform_staff: boolean; permissions: string[]; organization_business_roles?: string[] } | null = {
   id: 1,
   is_platform_staff: false,
   permissions: ['treatment_approvals.read'],
@@ -339,6 +340,109 @@ describe('TreatmentApprovalsListScreen', () => {
 
       expect(cellOf(rowOf('Aceite Lubricante Usado'), 'Contraparte')).toHaveTextContent('Generador: Immetal SAS')
       expect(cellOf(rowOf('Lodos Propios'), 'Contraparte')).toHaveTextContent('Evaluado por: EcoGestor SAS')
+    })
+  })
+
+  // Spec 017 (T022, aclaración 6): la tarjeta de Inicio enlaza con
+  // `?awaiting=me`; la lista abre filtrada con "Esperando mi decisión".
+  describe('filtros desde la URL (spec 017 T022)', () => {
+    test('un Gestor abre con awaiting=me y lo ve en el filtro', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['treatment_approvals.read'], organization_business_roles: ['GESTOR'] }
+      render(<TreatmentApprovalsListScreen initialAwaiting="me" />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(fetchTreatmentApprovalsMock).toHaveBeenCalledTimes(1)
+      const params = fetchTreatmentApprovalsMock.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(params).toMatchObject({ awaiting: 'me', page: 1 })
+      expect(params.status ?? params.technicalStatus).toBeUndefined()
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado técnico' })).toHaveTextContent('Esperando mi decisión')
+    })
+
+    test('la opción "Esperando mi decisión" se ofrece al Subgestor y filtra al elegirla', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['treatment_approvals.read'], organization_business_roles: ['SUBGESTOR'] }
+      render(<TreatmentApprovalsListScreen />)
+      await screen.findByText('Aceite Lubricante Usado')
+      fetchTreatmentApprovalsMock.mockClear()
+
+      fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado técnico' }))
+      const option = await screen.findByRole('option', { name: 'Esperando mi decisión' })
+      await act(async () => {
+        fireEvent.pointerDown(option)
+        fireEvent.click(option)
+      })
+
+      expect(fetchTreatmentApprovalsMock).toHaveBeenCalledWith(expect.objectContaining({ awaiting: 'me' }))
+    })
+
+    test('el staff y un Generador puro no ven la opción, y awaiting=me de la URL no se aplica', async () => {
+      for (const user of [
+        { id: 1, is_platform_staff: true, permissions: ['treatment_approvals.read'], organization_business_roles: [] },
+        { id: 1, is_platform_staff: false, permissions: ['treatment_approvals.read'], organization_business_roles: ['GENERATOR'] },
+      ]) {
+        currentUser = user
+        fetchTreatmentApprovalsMock.mockClear()
+        const { unmount } = render(<TreatmentApprovalsListScreen initialAwaiting="me" />)
+        await screen.findByText('Aceite Lubricante Usado')
+
+        expect((fetchTreatmentApprovalsMock.mock.calls[0]?.[0] as Record<string, unknown>).awaiting).toBeUndefined()
+        fireEvent.click(screen.getByRole('combobox', { name: 'Filtrar por estado técnico' }))
+        await screen.findAllByRole('option')
+        expect(screen.queryByRole('option', { name: 'Esperando mi decisión' })).not.toBeInTheDocument()
+        unmount()
+      }
+    })
+  })
+
+  // Spec 017 (`evaluations_waiting`): la tarjeta del Generador enlaza con
+  // `?technical_status=PENDING&perspective=owner`.
+  describe('evaluaciones de mis residuos desde la URL (spec 017)', () => {
+    test('abre con el estado técnico y solo mis residuos, y lo muestra', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['treatment_approvals.read'], organization_business_roles: ['GENERATOR'] }
+      render(<TreatmentApprovalsListScreen initialTechnicalStatus="PENDING" initialPerspective="owner" />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(fetchTreatmentApprovalsMock).toHaveBeenCalledTimes(1)
+      expect(fetchTreatmentApprovalsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ technicalStatus: 'PENDING', perspective: 'owner', page: 1 })
+      )
+      expect(screen.getByText('Solo mis residuos')).toBeInTheDocument()
+    })
+
+    test('acepta un estado técnico que la lista no conoce', async () => {
+      render(<TreatmentApprovalsListScreen initialTechnicalStatus="TECH_UNDER_REVIEW" />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      expect(fetchTreatmentApprovalsMock).toHaveBeenCalledWith(expect.objectContaining({ technicalStatus: 'TECH_UNDER_REVIEW' }))
+      expect(screen.getByRole('combobox', { name: 'Filtrar por estado técnico' })).toHaveTextContent('TECH_UNDER_REVIEW')
+    })
+
+    // Hallazgo del /code-review (T036a): quitar "Solo mis residuos" conserva
+    // "Esperando mi decisión" en la URL.
+    test('"Quitar filtro" conserva awaiting=me en la URL', async () => {
+      currentUser = { id: 1, is_platform_staff: false, permissions: ['treatment_approvals.read'], organization_business_roles: ['GENERATOR', 'GESTOR'] }
+      render(<TreatmentApprovalsListScreen initialAwaiting="me" initialPerspective="owner" />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Quitar filtro "Solo mis residuos"' }))
+      })
+
+      expect(replaceMock).toHaveBeenCalledWith('/admin/treatment-approvals?awaiting=me')
+      expect(fetchTreatmentApprovalsMock.mock.calls.at(-1)?.[0]).toMatchObject({ awaiting: 'me' })
+    })
+
+    test('"Quitar filtro" vuelve a pedir sin perspective y limpia la URL conservando el estado técnico', async () => {
+      render(<TreatmentApprovalsListScreen initialTechnicalStatus="PENDING" initialPerspective="owner" />)
+      await screen.findByText('Aceite Lubricante Usado')
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Quitar filtro "Solo mis residuos"' }))
+      })
+
+      const last = fetchTreatmentApprovalsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+      expect(last).toMatchObject({ technicalStatus: 'PENDING' })
+      expect(last.perspective).toBeUndefined()
+      expect(replaceMock).toHaveBeenCalledWith('/admin/treatment-approvals?technical_status=PENDING')
     })
   })
 })

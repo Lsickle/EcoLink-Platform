@@ -57,4 +57,22 @@ describe('UnloadReceptionsListScreen (spec 015, T032)', () => {
     render(<UnloadReceptionsListScreen />)
     expect(await screen.findByText('No hay recepciones con este filtro.')).toBeInTheDocument()
   })
+
+  // Spec 017 (T025, research R5): `?status=` desde la tarjeta "Recepciones por
+  // registrar" de Inicio (DECLARED, el mismo valor por defecto).
+  describe('estado desde la URL (spec 017 T025)', () => {
+    test('abre con el estado de la URL', async () => {
+      render(<UnloadReceptionsListScreen initialStatus="WEIGHED" />)
+
+      await waitFor(() => expect(fetchReceptionsMock).toHaveBeenCalledTimes(1))
+      expect(fetchReceptionsMock).toHaveBeenCalledWith(expect.objectContaining({ side: 'plant', status: 'WEIGHED', page: 1 }))
+      expect(screen.getByRole('combobox', { name: 'Estado' })).toHaveTextContent('Pesadas, por firmar')
+    })
+
+    test('DECLARED explícito es lo mismo que el valor por defecto', async () => {
+      render(<UnloadReceptionsListScreen initialStatus="DECLARED" />)
+
+      await waitFor(() => expect(fetchReceptionsMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'DECLARED' })))
+    })
+  })
 })

@@ -1793,33 +1793,34 @@ CREATE TABLE security_logs (
   -- FK person_id -> persons.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
 -- service_statuses: Catálogo configurable estados servicios
+-- Migración 2026_07_20_000004 (commit 6946c30). Alineado a la base real el 2026-11-18 (spec 017):
+-- Columnas reales code/name (el DDL anterior aquí, con system_code/display_name y 9 columnas más, nunca se implementó).
+-- DISCREPANCIA DOCUMENTAL sin resolver: el comentario de la migración dice que D-S15 confirmó textualmente "code, name, ...";
+-- la nota D-S15 de la sección Solicitudes de este archivo nombra la variante como system_code/display_name. Verificar en Notion (Decisiones de Reconciliación).
+-- organization_id NULL = catálogo GLOBAL (D-S02); con valor = estado personalizado de ese Gestor (patrón D-R05).
+-- is_system_status (D-S05) = fila sembrada del catálogo base, NO "no editable" (eso es blocks_editing, RN-SOL-006).
 CREATE TABLE service_statuses (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-  tenant_organization_id BIGINT NULL,
-  system_code VARCHAR(50) NOT NULL,
-  display_name VARCHAR(120) NOT NULL,
+  organization_id BIGINT NULL,                     -- NULL = global (D-S02)
+  code VARCHAR(50) NOT NULL,                       -- DRAFT, SUBMITTED, UNDER_REVIEW, INTERMEDIARY_APPROVED, APPROVED, REJECTED, SCHEDULED, IN_EXECUTION, COMPLETED, CANCELLED (ServiceStatusSeeder)
+  name VARCHAR(120) NOT NULL,
   description TEXT NULL,
   sequence_order INTEGER NOT NULL DEFAULT 0,
   is_initial_status BOOLEAN NOT NULL DEFAULT false,
   is_terminal_status BOOLEAN NOT NULL DEFAULT false,
-  is_success_status BOOLEAN NOT NULL DEFAULT false,
-  is_cancellation_status BOOLEAN NOT NULL DEFAULT false,
-  requires_approval BOOLEAN NOT NULL DEFAULT false,
-  blocks_editing BOOLEAN NOT NULL DEFAULT false,
-  triggers_notification BOOLEAN NOT NULL DEFAULT false,
   is_system_status BOOLEAN NOT NULL DEFAULT false,
-  color_hex VARCHAR(10) NULL,
-  icon_name VARCHAR(100) NULL,
-  sla_hours INTEGER NULL,
-  observations TEXT NULL,
+  blocks_editing BOOLEAN NOT NULL DEFAULT false,
   is_active BOOLEAN NOT NULL DEFAULT true,
-  metadata JSONB NULL DEFAULT {},
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  metadata JSONB NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   deleted_at TIMESTAMPTZ NULL
 );
-  -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- UNIQUE (code) WHERE organization_id IS NULL AND deleted_at IS NULL          -- service_statuses_code_unique_global
+  -- UNIQUE (organization_id, code) WHERE organization_id IS NOT NULL AND deleted_at IS NULL
+  -- FK organization_id -> organizations.id  ON DELETE CASCADE
+  -- Referenciada por waste_service_requests.service_status_id (ON DELETE RESTRICT) y organization_service_statuses.service_status_id (ON DELETE CASCADE)
 
 -- transport_route_stops: Paradas de una agrupación (GROUP) o de un recorrido (TRIP)
 -- Migraciones 2026_07_20_000017 (base), 2026_11_10_000002 (spec 012, R1/R6/R9/R12/R15) y 2026_11_11_000003 (spec 012b, tramos).

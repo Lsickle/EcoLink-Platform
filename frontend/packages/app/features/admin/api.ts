@@ -1302,6 +1302,8 @@ export async function fetchOrganizations(
     perPage?: number
     search?: string
     status?: string
+    /** Spec 017 (T031): `false` -> `active=0` (sin activar, aclaración 4). */
+    active?: boolean
     businessRole?: string
     department?: number | string
     municipality?: number | string
@@ -1314,6 +1316,7 @@ export async function fetchOrganizations(
     per_page: params.perPage,
     search: params.search,
     status: params.status,
+    active: params.active === undefined ? undefined : params.active ? 1 : 0,
     business_role: params.businessRole,
     department: params.department,
     municipality: params.municipality,
@@ -2646,9 +2649,14 @@ export async function fetchTreatmentApprovals(
     page?: number
     perPage?: number
     search?: string
-    technicalStatus?: TreatmentApprovalTechnicalStatus
+    // Spec 017: también un código que mande el backend en un enlace de Inicio.
+    technicalStatus?: TreatmentApprovalTechnicalStatus | (string & {})
     commercialStatus?: TreatmentApprovalCommercialStatus
     wasteId?: number | string
+    /** Spec 017 (T022, contracts/api.md): solo lo que espera la respuesta técnica de la organización del actor. */
+    awaiting?: 'me'
+    /** Spec 017 (`evaluations_waiting`): solo las evaluaciones de los residuos propios. */
+    perspective?: 'owner'
   } = {}
 ): Promise<Paginated<AdminTreatmentApproval>> {
   const query = buildQuery({
@@ -2658,6 +2666,8 @@ export async function fetchTreatmentApprovals(
     technical_status: params.technicalStatus,
     commercial_status: params.commercialStatus,
     waste_id: params.wasteId,
+    awaiting: params.awaiting,
+    perspective: params.perspective,
   })
   return apiFetch(`/api/admin/treatment-approvals${query}`)
 }
@@ -2932,6 +2942,10 @@ export async function fetchServiceRequests(
      * organización que programa (sin ella, lista vacía).
      */
     schedulable?: boolean
+    /** Spec 017 (T022, contracts/api.md): solo lo que espera la decisión de la organización del actor. */
+    awaiting?: 'me'
+    /** Spec 017 (aclaraciones 14–15): solo las propias del Generador (`own=1`). */
+    own?: boolean
   } = {}
 ): Promise<Paginated<AdminServiceRequest>> {
   const query = buildQuery({
@@ -2941,6 +2955,8 @@ export async function fetchServiceRequests(
     organization_id: params.organizationId,
     status: params.status,
     schedulable: params.schedulable ? 1 : undefined,
+    awaiting: params.awaiting,
+    own: params.own ? 1 : undefined,
   })
   return apiFetch(`/api/admin/service-requests${query}`)
 }
@@ -3817,6 +3833,10 @@ export async function fetchUnloadRequests(
     // sin cita vigente. `withoutReceptionSchedule` se manda como `1`.
     serviceModality?: AdminUnloadRequest['service_modality']
     withoutReceptionSchedule?: boolean
+    /** Spec 017 (T022, contracts/api.md): solo lo que espera la decisión de la organización del actor. */
+    awaiting?: 'me'
+    /** Spec 017 (aclaraciones 14–15): solo las propias del Generador (`own=1`). */
+    own?: boolean
   } = {}
 ): Promise<Paginated<AdminUnloadRequest>> {
   const query = buildQuery({
@@ -3827,6 +3847,8 @@ export async function fetchUnloadRequests(
     receiving_branch_id: params.receivingBranchId,
     service_modality: params.serviceModality,
     without_reception_schedule: params.withoutReceptionSchedule ? 1 : undefined,
+    awaiting: params.awaiting,
+    own: params.own ? 1 : undefined,
   })
   return apiFetch(`/api/admin/unload-requests${query}`)
 }
@@ -4417,6 +4439,8 @@ export async function fetchUnloadReceptions(
     side?: 'plant' | 'carrier'
     status?: 'DECLARED' | 'WEIGHED' | 'CLOSED'
     requiresConciliation?: boolean
+    /** Spec 017 (aclaración 8): con `requiresConciliation`, solo los últimos 30 días. */
+    since?: '30d'
     page?: number
     perPage?: number
   } = {}
@@ -4425,6 +4449,7 @@ export async function fetchUnloadReceptions(
     side: params.side,
     status: params.status,
     requires_conciliation: params.requiresConciliation === undefined ? undefined : params.requiresConciliation ? 1 : 0,
+    since: params.since,
     page: params.page,
     per_page: params.perPage,
   })

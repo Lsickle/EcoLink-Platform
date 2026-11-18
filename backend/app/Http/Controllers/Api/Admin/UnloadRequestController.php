@@ -68,8 +68,14 @@ class UnloadRequestController extends Controller
             // calendario -- solo autotransporte, sin cita vigente.
             'service_modality' => ['sometimes', 'nullable', Rule::in([UnloadRequest::MODALITY_COLLECTION, UnloadRequest::MODALITY_SELF_TRANSPORT])],
             'without_reception_schedule' => ['sometimes', 'boolean'],
+            // Spec 017 (T020, aclaración 6): "Esperando mi decisión".
+            'awaiting' => ['sometimes', 'string', 'in:me'],
+            // Spec 017 (T026): propias del Generador (autotransporte, aclaración 14).
+            'own' => ['sometimes', 'boolean'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
+        $awaitingMe = ($filters['awaiting'] ?? null) === 'me' && ! $actor->isPlatformStaff() && $actor->tenantOrganization !== null;
+        $ownOnly = (bool) ($filters['own'] ?? false) && ! $actor->isPlatformStaff() && $actor->tenant_organization_id !== null;
 
         $search = $filters['search'] ?? null;
         $statusCode = $filters['status'] ?? null;
@@ -80,6 +86,9 @@ class UnloadRequestController extends Controller
         $unloadRequests = UnloadRequest::query()
             // Mismo criterio que `isAccessibleBy()` (incluye el guard de tenant NULL).
             ->accessibleBy($actor)
+            // Spec 017 (T020): sobre `accessibleBy`, sin ampliar el alcance; el staff lo ignora.
+            ->when($awaitingMe, fn ($query) => $query->awaitingDecisionBy($actor->tenantOrganization))
+            ->when($ownOnly, fn ($query) => $query->ownedBy((int) $actor->tenant_organization_id))
             // Revisión de seguridad 2026-11-09 (BAJO 5, D9): para el Generador
             // que mira una UR de recorrido que no es del flujo directo el
             // filtro se ignora; si no, serviría para adivinar la planta.
@@ -89,7 +98,10 @@ class UnloadRequestController extends Controller
                     ->orWhere(fn ($query) => self::scopeMaskedGeneratorView($query, (int) $actor->tenant_organization_id)))))
             ->when($search, fn ($query) => $query->where('request_number', 'ILIKE', "%{$search}%"))
             ->when($statusCode, function ($query) use ($statusCode) {
-                $query->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', $statusCode));
+                // Spec 017 (T026): estado sintético "no final".
+                $statusCode === 'in_progress'
+                    ? $query->inProgress()
+                    : $query->whereHas('unloadRequestStatus', fn ($query) => $query->where('code', $statusCode));
             })
             ->when($serviceModality, fn ($query) => $query->where('service_modality', $serviceModality))
             // Spec 010 (FR-008): "sin cita vigente" -- una cita cancelada o un

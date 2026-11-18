@@ -12,10 +12,24 @@ import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import {
+  AWAITING_ME_FILTER,
+  AWAITING_ME_LABEL,
+  canFilterAwaitingMe,
+  initialFilterValue,
+  listFilterParams,
+  listFilterUrl,
+  withUrlOption,
+} from '../listUrlFilters'
+import { AppliedFilterNotice } from '../AppliedFilterNotice'
 
 const PER_PAGE = 15
 const SEARCH_DEBOUNCE_MS = 300
 const allFilterValue = 'all'
+
+// Etiquetas de códigos de estado que no son de un solo estado del catálogo
+// (spec 017: el backend puede enlazar con `status=in_progress`).
+const URL_STATUS_LABELS: Record<string, string> = { in_progress: 'En curso' }
 
 // `service_statuses.code` reales sembrados (D-S02, esquema-bd punto 15) --
 // catálogo GLOBAL (`is_system_status=true`), no un enum hardcodeado del
@@ -84,13 +98,28 @@ function statusBadgeVariant(code: string | undefined): 'default' | 'secondary' |
  * staff ve todas (filtro Organización opcional) -- una misma organización
  * con doble capacidad ve la UNIÓN de ambos criterios, el frontend no elige
  * cuál mostrar.
+ *
+ * Spec 017 (T022, aclaración 6): `initialAwaiting` / `initialStatus` vienen de
+ * `?awaiting=me` / `?status=` (tarjetas de Inicio). "Esperando mi decisión" es
+ * una opción más del filtro, solo para Gestor/Subgestor. `?status=` acepta
+ * cualquier código (p. ej. uno nuevo del backend) y lo agrega al filtro.
  */
-export function ServiceRequestsListScreen() {
+export function ServiceRequestsListScreen({
+  initialStatus,
+  initialAwaiting,
+  initialOwn = false,
+}: { initialStatus?: string; initialAwaiting?: 'me'; initialOwn?: boolean } = {}) {
   const router = useRouter()
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('service_requests.read')
   const isPlatformStaff = Boolean(user?.is_platform_staff)
-  const statusFilterOptions = statusFilterOptionsFor(isPlatformStaff, user?.organization_business_roles ?? [])
+  const canAwait = canFilterAwaitingMe(user)
+  const [baseAll, ...baseStatuses] = statusFilterOptionsFor(isPlatformStaff, user?.organization_business_roles ?? [])
+  const statusFilterOptions = withUrlOption(
+    [baseAll!, ...(canAwait ? [{ value: AWAITING_ME_FILTER, label: AWAITING_ME_LABEL }] : []), ...baseStatuses],
+    initialStatus,
+    URL_STATUS_LABELS
+  )
 
   const [serviceRequests, setServiceRequests] = useState<AdminServiceRequest[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -100,7 +129,9 @@ export function ServiceRequestsListScreen() {
   const [search, setSearch] = useState('')
   const [organizationFilterId, setOrganizationFilterId] = useState<number | null>(null)
   const [organizationFilterLabel, setOrganizationFilterLabel] = useState<string | null>(null)
-  const [statusFilter, setStatusFilter] = useState(allFilterValue)
+  const [statusFilter, setStatusFilter] = useState(() => initialFilterValue({ awaiting: initialAwaiting, status: initialStatus, canAwait }))
+  // Spec 017 (aclaraciones 14–15): `?own=1` desde "en curso" de Inicio.
+  const [ownOnly, setOwnOnly] = useState(initialOwn)
 
   const [page, setPage] = useState(1)
   const [lastPage, setLastPage] = useState(1)
@@ -123,7 +154,8 @@ export function ServiceRequestsListScreen() {
       perPage: PER_PAGE,
       search: search || undefined,
       organizationId: isPlatformStaff && organizationFilterId ? organizationFilterId : undefined,
-      status: statusFilter === allFilterValue ? undefined : statusFilter,
+      ...listFilterParams(statusFilter),
+      ...(ownOnly ? { own: true } : {}),
     })
       .then((result) => {
         if (cancelled) return
@@ -142,7 +174,7 @@ export function ServiceRequestsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, statusFilter])
+  }, [isAuthorized, page, search, isPlatformStaff, organizationFilterId, statusFilter, ownOnly])
 
   if (!isAuthorized) {
     return (
@@ -207,6 +239,17 @@ export function ServiceRequestsListScreen() {
         </div>
         <Button onClick={() => router.push('/admin/service-requests/new')}>+ Nueva Solicitud</Button>
       </div>
+
+      {ownOnly && (
+        <AppliedFilterNotice
+          label="Solo las mías"
+          onClear={() => {
+            setOwnOnly(false)
+            setPage(1)
+            router.replace(listFilterUrl('/admin/service-requests', statusFilter))
+          }}
+        />
+      )}
 
       {loadError && (
         <p className="text-sm text-destructive" role="alert">

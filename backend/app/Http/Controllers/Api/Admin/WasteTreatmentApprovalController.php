@@ -100,6 +100,18 @@ class WasteTreatmentApprovalController extends Controller
         Gate::authorize('viewAny', WasteTreatmentApproval::class);
         $actor = $request->user();
 
+        // Spec 017 (T020, aclaración 6): "Esperando mi decisión".
+        // Spec 017 (T027): `perspective=owner` deja solo las filas que el
+        // actor ve como dueño del residuo (organización con dos perspectivas).
+        $request->validate([
+            'awaiting' => ['sometimes', 'string', 'in:me'],
+            'perspective' => ['sometimes', 'string', 'in:owner'],
+            // Hallazgo #7 (revisión T033): tope de página.
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        $awaitingMe = $request->input('awaiting') === 'me' && ! $actor->isPlatformStaff() && $actor->tenantOrganization !== null;
+        $ownerPerspective = $request->input('perspective') === 'owner' && ! $actor->isPlatformStaff() && $actor->tenant_organization_id !== null;
+
         $search = $request->input('search');
         $technicalStatus = $request->input('technical_status');
         $commercialStatus = $request->input('commercial_status');
@@ -120,16 +132,15 @@ class WasteTreatmentApprovalController extends Controller
         // ve como evaluador (GESTOR > INTERMEDIARY > OWNER).
         // `IS DISTINCT FROM`: las columnas del intermediario suelen ser NULL y
         // un NOT (... OR NULL) descartaría la fila.
-        $ownerOnly = fn ($query) => $query
-            ->whereRaw('organization_id IS DISTINCT FROM ?', [$tenantId])
-            ->whereRaw('forwarded_by_organization_id IS DISTINCT FROM ?', [$tenantId])
-            ->whereRaw('delegated_by_organization_id IS DISTINCT FROM ?', [$tenantId])
-            ->whereHas('waste', fn ($query) => $query->where('organization_id', $tenantId));
+        $ownerOnly = fn ($query) => $query->ownedOnlyBy((int) $tenantId);
 
         $approvals = WasteTreatmentApproval::query()
             ->when(! $actor->isPlatformStaff(), fn ($query) => $query->where(fn ($query) => $query
                 ->where(fn ($query) => $evaluatorSide($query))
                 ->orWhereHas('waste', fn ($query) => $query->where('organization_id', $tenantId))))
+            // Spec 017 (T020): sobre el alcance del listado; el staff lo ignora.
+            ->when($awaitingMe, fn ($query) => $query->awaitingTechnicalResponseBy($actor->tenantOrganization))
+            ->when($ownerPerspective, fn ($query) => $query->where(fn ($query) => $ownerOnly($query)))
             ->when($search, function ($query) use ($search) {
                 $query->whereHas('waste', function ($query) use ($search) {
                     $query->where('name', 'ILIKE', "%{$search}%")->orWhere('code', 'ILIKE', "%{$search}%");

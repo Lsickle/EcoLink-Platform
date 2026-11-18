@@ -353,5 +353,17 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('manifest-resend', fn (Request $request) => Limit::perMinute(6)
             ->by('manifest-resend:'.($request->user()?->id ?? $request->ip()))
             ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Espere un momento antes de reenviar.'], 429, $headers)));
+
+        // Spec 017 (T034, aclaración 21): recalcular el resumen de Inicio
+        // (`refresh=1`) pasa por todas las tarjetas; sin `refresh` se sirve de
+        // la caché y no gasta este balde.
+        RateLimiter::for('home-summary-refresh', fn (Request $request) => $request->boolean('refresh')
+            ? Limit::perMinute(10)->by('home-summary-refresh:'.($request->user()?->id ?? $request->ip()))
+                ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Ya actualizó el resumen varias veces. Espere un momento e intente de nuevo.'], 429, $headers))
+            : Limit::none());
+        // Spec 017 (T034, aclaración 21, hallazgo de la revisión T033): tope
+        // general de la API autenticada, por usuario (IP si no hay sesión).
+        RateLimiter::for('api-authenticated', fn (Request $request) => Limit::perMinute(300)
+            ->by('api-authenticated:'.($request->user()?->id ?? $request->ip())));
     }
 }

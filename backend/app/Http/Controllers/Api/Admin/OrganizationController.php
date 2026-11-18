@@ -118,7 +118,13 @@ class OrganizationController extends Controller
         abort_unless($request->user()->isPlatformStaff(), 403, 'Solo el staff de la plataforma puede gestionar organizaciones.');
 
         // Tope de longitud (hallazgo J, especialista-seguridad, 2026-11-03).
-        $request->validate(['search' => ['nullable', 'string', 'max:100']]);
+        // Spec 017 (T029, aclaración 4): `active` (booleano) combinable con `status`.
+        $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'active' => ['sometimes', 'boolean'],
+            // Hallazgo #5 (revisión T033): `status[]=x` daba 500.
+            'status' => ['sometimes', 'nullable', 'string', 'max:30'],
+        ]);
 
         $search = $request->input('search');
         $status = $request->input('status');
@@ -151,7 +157,8 @@ class OrganizationController extends Controller
                         ->when(TaxIdNormalizer::searchKey($search), fn ($query, $taxIdKey) => $query->orWhere('tax_id', 'ILIKE', "%{$taxIdKey}%"));
                 });
             })
-            ->when($status, fn ($query) => $query->whereHas('status', fn ($query) => $query->where('code', $status)))
+            ->when($status, fn ($query) => $query->withStatusCode($status))
+            ->when($request->has('active'), fn ($query) => $query->where('is_active', $request->boolean('active')))
             ->when(
                 $businessRole,
                 fn ($query) => $query->whereHas(

@@ -215,4 +215,41 @@ describe('CollectionRouteBoardScreen (US2, R10)', () => {
     expect(within(section).getByRole('link', { name: /RUTA-S-1/ })).toHaveAttribute('href', '/admin/collection-routes/70')
     expect(within(section).getByText('Solo lectura')).toBeInTheDocument()
   })
+
+  // Spec 017 (T015, research R5): la tarjeta "Por programar" de Inicio enlaza
+  // con `?panel=pending`; el Planificador lleva al panel de pendientes.
+  describe('panel de pendientes desde la URL (spec 017 T015)', () => {
+    const scrollIntoViewMock = vi.fn()
+
+    beforeEach(() => {
+      scrollIntoViewMock.mockReset()
+      Element.prototype.scrollIntoView = scrollIntoViewMock
+    })
+
+    test('con initialPanel="pending" lleva la vista al panel de pendientes', async () => {
+      render(<CollectionRouteBoardScreen initialDate="2026-11-12" initialPanel="pending" />)
+
+      const panel = await screen.findByTestId('pending-panel')
+      const section = screen.getByRole('region', { name: 'Recolecciones pendientes' })
+      expect(section).toContainElement(panel)
+      await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1))
+      expect(scrollIntoViewMock.mock.contexts[0]).toBe(section)
+    })
+
+    test('sin el parámetro no mueve la vista', async () => {
+      render(<CollectionRouteBoardScreen initialDate="2026-11-12" />)
+
+      await screen.findByTestId('pending-panel')
+      expect(scrollIntoViewMock).not.toHaveBeenCalled()
+    })
+
+    test('recargar el tablero no vuelve a mover la vista', async () => {
+      render(<CollectionRouteBoardScreen initialDate="2026-11-12" initialPanel="pending" />)
+      await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Día siguiente' }))
+      await waitFor(() => expect(fetchBoardMock).toHaveBeenLastCalledWith({ date: '2026-11-13', organizationId: undefined }))
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1)
+    })
+  })
 })

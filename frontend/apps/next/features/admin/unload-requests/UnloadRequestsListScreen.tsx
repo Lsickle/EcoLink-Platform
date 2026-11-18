@@ -11,10 +11,24 @@ import { fetchUnloadRequests, type AdminUnloadRequest } from 'app/features/admin
 import { formatDate } from 'app/features/admin/formatDate'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import {
+  AWAITING_ME_FILTER,
+  AWAITING_ME_LABEL,
+  canFilterAwaitingMe,
+  initialFilterValue,
+  listFilterParams,
+  listFilterUrl,
+  withUrlOption,
+} from '../listUrlFilters'
+import { AppliedFilterNotice } from '../AppliedFilterNotice'
 
 const PER_PAGE = 15
 const SEARCH_DEBOUNCE_MS = 300
 const allFilterValue = 'all'
+
+// Etiquetas de códigos de estado que no son de un solo estado del catálogo
+// (spec 017: el backend puede enlazar con `status=in_progress`).
+const URL_STATUS_LABELS: Record<string, string> = { in_progress: 'En curso' }
 
 // `unload_request_statuses.code` reales sembrados (`UnloadRequestStatusSeeder`,
 // D-PRG-02) -- grafo grueso, sin agregado por ítems. Spec 009 suma
@@ -70,11 +84,28 @@ const STATUS_BADGE_CLASS: Record<string, string> = {
  * `fetchUnloadRequests()`): el acceso DUAL NO simétrico ya lo resuelve el
  * backend por `carrier_organization_id`/`receivingBranch.organization_id`
  * del propio actor (`UnloadRequestPolicy`).
+ *
+ * Spec 017 (T022, aclaración 6): `initialAwaiting` / `initialStatus` vienen de
+ * `?awaiting=me` / `?status=` (tarjetas de Inicio). "Esperando mi decisión" es
+ * una opción más del filtro, solo para Gestor/Subgestor; en cadena le cuenta al
+ * Subgestor antes que al Gestor (spec 009, lo decide el backend). `?status=`
+ * acepta cualquier código y lo agrega al filtro.
  */
-export function UnloadRequestsListScreen() {
+export function UnloadRequestsListScreen({
+  initialStatus,
+  initialAwaiting,
+  initialOwn = false,
+}: { initialStatus?: string; initialAwaiting?: 'me'; initialOwn?: boolean } = {}) {
   const router = useRouter()
   const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('unload_requests.read')
+  const canAwait = canFilterAwaitingMe(user)
+  const [baseAll, ...baseStatuses] = STATUS_FILTER_OPTIONS
+  const statusFilterOptions = withUrlOption(
+    [baseAll!, ...(canAwait ? [{ value: AWAITING_ME_FILTER, label: AWAITING_ME_LABEL }] : []), ...baseStatuses],
+    initialStatus,
+    URL_STATUS_LABELS
+  )
   // FR-002 (spec 009): el botón solo con permiso de creación.
   const canCreate = (user?.permissions ?? []).includes('unload_requests.create')
 
@@ -84,7 +115,9 @@ export function UnloadRequestsListScreen() {
 
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState(allFilterValue)
+  const [statusFilter, setStatusFilter] = useState(() => initialFilterValue({ awaiting: initialAwaiting, status: initialStatus, canAwait }))
+  // Spec 017 (aclaraciones 14–15): `?own=1` desde "en curso" de Inicio.
+  const [ownOnly, setOwnOnly] = useState(initialOwn)
 
   const [page, setPage] = useState(1)
   const [lastPage, setLastPage] = useState(1)
@@ -106,7 +139,8 @@ export function UnloadRequestsListScreen() {
       page,
       perPage: PER_PAGE,
       search: search || undefined,
-      status: statusFilter === allFilterValue ? undefined : statusFilter,
+      ...listFilterParams(statusFilter),
+      ...(ownOnly ? { own: true } : {}),
     })
       .then((result) => {
         if (cancelled) return
@@ -125,7 +159,7 @@ export function UnloadRequestsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, statusFilter])
+  }, [isAuthorized, page, search, statusFilter, ownOnly])
 
   if (!isAuthorized) {
     return (
@@ -148,7 +182,7 @@ export function UnloadRequestsListScreen() {
             aria-label="Buscar solicitudes de descargue"
           />
           <Select
-            items={STATUS_FILTER_OPTIONS}
+            items={statusFilterOptions}
             value={statusFilter}
             onValueChange={(value) => {
               if (!value) return
@@ -160,7 +194,7 @@ export function UnloadRequestsListScreen() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {STATUS_FILTER_OPTIONS.map((option) => (
+              {statusFilterOptions.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
@@ -172,6 +206,17 @@ export function UnloadRequestsListScreen() {
           <Button onClick={() => router.push('/admin/unload-requests/new')}>Nueva solicitud de descargue</Button>
         )}
       </div>
+
+      {ownOnly && (
+        <AppliedFilterNotice
+          label="Solo las mías"
+          onClear={() => {
+            setOwnOnly(false)
+            setPage(1)
+            router.replace(listFilterUrl('/admin/unload-requests', statusFilter))
+          }}
+        />
+      )}
 
       {loadError && (
         <p className="text-sm text-destructive" role="alert">

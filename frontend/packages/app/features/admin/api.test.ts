@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { downloadWasteBulkImportTemplate } from './api'
+import { downloadWasteBulkImportTemplate, fetchOrganizations, fetchServiceRequests, fetchTreatmentApprovals, fetchUnloadRequests } from './api'
 
 // Respuesta mínima de `fetch` (el `Response` de Node no acepta el `Blob` de jsdom).
 function fakeResponse(status: number, body: unknown = null) {
@@ -521,5 +521,104 @@ describe('Decisión de la Solicitud de Cargue (spec 011)', () => {
     const api = await import('./api')
     expect('approveServiceRequestItem' in api).toBe(false)
     expect('rejectServiceRequestItem' in api).toBe(false)
+  })
+})
+
+// Spec 017 (T031, contracts/api.md): `active=0` en el listado de organizaciones
+// (organizaciones por revisar: Prospecto sin activar, aclaración 4).
+describe('fetchOrganizations con active (spec 017 T031)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [], kpis: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  const lastSearch = () => new URL(String(fetchMock.mock.calls.at(-1)?.[0])).searchParams
+
+  test('active: false manda active=0 junto con el estado', async () => {
+    await fetchOrganizations({ status: 'PRO', active: false })
+    expect(lastSearch().get('status')).toBe('PRO')
+    expect(lastSearch().get('active')).toBe('0')
+  })
+
+  test('sin active no manda el parámetro', async () => {
+    await fetchOrganizations({ status: 'PRO' })
+    expect(lastSearch().has('active')).toBe(false)
+  })
+})
+
+// Spec 017 (T022, contracts/api.md, aclaración 6): `awaiting=me` en los tres
+// listados de "por aprobar / por responder".
+describe('awaiting=me en los listados (spec 017 T022)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  const lastUrl = () => new URL(String(fetchMock.mock.calls.at(-1)?.[0]))
+
+  test.each([
+    ['service-requests', () => fetchServiceRequests({ awaiting: 'me' }), () => fetchServiceRequests({})],
+    ['unload-requests', () => fetchUnloadRequests({ awaiting: 'me' }), () => fetchUnloadRequests({})],
+    ['treatment-approvals', () => fetchTreatmentApprovals({ awaiting: 'me' }), () => fetchTreatmentApprovals({})],
+  ] as const)('%s manda awaiting=me solo si se pide', async (path, withAwaiting, without) => {
+    await withAwaiting()
+    expect(lastUrl().pathname).toBe(`/api/admin/${path}`)
+    expect(lastUrl().searchParams.get('awaiting')).toBe('me')
+
+    await without()
+    expect(lastUrl().searchParams.has('awaiting')).toBe(false)
+  })
+})
+
+// Spec 017 (aclaraciones 14–15): `own=1` en Cargue y Descargue, y
+// `perspective=owner` + `technical_status` libre en Evaluaciones.
+describe('own y perspective en los listados (spec 017)', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  const lastSearch = () => new URL(String(fetchMock.mock.calls.at(-1)?.[0])).searchParams
+
+  test.each([
+    ['service-requests', () => fetchServiceRequests({ status: 'in_progress', own: true }), () => fetchServiceRequests({})],
+    ['unload-requests', () => fetchUnloadRequests({ status: 'in_progress', own: true }), () => fetchUnloadRequests({})],
+  ] as const)('%s manda own=1 solo si se pide', async (_path, withOwn, without) => {
+    await withOwn()
+    expect(lastSearch().get('own')).toBe('1')
+    expect(lastSearch().get('status')).toBe('in_progress')
+
+    await without()
+    expect(lastSearch().has('own')).toBe(false)
+  })
+
+  test('treatment-approvals manda perspective=owner y el estado técnico tal cual', async () => {
+    await fetchTreatmentApprovals({ technicalStatus: 'PENDING', perspective: 'owner' })
+    expect(lastSearch().get('perspective')).toBe('owner')
+    expect(lastSearch().get('technical_status')).toBe('PENDING')
+
+    await fetchTreatmentApprovals({})
+    expect(lastSearch().has('perspective')).toBe(false)
   })
 })

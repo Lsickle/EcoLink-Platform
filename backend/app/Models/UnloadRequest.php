@@ -287,6 +287,52 @@ class UnloadRequest extends Model
         );
     }
 
+    /** Spec 017 (T026, aclaración 9): estados que ya no están "en curso" (APPROVED sí lo está). */
+    public const NOT_IN_PROGRESS_STATUSES = ['RECEIVED', 'EXTERNAL_CLOSED', 'REJECTED', 'CANCELLED'];
+
+    /** Spec 017 (T026): `status=in_progress` -- cualquier estado no final, Borradores incluidos. */
+    public function scopeInProgress(Builder $query): void
+    {
+        $query->whereHas('unloadRequestStatus', fn ($query) => $query->whereNotIn('code', self::NOT_IN_PROGRESS_STATUSES));
+    }
+
+    /**
+     * Spec 017 (T026, aclaración 14, `own=1`): las del Generador -- autotransporte
+     * con su organización como transportador (spec 009 R5).
+     */
+    public function scopeOwnedBy(Builder $query, int $organizationId): void
+    {
+        $query->where('carrier_organization_id', $organizationId)->where('service_modality', self::MODALITY_SELF_TRANSPORT);
+    }
+
+    /**
+     * Spec 017 (T018, research R4): solicitudes cuyo decisor pendiente es
+     * `$organization` -- la regla de {@see self::pendingDeciderOrganizationId()}
+     * en SQL (equivalencia probada en `UnloadRequestAwaitingTest`):
+     *   - SUBMITTED de dos pasos (destinatario distinto del dueño de la sede
+     *     receptora): el destinatario (Subgestor, spec 009);
+     *   - SUBMITTED de un paso o INTERMEDIARY_APPROVED: el dueño de la sede receptora.
+     */
+    public function scopeAwaitingDecisionBy(Builder $query, Organization $organization): void
+    {
+        $organizationId = $organization->id;
+        $hasStatus = fn (string $code) => fn ($query) => $query->where('code', $code);
+        $twoStep = fn ($query) => $query
+            ->whereNotNull('target_organization_id')
+            ->whereNot(fn ($query) => $query->whereHas('receivingBranch', fn ($query) => $query->whereColumn('branches.organization_id', 'unload_requests.target_organization_id')));
+        $plantOwnedBy = fn ($query) => $query->whereHas('receivingBranch', fn ($query) => $query->where('organization_id', $organizationId));
+
+        $query->where(fn ($query) => $query
+            ->where(fn ($query) => $query
+                ->whereHas('unloadRequestStatus', $hasStatus('SUBMITTED'))
+                ->where(fn ($query) => $query
+                    ->where(fn ($query) => $twoStep($query)->where('target_organization_id', $organizationId))
+                    ->orWhere(fn ($query) => $query->whereNot(fn ($query) => $twoStep($query))->where($plantOwnedBy))))
+            ->orWhere(fn ($query) => $query
+                ->whereHas('unloadRequestStatus', $hasStatus('INTERMEDIARY_APPROVED'))
+                ->where($plantOwnedBy)));
+    }
+
     /**
      * `isAccessibleBy()` en SQL (la usan `UnloadRequestController::index()`
      * y, revisión de código spec 015 hallazgo 4, los listados de la planta en

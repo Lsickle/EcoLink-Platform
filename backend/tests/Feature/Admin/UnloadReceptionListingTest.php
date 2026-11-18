@@ -145,3 +145,42 @@ test('hallazgo 5: los tres listados hacen el mismo número de consultas con 1 fi
 
     expect($withFour)->toBe($withOne);
 });
+
+// Spec 017 (T012, contracts/api.md, aclaraciones 3 y 8): `since=30d` en la
+// lista del transportador limita la conciliación a los descargues de los
+// últimos 30 días; sin el parámetro, la lista no cambia.
+
+test('spec 017 T012 aclaración 8: since solo acepta 30d; otro valor -> 422', function () {
+    foreach (['7d', '30', 'all'] as $value) {
+        $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier&requires_conciliation=1&since='.$value)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('since');
+    }
+});
+
+test('spec 017 T012 aclaración 3: since=30d deja solo los descargues fuera de tolerancia pesados en los últimos 30 días; sin el parámetro, todos', function () {
+    $recent = urlReception($this, overrides: ['requires_conciliation' => true, 'weighed_at' => now()->subDays(29)]);
+    $today = urlReception($this, overrides: ['requires_conciliation' => true, 'weighed_at' => now()]);
+    urlReception($this, overrides: ['requires_conciliation' => true, 'weighed_at' => now()->subDays(31)]);
+    urlReception($this, overrides: ['requires_conciliation' => false, 'weighed_at' => now()]);
+
+    $windowed = $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier&requires_conciliation=1&since=30d')->assertOk()
+        ->assertJsonPath('meta.total', 2);
+    expect(collect($windowed->json('data'))->pluck('id')->all())->toEqualCanonicalizing([$recent->id, $today->id]);
+
+    $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier&requires_conciliation=1')->assertOk()
+        ->assertJsonPath('meta.total', 3);
+    $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier')->assertOk()
+        ->assertJsonPath('meta.total', 4);
+});
+
+test('spec 017 T036a: since solo vale del lado del transportador; en el lado planta da 422', function () {
+    $this->actingAs($this->plantUser)->getJson('/api/admin/unload-receptions?side=plant&since=30d')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('since');
+    // Por defecto la planta (con `unload_receptions.weigh`) cae en el lado planta: también 422.
+    $this->actingAs($this->plantUser)->getJson('/api/admin/unload-receptions?since=30d')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('since');
+    $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier&since=30d')->assertOk();
+});

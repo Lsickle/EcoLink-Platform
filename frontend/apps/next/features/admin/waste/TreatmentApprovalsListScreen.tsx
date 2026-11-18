@@ -12,8 +12,10 @@ import {
   type TreatmentApprovalCommercialStatus,
   type TreatmentApprovalTechnicalStatus,
 } from 'app/features/admin/api'
-import { useRequireAuth } from 'app/provider/auth'
+import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { AWAITING_ME_FILTER, AWAITING_ME_LABEL, canFilterAwaitingMe, listFilterUrl, withUrlOption } from '../listUrlFilters'
+import { AppliedFilterNotice } from '../AppliedFilterNotice'
 import {
   COMMERCIAL_STATUS_LABELS,
   CommercialStatusBadge,
@@ -98,9 +100,30 @@ function PartyLine({ party, children }: { party: string; children: React.ReactNo
 // ya devuelve `waste.organization: null` para esos casos (ver
 // `WasteTreatmentApprovalController::maskForwardedWasteOrganization()`), el
 // dato NO se pierde en base de datos, solo no se expone a este actor.
-export function TreatmentApprovalsListScreen() {
+//
+// Spec 017 (T022, aclaración 6): `initialAwaiting` viene de `?awaiting=me`
+// (tarjeta "Evaluaciones por responder"): "Esperando mi decisión" es una opción
+// del filtro técnico, solo para Gestor/Subgestor (lo que espera su respuesta
+// técnica lo decide el backend).
+//
+// Spec 017 (`evaluations_waiting`): `initialTechnicalStatus` (cualquier código
+// que mande el backend) e `initialPerspective` vienen de `?technical_status=` y
+// `?perspective=owner`; "Solo mis residuos" se ve como filtro aplicado.
+export function TreatmentApprovalsListScreen({
+  initialAwaiting,
+  initialTechnicalStatus,
+  initialPerspective,
+}: { initialAwaiting?: 'me'; initialTechnicalStatus?: string; initialPerspective?: 'owner' } = {}) {
   const router = useRouter()
+  const { user } = useAuth()
   const { isAuthorized } = useRequireAuth('treatment_approvals.read')
+  const canAwait = canFilterAwaitingMe(user)
+  const [technicalAll, ...technicalStatuses] = technicalFilterOptions
+  const technicalOptions = withUrlOption(
+    [technicalAll!, ...(canAwait ? [{ value: AWAITING_ME_FILTER, label: AWAITING_ME_LABEL }] : []), ...technicalStatuses],
+    initialTechnicalStatus,
+    TECHNICAL_STATUS_LABELS as Record<string, string>
+  )
 
   const [approvals, setApprovals] = useState<AdminTreatmentApproval[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -108,7 +131,10 @@ export function TreatmentApprovalsListScreen() {
 
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
-  const [technicalStatusFilter, setTechnicalStatusFilter] = useState(allFilterValue)
+  const [technicalStatusFilter, setTechnicalStatusFilter] = useState(() =>
+    initialAwaiting === 'me' && canAwait ? AWAITING_ME_FILTER : (initialTechnicalStatus ?? allFilterValue)
+  )
+  const [ownerOnly, setOwnerOnly] = useState(initialPerspective === 'owner')
   const [commercialStatusFilter, setCommercialStatusFilter] = useState(allFilterValue)
 
   const [page, setPage] = useState(1)
@@ -131,7 +157,12 @@ export function TreatmentApprovalsListScreen() {
       page,
       perPage: PER_PAGE,
       search: search || undefined,
-      technicalStatus: technicalStatusFilter === allFilterValue ? undefined : (technicalStatusFilter as TreatmentApprovalTechnicalStatus),
+      technicalStatus:
+        technicalStatusFilter === allFilterValue || technicalStatusFilter === AWAITING_ME_FILTER
+          ? undefined
+          : (technicalStatusFilter as TreatmentApprovalTechnicalStatus),
+      ...(technicalStatusFilter === AWAITING_ME_FILTER ? { awaiting: 'me' as const } : {}),
+      ...(ownerOnly ? { perspective: 'owner' as const } : {}),
       commercialStatus: commercialStatusFilter === allFilterValue ? undefined : (commercialStatusFilter as TreatmentApprovalCommercialStatus),
     })
       .then((result) => {
@@ -151,7 +182,7 @@ export function TreatmentApprovalsListScreen() {
     return () => {
       cancelled = true
     }
-  }, [isAuthorized, page, search, technicalStatusFilter, commercialStatusFilter])
+  }, [isAuthorized, page, search, technicalStatusFilter, commercialStatusFilter, ownerOnly])
 
   if (!isAuthorized) {
     return (
@@ -182,7 +213,7 @@ export function TreatmentApprovalsListScreen() {
           aria-label="Buscar evaluaciones de residuos"
         />
         <Select
-          items={technicalFilterOptions}
+          items={technicalOptions}
           value={technicalStatusFilter}
           onValueChange={(value) => {
             if (!value) return
@@ -194,7 +225,7 @@ export function TreatmentApprovalsListScreen() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {technicalFilterOptions.map((option) => (
+            {technicalOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
@@ -222,6 +253,18 @@ export function TreatmentApprovalsListScreen() {
           </SelectContent>
         </Select>
       </div>
+
+      {ownerOnly && (
+        <AppliedFilterNotice
+          label="Solo mis residuos"
+          onClear={() => {
+            setOwnerOnly(false)
+            setPage(1)
+            // Conserva "Esperando mi decisión" o el estado técnico (hallazgo T036a).
+            router.replace(listFilterUrl('/admin/treatment-approvals', technicalStatusFilter, 'technical_status'))
+          }}
+        />
+      )}
 
       {loadError && (
         <p className="text-sm text-destructive" role="alert">

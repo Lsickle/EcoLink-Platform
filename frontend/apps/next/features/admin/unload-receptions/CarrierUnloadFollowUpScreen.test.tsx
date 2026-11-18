@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { CarrierUnloadFollowUpScreen } from './CarrierUnloadFollowUpScreen'
 import { plantReception } from './receptionTestFixtures'
@@ -14,6 +14,11 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     fetchUnloadReceptions: (...args: unknown[]) => receptionsMock(...args),
   }
 })
+
+const replaceMock = vi.fn()
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), replace: replaceMock }),
+}))
 
 const requireAuthMock = vi.fn()
 vi.mock('app/provider/auth', () => ({
@@ -96,5 +101,42 @@ describe('CarrierUnloadFollowUpScreen (spec 015, T035)', () => {
     render(<CarrierUnloadFollowUpScreen />)
     expect(await screen.findByText('No hay remanentes pendientes de descargue.')).toBeInTheDocument()
     expect(await screen.findByText('No hay descargues pendientes de conciliación.')).toBeInTheDocument()
+  })
+
+  // Spec 017 (T016, aclaración 8): la tarjeta "Descargues por resolver" de
+  // Inicio enlaza con `?since=30d`; la vista lo respeta y avisa que está
+  // filtrada. Desde el menú (sin el parámetro) sigue mostrando todo.
+  describe('ventana de 30 días desde Inicio (spec 017 T016)', () => {
+    test('con initialSince="30d" pide la conciliación de los últimos 30 días y lo indica', async () => {
+      render(<CarrierUnloadFollowUpScreen initialSince="30d" />)
+
+      await waitFor(() =>
+        expect(receptionsMock).toHaveBeenCalledWith({ side: 'carrier', requiresConciliation: true, since: '30d', perPage: 50 })
+      )
+      const conciliation = await screen.findByRole('region', { name: 'Pendientes de conciliación' })
+      expect(within(conciliation).getByText('Últimos 30 días')).toBeInTheDocument()
+      expect(within(conciliation).getByRole('button', { name: 'Ver todos' })).toBeInTheDocument()
+      // Los remanentes no tienen ventana (aclaración 3).
+      expect(pendingMock).toHaveBeenCalledWith({ perPage: 50 })
+    })
+
+    test('"Ver todos" quita la ventana, vuelve a pedir sin ella y limpia la URL', async () => {
+      render(<CarrierUnloadFollowUpScreen initialSince="30d" />)
+      const conciliation = await screen.findByRole('region', { name: 'Pendientes de conciliación' })
+
+      fireEvent.click(within(conciliation).getByRole('button', { name: 'Ver todos' }))
+
+      await waitFor(() => expect(receptionsMock).toHaveBeenLastCalledWith({ side: 'carrier', requiresConciliation: true, perPage: 50 }))
+      expect(replaceMock).toHaveBeenCalledWith('/admin/unload-receptions/carrier')
+      expect(within(conciliation).queryByText('Últimos 30 días')).not.toBeInTheDocument()
+    })
+
+    test('desde el menú (sin el parámetro) no hay ventana ni aviso', async () => {
+      render(<CarrierUnloadFollowUpScreen />)
+      const conciliation = await screen.findByRole('region', { name: 'Pendientes de conciliación' })
+
+      await waitFor(() => expect(receptionsMock).toHaveBeenCalledWith({ side: 'carrier', requiresConciliation: true, perPage: 50 }))
+      expect(within(conciliation).queryByText('Últimos 30 días')).not.toBeInTheDocument()
+    })
   })
 })
