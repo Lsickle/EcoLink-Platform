@@ -71,6 +71,11 @@ export type SidebarModuleCode =
   | "CERTIFICADOS"
   | "ADMINISTRACION"
 
+// Vistas antiguas de programación suelta (anteriores al planificador de
+// recorridos, spec 012): se conservan sin cambios, solo con el ícono en azul
+// grisáceo para distinguirlas (pedido del usuario, 2026-11-17).
+const LEGACY_SCHEDULING_ICON_COLOR = "--sidebar-legacy-programacion"
+
 export type SidebarNavItem = {
   title: string
   url: string
@@ -285,6 +290,7 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/transport-schedules",
         icon: <TruckIcon />,
         permission: "transport_schedules.read",
+        iconColorVar: LEGACY_SCHEDULING_ICON_COLOR,
       },
       // Spec 012 (FR-034): planificador de recorridos de recolección, para
       // Administrador y Logística de la organización que programa.
@@ -308,6 +314,7 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/transport-schedules/dispatch-board",
         icon: <MapIcon />,
         permission: "transport_routes.read",
+        iconColorVar: LEGACY_SCHEDULING_ICON_COLOR,
       },
       // Calendario de programación (shell de UI, 2026-09-28) -- mismo
       // permiso que exige TransportScheduleCalendarScreen (`useRequireAuth`).
@@ -316,6 +323,7 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/transport-schedules/calendar",
         icon: <CalendarDaysIcon />,
         permission: "transport_schedules.create",
+        iconColorVar: LEGACY_SCHEDULING_ICON_COLOR,
       },
       // "Programación por Localidad" (mapa de Bogotá, 2026-09-30) -- vista
       // de solo lectura, gateada por `transport_schedules.read` (mismo
@@ -326,6 +334,7 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/transport-schedules/locality-map",
         icon: <MapPinnedIcon />,
         permission: "transport_schedules.read",
+        iconColorVar: LEGACY_SCHEDULING_ICON_COLOR,
       },
       // Módulo Manifiesto de Cargue, Fase 3.
       {

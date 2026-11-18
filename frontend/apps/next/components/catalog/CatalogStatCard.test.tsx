@@ -44,6 +44,15 @@ describe('CatalogStatCard', () => {
     expect(screen.getByTestId('catalog-stat-card')).toHaveClass(expectedClass)
   })
 
+  // Más color (pedido del usuario, 2026-11-17, "la aplicación se ve muy
+  // blanca"): tinte de fondo de su color e ícono sobre una ficha de color.
+  test('lleva el tinte de su color y el ícono sobre una ficha de color', () => {
+    render(<CatalogStatCard value={1} label="Activos" colorVariant="blue" icon={<span data-testid="stat-icon" />} />)
+
+    expect(screen.getByTestId('catalog-stat-card')).toHaveClass('bg-blue-500/5')
+    expect(screen.getByTestId('stat-icon').parentElement).toHaveClass('bg-blue-500/15', 'rounded-md')
+  })
+
   // Fichas de un clic (pedido del usuario, 2026-11-03): con `onSelect` la
   // ficha es un botón que filtra la lista, y se ve claramente seleccionada.
   describe('seleccionable', () => {

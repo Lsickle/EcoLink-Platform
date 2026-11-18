@@ -156,37 +156,41 @@ body {
 }
 
 :root {
+  /* Tinte de marca (pedido del usuario, 2026-11-17, "la aplicación se ve muy
+     blanca"): fondo, bordes, muted/accent y sidebar con un tinte verde muy
+     suave (hue 165, el del --primary); las tarjetas siguen blancas encima
+     para separar capas. Gráficos con paleta real en vez de grises. */
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
   --primary: oklch(0.508 0.118 165.612);
   --primary-foreground: oklch(0.979 0.021 166.113);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.955 0.012 165);
+  --secondary-foreground: oklch(0.25 0.03 165);
+  --muted: oklch(0.96 0.01 165);
+  --muted-foreground: oklch(0.52 0.015 165);
+  --accent: oklch(0.95 0.018 165);
+  --accent-foreground: oklch(0.25 0.03 165);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+  --border: oklch(0.905 0.014 165);
+  --input: oklch(0.905 0.014 165);
+  --ring: oklch(0.65 0.08 165);
+  --chart-1: oklch(0.6 0.13 165);
+  --chart-2: oklch(0.6 0.16 255);
+  --chart-3: oklch(0.75 0.15 75);
+  --chart-4: oklch(0.58 0.18 300);
+  --chart-5: oklch(0.65 0.18 30);
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: oklch(0.96 0.012 165);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.596 0.145 163.225);
   --sidebar-primary-foreground: oklch(0.979 0.021 166.113);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  --background: oklch(1 0 0);
+  --sidebar-accent: oklch(0.93 0.02 165);
+  --sidebar-accent-foreground: oklch(0.25 0.03 165);
+  --sidebar-border: oklch(0.9 0.015 165);
+  --sidebar-ring: oklch(0.65 0.08 165);
+  --background: oklch(0.975 0.007 165);
   --foreground: oklch(0.145 0 0);
 
   /* Color por grupo del sidebar (reorganización en 7 grupos temáticos,
@@ -202,6 +206,10 @@ body {
   --sidebar-group-servicios-to: oklch(0.5 0.145 163.225);
   --sidebar-group-logistica-from: oklch(0.65 0.2 255); /* azul */
   --sidebar-group-logistica-to: oklch(0.45 0.2 255);
+  /* Azul grisáceo de las vistas antiguas de programación suelta (pedido del
+     usuario, 2026-11-17); se usa vía `iconColorVar` en sidebar-nav.tsx. */
+  --sidebar-legacy-programacion-from: oklch(0.62 0.05 250);
+  --sidebar-legacy-programacion-to: oklch(0.5 0.05 250);
   --sidebar-group-operaciones-from: oklch(0.75 0.19 45); /* naranja */
   --sidebar-group-operaciones-to: oklch(0.55 0.19 45);
   --sidebar-group-certificados-from: oklch(0.6 0.2 300); /* morado */
@@ -217,34 +225,34 @@ body {
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
+  --background: oklch(0.16 0.012 170);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
+  --card: oklch(0.22 0.015 170);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
+  --popover: oklch(0.22 0.015 170);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.432 0.095 166.913);
   --primary-foreground: oklch(0.979 0.021 166.113);
-  --secondary: oklch(0.274 0.006 286.033);
+  --secondary: oklch(0.27 0.014 170);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
+  --muted: oklch(0.26 0.014 170);
+  --muted-foreground: oklch(0.72 0.015 170);
+  --accent: oklch(0.28 0.02 170);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
+  --ring: oklch(0.55 0.06 170);
+  --chart-1: oklch(0.7 0.14 165);
+  --chart-2: oklch(0.7 0.15 255);
+  --chart-3: oklch(0.8 0.14 75);
+  --chart-4: oklch(0.7 0.16 300);
+  --chart-5: oklch(0.72 0.16 30);
+  --sidebar: oklch(0.2 0.014 170);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.696 0.17 162.48);
   --sidebar-primary-foreground: oklch(0.262 0.051 172.552);
-  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent: oklch(0.28 0.02 170);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
@@ -260,6 +268,8 @@ body {
   --sidebar-group-servicios-to: oklch(0.58 0.14 163.225);
   --sidebar-group-logistica-from: oklch(0.75 0.19 255);
   --sidebar-group-logistica-to: oklch(0.55 0.19 255);
+  --sidebar-legacy-programacion-from: oklch(0.8 0.05 250);
+  --sidebar-legacy-programacion-to: oklch(0.72 0.05 250);
   --sidebar-group-operaciones-from: oklch(0.82 0.18 45);
   --sidebar-group-operaciones-to: oklch(0.62 0.18 45);
   --sidebar-group-certificados-from: oklch(0.7 0.19 300);

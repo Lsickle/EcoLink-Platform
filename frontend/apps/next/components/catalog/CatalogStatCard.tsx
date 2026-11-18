@@ -55,6 +55,10 @@ export function CatalogStatCard({
       className={cn(
         'h-full gap-0 border-l-4 py-0',
         colors.bar,
+        // Tinte de su color siempre (pedido del usuario, 2026-11-17, "la
+        // aplicación se ve muy blanca"); la seleccionada se distingue por el
+        // anillo y la marca de check.
+        !accentColor && colors.tint,
         onSelect && 'transition-shadow group-hover:shadow-md',
         selected && (accentColor ? 'bg-muted/40' : ['ring-2', colors.ring, colors.tint]),
         className
@@ -76,7 +80,13 @@ export function CatalogStatCard({
           />
         ) : (
           icon && (
-            <span className={cn('shrink-0 [&>svg]:size-4', colors.icon)} aria-hidden="true">
+            <span
+              className={cn(
+                'flex size-7 shrink-0 items-center justify-center rounded-md [&>svg]:size-4',
+                accentColor ? colors.icon : colors.badge
+              )}
+              aria-hidden="true"
+            >
               {icon}
             </span>
           )
