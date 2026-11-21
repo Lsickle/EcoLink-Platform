@@ -184,7 +184,9 @@ import type {
   CreateWasteCategoryPayload,
   CreateWasteStreamPayload,
   CreateWorkflowTransitionPayload,
-  GeneratorBulkImportResult,
+  GeneratorBulkImport,
+  GeneratorBulkImportItem,
+  GeneratorBulkImportList,
   ImportResult,
   InspectManifestUnloadItemsPayload,
   OrganizationBranch,
@@ -258,7 +260,7 @@ import type {
 
 export { apiUrl } from '../../lib/api-client'
 
-export { ApiValidationError, ConflictError, ForbiddenError, GeoServiceError, RateLimitError } from '../../lib/api-client'
+export { ApiValidationError, ConflictError, ForbiddenError, GeoServiceError, NotFoundError, RateLimitError } from '../../lib/api-client'
 
 export { MANIFEST_SIGNER_DOCUMENT_TYPES } from './types'
 
@@ -4339,17 +4341,64 @@ export async function downloadGeneratorBulkImportTemplate(): Promise<void> {
 // (POST /api/admin/generators/bulk-import). `linkAs` solo aplica cuando la
 // organización actora tiene AMBAS capacidades (can_transport_waste Y
 // can_treat_waste) -- caso raro, ver docblock de GeneratorBulkImportController.
+// Spec 001 (contracts/api.md): responde 202 `{ data: GeneratorBulkImport }`
+// con status QUEUED; el resultado se consulta después.
 export async function importGeneratorsBulk(
   file: File,
   options: { onBehalfOfOrganizationId?: number; linkAs?: 'gestor' | 'subgestor' } = {}
-): Promise<GeneratorBulkImportResult> {
+): Promise<GeneratorBulkImport> {
   const formData = new FormData()
   formData.append('file', file)
   if (options.onBehalfOfOrganizationId) {
     formData.append('on_behalf_of_organization_id', String(options.onBehalfOfOrganizationId))
   }
   if (options.linkAs) formData.append('link_as', options.linkAs)
-  return apiFetch('/api/admin/generators/bulk-import', { method: 'POST', body: formData })
+  const response: { data: GeneratorBulkImport } = await apiFetch('/api/admin/generators/bulk-import', {
+    method: 'POST',
+    body: formData,
+  })
+  return response.data
+}
+
+// Spec 001 FR-009 (aclaración 6): cargas de los últimos 30 días, de la más
+// reciente a la más antigua, sin `items`. `on_behalf_of_organization_id`
+// solo lo usa el staff.
+export async function fetchGeneratorBulkImports(params: {
+  page?: number
+  per_page?: number
+  on_behalf_of_organization_id?: number
+}): Promise<GeneratorBulkImportList> {
+  const query = buildQuery({
+    page: params.page,
+    per_page: params.per_page,
+    on_behalf_of_organization_id: params.on_behalf_of_organization_id,
+  })
+  return apiFetch(`/api/admin/generators/bulk-imports${query}`)
+}
+
+// Spec 001 FR-008/FR-020: estado, avance y, al terminar, `items`. 404 si no
+// existe o no es visible para el actor (mismo cuerpo).
+export async function fetchGeneratorBulkImport(uuid: string): Promise<GeneratorBulkImport> {
+  const response: { data: GeneratorBulkImport } = await apiFetch(
+    `/api/admin/generators/bulk-imports/${encodeURIComponent(uuid)}`
+  )
+  return response.data
+}
+
+// Spec 001 FR-023 (aclaración 4): corrige el correo de un administrador
+// todavía pendiente y reenvía la invitación (30 días). 422 con la clave
+// `email` (correo inválido o en uso -- mensaje único de FR-014 -- o cuenta
+// ya activada).
+export async function correctGeneratorBulkImportInvitedEmail(
+  uuid: string,
+  row: number,
+  email: string
+): Promise<GeneratorBulkImportItem> {
+  const response: { data: GeneratorBulkImportItem } = await apiFetch(
+    `/api/admin/generators/bulk-imports/${encodeURIComponent(uuid)}/items/${row}/invited-email`,
+    { method: 'PUT', body: JSON.stringify({ email }) }
+  )
+  return response.data
 }
 
 // Plantilla .xlsx de la carga de residuos (GET

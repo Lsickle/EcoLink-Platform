@@ -14,6 +14,24 @@ Hoy la Carga Masiva de Generadores (autoservicio de Subgestor/Gestor, confirmado
 
 Esta funcionalidad cambia dos cosas: la carga se procesa en segundo plano, y los administradores de los Generadores nuevos reciben una invitación por correo en lugar de una contraseña temporal.
 
+## Clarifications
+
+### Session 2026-11-19
+
+Retomada solo para Generadores; la carga de Residuos sigue síncrona y queda como pendiente aparte (decisión del usuario).
+
+1. Q: El proceso de la cola se corta a los 60–90 s y 1000 Generadores tardan 4–5 min; la FR-005 original pedía no reintentar. → A: Procesar por bloques con reanudación segura: el avance se guarda en la transacción de cada Generador, así que un reintento sigue donde quedó sin duplicar nada. "Fallida" solo al agotar los reintentos. Reemplaza el "no se reintenta automáticamente" de la FR-005 y del caso borde.
+
+### Session 2026-11-20 (revisión de seguridad del diseño)
+
+2. Q: El mensaje "El correo ya está en uso" deja averiguar qué correos existen en EcoLink (NIT no vinculable + correo candidato, sin crear nada). → A: Mensaje único para correo en uso y NIT no vinculable: "No fue posible crear o vincular esta fila. Revisa el NIT y el correo de la organización." (FR-013, FR-014).
+3. Q: El correo de invitación no dice a qué empresa da acceso ni quién la registró. → A: La invitación de la carga masiva dice razón social y NIT del Generador, la organización que lo registró y "si no reconoces esta empresa, no aceptes y avisa a soporte" (FR-022).
+4. Q: Un correo equivocado en el Excel deja un administrador pendiente que no se puede desactivar (es el único del Generador). → A: Staff de EcoLink y la organización que hizo la carga pueden corregir el correo de un administrador pendiente; la invitación vieja se anula y se envía una nueva (FR-023).
+6. Q: La corrección de correo (aclaración 4) vive en el resultado de la carga, que solo veía quien la subió. → A: El historial y el resultado los ven quien subió la carga, los usuarios de la organización que la ejecutó con permiso de gestión de usuarios y el staff (amplía FR-008).
+5. Q: ¿Hay administradores creados por la carga síncrona (contraseña temporal, correo ficticio) con datos reales? → A: No, solo datos de prueba. No se migran; se elimina el código viejo.
+7. Q: La corrección de correo podía redirigir la invitación sin que el destinatario anterior se enterara. → A: Al corregir, el correo anterior recibe un aviso de anulación sin el correo nuevo (FR-023).
+8. Q (prueba en navegador, 2026-11-21): un administrador pendiente no se podía desactivar: el menú solo ofrecía "Activar" y la guarda de "último administrador" lo contaba como administrador activo. → A: Un usuario pendiente de activación no es un administrador activo: se puede desactivar aunque sea el único de su organización, no cuenta como cobertura para desactivar al último administrador activo, y el menú le ofrece "Desactivar" y nunca "Activar" (se activa solo aceptando su invitación). Aplica a todos los usuarios pendientes.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Subir el archivo y ver el resultado sin esperar con la página abierta (Priority: P1)
@@ -86,7 +104,7 @@ Los archivos que suben los usuarios se conservan 30 días para revisión o sopor
 
 ### Edge Cases
 
-- **Falla inesperada a mitad del proceso** (se cae el proceso de la cola, error interno): los Generadores ya confirmados quedan creados con su auditoría, cada uno en su propia transacción. La carga queda en estado "fallida", indica hasta qué fila llegó, y **no se reintenta automáticamente**: reprocesar mandaría invitaciones duplicadas y reportaría como "ya existían" los Generadores recién creados. El usuario puede subir de nuevo el archivo. Las filas ya creadas se vincularán como existentes, sin duplicarse.
+- **Falla inesperada a mitad del proceso** (se cae el proceso de la cola, error interno): los Generadores ya confirmados quedan creados con su auditoría, cada uno en su propia transacción, y el avance se guarda en esa misma transacción. El proceso se reintenta automáticamente y sigue desde el primer Generador sin confirmar, sin duplicar Generadores ni reenviar invitaciones (aclaración 1). Si se agotan los reintentos, la carga queda "fallida", indica hasta qué fila llegó y conserva lo procesado. El usuario puede subir de nuevo el archivo: las filas ya creadas se vincularán como existentes, sin duplicarse.
 - **Error en una fila**: se reporta y la carga sigue con las demás, igual que hoy.
 - **Usuario sin permiso consulta una carga ajena**: se responde como si la carga no existiera, sin confirmar que existe.
 - **Varias cargas simultáneas de la misma organización**: se permiten dentro de los límites de frecuencia vigentes (5 por hora por usuario, 10 por hora por organización) y se procesan de forma independiente.
@@ -105,13 +123,14 @@ Los archivos que suben los usuarios se conservan 30 días para revisión o sopor
 - **FR-002**: Al aceptar un archivo válido, el sistema MUST registrar una carga con estado "en cola" y devolver su identificador de inmediato, sin procesar las filas dentro de la misma petición.
 - **FR-003**: El sistema MUST procesar las filas en segundo plano con exactamente las mismas reglas que hoy: columnas A–M, tope de 1000 filas, agrupación por identificación, deduplicación de Generadores existentes, ubicación obligatoria por sede, sin auto-vínculo, una transacción por Generador con su auditoría dentro y un evento por cada vínculo creado o reactivado.
 - **FR-004**: La carga MUST pasar por los estados "en cola", "procesando", "terminada" o "fallida", y registrar el total de filas y las procesadas para mostrar el avance.
-- **FR-005**: Una carga "fallida" MUST conservar lo ya procesado (creados, vinculados y errores hasta ese punto) y MUST NOT reintentarse automáticamente.
+- **FR-005**: El procesamiento MUST poder reanudarse tras una falla desde el primer Generador sin confirmar, sin crear dos veces un Generador ni enviar dos veces una invitación (aclaración 1). Solo cuando se agoten los reintentos automáticos la carga queda "fallida", y MUST conservar lo ya procesado (creados, vinculados y errores hasta ese punto).
 - **FR-006**: El resultado de una carga terminada MUST incluir lo mismo que hoy (creados, vinculados a existentes, errores por fila y detalle por Generador), sin ninguna contraseña. Para un Generador que ya existía, MUST seguir sin exponer datos de la base (id ni razón social registrada), solo lo que vino en el archivo.
+- **FR-027**: Antes de cada bloque, el proceso MUST volver a comprobar que quien subió el archivo sigue activo y con el permiso del vínculo, y que la organización en cuyo nombre se carga sigue activa y con la capacidad. Si algo cambió, la carga MUST quedar "fallida" con un motivo claro, conservando lo procesado (revisión de seguridad A4).
 - **FR-007**: El evento de auditoría del lote MUST seguir registrando totales, la huella sha256 y el nombre original del archivo, y además el identificador de la carga.
 
 **Acceso al estado y al resultado**
 
-- **FR-008**: Solo quien ejecutó la carga, o platform staff, MUST poder consultar su estado y resultado. Para cualquier otro usuario la carga MUST responder como inexistente.
+- **FR-008**: Solo quien ejecutó la carga, los usuarios de la organización en cuyo nombre se ejecutó que tengan permiso de gestión de usuarios (aclaración 6), o platform staff, MUST poder consultar su estado y resultado. Para cualquier otro usuario la carga MUST responder como inexistente.
 - **FR-009**: El usuario MUST poder ver sus cargas recientes (de los últimos 30 días) con fecha, nombre del archivo, estado y totales, y abrir el resultado de cada una.
 
 **Administradores invitados**
@@ -119,14 +138,19 @@ Los archivos que suben los usuarios se conservan 30 días para revisión o sopor
 - **FR-010**: Para cada Generador nuevo, el sistema MUST crear su usuario administrador **pendiente de activación**, con el correo de la organización de la fila como correo de acceso, y MUST enviarle una invitación por correo con el mecanismo de invitación existente.
 - **FR-011**: Las invitaciones emitidas por la carga masiva MUST vencer a los 30 días. Las demás invitaciones del sistema conservan su vigencia actual (7 días), incluido el reenvío.
 - **FR-012**: El sistema MUST dejar de generar contraseñas temporales y correos ficticios para los administradores creados por la carga masiva. Tampoco hará falta el cambio de contraseña obligatorio en el primer ingreso, porque la contraseña la define el propio administrador al activar su cuenta.
-- **FR-013**: Si el correo de la organización ya pertenece a cualquier usuario de EcoLink, o ya fue usado por otro Generador nuevo del mismo archivo, la fila MUST reportarse como error y ese Generador MUST NOT crearse (ni la organización, ni sus sedes, ni el vínculo).
-- **FR-014**: La protección contra enumeración de la revisión de seguridad (hallazgo #2, 2026-11-03) MUST extenderse a la nueva validación: un NIT de una organización que no es Generador MUST recibir el mismo error que un NIT nuevo cuando el correo ya está en uso.
+- **FR-013**: Si el correo de la organización ya pertenece a cualquier usuario o persona de EcoLink, o ya fue usado por otro Generador nuevo del mismo archivo, la fila MUST reportarse como error y ese Generador MUST NOT crearse (ni la organización, ni sus sedes, ni el vínculo). El correo se compara y se guarda normalizado (minúsculas, sin espacios).
+- **FR-014**: La protección contra enumeración (hallazgo #2, 2026-11-03) MUST extenderse a la nueva validación (aclaración 2): el correo en uso y el NIT no vinculable MUST recibir el mismo mensaje, "No fue posible crear o vincular esta fila. Revisa el NIT y el correo de la organización.", para que ninguna fila revele si un correo o un NIT existen.
+- **FR-022**: La invitación de un administrador creado por la carga masiva MUST indicar la razón social y el NIT del Generador, la organización que lo registró y que, si no reconoce la empresa, no acepte y avise a soporte (aclaración 3).
+- **FR-023**: Staff de EcoLink y los usuarios de la organización que ejecutó la carga con permiso de gestión de usuarios MUST poder corregir el correo de un administrador **todavía pendiente** creado por esa carga. La invitación anterior MUST anularse y MUST enviarse una nueva de 30 días al correo corregido, con las mismas validaciones de FR-013 (aclaración 4). Si el correo cambió, el correo anterior MUST recibir un aviso de que su invitación fue anulada, sin enlace de activación y sin revelar el correo nuevo (aclaración 7).
+- **FR-024**: El administrador invitado MUST pertenecer al Generador recién creado (su organización y su tenant), nunca a la organización de quien sube el archivo (revisión de seguridad C1).
 - **FR-015**: El nombre de usuario opcional del archivo MUST seguir funcionando como hoy: si viene, se usa y un nombre ocupado es error de fila; si no viene, se genera automáticamente.
 
 **Aceptación de invitaciones**
 
 - **FR-016**: La validación de un enlace de invitación MUST localizar directamente la invitación que corresponde a ese enlace, sin compararlo contra todas las invitaciones pendientes. El token MUST seguir sin guardarse en texto plano.
 - **FR-017**: Las invitaciones emitidas antes de este cambio que sigan vigentes MUST poder aceptarse hasta que venzan.
+- **FR-025**: Una invitación MUST aceptarse solo si el usuario sigue pendiente de activación, y una sola vez. Desactivar a un usuario o cambiarle el correo MUST anular su invitación pendiente. Aplica a todas las invitaciones del sistema (revisión de seguridad A1).
+- **FR-026**: El enlace de invitación MUST NOT quedar legible en la base de datos mientras el correo espera envío o si el envío falla (revisión de seguridad A3).
 
 **Retención**
 

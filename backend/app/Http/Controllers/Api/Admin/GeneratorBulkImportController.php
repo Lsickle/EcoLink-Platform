@@ -2,12 +2,19 @@
 
 namespace App\Http\Controllers\Api\Admin;
 
-use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\GeneratorBulkImportResource;
+use App\Models\GeneratorBulkImport;
 use App\Models\Organization;
-use App\Services\GeneratorBulkImportService;
+use App\Policies\GeneratorBulkImportPolicy;
+use App\Services\GeneratorBulkImportStarter;
 use App\Services\GeneratorBulkImportTemplate;
+use App\Services\SecurityEventLogger;
+use App\Services\Spreadsheets\SafeXlsxReader;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 /**
@@ -34,9 +41,9 @@ use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
  */
 class GeneratorBulkImportController extends Controller
 {
-    use LogsSecurityEvents;
+    public function __construct(private readonly GeneratorBulkImportStarter $starter) {}
 
-    public function store(Request $request)
+    public function store(Request $request): JsonResponse
     {
         $actor = $request->user();
 
@@ -49,6 +56,20 @@ class GeneratorBulkImportController extends Controller
 
         $actingOrganization = Organization::query()->find($actingOrganizationId);
         abort_unless($actingOrganization !== null, 422, 'Organización actora inválida.');
+
+        // Hallazgo del /code-review de la spec 001 (2026-11-21), FR-027: el
+        // job exige la organización actora activa antes de cada bloque
+        // (`ProcessGeneratorBulkImportJob::isStillAuthorized()`); sin esto la
+        // subida respondía 202 y la carga fallaba después con "La autorización
+        // … cambió". Ningún middleware bloquea hoy a los usuarios de una
+        // organización inactiva (`EnsureUserIsActive` solo mira al usuario),
+        // así que el actor no staff también se rechaza aquí, con su propio
+        // campo porque no eligió la organización.
+        if (! $actingOrganization->is_active) {
+            throw ValidationException::withMessages($actor->isPlatformStaff()
+                ? ['on_behalf_of_organization_id' => ['La organización seleccionada está inactiva.']]
+                : ['organization' => ['Tu organización está inactiva.']]);
+        }
 
         $canActAsSubgestor = $actingOrganization->hasCapability('can_transport_waste')
             && $actor->hasPermission('generator_subgestor_relationships.create');
@@ -64,8 +85,8 @@ class GeneratorBulkImportController extends Controller
 
         // Solo se exige elegir explícitamente cuando la organización actora
         // tiene AMBAS capacidades (caso raro) -- en el caso común (una sola
-        // capacidad) se infiere automáticamente, ver
-        // `GeneratorBulkImportService::linkToActingOrganization()`.
+        // capacidad) se infiere aquí abajo (`$effectiveLinkAs`); el servicio
+        // ya no infiere nada (revisión de seguridad H6).
         $rules['link_as'] = $canActAsSubgestor && $canActAsGestor
             ? ['required', 'in:gestor,subgestor']
             : ['sometimes', 'nullable', 'in:gestor,subgestor'];
@@ -83,82 +104,72 @@ class GeneratorBulkImportController extends Controller
             'link_as no es válido para esta organización.'
         );
 
+        // Spec 001 (FR-001, research R2): lo que hoy rechaza el archivo
+        // completo se valida en la petición, sin leer celdas, con el mismo
+        // mensaje; si falla no queda ninguna carga en cola.
         $file = $request->file('file');
+        SafeXlsxReader::assertReadable($file->getRealPath(), GeneratorBulkImportTemplate::CAPTURE_SHEET);
 
-        // Trazabilidad POR REGISTRO (pedido del usuario, 2026-08-14): el evento
-        // agregado de abajo solo dice cuántos se crearon. Cada organización,
-        // sede y usuario creados aquí quedaban sin historia propia -- sus
-        // pestañas "Actividad" salían vacías, sin quién ni cuándo. Se emiten
-        // los MISMOS eventos que la creación individual
-        // (`ORGANIZATION_CREATED`/`BRANCH_CREATED`/`USER_CREATED_BY_ADMIN`) y
-        // con la MISMA clave de metadata por la que filtra cada `activity()`,
-        // o no aparecerían aunque el evento existiera.
-        //
-        // Desde 2026-11-03 (hallazgo #4, especialista-seguridad) se emiten
-        // dentro de la transacción de cada Generador, no al terminar el lote.
-        $result = (new GeneratorBulkImportService)->import($file, $actingOrganization, $actor, $linkAs, function (array $generator) use ($request, $actor) {
-            if (! $generator['was_existing']) {
-                $this->logSecurityEvent(
-                    $request, 'ORGANIZATION_CREATED', 'SUCCESS',
-                    "Organización '{$generator['legal_name']}' creada por carga masiva de Generadores.", $actor,
-                    ['organization_id' => $generator['organization_id'], 'source' => 'BULK_IMPORT'],
-                );
-            }
+        // El vínculo efectivo se fija al subir: el job revalida ESE vínculo
+        // antes de cada bloque (FR-027) y no lo vuelve a inferir.
+        $effectiveLinkAs = $linkAs ?? ($canActAsGestor ? 'gestor' : 'subgestor');
 
-            foreach ($generator['branch_ids'] as $branchId) {
-                $this->logSecurityEvent(
-                    $request, 'BRANCH_CREATED', 'SUCCESS',
-                    "Sucursal creada por carga masiva de Generadores para '{$generator['legal_name']}'.", $actor,
-                    ['branch_id' => $branchId, 'organization_id' => $generator['organization_id'], 'source' => 'BULK_IMPORT'],
-                );
-            }
+        $import = $this->starter->start($file, $actingOrganization, $actor, $effectiveLinkAs, SecurityEventLogger::contextFromRequest($request));
+        $import->setRelation('actingOrganization', $actingOrganization);
 
-            if ($generator['user_id'] !== null) {
-                $this->logSecurityEvent(
-                    $request, 'USER_CREATED_BY_ADMIN', 'SUCCESS',
-                    "Usuario administrador '{$generator['username']}' creado por carga masiva de Generadores.", $actor,
-                    ['user_id' => $generator['user_id'], 'organization_id' => $generator['organization_id'], 'source' => 'BULK_IMPORT'],
-                );
-            }
+        return (new GeneratorBulkImportResource($import))->response()->setStatusCode(202);
+    }
 
-            // Hallazgo #5 (2026-11-03): el vínculo da acceso a los residuos
-            // del Generador, así que deja el MISMO evento que el alta
-            // individual (`GeneratorGestorRelationshipController::store()` y
-            // su gemelo Subgestor). Si ya estaba activo, no se registra nada.
-            $relationship = $generator['relationship'];
-            if ($relationship['created']) {
-                $role = $relationship['link_as'] === 'gestor' ? 'Gestor' : 'Subgestor';
-                $prefix = $relationship['link_as'] === 'gestor' ? 'gestor' : 'subgestor';
-                $this->logSecurityEvent(
-                    $request, 'GENERATOR_'.strtoupper($prefix).'_RELATIONSHIP_CREATED', 'SUCCESS',
-                    "Generador (organización #{$relationship['generator_organization_id']}) registrado como cliente del {$role} #{$relationship['acting_organization_id']} por carga masiva.", $actor,
-                    [
-                        "generator_{$prefix}_relationship_id" => $relationship['id'],
-                        'generator_organization_id' => $relationship['generator_organization_id'],
-                        "{$prefix}_organization_id" => $relationship['acting_organization_id'],
-                        'source' => 'BULK_IMPORT',
-                    ],
-                );
-            }
-        });
+    /**
+     * Spec 001 (FR-009, aclaración 6, research R7): cargas de los últimos 30
+     * días, de la más reciente a la más antigua, con el mismo alcance que
+     * `GeneratorBulkImportPolicy::view()`.
+     */
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $actor = $request->user();
+        $data = $request->validate([
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:50'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'on_behalf_of_organization_id' => ['sometimes', 'integer'],
+        ]);
 
-        $this->logSecurityEvent(
-            $request, 'GENERATOR_BULK_IMPORT_EXECUTED', 'SUCCESS',
-            "Carga masiva de Generadores ejecutada en nombre de la organización #{$actingOrganization->id}: {$result['created']} creados, {$result['linked_existing']} vinculados a organizaciones existentes, ".count($result['errors']).' errores.',
-            $actor,
-            [
-                'on_behalf_of_organization_id' => $actingOrganization->id,
-                'created' => $result['created'],
-                'linked_existing' => $result['linked_existing'],
-                'errors_count' => count($result['errors']),
-                // Para ligar cada vínculo/creación a su archivo de origen
-                // (hallazgo #5, 2026-11-03).
-                'file_sha256' => hash_file('sha256', $file->getRealPath()),
-                'file_name' => mb_substr($file->getClientOriginalName(), 0, 255), // Hallazgo B2 (especialista-seguridad, 2026-11-03): nombre enviado por el cliente, sin límite de largo.
-            ],
-        );
+        $imports = GeneratorBulkImport::query()
+            ->recent()
+            ->when(
+                $actor->isPlatformStaff(),
+                fn ($query) => $query->when(isset($data['on_behalf_of_organization_id']), fn ($query) => $query->where('acting_organization_id', $data['on_behalf_of_organization_id'])),
+                fn ($query) => $query->where(function ($query) use ($actor) {
+                    $query->where('created_by', $actor->id);
 
-        return response()->json($result);
+                    if ($actor->tenant_organization_id !== null && $actor->hasPermission(GeneratorBulkImportPolicy::MANAGE_USERS_PERMISSION)) {
+                        $query->orWhere('acting_organization_id', $actor->tenant_organization_id);
+                    }
+                }),
+            )
+            ->with(['actingOrganization:id,legal_name'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate($data['per_page'] ?? 20);
+
+        return GeneratorBulkImportResource::collection($imports);
+    }
+
+    /**
+     * Spec 001 (FR-006, FR-008, research R7): estado, avance y, si terminó,
+     * el resultado. Una carga que el actor no puede ver responde igual que una
+     * inexistente (mismo 404 que la corrección de correo).
+     */
+    public function show(Request $request, string $bulkImportUuid): GeneratorBulkImportResource
+    {
+        $import = GeneratorBulkImport::findVisibleOrFail($request->user(), $bulkImportUuid);
+        $import->load(['actingOrganization:id,legal_name', 'errorItems']);
+
+        if ($import->isFinal()) {
+            $import->load(['resultItems.invitedUser.status']);
+        }
+
+        return new GeneratorBulkImportResource($import);
     }
 
     /**

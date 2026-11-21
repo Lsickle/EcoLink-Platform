@@ -83,7 +83,7 @@ class GeneratorBulkImportTemplate
         'tipo_identificacion' => "Elige de la lista: NIT, CC o CE.\n\nPasaporte y Tax ID no se admiten en la carga masiva; esos Generadores los registra el equipo de EcoLink.",
         'razon_social' => "Nombre legal de la organización.\n\nSi el Generador tiene varias sedes, se toma el de su primera fila.",
         'nombre_comercial' => "Opcional. Nombre con el que se conoce la organización, si es distinto de la razón social.",
-        'correo_organizacion' => "Correo de contacto de la organización. Debe ser un correo válido.\n\nSe usa para avisarle del vínculo comercial. Si el Generador tiene varias sedes, se toma el de su primera fila.",
+        'correo_organizacion' => "Correo de la organización. Debe ser un correo válido y no estar registrado en EcoLink.\n\nA este correo llega la invitación para que el administrador del Generador active su cuenta, y el aviso del vínculo comercial. Si el Generador tiene varias sedes, se toma el de su primera fila.",
         'telefono_organizacion' => "Opcional. Teléfono de la organización. Se guarda como texto, así que se conservan los ceros a la izquierda.",
         'nombre_usuario' => "Opcional. Nombre de usuario del administrador que se crea para un Generador nuevo.\n\nSi lo dejas vacío, el sistema lo genera. Si ya está en uso, la fila da error.",
         'nombre_sede' => "Nombre de la sede. Cada fila es una sede.",

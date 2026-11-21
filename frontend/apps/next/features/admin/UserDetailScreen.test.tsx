@@ -547,6 +547,17 @@ describe('UserDetailScreen', () => {
     expect(screen.getByRole('button', { name: /reenviar invitación/i })).toBeInTheDocument()
   })
 
+  test('spec 001 T044 un usuario pendiente muestra "Desactivar usuario" y no "Activar usuario"', async () => {
+    fetchUserMock.mockResolvedValueOnce({
+      user: makeUser({ status: { code: 'PENDING_ACTIVATION', name: 'Pendiente de activación' } }),
+    })
+    render(<UserDetailScreen userId={7} />)
+    await screen.findByDisplayValue('Ana')
+
+    expect(screen.getByRole('button', { name: 'Desactivar usuario' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Activar usuario' })).not.toBeInTheDocument()
+  })
+
   test('does not show "Reenviar invitación" for an ACTIVE user', async () => {
     render(<UserDetailScreen userId={7} />)
     await screen.findByDisplayValue('Ana')

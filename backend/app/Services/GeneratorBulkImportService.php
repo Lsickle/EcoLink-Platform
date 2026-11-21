@@ -4,11 +4,14 @@ namespace App\Services;
 
 use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
+use App\Exceptions\GroupAlreadyRecorded;
 use App\Models\Branch;
 use App\Models\BranchType;
 use App\Models\BusinessRole;
 use App\Models\Country;
 use App\Models\Department;
+use App\Models\GeneratorBulkImport;
+use App\Models\GeneratorBulkImportItem;
 use App\Models\Locality;
 use App\Models\Municipality;
 use App\Models\Organization;
@@ -16,10 +19,11 @@ use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationStatus;
 use App\Models\User;
 use App\Services\Spreadsheets\SafeXlsxReader;
-use Illuminate\Http\UploadedFile;
+use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use LogicException;
 use Throwable;
 
 /**
@@ -38,17 +42,35 @@ use Throwable;
  * crea/reactiva el vínculo con la organización que ejecuta la carga. Así un
  * Generador nunca queda duplicado y conserva una única cuenta desde la que
  * consulta todo, sin importar cuántos Gestores/Subgestores lo hayan
- * vinculado. Si esa organización ya existente no tiene ningún usuario, SÍ se
- * le crea uno (acceso inmediato); si ya tiene uno, no se duplica.
+ * vinculado. A una organización que ya existía nunca se le crea usuario
+ * (hallazgo Crítico, 2026-08-11, ver `processGenerator()`). Un Generador
+ * nuevo recibe su administrador pendiente e invitado por correo (spec 001,
+ * FR-010).
  */
 class GeneratorBulkImportService
 {
+    use DetectsLostConnections;
+
     /**
-     * Hallazgo #4 (especialista-seguridad, 2026-11-03): la carga es síncrona;
+     * Hallazgo #4 (especialista-seguridad, 2026-11-03): la carga era síncrona;
      * con 10.000 filas podía cortarse por tiempo y dejar Generadores creados
-     * sin terminar el lote. 1000 lo fijó el usuario (2026-11-03).
+     * sin terminar el lote. 1000 lo fijó el usuario (2026-11-03). Desde la
+     * spec 001 se procesa en la cola por bloques (`ProcessGeneratorBulkImportJob`).
      */
     public const MAX_ROWS = 1000;
+
+    /**
+     * Spec 001 (FR-011): las invitaciones de la carga masiva vencen a los 30
+     * días; las demás del sistema siguen en 7.
+     */
+    public const INVITATION_TTL_DAYS = 30;
+
+    /**
+     * Spec 001 (aclaración 2, FR-013, FR-014, research R10.2): un solo mensaje
+     * para el correo en uso y el NIT no vinculable, para que ninguna fila
+     * revele si un correo o un NIT existen en EcoLink.
+     */
+    public const ROW_REJECTED_MESSAGE = 'No fue posible crear o vincular esta fila. Revisa el NIT y el correo de la organización.';
 
     // Encabezados en español (decisión del usuario, 2026-08-13, corte
     // limpio -- los nombres en inglés usados antes ya NO se reconocen). Desde
@@ -63,49 +85,14 @@ class GeneratorBulkImportService
     private ?array $geography = null;
 
     /**
-     * `$onGeneratorProcessed` corre DENTRO de la transacción de cada Generador
-     * (hallazgo #4, especialista-seguridad, 2026-11-03): el controller registra
-     * ahí la auditoría, así que si la petición se corta a mitad del lote, lo ya
-     * confirmado tiene su evento, y si la auditoría falla, el Generador no se
-     * crea.
+     * Spec 001 (FR-013, research R4): correos (normalizados) ya usados por un
+     * Generador nuevo de este archivo. Las UNIQUE de la base ya cubren los
+     * confirmados; este conjunto se reconstruye desde
+     * `generator_bulk_import_items.invited_email` al empezar cada bloque.
      *
-     * @param  (callable(array<string, mixed>): void)|null  $onGeneratorProcessed
-     * @return array{created: int, linked_existing: int, errors: list<array{row: int, message: string}>, generators: list<array<string, mixed>>}
+     * @var array<string, true>
      */
-    public function import(UploadedFile $file, Organization $actingOrganization, User $actor, ?string $linkAs = null, ?callable $onGeneratorProcessed = null): array
-    {
-        [$groups, $errors] = $this->parseAndGroup($file);
-
-        $created = 0;
-        $linkedExisting = 0;
-        $generators = [];
-
-        foreach ($groups as $group) {
-            try {
-                $result = DB::transaction(function () use ($group, $actingOrganization, $actor, $linkAs, $onGeneratorProcessed) {
-                    $result = $this->processGenerator($group, $actingOrganization, $actor, $linkAs);
-
-                    if ($onGeneratorProcessed !== null) {
-                        $onGeneratorProcessed($result);
-                    }
-
-                    return $result;
-                });
-                // Los ids internos del vínculo solo sirven para la auditoría,
-                // no viajan en la respuesta.
-                unset($result['relationship']);
-                $generators[] = $result;
-                $result['was_existing'] ? $linkedExisting++ : $created++;
-            } catch (ValidationException $e) {
-                $errors[] = ['row' => $group['first_row'], 'message' => collect($e->errors())->flatten()->first() ?? 'Error de validación.'];
-            } catch (Throwable $e) {
-                report($e);
-                $errors[] = ['row' => $group['first_row'], 'message' => 'No se pudo procesar este Generador por un error interno.'];
-            }
-        }
-
-        return ['created' => $created, 'linked_existing' => $linkedExisting, 'errors' => $errors, 'generators' => $generators];
-    }
+    private array $usedEmails = [];
 
     /**
      * Lee la hoja de captura del .xlsx y agrupa las filas por
@@ -114,11 +101,17 @@ class GeneratorBulkImportService
      * una fila mal formada dentro de un Generador válido no bloquea las demás
      * sedes de ese mismo Generador.
      *
-     * @return array{0: array<string, array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}>, 1: list<array{row: int, message: string}>}
+     * Spec 001 (research R1): determinista. Los grupos van en el orden del
+     * archivo (primera fila de cada grupo), así que el índice de un grupo es
+     * el mismo en cada bloque y sirve de cursor (`next_group_index`).
+     * `total_rows` son las filas de datos leídas (sin vacías, hasta el tope) y
+     * `rejected_rows` las que ya quedaron como error de parseo.
+     *
+     * @return array{groups: list<array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}>, parse_errors: list<array{row: int, message: string}>, total_rows: int, rejected_rows: int}
      */
-    private function parseAndGroup(UploadedFile $file): array
+    public function parse(string $path): array
     {
-        $rows = $this->readCaptureSheet($file->getRealPath());
+        $rows = $this->readCaptureSheet($path);
         // No `array_shift()`: renumeraría las claves y se perdería el número
         // de fila de Excel que se reporta en los errores.
         // El `*` rojo que marca los obligatorios en la plantilla
@@ -129,6 +122,7 @@ class GeneratorBulkImportService
         $groups = [];
         $errors = [];
         $dataRows = 0;
+        $rejectedRows = 0;
 
         foreach ($rows as $rowNumber => $row) {
             // Excel deja filas "vacías" (formato, contenido borrado): no son
@@ -138,6 +132,7 @@ class GeneratorBulkImportService
             }
 
             if (++$dataRows > self::MAX_ROWS) {
+                $dataRows = self::MAX_ROWS;
                 $errors[] = ['row' => $rowNumber, 'message' => 'Se alcanzó el máximo de '.self::MAX_ROWS.' filas por archivo; el resto no se procesó.'];
 
                 break;
@@ -154,6 +149,7 @@ class GeneratorBulkImportService
 
             if ($missing !== []) {
                 $errors[] = ['row' => $rowNumber, 'message' => 'Las columnas '.implode(', ', self::REQUIRED_COLUMNS).' son requeridas.'];
+                $rejectedRows++;
 
                 continue;
             }
@@ -167,6 +163,7 @@ class GeneratorBulkImportService
             // consultar la base, así no revela nada sobre el NIT.
             if (! in_array($taxIdType, GeneratorBulkImportTemplate::TAX_ID_TYPES, true)) {
                 $errors[] = ['row' => $rowNumber, 'message' => self::taxIdTypeError()];
+                $rejectedRows++;
 
                 continue;
             }
@@ -178,6 +175,7 @@ class GeneratorBulkImportService
 
             if ($taxId === null) {
                 $errors[] = ['row' => $rowNumber, 'message' => TaxIdNormalizer::errorFor($taxIdType, (string) $data['identificacion'])];
+                $rejectedRows++;
 
                 continue;
             }
@@ -190,7 +188,262 @@ class GeneratorBulkImportService
             $groups[$key]['rows'][] = ['row' => $rowNumber, 'data' => $data];
         }
 
-        return [$groups, $errors];
+        return ['groups' => array_values($groups), 'parse_errors' => $errors, 'total_rows' => $dataRows, 'rejected_rows' => $rejectedRows];
+    }
+
+    /**
+     * Spec 001 (research R1, data-model): el primer bloque fija los totales y
+     * guarda los errores de parseo UNA sola vez (UPDATE condicional sobre
+     * `total_groups IS NULL`), en su propia transacción.
+     *
+     * @param  array{groups: list<array<string, mixed>>, parse_errors: list<array{row: int, message: string}>, total_rows: int, rejected_rows: int}  $parsed
+     */
+    public function initialize(GeneratorBulkImport $import, array $parsed): void
+    {
+        GeneratorBulkImport::query()
+            ->whereKey($import->id)
+            ->whereNull('total_groups')
+            ->update([
+                'total_rows' => $parsed['total_rows'],
+                'total_groups' => count($parsed['groups']),
+                'parse_errors' => json_encode($parsed['parse_errors']),
+                'error_count' => count($parsed['parse_errors']),
+                'processed_rows' => $parsed['rejected_rows'],
+                'updated_at' => now(),
+            ]);
+    }
+
+    /**
+     * Spec 001 (research R1, R4, R10.6): procesa hasta `$limit` grupos desde
+     * el cursor guardado. Cada grupo, en SU transacción, escribe sus
+     * registros, su auditoría, su ítem, el cursor y los contadores: si el
+     * proceso muere después del commit el reintento salta ese grupo, y si
+     * muere antes nada del grupo quedó escrito. Devuelve el cursor final.
+     *
+     * Un error de fila (validación o interno) se registra como ítem ERROR y
+     * avanza el cursor, igual que la carga síncrona. Una conexión perdida a la
+     * base no es un error de la fila: se relanza para que el job reintente.
+     *
+     * @param  list<array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}>  $groups
+     * @param  array{ip: string|null, user_agent: string|null, metadata: array<string, mixed>}  $context
+     */
+    public function processRange(GeneratorBulkImport $import, array $groups, int $limit, array $context): int
+    {
+        // Revisión de seguridad H6: `link_as` se resuelve SIEMPRE al subir
+        // (`GeneratorBulkImportController::store()`). Sin él no se infiere
+        // nada por capacidad: es un error de programación y falla antes de
+        // tocar un solo grupo (fuera del try/catch por grupo, que lo
+        // convertiría en un error de fila).
+        $linkAs = $import->link_as ?? throw new LogicException("La carga {$import->uuid} no tiene link_as; se resuelve al subir.");
+
+        $actor = $import->creator()->firstOrFail();
+        $actingOrganization = $import->actingOrganization()->firstOrFail();
+
+        // R4: el conjunto "correo repetido en el archivo" se reconstruye
+        // desde los ítems ya confirmados al reanudar.
+        $this->usedEmails = GeneratorBulkImportItem::query()
+            ->where('generator_bulk_import_id', $import->id)
+            ->whereNotNull('invited_email')
+            ->pluck('invited_email')
+            ->mapWithKeys(fn (string $email) => [$email => true])
+            ->all();
+
+        $cursor = $this->cursorOf($import);
+        $end = min(count($groups), $cursor + $limit);
+
+        for ($index = $cursor; $index < $end; $index++) {
+            $this->processGroup($import, $index, $groups[$index], $actingOrganization, $actor, $linkAs, $context);
+        }
+
+        return $this->cursorOf($import);
+    }
+
+    private function cursorOf(GeneratorBulkImport $import): int
+    {
+        return (int) GeneratorBulkImport::query()->whereKey($import->id)->value('next_group_index');
+    }
+
+    /**
+     * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
+     * @param  array{ip: string|null, user_agent: string|null, metadata: array<string, mixed>}  $context
+     */
+    private function processGroup(GeneratorBulkImport $import, int $index, array $group, Organization $actingOrganization, User $actor, string $linkAs, array $context): void
+    {
+        // R10.6: ya procesado (p. ej. el cursor quedó desfasado) -> saltar.
+        if ($this->itemExists($import, $index)) {
+            $this->advanceCursor($import, $index);
+
+            return;
+        }
+
+        try {
+            $result = DB::transaction(function () use ($import, $index, $group, $actingOrganization, $actor, $linkAs, $context) {
+                $result = $this->processGenerator($group, $actingOrganization, $actor, $linkAs);
+                $this->auditGenerator($result, $actor, $context);
+
+                $recorded = $this->recordItem($import, $index, $group, [
+                    'outcome' => $result['was_existing'] ? GeneratorBulkImportItem::OUTCOME_LINKED_EXISTING : GeneratorBulkImportItem::OUTCOME_CREATED,
+                    'tax_id' => $result['tax_id'],
+                    'legal_name' => mb_substr($result['legal_name'], 0, 255),
+                    'organization_id' => $result['organization_id'],
+                    'branches_created' => $result['branches_created'],
+                    'invited_user_id' => $result['user_id'],
+                    'invited_username' => $result['invited_username'],
+                    'invited_email' => $result['invited_email'],
+                ], $result['was_existing'] ? 'linked_existing_count' : 'created_count');
+
+                // Otro proceso ya registró este grupo: se revierte todo lo
+                // del grupo (la invitación se encola solo tras el commit).
+                if (! $recorded) {
+                    throw new GroupAlreadyRecorded;
+                }
+
+                return $result;
+            });
+
+            if ($result['invited_email'] !== null) {
+                $this->usedEmails[$result['invited_email']] = true;
+            }
+        } catch (GroupAlreadyRecorded) {
+            $this->advanceCursor($import, $index);
+        } catch (ValidationException $e) {
+            $this->recordError($import, $index, $group, collect($e->errors())->flatten()->first() ?? 'Error de validación.');
+        } catch (Throwable $e) {
+            if ($this->causedByLostConnection($e)) {
+                throw $e;
+            }
+
+            report($e);
+            $this->recordError($import, $index, $group, 'No se pudo procesar este Generador por un error interno.');
+        }
+    }
+
+    private function itemExists(GeneratorBulkImport $import, int $index): bool
+    {
+        return GeneratorBulkImportItem::query()
+            ->where('generator_bulk_import_id', $import->id)
+            ->where('group_index', $index)
+            ->exists();
+    }
+
+    /**
+     * Ítem + cursor + contadores. `insertOrIgnore` (ON CONFLICT DO NOTHING)
+     * en vez de capturar la violación del UNIQUE: en Postgres una violación
+     * aborta la transacción en curso (R10.6). Devuelve si se insertó.
+     *
+     * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
+     * @param  array<string, mixed>  $attributes
+     */
+    private function recordItem(GeneratorBulkImport $import, int $index, array $group, array $attributes, string $counter): bool
+    {
+        $inserted = GeneratorBulkImportItem::query()->insertOrIgnore([
+            'generator_bulk_import_id' => $import->id,
+            'group_index' => $index,
+            'first_row' => $group['first_row'],
+            'branches_created' => 0,
+            'created_at' => now(),
+            ...$attributes,
+        ]);
+
+        if ($inserted === 0) {
+            return false;
+        }
+
+        $next = $index + 1;
+        $rows = count($group['rows']);
+
+        GeneratorBulkImport::query()->whereKey($import->id)->update([
+            'next_group_index' => DB::raw("GREATEST(next_group_index, {$next})"),
+            'processed_rows' => DB::raw("processed_rows + {$rows}"),
+            $counter => DB::raw("{$counter} + 1"),
+            'updated_at' => now(),
+        ]);
+
+        return true;
+    }
+
+    /**
+     * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
+     */
+    private function recordError(GeneratorBulkImport $import, int $index, array $group, string $message): void
+    {
+        DB::transaction(function () use ($import, $index, $group, $message) {
+            $recorded = $this->recordItem($import, $index, $group, [
+                'outcome' => GeneratorBulkImportItem::OUTCOME_ERROR,
+                'tax_id' => $group['tax_id'],
+                'legal_name' => mb_substr(trim((string) ($group['rows'][0]['data']['razon_social'] ?? '')), 0, 255),
+                'error_message' => mb_substr($message, 0, 500),
+            ], 'error_count');
+
+            if (! $recorded) {
+                $this->advanceCursor($import, $index);
+            }
+        });
+    }
+
+    private function advanceCursor(GeneratorBulkImport $import, int $index): void
+    {
+        $next = $index + 1;
+
+        GeneratorBulkImport::query()->whereKey($import->id)->update([
+            'next_group_index' => DB::raw("GREATEST(next_group_index, {$next})"),
+            'updated_at' => now(),
+        ]);
+    }
+
+    /**
+     * Trazabilidad POR REGISTRO (pedido del usuario, 2026-08-14): los MISMOS
+     * eventos que la creación individual (`ORGANIZATION_CREATED`,
+     * `BRANCH_CREATED`, `USER_CREATED_BY_ADMIN`) con la MISMA clave de
+     * metadata por la que filtra cada `activity()`, dentro de la transacción
+     * del Generador (hallazgo #4, 2026-11-03). Spec 001 (R6, R10.9): desde la
+     * cola, con la IP y el user agent guardados al subir, más `bulk_import_id`,
+     * `origin = QUEUE` y `requested_at` (`$context['metadata']`).
+     *
+     * @param  array<string, mixed>  $generator
+     * @param  array{ip: string|null, user_agent: string|null, metadata: array<string, mixed>}  $context
+     */
+    private function auditGenerator(array $generator, User $actor, array $context): void
+    {
+        $log = fn (string $event, string $description, array $metadata) => SecurityEventLogger::log(
+            $context, $event, 'SUCCESS', $description, $actor, [...$metadata, 'source' => 'BULK_IMPORT', ...$context['metadata']],
+        );
+
+        if (! $generator['was_existing']) {
+            $log('ORGANIZATION_CREATED', "Organización '{$generator['legal_name']}' creada por carga masiva de Generadores.", ['organization_id' => $generator['organization_id']]);
+        }
+
+        foreach ($generator['branch_ids'] as $branchId) {
+            $log('BRANCH_CREATED', "Sucursal creada por carga masiva de Generadores para '{$generator['legal_name']}'.", ['branch_id' => $branchId, 'organization_id' => $generator['organization_id']]);
+        }
+
+        // Spec 001 (research R6, FR-010): el administrador se invita; el
+        // correo va enmascarado (M2 de la spec 014).
+        if ($generator['user_id'] !== null) {
+            $log('USER_CREATED_BY_ADMIN', "Usuario administrador '{$generator['invited_username']}' invitado por carga masiva de Generadores.", [
+                'user_id' => $generator['user_id'],
+                'organization_id' => $generator['organization_id'],
+                'invited_email' => TransportPersonnelUserLink::maskEmail($generator['invited_email']),
+            ]);
+        }
+
+        // Hallazgo #5 (2026-11-03): el vínculo da acceso a los residuos del
+        // Generador, así que deja el MISMO evento que el alta individual. Si
+        // ya estaba activo, no se registra nada.
+        $relationship = $generator['relationship'];
+        if ($relationship['created']) {
+            $role = $relationship['link_as'] === 'gestor' ? 'Gestor' : 'Subgestor';
+            $prefix = $relationship['link_as'] === 'gestor' ? 'gestor' : 'subgestor';
+            $log(
+                'GENERATOR_'.strtoupper($prefix).'_RELATIONSHIP_CREATED',
+                "Generador (organización #{$relationship['generator_organization_id']}) registrado como cliente del {$role} #{$relationship['acting_organization_id']} por carga masiva.",
+                [
+                    "generator_{$prefix}_relationship_id" => $relationship['id'],
+                    'generator_organization_id' => $relationship['generator_organization_id'],
+                    "{$prefix}_organization_id" => $relationship['acting_organization_id'],
+                ],
+            );
+        }
     }
 
     /**
@@ -213,7 +466,7 @@ class GeneratorBulkImportService
      * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
      * @return array<string, mixed>
      */
-    private function processGenerator(array $group, Organization $actingOrganization, User $actor, ?string $linkAs): array
+    private function processGenerator(array $group, Organization $actingOrganization, User $actor, string $linkAs): array
     {
         $firstRowData = $group['rows'][0]['data'];
         $legalName = trim((string) ($firstRowData['razon_social'] ?? ''));
@@ -270,8 +523,14 @@ class GeneratorBulkImportService
             // se reutiliza para vincularla, más abajo.
             $organization = $existing;
         } else {
-            $this->assertValidTaxIdType($group['tax_id_type']);
-            $this->assertOrganizationEmailProvided($firstRowData);
+            // Spec 001 (FR-013, FR-014): todo se valida ANTES de crear nada y
+            // en el mismo orden que `rejectWithoutRevealingExistence()`; el
+            // correo en uso va al final, con el mismo mensaje que el NIT no
+            // vinculable. Así una fila con el correo en uso y otra falla da
+            // el mismo error para un NIT nuevo que para uno registrado.
+            $this->assertRowsValidForNewGenerator($group);
+            UserProvisioningService::assertRequestedUsernameAvailable($this->nullableTrim($firstRowData['nombre_usuario'] ?? null));
+            $this->assertOrganizationEmailAvailable($firstRowData);
             $organization = $this->createOrganization($group['tax_id'], $group['tax_id_type'], $legalName, $firstRowData, $actor);
             $branchIds = $this->createBranches($organization, $group['rows'], $actor);
         }
@@ -287,7 +546,7 @@ class GeneratorBulkImportService
         // consentimiento. La provisión del primer admin de una organización
         // preexistente queda fuera de este flujo (platform staff / un
         // futuro flujo de invitación verificado).
-        $userResult = $wasExisting ? null : $this->provisionAdminIfMissing($organization, $legalName, $firstRowData, $actor);
+        $invitedAdmin = $wasExisting ? null : $this->provisionAdminIfMissing($organization, $legalName, $group['tax_id'], $firstRowData, $actingOrganization, $actor);
 
         $relationship = $this->linkToActingOrganization($organization, $actingOrganization, $actor, $linkAs);
 
@@ -302,15 +561,16 @@ class GeneratorBulkImportService
             'tax_id' => $group['tax_id'],
             'was_existing' => $wasExisting,
             'branches_created' => count($branchIds),
-            // IDs para que el controller registre la trazabilidad de creación
-            // de CADA registro (2026-08-14), no solo el total del lote.
+            // IDs para registrar la trazabilidad de creación de CADA registro
+            // (2026-08-14), no solo el total del lote.
             'branch_ids' => $branchIds,
-            'user_id' => $userResult['user']->id ?? null,
-            'user_created' => $userResult !== null,
-            'username' => $userResult['user']->username ?? null,
-            'temporary_password' => $userResult['temporary_password'] ?? null,
-            // Solo para la auditoría del controller; `import()` lo quita antes
-            // de responder.
+            // Spec 001 (FR-012): sin contraseña. `invited_email` va normalizado
+            // (lo guarda el ítem de la carga); quien responde lo enmascara.
+            'user_id' => $invitedAdmin?->id,
+            'invited_username' => $invitedAdmin?->username,
+            'invited_email' => $invitedAdmin?->email,
+            // Solo para la auditoría (`auditGenerator()`); no se guarda en el
+            // ítem.
             'relationship' => $relationship + ['generator_organization_id' => $organization->id, 'acting_organization_id' => $actingOrganization->id],
         ];
     }
@@ -319,7 +579,10 @@ class GeneratorBulkImportService
      * Rechazo de una fila cuyo NIT ya existe sin poder vincularse, que no
      * revela que existe (hallazgo #2, ver `processGenerator()`): primero las
      * mismas validaciones que un Generador nuevo y en el mismo orden, luego
-     * el mensaje genérico.
+     * el mensaje genérico. Spec 001 (FR-014): el mensaje es el mismo del
+     * correo en uso (`ROW_REJECTED_MESSAGE`), que para un NIT nuevo es la
+     * última validación; aquí no hace falta comprobarlo porque daría el mismo
+     * mensaje.
      *
      * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
      */
@@ -329,7 +592,7 @@ class GeneratorBulkImportService
         UserProvisioningService::assertRequestedUsernameAvailable($this->nullableTrim($group['rows'][0]['data']['nombre_usuario'] ?? null));
 
         throw ValidationException::withMessages([
-            'identificacion' => ['No fue posible vincular esta fila.'],
+            'identificacion' => [self::ROW_REJECTED_MESSAGE],
         ]);
     }
 
@@ -389,7 +652,7 @@ class GeneratorBulkImportService
     }
 
     /**
-     * Devuelve los IDs de las sedes creadas (no un conteo): el controller los
+     * Devuelve los IDs de las sedes creadas (no un conteo): la auditoría los
      * necesita para registrar la trazabilidad de creación de CADA sede.
      *
      * @param  list<array{row: int, data: array<string, mixed>}>  $rows
@@ -542,12 +805,9 @@ class GeneratorBulkImportService
      * obligatorio SOLO para un Generador NUEVO (mismo criterio que
      * `assertValidTaxIdType()` de arriba -- ambos se invocan únicamente en el
      * branch `else` de `processGenerator()`, nunca para una organización
-     * deduplicada, cuyos datos no se tocan). Sin este correo, el admin
-     * autoprovisionado (`UserProvisioningService::createActiveAdminForOrganization()`)
-     * queda con un correo placeholder no funcional y el aviso de vínculo
-     * comercial (`GeneratorRelationshipCreatedNotification`) no tiene a dónde
-     * llegar -- ver el respaldo en `GeneratorGestorRelationshipController`/
-     * `GeneratorSubgestorRelationshipController::createOrReactivate()`.
+     * deduplicada, cuyos datos no se tocan). Desde la spec 001 (FR-010) es
+     * además el correo de acceso del administrador invitado, y el respaldo del
+     * aviso de vínculo comercial mientras ese administrador siga pendiente.
      *
      * @param  array<string, mixed>  $rowData
      */
@@ -563,25 +823,54 @@ class GeneratorBulkImportService
     }
 
     /**
-     * Crea el usuario ADMINISTRADOR de acceso inmediato. El llamador
-     * (`processGenerator()`) SOLO invoca este método para una organización
-     * recién creada por esta misma llamada -- nunca para una deduplicada
-     * (ver hallazgo Crítico ahí). `$organization->users()->exists()` queda
-     * como guarda defensiva adicional (en la práctica siempre `false` aquí,
-     * dado que la organización acaba de crearse en la misma transacción).
+     * Spec 001 (FR-013, FR-014, research R4, R10.2): el correo de la
+     * organización no puede ser de ningún usuario ni persona de EcoLink, ni de
+     * otro Generador nuevo de este archivo, comparado en minúsculas y sin
+     * espacios. Mismo mensaje que el NIT no vinculable.
      *
      * @param  array<string, mixed>  $rowData
-     * @return array{user: User, temporary_password: string}|null
      */
-    private function provisionAdminIfMissing(Organization $organization, string $legalName, array $rowData, User $actor): ?array
+    private function assertOrganizationEmailAvailable(array $rowData): void
+    {
+        $email = UserProvisioningService::normalizeEmail((string) ($rowData['correo_organizacion'] ?? ''));
+
+        if (isset($this->usedEmails[$email]) || UserProvisioningService::isEmailInUse($email)) {
+            throw ValidationException::withMessages([
+                'correo_organizacion' => [self::ROW_REJECTED_MESSAGE],
+            ]);
+        }
+    }
+
+    /**
+     * Spec 001 (research R4, FR-010, FR-011, FR-022, FR-024): administrador
+     * PENDIENTE del Generador recién creado, en su propio tenant, invitado al
+     * correo de la organización por 30 días y con el contexto del correo. El
+     * llamador (`processGenerator()`) SOLO invoca este método para una
+     * organización recién creada por esta misma llamada -- nunca para una
+     * deduplicada (ver hallazgo Crítico ahí). `$organization->users()->exists()`
+     * queda como guarda defensiva adicional.
+     *
+     * @param  array<string, mixed>  $rowData
+     */
+    private function provisionAdminIfMissing(Organization $organization, string $legalName, string $taxId, array $rowData, Organization $actingOrganization, User $actor): ?User
     {
         if ($organization->users()->exists()) {
             return null;
         }
 
-        $requestedUsername = $this->nullableTrim($rowData['nombre_usuario'] ?? null);
-
-        return UserProvisioningService::createActiveAdminForOrganization($organization->id, $legalName, $requestedUsername, $actor);
+        return UserProvisioningService::createInvitedAdminForOrganization(
+            $organization->id,
+            $legalName,
+            (string) $rowData['correo_organizacion'],
+            $this->nullableTrim($rowData['nombre_usuario'] ?? null),
+            $actor,
+            self::INVITATION_TTL_DAYS,
+            [
+                'generator_legal_name' => $legalName,
+                'generator_tax_id' => $taxId,
+                'registered_by' => $actingOrganization->legal_name,
+            ],
+        );
     }
 
     /**
@@ -596,9 +885,13 @@ class GeneratorBulkImportService
      *
      * @return array{link_as: string, id: int, created: bool}
      */
-    private function linkToActingOrganization(Organization $generatorOrganization, Organization $actingOrganization, User $actor, ?string $linkAs): array
+    private function linkToActingOrganization(Organization $generatorOrganization, Organization $actingOrganization, User $actor, string $linkAs): array
     {
-        $effectiveLinkAs = $linkAs ?? ($actingOrganization->hasCapability('can_treat_waste') ? 'gestor' : 'subgestor');
+        // Revisión de seguridad H6: sin respaldo por capacidad; un valor
+        // fuera de lo admitido es un error de programación.
+        $effectiveLinkAs = in_array($linkAs, ['gestor', 'subgestor'], true)
+            ? $linkAs
+            : throw new LogicException("link_as no válido: {$linkAs}.");
 
         $relationship = $effectiveLinkAs === 'gestor'
             ? GeneratorGestorRelationshipController::createOrReactivate($generatorOrganization->id, $actingOrganization->id, $actor)

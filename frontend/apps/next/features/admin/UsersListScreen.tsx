@@ -362,7 +362,9 @@ export function UsersListScreen() {
                             <DropdownMenuItem onClick={() => router.push(`/admin/users/${user.id}`)}>
                               Editar
                             </DropdownMenuItem>
-                            {isActive ? (
+                            {/* Spec 001 T044: un pendiente se activa solo aceptando su
+                                invitación; aquí solo se puede inactivar. */}
+                            {isActive || isPendingActivation ? (
                               <DropdownMenuItem
                                 disabled={busyUserId === user.id}
                                 onClick={() => setPendingDeactivation(user)}

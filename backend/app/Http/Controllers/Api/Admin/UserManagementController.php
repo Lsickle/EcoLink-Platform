@@ -214,26 +214,42 @@ class UserManagementController extends Controller
      * spec fuente -- consecuencia directa del mecanismo de invitación).
      * Gateado por el MISMO permiso que `store()` (`users.create`) -- crear
      * un usuario y reenviarle el acceso son la misma capacidad
-     * administrativa. 422 si el usuario ya está `ACTIVE` (ya aceptó la
-     * invitación, o fue activado por otra vía -- nada que reenviar).
+     * administrativa. 422 si el usuario no está `PENDING_ACTIVATION` (ya
+     * aceptó la invitación, fue activado por otra vía o está inactivo:
+     * `accept()` no lo activaría). La Policy solo decide permiso y alcance;
+     * el estado es validación de negocio (422, no 403).
      */
     public function resendInvitation(Request $request, User $user)
     {
         Gate::authorize('resendInvitation', $user);
 
-        if ($user->status->code === 'ACTIVE') {
-            throw ValidationException::withMessages([
-                'user' => ['El usuario ya está activo -- no hay ninguna invitación pendiente que reenviar.'],
-            ]);
-        }
+        // Hallazgo del /code-review de la spec 001 (2026-11-21): solo se
+        // reenvía a un usuario PENDING_ACTIVATION, el único que
+        // `InvitationController::accept()` activa (antes solo se excluía
+        // ACTIVE y un INACTIVE recibía un enlace inservible). Revisión de
+        // seguridad H3: el usuario se bloquea y se relee ANTES de emitir la
+        // invitación, en una transacción y en el orden usuario → invitación de
+        // `accept()` y `deactivate()`; una desactivación concurrente no deja
+        // una invitación vigente a un usuario inactivo. El correo sale tras
+        // el commit (`UserInvitationNotification::afterCommit()`).
+        DB::transaction(function () use ($user, $request) {
+            $locked = User::query()->with('status')->whereKey($user->id)->lockForUpdate()->first();
 
-        // Mismo método reutilizable de store() -- regenera token+expires_at
-        // sobre la fila existente (upsert por user_id, ver UserInvitation::
-        // issueFor()) y reenvía el correo. resend_count se incrementa aparte
-        // porque issueFor() lo excluye deliberadamente de sus columnas de
-        // upsert (no debe resetearse en cada llamada).
-        UserInvitation::issueFor($user, $request->user());
-        UserInvitation::query()->where('user_id', $user->id)->increment('resend_count');
+            if ($locked?->status?->code !== 'PENDING_ACTIVATION') {
+                throw ValidationException::withMessages([
+                    'user' => ['Solo se puede reenviar la invitación a un usuario pendiente de activación.'],
+                ]);
+            }
+
+            // Mismo método reutilizable de store() -- regenera token+expires_at
+            // sobre la fila existente (upsert por user_id, ver UserInvitation::
+            // issueFor()) y reenvía el correo. FR-011: el reenvío vuelve al TTL
+            // por defecto (7 días). resend_count se incrementa aparte porque
+            // issueFor() lo excluye deliberadamente de sus columnas de upsert
+            // (no debe resetearse en cada llamada).
+            UserInvitation::issueFor($locked, $request->user());
+            UserInvitation::query()->where('user_id', $locked->id)->increment('resend_count');
+        });
 
         $this->logSecurityEvent(
             $request,
@@ -341,7 +357,15 @@ class UserManagementController extends Controller
             // RoleController::update(), resuelto por show() vía
             // User::updatedBy().
             $user->updated_by = $request->user()->id;
+            $emailChanged = $user->isDirty('email');
             $user->save();
+
+            // Spec 001 FR-025 (research R10.3): con otro correo, el enlace
+            // enviado al anterior deja de servir. Para invitar al correo
+            // nuevo se usa resendInvitation(), que emite una fila nueva.
+            if ($emailChanged) {
+                UserInvitation::deletePendingFor($user);
+            }
         });
 
         // RN-038: cambio de datos de usuario registrado con old/new values.
@@ -392,23 +416,43 @@ class UserManagementController extends Controller
         // bloquea si, tras esta desactivación, no queda NINGÚN otro usuario
         // activo del mismo tenant con permiso `users.deactivate` (la
         // capacidad que gobierna esta misma acción).
-        if (! User::tenantHasOtherActiveUserWithPermission($user->tenant_organization_id, $user->id, 'users.deactivate')) {
+        // Spec 001 T044 (decisión del usuario 2026-11-21): la guarda solo
+        // protege a un administrador ACTIVO. Un pendiente de activación (p. ej.
+        // el único usuario de un Generador creado por la carga masiva, con el
+        // correo equivocado) se puede desactivar: su organización no pierde a
+        // nadie que hoy pueda operar.
+        if ($user->status?->code === 'ACTIVE'
+            && ! User::tenantHasOtherActiveUserWithPermission($user->tenant_organization_id, $user->id, 'users.deactivate')) {
             throw ValidationException::withMessages([
                 'user' => ['No se puede desactivar: dejaría a la organización sin ningún administrador activo.'],
             ]);
         }
 
         $status = UserStatus::query()->where('code', 'INACTIVE')->firstOrFail();
-        $user->forceFill(['user_status_id' => $status->id, 'is_active' => false])->save();
 
-        // CU-006.4 paso 5: revoca tokens/sesiones activas del usuario
-        // inactivado. Hallazgo Alto (especialista-seguridad, 2026-07-13):
-        // antes solo se revocaban tokens Bearer -- una sesión web (cookie,
-        // SESSION_DRIVER=database) seguía viva. Mismo patrón que
-        // PasswordRecoveryController::reset() para invalidar la sesión web
-        // -- ver aviso ahí sobre la dependencia de SESSION_DRIVER=database.
-        $user->tokens()->delete();
-        DB::table('sessions')->where('user_id', $user->id)->delete();
+        // Spec 001 FR-025 (revisión de seguridad H3): bloqueo del usuario,
+        // estado y borrado de la invitación en UNA transacción, en el mismo
+        // orden usuario → invitación que `InvitationController::accept()`:
+        // una aceptación concurrente espera el bloqueo y, al releer, ve al
+        // usuario INACTIVE y lo rechaza.
+        DB::transaction(function () use ($user, $status) {
+            User::query()->whereKey($user->id)->lockForUpdate()->first();
+
+            $user->forceFill(['user_status_id' => $status->id, 'is_active' => false])->save();
+
+            // CU-006.4 paso 5: revoca tokens/sesiones activas del usuario
+            // inactivado. Hallazgo Alto (especialista-seguridad, 2026-07-13):
+            // antes solo se revocaban tokens Bearer -- una sesión web (cookie,
+            // SESSION_DRIVER=database) seguía viva. Mismo patrón que
+            // PasswordRecoveryController::reset() para invalidar la sesión web
+            // -- ver aviso ahí sobre la dependencia de SESSION_DRIVER=database.
+            $user->tokens()->delete();
+            DB::table('sessions')->where('user_id', $user->id)->delete();
+
+            // Spec 001 FR-025 (research R10.3): un usuario desactivado no puede
+            // activarse con un enlace de invitación que siga vigente.
+            UserInvitation::deletePendingFor($user);
+        });
 
         $this->logSecurityEvent(
             $request,

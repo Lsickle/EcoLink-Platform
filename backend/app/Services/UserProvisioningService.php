@@ -32,7 +32,9 @@ use Illuminate\Validation\ValidationException;
  * `tenant_organization_id` del usuario nuevo -- solo el staff de la
  * organización Plataforma (EcoLink) puede "sembrar" el tenant de otra
  * organización, nunca un admin de tenant normal. Ver
- * `resolveTenantOrganizationId()`.
+ * `resolveTenantOrganizationId()`. Segunda excepción (spec 001, R10.1,
+ * FR-024): `createInvitedAdminForOrganization()` fija el tenant al Generador
+ * recién creado por la carga masiva, también con un actor no staff.
  *
  * AVISO -- desviación explícita de criterio propio, no confirmada con
  * negocio: `store()` exige `username` como input obligatorio del admin (no
@@ -49,10 +51,12 @@ use Illuminate\Validation\ValidationException;
 class UserProvisioningService
 {
     /**
-     * Dominio del correo placeholder que `createActiveAdminForOrganization()`
-     * genera para el admin autoprovisionado (ver docblock ahí) -- TLD
+     * Dominio del correo placeholder que generaba el antiguo
+     * `createActiveAdminForOrganization()` de la carga masiva -- TLD
      * `.invalid` reservado por RFC 2606, SIEMPRE rebota si se le envía correo
-     * real. Expuesto aquí (junto a donde se genera) para que cualquier
+     * real. Spec 001 (aclaración 5, FR-012): ese método se eliminó y ya no se
+     * generan correos ficticios; la constante se conserva para reconocer los
+     * usuarios creados antes (solo datos de prueba), que todavía lo tienen. Expuesto aquí (junto a donde se genera) para que cualquier
      * llamador pueda reconocer un correo placeholder sin duplicar el dominio
      * mágico -- ver `hasPlaceholderEmail()` abajo, usado por
      * `GeneratorGestorRelationshipController`/
@@ -131,10 +135,23 @@ class UserProvisioningService
      * persona ya resuelta (compartido por `createPendingUser()` y
      * `createPendingUserForPerson()`).
      *
+     * Spec 001 (research R10.1, FR-024): `$forcedTenantOrganizationId` solo
+     * lo pasa `createInvitedAdminForOrganization()`: fija el tenant sin pasar
+     * por `resolveTenantOrganizationId()`, que para un actor no staff
+     * devolvería el tenant del ACTOR. `$invitationTtlDays` y `$mailContext`
+     * van tal cual a `UserInvitation::issueFor()` (FR-011, FR-022).
+     *
      * @param  array<string, mixed>  $data
+     * @param  array{generator_legal_name: string, generator_tax_id: string, registered_by: string}|null  $mailContext
      */
-    private static function createPendingUserRecord(Person $person, array $data, User $actor): User
-    {
+    private static function createPendingUserRecord(
+        Person $person,
+        array $data,
+        User $actor,
+        ?int $forcedTenantOrganizationId = null,
+        int $invitationTtlDays = UserInvitation::INVITATION_TTL_DAYS,
+        ?array $mailContext = null,
+    ): User {
         // Mecanismo de invitación: el usuario SIEMPRE nace
         // PENDING_ACTIVATION. `password_hash` es un placeholder
         // aleatorio, NUNCA comunicado -- inutilizable hasta que se
@@ -146,7 +163,7 @@ class UserProvisioningService
             // autenticado por defecto, nunca de un input del cliente sin
             // control -- salvo la excepción de platform staff, ver
             // resolveTenantOrganizationId() y el docblock de clase.
-            'tenant_organization_id' => self::resolveTenantOrganizationId($data, $actor),
+            'tenant_organization_id' => $forcedTenantOrganizationId ?? self::resolveTenantOrganizationId($data, $actor),
             'organization_id' => $data['organization_id'] ?? null,
             'person_id' => $person->id,
             'username' => $data['username'] ?? self::generateUniqueUsername($data['email']),
@@ -177,86 +194,104 @@ class UserProvisioningService
             ]);
         }
 
-        UserInvitation::issueFor($user, $actor);
+        UserInvitation::issueFor($user, $actor, $invitationTtlDays, $mailContext);
 
         return $user;
     }
 
     /**
-     * Crea el usuario ADMINISTRADOR de una organización Generador dada de
-     * alta por Carga Masiva (confirmado por el usuario, 2026-08-11) -- a
-     * diferencia de `createPendingUser()`, nace `ACTIVE` de una, CON
-     * contraseña real conocida (nunca persistida en claro fuera del valor de
-     * retorno de este método), SIN invitación por correo. Mismo criterio que
-     * `CreateAdminCommand` (`user:create-admin`), pero parametrizable a
-     * CUALQUIER organización -- ese comando de consola solo sirve para el
-     * bootstrap de la organización PLATAFORMA.
+     * Spec 001 (research R4, R10.1, R10.2; FR-010 a FR-015, FR-022, FR-024):
+     * administrador de un Generador NUEVO de la carga masiva. Reemplaza al
+     * antiguo `createActiveAdminForOrganization()` (contraseña temporal y
+     * correo ficticio, eliminado por la aclaración 5): ahora nace
+     * `PENDING_ACTIVATION` con el correo de la organización y recibe una
+     * invitación por el mismo camino que cualquier usuario pendiente
+     * (`createPendingUserRecord()`), sin `must_change_password`.
      *
-     * `email` nace con un placeholder único no funcional (`{username}@sin-correo.invalid`,
-     * TLD `.invalid` reservado por RFC 2606 para direcciones no
-     * enrutables) -- el esquema exige `email` NOT NULL UNIQUE y hoy no existe
-     * ningún mecanismo de "sin correo" real; el Generador puede loguearse de
-     * inmediato con `username`+esta contraseña (`AuthController::login()` ya
-     * acepta ambos). Reservado a `GeneratorBulkImportService` -- el llamador
-     * es responsable de la autorización (ver `GeneratorBulkImportController`).
+     * - Tenant (R10.1, crítico): `tenant_organization_id = organization_id =
+     *   $organizationId` (el Generador), forzado. Nunca el del actor.
+     * - Correo (R10.2): se guarda normalizado (`lower(trim)`) en `users` y
+     *   `people`. Que esté libre lo valida el llamador con el mensaje único de
+     *   FR-014 (`GeneratorBulkImportService`); las UNIQUE de la base quedan
+     *   como defensa ante una carrera.
+     * - Nombre de usuario (FR-015): si viene y está ocupado es error; si no
+     *   viene se genera desde la razón social.
      *
-     * @return array{user: User, temporary_password: string}
+     * Reservado a `GeneratorBulkImportService`: el llamador es responsable de
+     * la autorización y de que la organización acabe de crearse.
+     *
+     * @param  array{generator_legal_name: string, generator_tax_id: string, registered_by: string}  $invitationContext
      */
-    public static function createActiveAdminForOrganization(int $organizationId, string $legalName, ?string $username, User $actor): array
-    {
-        return DB::transaction(function () use ($organizationId, $legalName, $username, $actor) {
-            $activeStatus = UserStatus::query()->where('code', 'ACTIVE')->firstOrFail();
+    public static function createInvitedAdminForOrganization(
+        int $organizationId,
+        string $legalName,
+        string $email,
+        ?string $username,
+        User $actor,
+        int $invitationTtlDays,
+        array $invitationContext,
+    ): User {
+        return DB::transaction(function () use ($organizationId, $legalName, $email, $username, $actor, $invitationTtlDays, $invitationContext) {
             $role = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
-            $password = Str::password(16);
+            $normalizedEmail = self::normalizeEmail($email);
             $resolvedUsername = $username !== null && $username !== ''
                 ? self::assertUsernameAvailable($username)
                 : self::generateUniqueUsernameFromSeed($legalName);
-            $placeholderEmail = "{$resolvedUsername}@".self::PLACEHOLDER_EMAIL_DOMAIN;
 
             $person = Person::query()->create([
                 'document_type' => 'CC',
                 'document_number' => 'GEN-'.Str::upper(Str::random(10)),
                 'first_name' => 'Administrador',
                 'last_name' => Str::limit($legalName, 95, ''),
-                'email' => $placeholderEmail,
+                'email' => $normalizedEmail,
             ]);
 
-            $user = User::query()->create([
-                'tenant_organization_id' => $organizationId,
-                'organization_id' => $organizationId,
-                'person_id' => $person->id,
-                'username' => $resolvedUsername,
-                'email' => $placeholderEmail,
-                'password_hash' => $password,
-                'user_status_id' => $activeStatus->id,
-                // Cambio de contraseña obligatorio en el primer login
-                // (confirmado por el usuario, 2026-08-11 -- hallazgo Alto de
-                // la revisión de seguridad de este mismo flujo): quien
-                // ejecuta la carga masiva conoce esta contraseña temporal;
-                // el Generador debe cambiarla antes de poder usar el resto
-                // de la aplicación. Ver `EnsureUserIsActive` (bloquea el
-                // resto de la API mientras el flag siga en true) y
-                // `AuthController::changePassword()` (lo limpia al éxito).
-                'must_change_password' => true,
-                'created_by' => $actor->id,
-                'updated_by' => $actor->id,
-            ]);
-
-            PasswordHistory::query()->create([
-                'user_id' => $user->id,
-                'password_hash' => $user->password_hash,
-            ]);
-
-            UserRole::query()->create([
-                'user_id' => $user->id,
-                'role_id' => $role->id,
-                'assigned_by' => $actor->id,
-                'assigned_at' => now(),
-                'is_active' => true,
-            ]);
-
-            return ['user' => $user, 'temporary_password' => $password];
+            return self::createPendingUserRecord(
+                $person,
+                [
+                    'organization_id' => $organizationId,
+                    'username' => $resolvedUsername,
+                    'email' => $normalizedEmail,
+                    'role_ids' => [$role->id],
+                ],
+                $actor,
+                forcedTenantOrganizationId: $organizationId,
+                invitationTtlDays: $invitationTtlDays,
+                mailContext: $invitationContext,
+            );
         });
+    }
+
+    /**
+     * Spec 001 (research R10.2, FR-013): forma canónica del correo en la
+     * carga masiva y en la corrección de correo (minúsculas, sin espacios
+     * alrededor).
+     */
+    public static function normalizeEmail(string $email): string
+    {
+        return mb_strtolower(trim($email));
+    }
+
+    /**
+     * Spec 001 (FR-013): el correo ya lo tiene algún usuario o alguna persona
+     * de EcoLink, comparando en minúsculas. Incluye los eliminados (soft
+     * delete), porque las UNIQUE de `users.email` y `people.email` también
+     * los cuentan. `$exceptUserId` excluye al propio usuario y a su persona
+     * (corrección de correo, FR-023).
+     */
+    public static function isEmailInUse(string $email, ?int $exceptUserId = null): bool
+    {
+        $normalized = self::normalizeEmail($email);
+        $exceptUser = $exceptUserId === null ? null : User::withTrashed()->find($exceptUserId);
+
+        return User::withTrashed()
+            ->whereRaw('LOWER(email) = ?', [$normalized])
+            ->when($exceptUser !== null, fn ($query) => $query->whereKeyNot($exceptUser->id))
+            ->exists()
+            || Person::withTrashed()
+                ->whereRaw('LOWER(email) = ?', [$normalized])
+                ->when($exceptUser?->person_id !== null, fn ($query) => $query->whereKeyNot($exceptUser->person_id))
+                ->exists();
     }
 
     /**
@@ -361,8 +396,8 @@ class UserProvisioningService
     /**
      * Misma lógica de `generateUniqueUsername()` pero seedable desde
      * cualquier texto (no solo la parte local de un correo) -- usada por
-     * `createActiveAdminForOrganization()` con la razón social del
-     * Generador, ya que esos usuarios no tienen un correo real de origen.
+     * `createInvitedAdminForOrganization()` con la razón social del
+     * Generador (spec 001, FR-015: mismo nombre que se generaba antes).
      */
     private static function generateUniqueUsernameFromSeed(string $seed): string
     {

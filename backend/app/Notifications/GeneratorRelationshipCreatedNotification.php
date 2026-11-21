@@ -20,6 +20,14 @@ use Illuminate\Notifications\Notification;
  * (este correo), NO control -- no se le da capacidad de revocar el vínculo.
  * Mismo criterio `ShouldQueue` + un solo canal `mail` que
  * `UserInvitationNotification`.
+ *
+ * Hallazgo del /code-review de la spec 001 (2026-11-21): se encola solo
+ * DESPUÉS del commit (`afterCommit()`). Con una cola real (Redis, SQS) un
+ * grupo de la carga masiva que se revierte mandaba igual el aviso de un
+ * vínculo que nunca quedó. Vale para su único punto de envío,
+ * `createOrReactivate()` de los dos controllers de relaciones (usado por
+ * `store()` y por la carga masiva): fuera de una transacción se encola en el
+ * acto, como antes.
  */
 class GeneratorRelationshipCreatedNotification extends Notification implements ShouldQueue
 {
@@ -29,7 +37,9 @@ class GeneratorRelationshipCreatedNotification extends Notification implements S
     public function __construct(
         private readonly Organization $linkingOrganization,
         private readonly string $linkingRoleLabel,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<int, string>

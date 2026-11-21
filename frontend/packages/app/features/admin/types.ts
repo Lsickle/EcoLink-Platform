@@ -4749,32 +4749,62 @@ export type CreateDelegatedTreatmentApprovalPayload = {
   evaluation_request_id?: number
 }
 
-// Carga Masiva de Generadores (CSV) por Subgestor/Gestor -- autoservicio
-// confirmado por el usuario 2026-08-11
-// (POST /api/admin/generators/bulk-import). Un solo archivo, una fila = una
-// sede; varias filas con el mismo NIT = varias sedes del mismo Generador.
-// `temporary_password` solo viene presente cuando `user_created=true` --
-// se muestra UNA SOLA VEZ en el resultado, nunca se vuelve a exponer.
+// Carga Masiva de Generadores por Subgestor/Gestor -- autoservicio confirmado
+// por el usuario 2026-08-11. Desde la spec 001 (contracts/api.md) la carga va
+// en cola: POST /api/admin/generators/bulk-import responde 202 con la carga y
+// el avance/resultado se consulta en GET /api/admin/generators/bulk-imports/{uuid}.
+// Sin contraseñas en ninguna respuesta (FR-012, FR-021): cada administrador
+// nuevo recibe una invitación por correo de 30 días.
 export type GeneratorBulkImportRowError = { row: number; message: string }
 
-export type GeneratorBulkImportResultItem = {
-  // null cuando el Generador ya existía: el backend no expone su id
-  // (especialista-seguridad, hallazgo #1, 2026-11-03).
+export type GeneratorBulkImportStatus = 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
+
+export type GeneratorBulkImportItem = {
+  row: number
+  // ERROR existe en el modelo del backend, pero los errores se leen de
+  // `errors`; la pantalla no lista esos ítems en el detalle.
+  outcome: 'CREATED' | 'LINKED_EXISTING' | 'ERROR'
+  // FR-006: para LINKED_EXISTING es null y `legal_name` viene del archivo.
   organization_id: number | null
   legal_name: string
   tax_id: string
-  was_existing: boolean
   branches_created: number
-  user_created: boolean
-  username: string | null
-  temporary_password: string | null
+  invited_username: string | null
+  // Enmascarado por el backend (dos caracteres y dominio).
+  invited_email: string | null
+  // Solo para CREATED (contracts/api.md).
+  invitation_status?: 'PENDING' | 'ACCEPTED' | 'INACTIVE'
+  // FR-023: administrador pendiente y el actor puede corregirlo.
+  can_correct_email?: boolean
 }
 
-export type GeneratorBulkImportResult = {
+export type GeneratorBulkImport = {
+  uuid: string
+  status: GeneratorBulkImportStatus
+  acting_organization: { id: number; legal_name: string } | null
+  link_as: 'gestor' | 'subgestor' | null
+  original_filename: string
+  file_available: boolean
+  // null hasta que el primer bloque lee el archivo (cargas en cola y el 202).
+  total_rows: number | null
+  processed_rows: number
   created: number
   linked_existing: number
-  errors: GeneratorBulkImportRowError[]
-  generators: GeneratorBulkImportResultItem[]
+  error_count: number
+  failed_at_row: number | null
+  failure_reason: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  // Ausente en el listado (usa `error_count`); presente en el detalle.
+  errors?: GeneratorBulkImportRowError[]
+  // null mientras QUEUED/PROCESSING y en el listado (sin `items`).
+  items?: GeneratorBulkImportItem[] | null
+}
+
+export type GeneratorBulkImportList = {
+  data: GeneratorBulkImport[]
+  meta: { current_page: number; per_page: number; total: number; last_page: number }
 }
 
 // Carga Masiva de Residuos (CSV) -- pedido explícito del usuario,

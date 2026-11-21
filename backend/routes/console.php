@@ -18,3 +18,14 @@ Schedule::command('auth:clear-resets')->daily();
 // del usuario del proyecto, revisión de seguridad del mecanismo de
 // invitación, 2026-07-14) -- ver PurgeRejectedInvitationsCommand.
 Schedule::command('invitations:purge-rejected')->daily();
+
+// Spec 001 (research R10.4, FR-026): los jobs fallidos guardan el payload de
+// la notificación (cifrado, ver UserInvitationNotification); se borran a los
+// 7 días (168 h) para no conservar enlaces de invitación más que su vigencia
+// por defecto.
+Schedule::command('queue:prune-failed --hours=168')->daily();
+
+// Spec 001 (T038, FR-018, SC-005, research R3, R10.8): borra los archivos de
+// las cargas masivas a los 30 días, los huérfanos del disco y los temporales
+// -- ver PurgeBulkImportFilesCommand.
+Schedule::command('bulk-imports:purge-files')->daily();

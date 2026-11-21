@@ -48,19 +48,7 @@ final class SafeXlsxReader
      */
     public static function read(string $path, string $sheetName, int $columnCount, int $maxRows): array
     {
-        self::assertSafeArchive($path);
-
-        $reader = new Xlsx;
-
-        try {
-            $sheetNames = array_column($reader->listWorksheetInfo($path), 'worksheetName');
-        } catch (Throwable) {
-            throw self::invalidFile();
-        }
-
-        if (! in_array($sheetName, $sheetNames, true)) {
-            throw ValidationException::withMessages(['file' => ['El archivo no tiene la hoja "'.$sheetName.'". Descarga la plantilla y llénala ahí.']]);
-        }
+        $reader = self::readableReader($path, $sheetName);
 
         $reader->setReadDataOnly(true);
         $reader->setReadEmptyCells(false);
@@ -85,6 +73,19 @@ final class SafeXlsxReader
         }
 
         return $rows;
+    }
+
+    /**
+     * Spec 001 (FR-001, research R2): lo que `read()` comprueba antes de
+     * cargar celdas -- zip bomb, que sea un .xlsx y que tenga la hoja --, con
+     * los mismos mensajes. Es barato (no lee celdas), así que la subida lo
+     * valida en la petición y rechaza el archivo sin dejar una carga en cola.
+     *
+     * @throws ValidationException
+     */
+    public static function assertReadable(string $path, string $sheetName): void
+    {
+        self::readableReader($path, $sheetName);
     }
 
     /**
@@ -122,6 +123,25 @@ final class SafeXlsxReader
         }
 
         return (string) $value;
+    }
+
+    private static function readableReader(string $path, string $sheetName): Xlsx
+    {
+        self::assertSafeArchive($path);
+
+        $reader = new Xlsx;
+
+        try {
+            $sheetNames = array_column($reader->listWorksheetInfo($path), 'worksheetName');
+        } catch (Throwable) {
+            throw self::invalidFile();
+        }
+
+        if (! in_array($sheetName, $sheetNames, true)) {
+            throw ValidationException::withMessages(['file' => ['El archivo no tiene la hoja "'.$sheetName.'". Descarga la plantilla y llénala ahí.']]);
+        }
+
+        return $reader;
     }
 
     private static function assertSafeArchive(string $path): void

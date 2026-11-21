@@ -355,6 +355,10 @@ class User extends Authenticatable
             ->join('roles', 'roles.id', '=', 'user_roles.role_id')
             ->join('role_permissions', 'role_permissions.role_id', '=', 'roles.id')
             ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+            // Spec 001 T044: solo cuenta quien puede operar (estado ACTIVE);
+            // un pendiente de activación no es un administrador activo.
+            ->join('user_statuses', 'user_statuses.id', '=', 'users.user_status_id')
+            ->where('user_statuses.code', 'ACTIVE')
             ->where('users.id', '!=', $excludeUserId)
             ->where('users.is_active', true)
             ->whereNull('users.deleted_at')

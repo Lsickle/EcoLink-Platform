@@ -69,6 +69,16 @@ export class ForbiddenError extends Error {
   }
 }
 
+// 404 con su mensaje del servidor. Hereda de Error, así que quien no lo
+// distinga sigue viéndolo igual que antes; la carga masiva (spec 001) lo usa
+// para dejar de sondear una carga que ya no existe o no es visible.
+export class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'NotFoundError'
+  }
+}
+
 // Spec 012b (contracts "Servicio externo no disponible", research R8): 503
 // con `code` (`GEOCODER_*`, `ROUTING_*`) y `retry_after`. Distinto del 429 de
 // Laravel (`RateLimitError`, demasiados intentos del usuario). Extiende
@@ -159,6 +169,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (response.status === 403) {
     throw new ForbiddenError(body?.message ?? 'No tiene permiso para realizar esta acción.')
+  }
+
+  if (response.status === 404) {
+    throw new NotFoundError(body?.message ?? `Error inesperado (${response.status}).`)
   }
 
   if (response.status === 503 && typeof body?.code === 'string') {

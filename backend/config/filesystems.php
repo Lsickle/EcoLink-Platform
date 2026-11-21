@@ -18,6 +18,9 @@ return [
     // Spec 013 (R9): disco del manifiesto de cargue (ver `disks.manifests`).
     'manifests_disk' => 'manifests',
 
+    // Spec 001 (R3): disco del Excel de la carga masiva (ver `disks.bulk_imports`).
+    'bulk_imports_disk' => 'bulk_imports',
+
     /*
     |--------------------------------------------------------------------------
     | Filesystem Disks
@@ -59,6 +62,34 @@ return [
             'driver' => 'local',
             'root' => storage_path('app/private'),
             'serve' => false,
+            'throw' => true,
+            'report' => true,
+        ],
+
+        // Spec 001 (research R3, R10.8, T005): Excel subido para la carga
+        // masiva de Generadores, transitorio (la purga lo borra a los 30 días).
+        // `BULK_IMPORT_DISK=local` (por defecto) guarda en
+        // storage/app/private/bulk-imports; en producción, `BULK_IMPORT_DISK=s3`
+        // con un bucket o prefijo propio, privado, SIN versionado ni Object Lock
+        // y con regla de ciclo de vida de 30 días (tarea de despliegue). Nunca
+        // se sirve por URL.
+        'bulk_imports' => env('BULK_IMPORT_DISK', 'local') === 's3' ? [
+            'driver' => 's3',
+            'key' => env('AWS_ACCESS_KEY_ID'),
+            'secret' => env('AWS_SECRET_ACCESS_KEY'),
+            'region' => env('AWS_DEFAULT_REGION'),
+            'bucket' => env('BULK_IMPORT_BUCKET', env('AWS_BUCKET')),
+            // Spec 001 R10.8: prefijo propio, para que la limpieza nunca vea
+            // archivos de otros módulos si el bucket se comparte.
+            'root' => env('BULK_IMPORT_PREFIX', 'bulk-imports'),
+            'visibility' => 'private',
+            'throw' => true,
+            'report' => true,
+        ] : [
+            'driver' => 'local',
+            'root' => storage_path('app/private/bulk-imports'),
+            'serve' => false,
+            'visibility' => 'private',
             'throw' => true,
             'report' => true,
         ],

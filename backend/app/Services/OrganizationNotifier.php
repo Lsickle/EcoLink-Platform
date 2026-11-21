@@ -14,9 +14,10 @@ use Illuminate\Support\Facades\Notification as NotificationFacade;
  *
  * El respaldo existe porque un Generador recién autoprovisionado por Carga
  * Masiva nace con un correo placeholder sintético
- * (`{username}@sin-correo.invalid`, ver
- * `UserProvisioningService::createActiveAdminForOrganization()`) que siempre
- * rebota. El `email` de la organización es obligatorio al crearla justamente
+ * (`{username}@sin-correo.invalid`) que siempre rebota. Desde la spec 001
+ * (FR-012) la carga masiva ya no genera ese correo: el administrador nace
+ * invitado con el correo de la organización; el respaldo sigue sirviendo a
+ * los usuarios creados antes. El `email` de la organización es obligatorio al crearla justamente
  * para poder servir de respaldo.
  *
  * AVISO: `GeneratorGestorRelationshipController`/

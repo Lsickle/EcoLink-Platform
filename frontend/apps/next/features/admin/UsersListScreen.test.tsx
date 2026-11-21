@@ -284,6 +284,24 @@ describe('UsersListScreen', () => {
     ).toBeInTheDocument()
   })
 
+  // Spec 001 T044: un pendiente se activa solo aceptando su invitación; se
+  // puede inactivar (p. ej. correo equivocado), nunca "Activar" a mano.
+  test('spec 001 T044 un usuario pendiente muestra "Inactivar" y no "Activar"', async () => {
+    fetchUsersMock.mockResolvedValueOnce({
+      data: [makeUser({ status: { code: 'PENDING_ACTIVATION', name: 'Pendiente de activación' } })],
+      current_page: 1,
+      last_page: 1,
+      total: 1,
+      per_page: 15,
+    })
+    render(<UsersListScreen />)
+    await screen.findByText('Ana Gomez')
+
+    const menu = await openMenu('Ana Gomez')
+    expect(within(menu).getByRole('menuitem', { name: 'Inactivar' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Activar' })).not.toBeInTheDocument()
+  })
+
   test('only shows "Reenviar invitación" for a PENDING_ACTIVATION user, and calling it shows the backend message', async () => {
     fetchUsersMock.mockResolvedValueOnce({
       data: [makeUser({ status: { code: 'PENDING_ACTIVATION', name: 'Pendiente de activación' } })],

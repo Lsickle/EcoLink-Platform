@@ -323,7 +323,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -1940,6 +1940,87 @@ CREATE TABLE transport_route_segments (
   -- FK recorded_by -> users.id  ON DELETE RESTRICT
   -- Spec 016 además (datos sembrados, no DDL): TransportScheduleWorkflowSeeder agrega CONF->BOR, EJEC->BOR y EJEC->CONF automáticas
   -- en el workflow de programación; solo las aplica el traspaso de paradas (aclaración 11, guard TRANSFER_ONLY_TRANSITIONS).
+
+-- user_invitations: Invitación de activación de un usuario PENDING_ACTIVATION (CU-006.1). Gap de este documento hasta la spec 001.
+-- Migraciones 2026_07_14_120000 (base) y 2026_11_19_000003 (spec 001, R5/R10.5). Una fila por usuario (upsert por user_id).
+CREATE TABLE user_invitations (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  user_id BIGINT NOT NULL UNIQUE,
+  token_hash VARCHAR(255) NOT NULL,               -- bcrypt del token; el token nunca se guarda en claro
+  token_lookup CHAR(64) NULL UNIQUE,              -- spec 001: HMAC-SHA256 del token con clave derivada de APP_KEY ('ecolink:invitation-lookup:v1'); NULL solo en invitaciones previas (fallback hasta despliegue + 7 días)
+  invited_by BIGINT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,                -- 7 días por defecto; 30 desde la carga masiva y su corrección de correo (FR-011, FR-023)
+  accepted_at TIMESTAMPTZ NULL,                   -- se fija con UPDATE condicional (uso único, FR-025)
+  resend_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- FK user_id -> users.id  ON DELETE CASCADE
+  -- FK invited_by -> users.id  ON DELETE SET NULL
+  -- Spec 001 FR-025: la fila pendiente se borra al desactivar al usuario o cambiarle el correo; solo se acepta si el usuario sigue PENDING_ACTIVATION.
+
+-- generator_bulk_imports: Carga masiva de Generadores procesada en la cola bulk-import (spec 001)
+-- Migración 2026_11_19_000001. Sin fila en files (files.file_hash_sha256 es UNIQUE): el archivo es transitorio, disco bulk_imports.
+CREATE TABLE generator_bulk_imports (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(), -- única clave expuesta por la API
+  tenant_organization_id BIGINT NULL,             -- tenant del actor; NULL para staff
+  acting_organization_id BIGINT NOT NULL,         -- en cuyo nombre se ejecuta
+  created_by BIGINT NOT NULL,
+  link_as VARCHAR(20) NULL,                       -- gestor | subgestor (efectivo, resuelto al subir)
+  status VARCHAR(20) NOT NULL,                    -- QUEUED -> PROCESSING -> COMPLETED | FAILED
+  original_filename VARCHAR(255) NOT NULL,
+  file_sha256 CHAR(64) NOT NULL,
+  file_size_bytes BIGINT NOT NULL,
+  storage_disk VARCHAR(50) NOT NULL,
+  stored_path VARCHAR(500) NULL,                  -- NULL tras la limpieza de 30 días (FR-018)
+  file_purged_at TIMESTAMPTZ NULL,
+  total_rows INTEGER NULL,
+  total_groups INTEGER NULL,
+  next_group_index INTEGER NOT NULL DEFAULT 0,    -- cursor de reanudación, avanzado en la transacción de cada grupo
+  processed_rows INTEGER NOT NULL DEFAULT 0,
+  created_count INTEGER NOT NULL DEFAULT 0,
+  linked_existing_count INTEGER NOT NULL DEFAULT 0,
+  error_count INTEGER NOT NULL DEFAULT 0,
+  parse_errors JSONB NOT NULL DEFAULT '[]',
+  failure_reason VARCHAR(255) NULL,
+  failed_at_row INTEGER NULL,
+  request_ip VARCHAR(45) NULL,                    -- contexto de auditoría para el job (R6)
+  request_user_agent VARCHAR(500) NULL,
+  started_at TIMESTAMPTZ NULL,
+  finished_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- CHECK generator_bulk_imports_status_check: status IN ('QUEUED','PROCESSING','COMPLETED','FAILED')
+  -- INDEX (created_by, created_at DESC), (acting_organization_id, created_at DESC), (created_at)
+  -- FK tenant_organization_id, acting_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK created_by -> users.id  ON DELETE RESTRICT
+
+-- generator_bulk_import_items: Resultado de cada Generador (grupo) de una carga; sin contraseñas (FR-012)
+-- Migración 2026_11_19_000002.
+CREATE TABLE generator_bulk_import_items (
+  id BIGINT PK AUTOINCREMENT,
+  generator_bulk_import_id BIGINT NOT NULL,
+  group_index INTEGER NOT NULL,
+  first_row INTEGER NOT NULL,                     -- fila de Excel del grupo
+  outcome VARCHAR(20) NOT NULL,                   -- CREATED | LINKED_EXISTING | ERROR
+  tax_id VARCHAR(50) NOT NULL,
+  legal_name VARCHAR(255) NOT NULL,               -- del archivo, nunca de la base (FR-006)
+  organization_id BIGINT NULL,                    -- solo CREATED
+  branches_created INTEGER NOT NULL DEFAULT 0,
+  invited_user_id BIGINT NULL,                    -- solo CREATED
+  invited_username VARCHAR(100) NULL,
+  invited_email VARCHAR(255) NULL,                -- normalizado; se actualiza al corregir el correo (FR-023)
+  error_message VARCHAR(500) NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at
+);
+  -- CHECK generator_bulk_import_items_outcome_check: outcome IN ('CREATED','LINKED_EXISTING','ERROR')
+  -- UNIQUE generator_bulk_import_items_import_group_unique (generator_bulk_import_id, group_index)
+  -- FK generator_bulk_import_id -> generator_bulk_imports.id  ON DELETE CASCADE
+  -- FK organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK invited_user_id -> users.id  ON DELETE RESTRICT
 
 -- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
 -- Migraciones 2026_07_20_000016 (base), 2026_11_10_000001 (spec 012, R1) y 2026_11_11_000004/000005 (spec 012b). Filas anteriores: GROUP.

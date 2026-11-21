@@ -76,6 +76,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         self::assertManifestDiskIsSafe($this->app->isProduction());
+        self::assertBulkImportDiskIsSafe($this->app->isProduction());
         $this->configureRateLimiting();
     }
 
@@ -89,6 +90,31 @@ class AppServiceProvider extends ServiceProvider
     {
         if ($isProduction && config('filesystems.disks.'.config('filesystems.manifests_disk', 'manifests').'.driver') !== 's3') {
             throw new RuntimeException('En producción MANIFEST_DISK debe ser s3: el PDF firmado del manifiesto no se guarda en disco local.');
+        }
+    }
+
+    /**
+     * Spec 001 (research R3, R10.8, T005): mismo criterio que la guarda de
+     * `manifests`. En producción el Excel de la carga masiva (datos personales
+     * de terceros) vive en S3 privado; con otro driver la app no arranca.
+     */
+    public static function assertBulkImportDiskIsSafe(bool $isProduction): void
+    {
+        if (! $isProduction) {
+            return;
+        }
+
+        $disk = 'filesystems.disks.'.config('filesystems.bulk_imports_disk', 'bulk_imports');
+
+        if (config("{$disk}.driver") !== 's3') {
+            throw new RuntimeException('En producción BULK_IMPORT_DISK debe ser s3: el archivo de la carga masiva no se guarda en disco local.');
+        }
+
+        // Revisión de seguridad H9 (R10.8): sin prefijo propio, la limpieza de
+        // `bulk-imports:purge-files` recorrería la raíz del bucket y podría ver
+        // (y borrar) archivos de otros módulos si el bucket se comparte.
+        if (trim((string) config("{$disk}.root"), " /") === '') {
+            throw new RuntimeException('En producción BULK_IMPORT_PREFIX no puede estar vacío: el disco de la carga masiva necesita un prefijo propio en el bucket.');
         }
     }
 
@@ -292,6 +318,23 @@ class AppServiceProvider extends ServiceProvider
         // forma barata de cargar el servidor.
         RateLimiter::for('generator-bulk-import-template', function (Request $request) {
             return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
+        });
+
+        // Spec 001 (FR-023, contrato): cada corrección del correo de un
+        // administrador invitado reenvía una invitación; 20 por hora por
+        // usuario evita usarla para enviar correos en masa.
+        // Revisión de seguridad H4 (T041): además, 20 por hora por
+        // ORGANIZACIÓN (mismo esquema que `generator-bulk-import`), o un
+        // tenant con N administradores tendría 20×N correos por hora. Todo el
+        // staff de EcoLink comparte la clave `staff`.
+        RateLimiter::for('bulk-import-invited-email', function (Request $request) {
+            $user = $request->user();
+            $organizationKey = $user?->isPlatformStaff() ? 'staff' : ($user?->tenant_organization_id ?? $request->ip());
+
+            return [
+                Limit::perHour(20)->by('user:'.($user?->id ?? $request->ip())),
+                Limit::perHour(20)->by('organization:'.$organizationKey),
+            ];
         });
 
         // Mismo criterio que `generator-bulk-import` de arriba -- `POST

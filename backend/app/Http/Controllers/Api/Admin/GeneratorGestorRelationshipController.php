@@ -175,8 +175,8 @@ class GeneratorGestorRelationshipController extends Controller
         } elseif ($gestorOrganization !== null && $recipients->isNotEmpty()) {
             // Respaldo (decisión del usuario, 2026-08-13): los ÚNICOS
             // destinatarios resueltos tienen correo placeholder (típico de un
-            // Generador recién autoprovisionado por Carga Masiva, ver
-            // `UserProvisioningService::createActiveAdminForOrganization()`)
+            // Generador autoprovisionado por Carga Masiva antes de la spec
+            // 001, que eliminó ese correo ficticio)
             // -- se cae al correo de la ORGANIZACIÓN (ahora obligatorio al
             // crearla, ver `GeneratorBulkImportService::assertOrganizationEmailProvided()`/
             // `OrganizationController::validationRules()`), vía notificación

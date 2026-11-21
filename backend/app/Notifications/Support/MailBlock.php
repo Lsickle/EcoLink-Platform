@@ -61,6 +61,15 @@ final class MailBlock
         return new HtmlString('<div class="code-box">'.$label.'<div class="code-value">'.self::text($code).'</div></div>');
     }
 
+    /**
+     * Párrafo de texto normal que incluye datos de otra organización (spec
+     * 001, FR-022): escapado como HTML, a diferencia de un `line()` simple.
+     */
+    public static function paragraph(string $text): HtmlString
+    {
+        return new HtmlString('<p>'.self::text($text).'</p>');
+    }
+
     /** Aviso resaltado: lo que el destinatario debe tener en cuenta. */
     public static function note(string $text): HtmlString
     {

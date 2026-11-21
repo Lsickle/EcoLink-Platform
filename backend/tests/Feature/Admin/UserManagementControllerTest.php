@@ -164,6 +164,58 @@ test('resendInvitation devuelve 422 si el usuario ya está ACTIVE (nada que reen
         ->assertJsonValidationErrors('user');
 });
 
+// Hallazgo del /code-review de la spec 001 (2026-11-21): `accept()` solo
+// activa a un usuario PENDING_ACTIVATION, así que reenviar a uno INACTIVE (u
+// otro estado) mandaría un enlace inservible.
+test('spec 001 resendInvitation devuelve 422 si el usuario no está PENDING_ACTIVATION y no emite invitación', function () {
+    Notification::fake();
+
+    $inactive = UserStatus::query()->where('code', 'INACTIVE')->firstOrFail();
+    $target = User::factory()->create(['user_status_id' => $inactive->id, 'is_active' => false]);
+
+    $actor = actingAsWithPermission(['users.create'], $target->tenant_organization_id);
+
+    $this->actingAs($actor)->postJson("/api/admin/users/{$target->id}/resend-invitation")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['user' => 'Solo se puede reenviar la invitación a un usuario pendiente de activación.']);
+
+    expect(DB::table('user_invitations')->where('user_id', $target->id)->exists())->toBeFalse()
+        ->and(SecurityLog::query()->where('event_type', 'INVITATION_RESENT')->exists())->toBeFalse();
+    Notification::assertNothingSent();
+});
+
+test('spec 001 FR-011 resendInvitation vuelve a dar 7 días y emite la invitación dentro de una transacción con el usuario bloqueado', function () {
+    Notification::fake();
+
+    $pending = UserStatus::query()->where('code', 'PENDING_ACTIVATION')->firstOrFail();
+    $target = User::factory()->create(['user_status_id' => $pending->id]);
+    UserInvitation::issueFor($target, null, 30);
+
+    $actor = actingAsWithPermission(['users.create'], $target->tenant_organization_id);
+
+    $statements = [];
+    DB::listen(function ($query) use (&$statements) {
+        $statements[] = ['sql' => strtolower($query->sql), 'level' => DB::transactionLevel()];
+    });
+
+    $this->actingAs($actor)->postJson("/api/admin/users/{$target->id}/resend-invitation")->assertOk();
+
+    $baseLevel = collect($statements)->min('level');
+    $lockIndex = collect($statements)->search(fn ($s) => str_contains($s['sql'], 'from "users"') && str_contains($s['sql'], 'for update'));
+    $upsertIndex = collect($statements)->search(fn ($s) => str_starts_with($s['sql'], 'insert into "user_invitations"'));
+
+    expect($lockIndex)->not->toBeFalse()
+        ->and($upsertIndex)->not->toBeFalse()
+        ->and($lockIndex)->toBeLessThan($upsertIndex)
+        ->and($statements[$lockIndex]['level'])->toBeGreaterThan($baseLevel)
+        ->and($statements[$upsertIndex]['level'])->toBeGreaterThan($baseLevel);
+
+    $row = DB::table('user_invitations')->where('user_id', $target->id)->first();
+    expect(now()->parse($row->expires_at)->lessThan(now()->addDays(7)->addMinute()))->toBeTrue()
+        ->and(now()->parse($row->expires_at)->greaterThan(now()->addDays(7)->subMinute()))->toBeTrue()
+        ->and($row->resend_count)->toBe(1);
+});
+
 test('resendInvitation deniega (403) sobre un usuario de OTRO tenant', function () {
     $orgA = Organization::factory()->create();
     $orgB = Organization::factory()->create();
@@ -1241,3 +1293,128 @@ test('A1: show -- el mismo tenant y el staff siguen recibiendo la ficha completa
         ->and($organization['observations'])->toBe('Dato interno del Generador')
         ->and($organization['type'])->toBe(['Generador A1 tipo']);
 })->with(['mismo tenant' => [false], 'staff' => [true]]);
+
+// ---- Spec 001 FR-025 (research R10.3, T010): desactivar o cambiar el correo
+// anula la invitación pendiente ----
+
+/**
+ * @return array{0: User, 1: string, 2: User}
+ */
+function s001PendingTargetWithInvitation(array $actorPermissions): array
+{
+    $organization = Organization::factory()->create();
+    $target = User::factory()->create([
+        'tenant_organization_id' => $organization->id,
+        'user_status_id' => UserStatus::query()->where('code', 'PENDING_ACTIVATION')->value('id'),
+    ]);
+    $token = UserInvitation::issueFor($target);
+    $actor = actingAsWithPermission($actorPermissions, $organization->id);
+
+    return [$target, $token, $actor];
+}
+
+function s001AssertInvitationTokenRejected(object $test, string $token): void
+{
+    $test->postJson('/api/invitations/accept', [
+        'token' => $token,
+        'password' => 'NuevaClave123',
+        'password_confirmation' => 'NuevaClave123',
+    ])->assertUnprocessable()->assertExactJson([
+        'message' => 'Enlace de invitación inválido o expirado.',
+        'errors' => ['token' => ['Enlace de invitación inválido o expirado.']],
+    ]);
+}
+
+test('spec 001 FR-025 desactivar a un usuario con invitación pendiente borra su invitación y el token viejo recibe el error genérico', function () {
+    Notification::fake();
+    [$target, $token, $actor] = s001PendingTargetWithInvitation(['users.deactivate']);
+
+    $this->actingAs($actor)->postJson("/api/admin/users/{$target->id}/deactivate")->assertOk();
+
+    expect(DB::table('user_invitations')->where('user_id', $target->id)->exists())->toBeFalse();
+
+    auth()->forgetGuards();
+    s001AssertInvitationTokenRejected($this, $token);
+    expect($target->fresh()->status->code)->toBe('INACTIVE');
+});
+
+test('spec 001 FR-025 cambiarle el correo a un usuario pendiente borra la invitación vieja y el token viejo recibe el error genérico', function () {
+    Notification::fake();
+    [$target, $token, $actor] = s001PendingTargetWithInvitation(['users.update']);
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$target->id}", ['email' => 'nuevo.correo@example.com'])->assertOk();
+
+    expect(DB::table('user_invitations')->where('user_id', $target->id)->exists())->toBeFalse()
+        ->and($target->fresh()->email)->toBe('nuevo.correo@example.com');
+
+    auth()->forgetGuards();
+    s001AssertInvitationTokenRejected($this, $token);
+    expect($target->fresh()->status->code)->toBe('PENDING_ACTIVATION');
+});
+
+test('spec 001 FR-025 editar un usuario pendiente sin cambiarle el correo conserva su invitación', function (string $case) {
+    Notification::fake();
+    [$target, , $actor] = s001PendingTargetWithInvitation(['users.update']);
+
+    $payload = $case === 'nombre' ? ['first_name' => 'Otro'] : ['email' => strtoupper($target->email)];
+
+    $this->actingAs($actor)->putJson("/api/admin/users/{$target->id}", $payload)->assertOk();
+
+    expect(DB::table('user_invitations')->where('user_id', $target->id)->exists())->toBeTrue();
+})->with(['nombre', 'mismo correo con otra capitalización']);
+
+test('spec 001 FR-025 H3 desactivar bloquea al usuario y luego borra la invitación, todo en una transacción (orden usuario → invitación)', function () {
+    Notification::fake();
+    [$target, , $actor] = s001PendingTargetWithInvitation(['users.deactivate']);
+
+    $queries = new ArrayObject;
+    $transactionStartedAt = null;
+    Illuminate\Support\Facades\Event::listen(Illuminate\Database\Events\TransactionBeginning::class, function () use ($queries, &$transactionStartedAt) {
+        $transactionStartedAt ??= count($queries);
+    });
+    DB::listen(fn (Illuminate\Database\Events\QueryExecuted $query) => $queries->append(strtolower($query->sql)));
+
+    $this->actingAs($actor)->postJson("/api/admin/users/{$target->id}/deactivate")->assertOk();
+
+    $sqls = $queries->getArrayCopy();
+    $userLock = collect($sqls)->search(fn (string $sql) => str_contains($sql, 'from "users"') && str_contains($sql, 'for update'));
+    $statusSave = collect($sqls)->search(fn (string $sql) => str_starts_with($sql, 'update "users"') && str_contains($sql, '"user_status_id"'));
+    $invitationDelete = collect($sqls)->search(fn (string $sql) => str_starts_with($sql, 'delete from "user_invitations"'));
+
+    expect($userLock)->not->toBeFalse()
+        ->and($transactionStartedAt)->not->toBeNull()
+        ->and($transactionStartedAt)->toBeLessThanOrEqual($userLock)
+        ->and($statusSave)->toBeGreaterThan($userLock)
+        ->and($invitationDelete)->toBeGreaterThan($statusSave)
+        ->and($target->fresh()->status->code)->toBe('INACTIVE');
+});
+
+// Spec 001 T044 (prueba en navegador, decisión del usuario 2026-11-21): un
+// usuario pendiente de activación no es un administrador activo. No lo
+// protege la guarda del "último administrador" (se puede desactivar aunque
+// sea el único usuario de su organización) ni cuenta como cobertura para
+// desactivar al último administrador ACTIVO.
+test('spec 001 T044 un administrador pendiente se puede desactivar aunque sea el único de su organización', function () {
+    $organization = Organization::factory()->create();
+    $pending = actingAsWithPermission(['users.deactivate'], $organization->id);
+    $pending->forceFill(['user_status_id' => UserStatus::query()->where('code', 'PENDING_ACTIVATION')->value('id')])->save();
+    $staff = actingAsWithPermission(['users.deactivate'], Organization::factory()->create(['is_platform_tenant' => true])->id);
+
+    $this->actingAs($staff)->postJson("/api/admin/users/{$pending->id}/deactivate")->assertOk();
+
+    expect($pending->fresh()->status->code)->toBe('INACTIVE');
+});
+
+test('spec 001 T044 un administrador pendiente no cuenta como cobertura para desactivar al último administrador activo', function () {
+    $organization = Organization::factory()->create();
+    $active = actingAsWithPermission(['users.deactivate'], $organization->id);
+    $pending = actingAsWithPermission(['users.deactivate'], $organization->id);
+    $pending->forceFill(['user_status_id' => UserStatus::query()->where('code', 'PENDING_ACTIVATION')->value('id')])->save();
+    $staff = actingAsWithPermission(['users.deactivate'], Organization::factory()->create(['is_platform_tenant' => true])->id);
+
+    $this->actingAs($staff)->postJson("/api/admin/users/{$active->id}/deactivate")
+        ->assertUnprocessable()
+        ->assertJsonPath('errors.user.0', 'No se puede desactivar: dejaría a la organización sin ningún administrador activo.');
+
+    expect($active->fresh()->status->code)->toBe('ACTIVE');
+});

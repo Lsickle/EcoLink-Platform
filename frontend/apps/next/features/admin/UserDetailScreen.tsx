@@ -560,7 +560,8 @@ export function UserDetailScreen({ userId }: { userId: number | string }) {
               >
                 Restablecer contraseña
               </Button>
-              {isActive ? (
+              {/* Spec 001 T044: un pendiente se activa solo aceptando su invitación. */}
+              {isActive || user.status.code === 'PENDING_ACTIVATION' ? (
                 <Button variant="outline" size="sm" disabled={isActing} onClick={() => setConfirmingDeactivate(true)}>
                   Desactivar usuario
                 </Button>

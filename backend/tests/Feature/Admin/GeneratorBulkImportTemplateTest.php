@@ -215,3 +215,14 @@ test('cada encabezado trae una nota con instrucciones; la del NIT explica sus co
     expect($capture->getComment(gbtColumnLetter($capture, 'localidad').'1')->getText()->getPlainText())
         ->toContain('Bogotá');
 });
+
+// Spec 001 (R8, FR-010): el correo de la organización es al que llega la
+// invitación del administrador del Generador nuevo.
+test('spec 001 FR-010 la nota de correo_organizacion explica que ahí llega la invitación del administrador', function () {
+    gbtGeography();
+    $spreadsheet = gbtDownload($this, gbtActor('can_transport_waste', ['generator_subgestor_relationships.create']));
+    $capture = $spreadsheet->getSheetByName(GeneratorBulkImportTemplate::CAPTURE_SHEET);
+
+    expect($capture->getComment(gbtColumnLetter($capture, 'correo_organizacion').'1')->getText()->getPlainText())
+        ->toContain('invitación', 'administrador', 'no estar registrado en EcoLink');
+});

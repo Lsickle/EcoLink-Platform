@@ -9,9 +9,9 @@ use App\Models\UserStatus;
 
 // Cambio de contraseña obligatorio en el primer login (confirmado por el
 // usuario, 2026-08-11) -- hallazgo Alto de la revisión de seguridad de la
-// Carga Masiva de Generadores: `UserProvisioningService::createActiveAdminForOrganization()`
-// crea usuarios ACTIVE con una contraseña real generada, sin ningún
-// mecanismo que fuerce cambiarla. Ver docblock de `EnsureUserIsActive` y
+// Carga Masiva de Generadores: el antiguo `createActiveAdminForOrganization()`
+// (eliminado en la spec 001, aclaración 5) creaba usuarios ACTIVE con una
+// contraseña real generada, sin ningún mecanismo que fuerce cambiarla. Ver docblock de `EnsureUserIsActive` y
 // `AuthController::changePassword()` para el diseño completo.
 
 beforeEach(function () {

@@ -142,3 +142,37 @@ test('convierte a texto lo que Excel guardó como número, sin decimales sobrant
         ->and(SafeXlsxReader::cellToString(null))->toBeNull()
         ->and(SafeXlsxReader::cellToString('Y1;Y2'))->toBe('Y1;Y2');
 });
+
+// ---- Spec 001 (T024, FR-001, research R2): validación barata al subir ----
+
+test('spec 001 FR-001 assertReadable acepta un .xlsx con la hoja pedida sin cargar celdas', function () {
+    $path = sxrFile(['Captura' => [1 => [1 => 'nombre'], 2 => [1 => 'Aceite']]]);
+
+    SafeXlsxReader::assertReadable($path, 'Captura');
+
+    expect(true)->toBeTrue();
+});
+
+test('spec 001 FR-001 assertReadable rechaza lo mismo que read() y con el mismo mensaje', function (string $case) {
+    $path = match ($case) {
+        'no es xlsx' => (function () {
+            $path = tempnam(sys_get_temp_dir(), 'sxr').'.csv';
+            file_put_contents($path, "nombre,sede\nAceite,Norte\n");
+
+            return $path;
+        })(),
+        'sin la hoja' => sxrFile(['Hoja1' => [1 => [1 => 'nombre']]]),
+        'zip bomb' => (function () {
+            $path = sxrFile(['Captura' => [1 => [1 => 'nombre']]]);
+            $zip = new ZipArchive;
+            $zip->open($path);
+            $zip->addFromString('xl/media/relleno.bin', str_repeat("\0", 51 * 1024 * 1024));
+            $zip->close();
+
+            return $path;
+        })(),
+    };
+
+    expect(sxrValidationMessage(fn () => SafeXlsxReader::assertReadable($path, 'Captura')))
+        ->toBe(sxrValidationMessage(fn () => SafeXlsxReader::read($path, 'Captura', 1, 10)));
+})->with(['no es xlsx', 'sin la hoja', 'zip bomb']);

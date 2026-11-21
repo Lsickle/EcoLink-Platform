@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
+use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Models\BusinessRole;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\Organization;
@@ -13,6 +15,9 @@ use App\Notifications\GeneratorRelationshipCreatedNotification;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RolePermissionSeeder;
 use Database\Seeders\RoleSeeder;
+use Illuminate\Notifications\Events\NotificationSent;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Notification;
 
 // Vínculo comercial DIRECTO Generador -> Gestor (Carga Masiva de
@@ -451,3 +456,43 @@ test('store rechaza (403) a un usuario con SOLO el rol OPERACIONES sembrado; ADM
         'generator_organization_id' => $generator->id,
     ])->assertCreated();
 });
+
+// ---- Hallazgo del /code-review de la spec 001 (2026-11-21) ----
+// El aviso al Generador se encola solo DESPUÉS del commit: si el grupo de la
+// carga masiva (o cualquier transacción que llame a `createOrReactivate()`)
+// se revierte, el correo no sale. Con la cola `sync` de los tests el aviso se
+// entrega en el acto, así que sin `afterCommit()` se enviaría igual.
+
+test('spec 001 createOrReactivate no envía el aviso al Generador si la transacción que creó el vínculo se revierte', function (string $linkingFlag, string $controller) {
+    $createOrReactivate = fn (int $generatorId, int $linkingId, User $actor) => $controller::createOrReactivate($generatorId, $linkingId, $actor);
+    $linking = ggrOrganizationWithBusinessRole($linkingFlag);
+    $generator = ggrGeneratorOrganization();
+    $actor = ggrActor([], $linking->id);
+    ggrActor(['generator_gestor_relationships.read', 'generator_subgestor_relationships.read'], $generator->id);
+
+    $sent = 0;
+    Event::listen(NotificationSent::class, function (NotificationSent $event) use (&$sent) {
+        if ($event->notification instanceof GeneratorRelationshipCreatedNotification) {
+            $sent++;
+        }
+    });
+
+    try {
+        DB::transaction(function () use ($createOrReactivate, $generator, $linking, $actor) {
+            $createOrReactivate($generator->id, $linking->id, $actor);
+
+            throw new RuntimeException('el grupo se revierte');
+        });
+    } catch (RuntimeException) {
+    }
+
+    expect($sent)->toBe(0);
+
+    // Control: confirmado, el aviso sí sale.
+    DB::transaction(fn () => $createOrReactivate($generator->id, $linking->id, $actor));
+    expect($sent)->toBe(1)
+        ->and((new GeneratorRelationshipCreatedNotification($linking, 'Gestor'))->afterCommit)->toBeTrue();
+})->with([
+    'Gestor' => ['can_treat_waste', GeneratorGestorRelationshipController::class],
+    'Subgestor' => ['can_transport_waste', GeneratorSubgestorRelationshipController::class],
+]);

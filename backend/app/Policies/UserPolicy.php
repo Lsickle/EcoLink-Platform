@@ -108,6 +108,9 @@ class UserPolicy
      * `show/update/activate/deactivate`, que ya delegaban en la Policy.
      * Mismo permiso que `store()`/`create` (`users.create`) -- crear un
      * usuario y reenviarle el acceso son la misma capacidad administrativa.
+     * No filtra el estado del usuario a propósito: que esté
+     * PENDING_ACTIVATION lo valida el controller con el usuario bloqueado
+     * (422, spec 001), para no responder 403 a quien sí tiene el permiso.
      */
     public function resendInvitation(User $actor, User $target): bool
     {

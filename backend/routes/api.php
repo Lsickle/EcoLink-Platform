@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\Admin\DepartmentController;
 use App\Http\Controllers\Api\Admin\FileController;
 use App\Http\Controllers\Api\Admin\GenerationFrequencyController;
 use App\Http\Controllers\Api\Admin\GeneratorBulkImportController;
+use App\Http\Controllers\Api\Admin\GeneratorBulkImportInvitedEmailController;
 use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeocodingController;
@@ -707,6 +708,17 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         // docblock de GeneratorBulkImportController.
         Route::post('generators/bulk-import', [GeneratorBulkImportController::class, 'store'])->name('generators.bulk-import')->middleware('throttle:generator-bulk-import');
         Route::get('generators/bulk-import/template', [GeneratorBulkImportController::class, 'template'])->name('generators.bulk-import.template')->middleware('throttle:generator-bulk-import-template');
+        // Spec 001 (FR-008, FR-009, research R7): historial y resultado de las
+        // cargas en segundo plano, por uuid. Sin limiter propio: el sondeo
+        // cabe en el tope general de la API.
+        Route::get('generators/bulk-imports', [GeneratorBulkImportController::class, 'index'])->name('generators.bulk-imports.index');
+        Route::get('generators/bulk-imports/{bulkImportUuid}', [GeneratorBulkImportController::class, 'show'])->name('generators.bulk-imports.show');
+        // Spec 001 (FR-023): corrección del correo de un administrador invitado
+        // todavía pendiente. Ver GeneratorBulkImportInvitedEmailController.
+        Route::put('generators/bulk-imports/{bulkImportUuid}/items/{row}/invited-email', [GeneratorBulkImportInvitedEmailController::class, 'update'])
+            ->whereNumber('row')
+            ->name('generators.bulk-imports.items.invited-email')
+            ->middleware('throttle:bulk-import-invited-email');
 
         // CRUD de Conductores (`transport_personnel`, CU-030/D-PRG-03/D-PRG-04)
         // -- gap real: `TransportScheduleController` ya exigía

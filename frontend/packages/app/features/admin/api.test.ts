@@ -622,3 +622,140 @@ describe('own y perspective en los listados (spec 017)', () => {
     expect(lastSearch().has('perspective')).toBe(false)
   })
 })
+
+// Spec 001 (contracts/api.md, T034): la carga masiva de Generadores va en
+// cola. POST devuelve 202 con la carga; historial, detalle y corrección del
+// correo del administrador invitado (FR-009, FR-020, FR-023).
+describe('Carga masiva de Generadores en segundo plano (spec 001)', () => {
+  const fetchMock = vi.fn()
+
+  const queued = {
+    uuid: '6f1c2b9e-0000-4000-8000-000000000001',
+    status: 'QUEUED',
+    acting_organization: { id: 12, legal_name: 'Subgestor S.A.S.' },
+    link_as: null,
+    original_filename: 'clientes.xlsx',
+    file_available: true,
+    total_rows: 0,
+    processed_rows: 0,
+    created: 0,
+    linked_existing: 0,
+    error_count: 0,
+    failed_at_row: null,
+    failure_reason: null,
+    created_at: '2026-11-19T15:04:05Z',
+    started_at: null,
+    finished_at: null,
+    errors: [],
+    items: null,
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    const parsed = new URL(String(url))
+    return { path: parsed.pathname, search: parsed.searchParams, init: (init ?? {}) as RequestInit }
+  }
+
+  test('importGeneratorsBulk hace POST multipart y devuelve la carga del 202', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(202, { data: queued }))
+    const api = await import('./api')
+    const file = new File(['xlsx'], 'clientes.xlsx')
+
+    const result = await api.importGeneratorsBulk(file, { onBehalfOfOrganizationId: 12, linkAs: 'gestor' })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/generators/bulk-import')
+    expect(init.method).toBe('POST')
+    const body = init.body as FormData
+    expect(body.get('file')).toBeInstanceOf(File)
+    expect(body.get('on_behalf_of_organization_id')).toBe('12')
+    expect(body.get('link_as')).toBe('gestor')
+    expect(result).toEqual(queued)
+  })
+
+  test('fetchGeneratorBulkImports pide el historial paginado', async () => {
+    const list = { data: [queued], meta: { current_page: 2, per_page: 10, total: 11, last_page: 2 } }
+    fetchMock.mockResolvedValue(fakeResponse(200, list))
+    const api = await import('./api')
+
+    const result = await api.fetchGeneratorBulkImports({ page: 2, per_page: 10 })
+
+    const { path, search, init } = lastCall()
+    expect(path).toBe('/api/admin/generators/bulk-imports')
+    expect(init.method ?? 'GET').toBe('GET')
+    expect(search.get('page')).toBe('2')
+    expect(search.get('per_page')).toBe('10')
+    expect(search.has('on_behalf_of_organization_id')).toBe(false)
+    expect(result).toEqual(list)
+  })
+
+  test('fetchGeneratorBulkImports manda on_behalf_of_organization_id (staff)', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [], meta: { current_page: 1, per_page: 20, total: 0, last_page: 1 } }))
+    const api = await import('./api')
+
+    await api.fetchGeneratorBulkImports({ page: 1, per_page: 20, on_behalf_of_organization_id: 12 })
+
+    expect(lastCall().search.get('on_behalf_of_organization_id')).toBe('12')
+  })
+
+  test('fetchGeneratorBulkImport pide la carga por uuid y la desenvuelve de data', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: { ...queued, status: 'PROCESSING' } }))
+    const api = await import('./api')
+
+    const result = await api.fetchGeneratorBulkImport(queued.uuid)
+
+    expect(lastCall().path).toBe(`/api/admin/generators/bulk-imports/${queued.uuid}`)
+    expect(result.status).toBe('PROCESSING')
+  })
+
+  test('correctGeneratorBulkImportInvitedEmail hace PUT con el correo y devuelve el ítem', async () => {
+    const item = {
+      row: 2,
+      outcome: 'CREATED',
+      legal_name: 'Generador X',
+      tax_id: '900111222',
+      organization_id: 5,
+      branches_created: 1,
+      invited_username: 'generador.x',
+      invited_email: 'nu***@empresa.com',
+      invitation_status: 'PENDING',
+      can_correct_email: true,
+    }
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: item }))
+    const api = await import('./api')
+
+    const result = await api.correctGeneratorBulkImportInvitedEmail(queued.uuid, 2, 'nuevo@empresa.com')
+
+    const { path, init } = lastCall()
+    expect(path).toBe(`/api/admin/generators/bulk-imports/${queued.uuid}/items/2/invited-email`)
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(String(init.body))).toEqual({ email: 'nuevo@empresa.com' })
+    expect(result).toEqual(item)
+  })
+
+  test('correctGeneratorBulkImportInvitedEmail convierte el 422 en ApiValidationError con la clave email', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse(422, {
+        message: 'Este administrador ya activó su cuenta; ya no se puede corregir el correo.',
+        errors: { email: ['Este administrador ya activó su cuenta; ya no se puede corregir el correo.'] },
+      })
+    )
+    const api = await import('./api')
+
+    const error = await api.correctGeneratorBulkImportInvitedEmail(queued.uuid, 2, 'nuevo@empresa.com').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(api.ApiValidationError)
+    expect((error as InstanceType<typeof api.ApiValidationError>).firstError('email')).toBe(
+      'Este administrador ya activó su cuenta; ya no se puede corregir el correo.'
+    )
+  })
+})
