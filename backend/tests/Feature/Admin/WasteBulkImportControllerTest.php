@@ -19,13 +19,19 @@ use App\Models\UnCode;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Waste;
+use App\Models\WasteBulkImport;
 use App\Models\WasteCategory;
 use App\Models\WasteOperationalStatus;
 use App\Models\WasteStream;
 use App\Models\WasteType;
+use App\Jobs\ProcessWasteBulkImportJob;
 use App\Services\WasteBulkImportService;
+use App\Services\WasteBulkImportStarter;
 use App\Services\WasteBulkImportTemplate;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -158,7 +164,30 @@ function wbiImport($test, User $actor, UploadedFile $file, array $extra = [])
     return $test->actingAs($actor)->postJson('/api/admin/wastes/bulk-import', ['file' => $file] + $extra);
 }
 
+/*
+ * Spec 018 (T007, FR-002): la subida responde 202 y el job hace el trabajo.
+ * En los tests la cola es `sync` y el job corre dentro de la misma petición;
+ * `wasteBulkImportResult()` comprueba el 202 y devuelve el resultado de la
+ * carga (`GET .../wastes/bulk-imports/{uuid}`, sin el envoltorio `data`), con
+ * los nombres del contrato: `created`, `errors` e `items` (antes `wastes`).
+ * Nombre propio: los macros de `TestResponse` son globales y el de la spec
+ * 001 (`bulkImportResult()`) consulta la carga de Generadores.
+ */
+TestResponse::macro('wasteBulkImportResult', function (): TestResponse {
+    /** @var TestResponse $this */
+    $uuid = $this->assertAccepted()->json('data.uuid');
+    $show = test()->getJson("/api/admin/wastes/bulk-imports/{$uuid}")->assertOk();
+
+    return TestResponse::fromBaseResponse(response()->json($show->json('data')));
+});
+
 beforeEach(function () {
+    // Spec 018 (R6): la subida guarda el archivo en el disco `bulk_imports`;
+    // nunca en el disco real durante los tests. Con la cola `sync` el job
+    // corre aquí y su copia temporal va bajo storage_path(): se apunta a un
+    // directorio propio (la suite corre como root y el worker como sail).
+    $this->app->useStoragePath(sys_get_temp_dir().'/wbi-storage-'.getmypid());
+    Storage::fake(config('filesystems.bulk_imports_disk'));
     WasteType::query()->firstOrCreate(['code' => 'OPERATIONAL'], ['name' => 'Operacional', 'is_system' => true, 'is_active' => true]);
     MeasurementUnit::query()->firstOrCreate(['code' => 'KG'], ['name' => 'Kilogramo', 'is_system' => true, 'is_active' => true]);
     WasteOperationalStatus::query()->firstOrCreate(['code' => 'ACTIVE'], ['name' => 'Activo', 'is_system' => true, 'is_active' => true]);
@@ -174,7 +203,7 @@ test('un Generador declara masivamente sus propios residuos', function () {
     $organization = wbiOrganization();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Chatarra Metálica'], ['nombre' => 'Aceite Usado']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Chatarra Metálica'], ['nombre' => 'Aceite Usado']))->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 2)->assertJsonPath('errors', []);
     expect(Waste::query()->where('organization_id', $organization->id)->count())->toBe(2);
@@ -186,7 +215,7 @@ test('un Subgestor SIN capacidad can_generate_waste declara residuos para sí mi
     OrganizationBusinessRole::query()->create(['organization_id' => $subgestor->id, 'business_role_id' => $businessRole->id, 'assigned_at' => now(), 'is_active' => true]);
     $actor = wbiActor(['wastes.create'], $subgestor->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Propio del Subgestor']))->assertOk()->assertJsonPath('created', 1);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Propio del Subgestor']))->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     expect(Waste::query()->where('organization_id', $subgestor->id)->where('name', 'Residuo Propio del Subgestor')->exists())->toBeTrue();
 });
@@ -207,7 +236,7 @@ test('un Subgestor con relación ACTIVA declara residuos a nombre del Generador 
     ]);
     $actor = wbiActor(['wastes.create'], $subgestor->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo del Generador']), ['on_behalf_of_organization_id' => $generator->id])->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo del Generador']), ['on_behalf_of_organization_id' => $generator->id])->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 1);
     expect(Waste::query()->where('organization_id', $generator->id)->where('name', 'Residuo del Generador')->exists())->toBeTrue();
@@ -222,7 +251,7 @@ test('un Gestor con relación ACTIVA declara residuos a nombre del Generador vin
     $actor = wbiActor(['wastes.create'], $gestor->id);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo del Generador (Gestor)']), ['on_behalf_of_organization_id' => $generator->id])
-        ->assertOk()->assertJsonPath('created', 1);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1);
 });
 
 test('un Subgestor SIN relación activa hacia el Generador indicado recibe 403', function () {
@@ -266,7 +295,7 @@ test('una fila con características de peligrosidad calcula waste_danger y NO to
     HazardCharacteristic::factory()->create(['code' => 'EXP', 'risk_level' => 9]);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Peligroso', 'codigos_caracteristicas_peligrosidad' => 'COR;EXP']))
-        ->assertOk()->assertJsonPath('created', 1);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     $waste = Waste::query()->where('name', 'Residuo Peligroso')->firstOrFail();
     expect($waste->waste_danger)->toBe('EXP')
@@ -285,7 +314,7 @@ test('la carga no acepta las características especiales: son del Gestor, no del
     $columns = [...WBI_COLUMNS, 'requiere_transporte_especial', 'requiere_epp_especial'];
     $file = wbiXlsxFile(implode(',', $columns)."\n".wbiRow(['nombre' => 'Residuo Sin Especiales']).',true,true');
 
-    wbiImport($this, $actor, $file)->assertOk()->assertJsonPath('created', 1);
+    wbiImport($this, $actor, $file)->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     $waste = Waste::query()->where('name', 'Residuo Sin Especiales')->firstOrFail();
     expect($waste->requires_special_transport)->toBeFalse()
@@ -312,10 +341,10 @@ test('una fila completa crea el residuo en Borrador con sede, categoría, cantid
         'unidad_medida' => 'Tonelada', 'frecuencia_generacion' => 'Diaria', 'estado_fisico' => 'Sólido',
         'codigos_corrientes' => 'Y1', 'codigos_un' => 'UN1230',
         'descripcion' => 'Lodos', 'referencia_interna' => 'REF-9', 'observaciones_operativas' => 'Tanque 2',
-    ]))->assertOk();
+    ]))->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 1)->assertJsonPath('errors', [])
-        ->assertJsonPath('wastes.0.branch_name', 'Planta Norte');
+        ->assertJsonPath('items.0.branch_name', 'Planta Norte');
 
     $waste = Waste::query()->where('name', 'Residuo Completo')->firstOrFail();
     expect($waste->status)->toBe(Waste::STATUS_DRAFT)
@@ -346,7 +375,7 @@ test('una fila sin campos obligatorios se rechaza nombrando los que faltan, sin 
         ['nombre' => 'Residuo Válido'],
         ['nombre' => 'Sin Categoría Ni Cantidad', 'categoria_residuo' => null, 'cantidad' => null],
         ['nombre' => null, 'sede' => null, 'unidad_medida' => null, 'frecuencia_generacion' => null],
-    ))->assertOk();
+    ))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(1)
         ->and($response->json('errors'))->toBe([
@@ -360,7 +389,7 @@ test('la unidad de medida ya no cae en KG por defecto: es obligatoria', function
     $organization = wbiOrganization();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Unidad', 'unidad_medida' => null]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Unidad', 'unidad_medida' => null]))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe('Fila 2: faltan unidad_medida.');
@@ -373,7 +402,7 @@ test('RN-041/D-R01 R1: una fila peligrosa sin corrientes Y/A ni códigos UN se r
     $organization = wbiOrganization();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Clasificación', 'codigos_corrientes' => null]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Clasificación', 'codigos_corrientes' => null]))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([
@@ -389,7 +418,7 @@ test('basta con corrientes Y/A o con códigos UN', function () {
     wbiImport($this, $actor, wbiFile(
         ['nombre' => 'Solo Corrientes'],
         ['nombre' => 'Solo UN', 'codigos_corrientes' => null, 'codigos_un' => 'UN1993'],
-    ))->assertOk()->assertJsonPath('created', 2)->assertJsonPath('errors', []);
+    ))->wasteBulkImportResult()->assertJsonPath('created', 2)->assertJsonPath('errors', []);
 });
 
 test('ignora las filas vacías entre filas con datos, sin contarlas como error', function () {
@@ -401,7 +430,7 @@ test('ignora las filas vacías entre filas con datos, sin contarlas como error',
         [3 => [wbiColumn('descripcion') => ''], 4 => array_combine(range(1, count(WBI_COLUMNS)), explode(',', wbiRow(['nombre' => 'Tercero'])))],
     );
 
-    $response = wbiImport($this, $actor, $file)->assertOk();
+    $response = wbiImport($this, $actor, $file)->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(2)->and($response->json('errors'))->toBe([]);
 });
@@ -409,7 +438,7 @@ test('ignora las filas vacías entre filas con datos, sin contarlas como error',
 test('un archivo con solo los encabezados informa que no hay filas para procesar', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    $response = wbiImport($this, $actor, wbiXlsxFile(implode(',', WBI_COLUMNS)))->assertOk();
+    $response = wbiImport($this, $actor, wbiXlsxFile(implode(',', WBI_COLUMNS)))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([['row' => 1, 'message' => 'El archivo no tiene filas de residuos para procesar.']]);
@@ -420,7 +449,7 @@ test('reconoce los encabezados marcados como obligatorios con asterisco', functi
     $header = implode(',', array_map(fn ($column) => in_array($column, WasteBulkImportTemplate::REQUIRED_COLUMNS, true) ? "{$column} *" : $column, WBI_COLUMNS));
 
     wbiImport($this, $actor, wbiXlsxFile($header."\n".wbiRow(['nombre' => 'Con Asteriscos'])))
-        ->assertOk()->assertJsonPath('created', 1);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1);
 });
 
 test('la plantilla descargada, diligenciada, se carga tal cual', function () {
@@ -438,7 +467,7 @@ test('la plantilla descargada, diligenciada, se carga tal cual', function () {
     (new Xlsx($spreadsheet))->save($path);
 
     wbiImport($this, $actor, new UploadedFile($path, 'plantilla.xlsx', null, null, true))
-        ->assertOk()->assertJsonPath('created', 1)->assertJsonPath('errors', []);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1)->assertJsonPath('errors', []);
 });
 
 // ---- Resolución por nombre (decisión 3 del usuario, FR-012/FR-013, research R4) ----
@@ -454,7 +483,7 @@ test('reconoce los nombres de catálogo sin importar mayúsculas ni tildes', fun
     wbiImport($this, $actor, wbiFile(
         ['nombre' => 'En Kilos', 'unidad_medida' => 'kilogramo', 'sede' => 'PLANTA  norte'],
         ['nombre' => 'En Metros', 'unidad_medida' => 'Metro Cubico', 'categoria_residuo' => 'industrial'],
-    ))->assertOk()->assertJsonPath('created', 2);
+    ))->wasteBulkImportResult()->assertJsonPath('created', 2);
 
     expect(Waste::query()->where('name', 'En Kilos')->value('measurement_unit_id'))->toBe($kilogram->id)
         ->and(Waste::query()->where('name', 'En Metros')->value('measurement_unit_id'))->toBe($cubicMeter->id);
@@ -474,7 +503,7 @@ test('un valor de catálogo inexistente, inactivo o borrado rechaza la fila indi
         'inexistente' => null,
     };
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Con Valor Raro', $column => 'Valor Raro']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Con Valor Raro', $column => 'Valor Raro']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.row'))->toBe(2)
@@ -488,7 +517,7 @@ test('un nombre ambiguo (dos valores activos iguales sin mayúsculas ni tildes) 
     WasteCategory::factory()->create(['name' => 'Químico']);
     WasteCategory::factory()->create(['name' => 'QUIMICO']);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Ambiguo', 'categoria_residuo' => 'Químico']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Ambiguo', 'categoria_residuo' => 'Químico']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("'Químico' es ambiguo en categoria_residuo: hay más de un valor activo con ese nombre.");
@@ -499,7 +528,7 @@ test('una sede ambigua dentro de la organización rechaza la fila', function () 
     Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'PLANTA NORTE']);
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sede Ambigua']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sede Ambigua']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("'Planta Norte' es ambiguo en sede: hay más de una sede activa con ese nombre en esta organización.");
@@ -515,7 +544,7 @@ test('una sede de otra organización, inactiva o borrada no se reconoce', functi
         'borrada' => Branch::factory()->create(['organization_id' => $organization->id, 'name' => 'Sede Ajena'])->delete(),
     };
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'En Sede Ajena', 'sede' => 'Sede Ajena']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'En Sede Ajena', 'sede' => 'Sede Ajena']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("No existe una sede activa 'Sede Ajena' en esta organización.");
@@ -549,10 +578,10 @@ test('spec 005 FR-018: una fila sin sede se acepta, aplica en todas las sedes y 
     ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c] = wbiOrganizationWithBranches();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Sede', 'sede' => null]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Sede', 'sede' => null]))->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 1)->assertJsonPath('errors', [])
-        ->assertJsonPath('wastes.0.branch_name', null);
+        ->assertJsonPath('items.0.branch_name', null);
 
     $waste = Waste::query()->where('name', 'Sin Sede')->firstOrFail();
     expect($waste->branch_id)->toBeNull()
@@ -566,9 +595,9 @@ test('spec 005 FR-019: una fila con sede crea exclusiones para las demás sedes 
     ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c, 'inactive' => $inactive] = wbiOrganizationWithBranches();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->assertOk()
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->wasteBulkImportResult()
         ->assertJsonPath('created', 1)
-        ->assertJsonPath('wastes.0.branch_name', 'Sede A');
+        ->assertJsonPath('items.0.branch_name', 'Sede A');
 
     $waste = Waste::query()->where('name', 'Solo En A')->firstOrFail();
     $exclusions = BranchWasteExclusion::query()->where('waste_id', $waste->id)->get();
@@ -586,7 +615,7 @@ test('spec 005 FR-020: una sede inexistente o inactiva sigue rechazando la fila 
     ['organization' => $organization] = wbiOrganizationWithBranches();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Rechazada', 'sede' => $sede]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Rechazada', 'sede' => $sede]))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("No existe una sede activa '{$sede}' en esta organización.")
@@ -604,7 +633,7 @@ test('spec 005 FR-019: si la fila falla después de crear las exclusiones, no qu
         }
     });
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and(Waste::query()->where('name', 'Falla En A')->exists())->toBeFalse()
@@ -617,7 +646,7 @@ test('T028 M1: una fila con sede A deja un BRANCH_WASTE_EXCLUDED por cada sede e
     ['organization' => $organization, 'a' => $a, 'b' => $b, 'c' => $c] = wbiOrganizationWithBranches();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->assertOk()->assertJsonPath('created', 1);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Solo En A', 'sede' => 'Sede A']))->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     $waste = Waste::query()->where('name', 'Solo En A')->firstOrFail();
     $logs = SecurityLog::query()->where('event_type', 'BRANCH_WASTE_EXCLUDED')->get();
@@ -645,7 +674,7 @@ test('T028 M1: una fila fallida no deja eventos BRANCH_WASTE_EXCLUDED', function
         }
     });
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->assertOk()->assertJsonPath('created', 0);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Falla En A', 'sede' => 'Sede A']))->wasteBulkImportResult()->assertJsonPath('created', 0);
 
     expect(SecurityLog::query()->where('event_type', 'BRANCH_WASTE_EXCLUDED')->count())->toBe(0)
         ->and(BranchWasteExclusion::query()->count())->toBe(0);
@@ -657,7 +686,7 @@ test('revisión de código: una fila sin nombre y con la sede mal escrita report
     ['organization' => $organization] = wbiOrganizationWithBranches();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => null, 'sede' => 'Sede Inexistente']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => null, 'sede' => 'Sede Inexistente']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: faltan nombre.']]);
@@ -670,7 +699,7 @@ test('RN-041/D-R01 (corrección 2026-11-05): una fila no peligrosa sin corriente
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'No Peligroso', 'codigos_corrientes' => null, 'codigos_un' => null, 'codigos_caracteristicas_peligrosidad' => null]))
-        ->assertOk()
+        ->wasteBulkImportResult()
         ->assertJsonPath('created', 1)
         ->assertJsonPath('errors', []);
 });
@@ -678,7 +707,7 @@ test('RN-041/D-R01 (corrección 2026-11-05): una fila no peligrosa sin corriente
 test('RN-041/D-R01 R1: una fila con característica de peligrosidad y sin corriente ni código UN se rechaza', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Peligroso Sin Corriente', 'codigos_corrientes' => null, 'codigos_un' => null, 'codigos_caracteristicas_peligrosidad' => 'TOX']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Peligroso Sin Corriente', 'codigos_corrientes' => null, 'codigos_un' => null, 'codigos_caracteristicas_peligrosidad' => 'TOX']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: Un residuo con características de peligrosidad debe tener al menos una corriente Y/A o un código UN.']]);
@@ -687,7 +716,7 @@ test('RN-041/D-R01 R1: una fila con característica de peligrosidad y sin corrie
 test('RN-044 R2: una fila con corriente Y/A y sin características de peligrosidad se rechaza', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Corriente Sin Peligrosidad', 'codigos_corrientes' => 'Y8', 'codigos_caracteristicas_peligrosidad' => null]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Corriente Sin Peligrosidad', 'codigos_corrientes' => 'Y8', 'codigos_caracteristicas_peligrosidad' => null]))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors'))->toBe([['row' => 2, 'message' => 'Fila 2: Un residuo con corriente Y/A es peligroso: debe registrar al menos una característica de peligrosidad (RN-044).']]);
@@ -696,7 +725,7 @@ test('RN-044 R2: una fila con corriente Y/A y sin características de peligrosid
 test('el estado físico es opcional', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Estado Físico']))->assertOk()->assertJsonPath('created', 1);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Estado Físico']))->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     expect(Waste::query()->where('name', 'Sin Estado Físico')->value('physical_state_id'))->toBeNull();
 });
@@ -709,7 +738,7 @@ test('resuelve corrientes Y/A y códigos UN por código (separados por ;) y sinc
     $actor = wbiActor(['wastes.create'], $organization->id);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Clasificado', 'codigos_corrientes' => 'Y1;Y2', 'codigos_un' => 'UN1230']))
-        ->assertOk()->assertJsonPath('created', 1);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     $waste = Waste::query()->where('name', 'Residuo Clasificado')->firstOrFail();
     expect($waste->wasteStreams()->pluck('waste_streams.id')->sort()->values()->all())->toBe([$streamA->id, $streamB->id])
@@ -732,7 +761,7 @@ test('un Subgestor NO puede usar sus propias corrientes/códigos UN PRIVADOS al 
     $actor = wbiActor(['wastes.create'], $subgestor->id);
     WasteStream::factory()->create(['code' => 'Y-PRIVADO-SUBGESTOR', 'tenant_organization_id' => $subgestor->id]);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Con Corriente Ajena', 'codigos_corrientes' => 'Y-PRIVADO-SUBGESTOR']), ['on_behalf_of_organization_id' => $generator->id])->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Con Corriente Ajena', 'codigos_corrientes' => 'Y-PRIVADO-SUBGESTOR']), ['on_behalf_of_organization_id' => $generator->id])->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 0);
     expect($response->json('errors.0.message'))->toContain('no son accesibles');
@@ -744,7 +773,7 @@ test('el mismo Subgestor SÍ puede usar esa corriente privada al declarar para S
     $stream = WasteStream::factory()->create(['code' => 'Y-PRIVADO-SUBGESTOR', 'tenant_organization_id' => $subgestor->id]);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Propio Con Corriente Privada', 'codigos_corrientes' => 'Y-PRIVADO-SUBGESTOR']))
-        ->assertOk()->assertJsonPath('created', 1);
+        ->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     $waste = Waste::query()->where('name', 'Residuo Propio Con Corriente Privada')->firstOrFail();
     expect($waste->wasteStreams()->pluck('waste_streams.id')->all())->toBe([$stream->id]);
@@ -755,7 +784,7 @@ test('el mismo Subgestor SÍ puede usar esa corriente privada al declarar para S
 test('una cantidad no numérica o negativa rechaza la fila', function (string $column, string $value) {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Número Malo', $column => $value]))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Número Malo', $column => $value]))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toBe("{$column} debe ser un número mayor o igual a 0; se recibió '{$value}'.");
@@ -770,7 +799,7 @@ test('peso_promedio y fecha_generacion ya no se leen aunque el archivo las traig
     $file = wbiXlsxFile(implode(',', $columns)."
 ".wbiRow(['nombre' => 'Sin Peso Ni Fecha']).',3.25,2026-11-03');
 
-    wbiImport($this, $actor, $file)->assertOk()->assertJsonPath('created', 1)->assertJsonPath('errors', []);
+    wbiImport($this, $actor, $file)->wasteBulkImportResult()->assertJsonPath('created', 1)->assertJsonPath('errors', []);
 
     $waste = Waste::query()->where('name', 'Sin Peso Ni Fecha')->firstOrFail();
     expect($waste->average_weight)->toBeNull()
@@ -801,7 +830,7 @@ test('un valor de catálogo inválido genera un error de fila SIN abortar el res
     $response = wbiImport($this, $actor, wbiFile(
         ['nombre' => 'Residuo Válido'],
         ['nombre' => 'Residuo Con Categoría Inválida', 'categoria_residuo' => 'NO_EXISTE'],
-    ))->assertOk();
+    ))->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 1);
     expect($response->json('errors'))->toHaveCount(1)
@@ -814,7 +843,7 @@ test('un codigo_residuo duplicado en la misma organización genera un error de f
     Waste::factory()->create(['organization_id' => $organization->id, 'code' => 'RES-001']);
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Duplicado', 'codigo_residuo' => 'RES-001']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Duplicado', 'codigo_residuo' => 'RES-001']))->wasteBulkImportResult();
 
     $response->assertJsonPath('created', 0);
     expect($response->json('errors.0.message'))->toContain('código en la organización');
@@ -823,7 +852,7 @@ test('un codigo_residuo duplicado en la misma organización genera un error de f
 test('RN-047: sin codigo_residuo el sistema asigna uno', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Código']))->assertOk()->assertJsonPath('created', 1);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Código']))->wasteBulkImportResult()->assertJsonPath('created', 1);
 
     expect(Waste::query()->where('name', 'Sin Código')->value('code'))->not->toBeNull();
 });
@@ -835,7 +864,7 @@ test('el rate limiter de carga masiva de residuos (5/hora por actor) responde 42
     $actor = wbiActor(['wastes.create'], $organization->id);
 
     foreach (range(1, 5) as $attempt) {
-        wbiImport($this, $actor, wbiFile(['nombre' => "Residuo {$attempt}"]))->assertOk();
+        wbiImport($this, $actor, wbiFile(['nombre' => "Residuo {$attempt}"]))->wasteBulkImportResult();
     }
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo 6']))->assertStatus(429);
@@ -852,7 +881,7 @@ test('cada residuo importado queda con su propio evento de creación, no solo el
     $actor = wbiActor(['wastes.create'], $organization->id);
 
     wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Trazable Uno'], ['nombre' => 'Residuo Trazable Dos']))
-        ->assertOk()->assertJsonPath('created', 2);
+        ->wasteBulkImportResult()->assertJsonPath('created', 2);
 
     foreach (['Residuo Trazable Uno', 'Residuo Trazable Dos'] as $name) {
         $waste = Waste::query()->where('name', $name)->firstOrFail();
@@ -878,7 +907,7 @@ test('el residuo importado guarda quién lo creó y cuándo en la propia fila', 
     $organization = wbiOrganization();
     $actor = wbiActor(['wastes.create'], $organization->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Con Autoría']))->assertOk();
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Residuo Con Autoría']))->wasteBulkImportResult();
 
     $waste = Waste::query()->where('name', 'Residuo Con Autoría')->firstOrFail();
 
@@ -923,7 +952,7 @@ test('una fórmula se lee como su texto, nunca se calcula, y no se acepta como v
         [2 => [wbiColumn('cantidad') => '=5+5']],
     );
 
-    $response = wbiImport($this, $actor, $file)->assertOk();
+    $response = wbiImport($this, $actor, $file)->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(0)
         ->and($response->json('errors.0.message'))->toContain("'=5+5'");
@@ -949,7 +978,7 @@ test('hallazgo #3: una celda en la última columna de Excel (XFD) se ignora', fu
         3 => [16384 => 'Solo XFD'],
     ]);
 
-    $response = wbiImport($this, $actor, $file)->assertOk();
+    $response = wbiImport($this, $actor, $file)->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(1)->and($response->json('errors'))->toBe([]);
 });
@@ -959,7 +988,7 @@ test('hallazgo #4: el archivo admite como máximo 1000 filas de datos', function
     // Filas incompletas: cuentan para el tope sin crear nada (más rápido).
     $rows = array_fill(0, 1001, wbiRow(['categoria_residuo' => null]));
 
-    $errors = wbiImport($this, $actor, wbiXlsxFile(implode(',', WBI_COLUMNS)."\n".implode("\n", $rows)))->assertOk()->json('errors');
+    $errors = wbiImport($this, $actor, wbiXlsxFile(implode(',', WBI_COLUMNS)."\n".implode("\n", $rows)))->wasteBulkImportResult()->json('errors');
 
     expect(WasteBulkImportService::MAX_ROWS)->toBe(1000)
         ->and($errors)->toHaveCount(1001)
@@ -975,7 +1004,7 @@ test('hallazgo #4: el evento WASTE_CREATED se registra dentro de la transacción
         }
     });
 
-    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Falla La Auditoría'], ['nombre' => 'Se Audita Bien']))->assertOk();
+    $response = wbiImport($this, $actor, wbiFile(['nombre' => 'Falla La Auditoría'], ['nombre' => 'Se Audita Bien']))->wasteBulkImportResult();
 
     expect($response->json('created'))->toBe(1)
         ->and($response->json('errors'))->toHaveCount(1)
@@ -987,7 +1016,7 @@ test('hallazgo #4: el evento WASTE_CREATED se registra dentro de la transacción
 test('una fila rechazada no deja evento WASTE_CREATED', function () {
     $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
 
-    wbiImport($this, $actor, wbiFile(['nombre' => 'Rechazada', 'categoria_residuo' => 'NO_EXISTE']))->assertOk()->assertJsonPath('created', 0);
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Rechazada', 'categoria_residuo' => 'NO_EXISTE']))->wasteBulkImportResult()->assertJsonPath('created', 0);
 
     expect(SecurityLog::query()->where('event_type', 'WASTE_CREATED')->count())->toBe(0);
 });
@@ -997,7 +1026,7 @@ test('hallazgo #5: el evento del lote registra la huella y el nombre del archivo
     $file = wbiFile(['nombre' => 'Con Huella']);
     $sha256 = hash_file('sha256', $file->getRealPath());
 
-    wbiImport($this, $actor, $file)->assertOk();
+    wbiImport($this, $actor, $file)->wasteBulkImportResult();
 
     $batchLog = SecurityLog::query()->where('event_type', 'WASTE_BULK_IMPORT_EXECUTED')->where('result', 'SUCCESS')->firstOrFail();
     expect($batchLog->metadata['file_sha256'])->toBe($sha256)
@@ -1012,7 +1041,7 @@ test('el nombre del archivo en el evento del lote se recorta a 255 caracteres', 
     $longName = str_repeat('a', 400).'.xlsx';
     $file = new UploadedFile($file->getRealPath(), $longName, $file->getClientMimeType(), null, true);
 
-    wbiImport($this, $actor, $file)->assertOk();
+    wbiImport($this, $actor, $file)->wasteBulkImportResult();
 
     $batchLog = SecurityLog::query()->where('event_type', 'WASTE_BULK_IMPORT_EXECUTED')->where('result', 'SUCCESS')->firstOrFail();
     expect(mb_strlen($batchLog->metadata['file_name']))->toBe(255);
@@ -1027,9 +1056,176 @@ test('hallazgo #9: el límite de cargas también cuenta por organización (10/ho
 
     foreach ($actors as $actor) {
         foreach (range(1, 5) as $attempt) {
-            wbiImport($this, $actor, $emptyFile())->assertOk();
+            wbiImport($this, $actor, $emptyFile())->wasteBulkImportResult();
         }
     }
 
     wbiImport($this, $thirdActor, $emptyFile())->assertStatus(429);
+});
+
+// ---- Spec 018 (T007, FR-001, FR-002, FR-008, research R2): subida en segundo plano ----
+
+test('spec 018 FR-002 un archivo válido responde 202 con la carga en cola, guarda el archivo, registra WASTE_BULK_IMPORT_QUEUED y despacha a bulk-import', function () {
+    Queue::fake();
+    $organization = wbiOrganization();
+    $actor = wbiActor(['wastes.create'], $organization->id);
+    $file = wbiFile(['nombre' => 'En Cola']);
+    $sha256 = hash_file('sha256', $file->getRealPath());
+
+    $response = $this->actingAs($actor)
+        ->withHeaders(['User-Agent' => str_repeat('A', 600)])
+        ->postJson('/api/admin/wastes/bulk-import', ['file' => $file], ['REMOTE_ADDR' => '198.51.100.20'])
+        ->assertAccepted()
+        ->assertJsonPath('data.status', 'QUEUED')
+        ->assertJsonPath('data.acting_organization.id', $organization->id)
+        ->assertJsonPath('data.original_filename', 'residuos.xlsx')
+        ->assertJsonPath('data.file_available', true)
+        ->assertJsonPath('data.total_rows', null)
+        ->assertJsonPath('data.items', null);
+
+    $import = WasteBulkImport::query()->where('uuid', $response->json('data.uuid'))->firstOrFail();
+    expect($import->status)->toBe('QUEUED')
+        ->and($import->created_by)->toBe($actor->id)
+        ->and($import->uploader_organization_id)->toBe($organization->id)
+        ->and($import->acting_organization_id)->toBe($organization->id)
+        ->and($import->stored_path)->toBe("{$import->uuid}.xlsx")
+        ->and($import->storage_disk)->toBe(config('filesystems.bulk_imports_disk'))
+        ->and($import->file_sha256)->toBe($sha256)
+        ->and($import->request_ip)->toBe('198.51.100.20')
+        ->and(mb_strlen($import->request_user_agent))->toBe(500);
+    Storage::disk(config('filesystems.bulk_imports_disk'))->assertExists("{$import->uuid}.xlsx");
+
+    // FR-002: nada se procesa dentro de la petición.
+    expect(Waste::query()->where('name', 'En Cola')->exists())->toBeFalse();
+    Queue::assertPushedOn('bulk-import', ProcessWasteBulkImportJob::class, fn (ProcessWasteBulkImportJob $job) => $job->bulkImportUuid === $import->uuid);
+
+    $log = SecurityLog::query()->where('event_type', 'WASTE_BULK_IMPORT_QUEUED')->sole();
+    expect($log->user_id)->toBe($actor->id)
+        ->and($log->result)->toBe('SUCCESS')
+        ->and($log->ip_address)->toBe('198.51.100.20')
+        ->and($log->metadata)->toMatchArray([
+            'bulk_import_id' => $import->uuid,
+            'on_behalf_of_organization_id' => $organization->id,
+            'file_sha256' => $sha256,
+            'file_name' => 'residuos.xlsx',
+        ]);
+});
+
+test('spec 018 R4 una carga del staff queda con uploader_organization_id NULL; la de un Subgestor, con su organización', function (string $who) {
+    Queue::fake();
+    $generator = wbiOrganization();
+    $actor = match ($who) {
+        'staff' => wbiPlatformStaffActor(['wastes.create']),
+        'subgestor' => (function () use ($generator) {
+            $subgestor = Organization::factory()->create();
+            GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id]);
+
+            return wbiActor(['wastes.create'], $subgestor->id);
+        })(),
+    };
+
+    $uuid = wbiImport($this, $actor, wbiFile(['nombre' => 'A Nombre De']), ['on_behalf_of_organization_id' => $generator->id])->assertAccepted()->json('data.uuid');
+
+    $import = WasteBulkImport::query()->where('uuid', $uuid)->sole();
+    expect($import->acting_organization_id)->toBe($generator->id)
+        ->and($import->uploader_organization_id)->toBe($who === 'staff' ? null : $actor->tenant_organization_id);
+})->with(['staff', 'subgestor']);
+
+test('spec 018 FR-001 un archivo inválido responde 422 con el mensaje de hoy, sin carga ni archivo', function (string $case) {
+    Queue::fake();
+    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
+    $file = match ($case) {
+        'sin la hoja' => wbiXlsxFile(implode(',', WBI_COLUMNS)."\n".wbiRow(), 'Hoja1'),
+        'no es xlsx' => UploadedFile::fake()->createWithContent('residuos.csv', implode(',', WBI_COLUMNS)."\n".wbiRow()),
+    };
+
+    wbiImport($this, $actor, $file)->assertUnprocessable()->assertJsonValidationErrors(['file' => match ($case) {
+        'sin la hoja' => 'El archivo no tiene la hoja "Residuos". Descarga la plantilla y llénala ahí.',
+        'no es xlsx' => 'El archivo no es un Excel (.xlsx) válido. Descarga la plantilla y vuelve a intentarlo.',
+    }]);
+
+    expect(WasteBulkImport::query()->count())->toBe(0)
+        ->and(Storage::disk(config('filesystems.bulk_imports_disk'))->allFiles())->toBe([]);
+    Queue::assertNothingPushed();
+})->with(['sin la hoja', 'no es xlsx']);
+
+test('spec 018 R2 FR-001 una organización destino inactiva responde 422 con el campo y el mensaje de la spec 001, sin carga ni archivo', function (string $who) {
+    Queue::fake();
+    $generator = wbiOrganization();
+    [$actor, $extra, $field, $message] = match ($who) {
+        'staff' => [wbiPlatformStaffActor(['wastes.create']), ['on_behalf_of_organization_id' => $generator->id], 'on_behalf_of_organization_id', 'La organización seleccionada está inactiva.'],
+        'propia' => [wbiActor(['wastes.create'], $generator->id), [], 'organization', 'Tu organización está inactiva.'],
+        'de un Generador' => (function () use ($generator) {
+            $subgestor = Organization::factory()->create();
+            GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id]);
+
+            return [wbiActor(['wastes.create'], $subgestor->id), ['on_behalf_of_organization_id' => $generator->id], 'organization', 'La organización seleccionada está inactiva.'];
+        })(),
+    };
+    $generator->forceFill(['is_active' => false])->save();
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Inactiva']), $extra)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors([$field => $message]);
+
+    expect(WasteBulkImport::query()->count())->toBe(0)
+        ->and(Storage::disk(config('filesystems.bulk_imports_disk'))->allFiles())->toBe([]);
+    Queue::assertNothingPushed();
+})->with(['staff', 'propia', 'de un Generador']);
+
+test('spec 018 aclaración 2 FR-001 si la organización de quien sube está inactiva, la carga a nombre de un Generador activo responde 422, sin carga ni archivo', function () {
+    Queue::fake();
+    $generator = wbiOrganization();
+    $subgestor = Organization::factory()->create();
+    GeneratorSubgestorRelationship::factory()->create(['generator_organization_id' => $generator->id, 'subgestor_organization_id' => $subgestor->id]);
+    $actor = wbiActor(['wastes.create'], $subgestor->id);
+    $subgestor->forceFill(['is_active' => false])->save();
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Propia Inactiva']), ['on_behalf_of_organization_id' => $generator->id])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['organization' => 'Tu organización está inactiva.']);
+
+    expect(WasteBulkImport::query()->count())->toBe(0)
+        ->and(Storage::disk(config('filesystems.bulk_imports_disk'))->allFiles())->toBe([]);
+    Queue::assertNothingPushed();
+});
+
+test('spec 018 FR-008 SC-004 si falla el despacho a la cola, la carga queda FAILED con motivo genérico, conserva el archivo, registra el evento y responde 503', function () {
+    $actor = wbiActor(['wastes.create'], wbiOrganization()->id);
+    config([
+        'queue.default' => 'wbi-broken',
+        'queue.connections.wbi-broken' => ['driver' => 'redis', 'connection' => 'wbi-no-existe', 'queue' => 'default'],
+    ]);
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Cola']))
+        ->assertStatus(503)
+        ->assertJsonPath('message', WasteBulkImportStarter::DISPATCH_FAILED_REASON);
+
+    $import = WasteBulkImport::query()->sole();
+    expect($import->status)->toBe(WasteBulkImport::STATUS_FAILED)
+        ->and($import->failure_reason)->toBe('No se pudo poner la carga en cola. Vuelve a subir el archivo.')
+        ->and($import->finished_at)->not->toBeNull()
+        ->and(Waste::query()->where('name', 'Sin Cola')->exists())->toBeFalse();
+    Storage::disk(config('filesystems.bulk_imports_disk'))->assertExists("{$import->uuid}.xlsx");
+
+    expect(SecurityLog::query()->where('event_type', 'WASTE_BULK_IMPORT_QUEUED')->count())->toBe(1);
+    $failed = SecurityLog::query()->where('event_type', 'WASTE_BULK_IMPORT_FAILED')->sole();
+    expect($failed->result)->toBe('FAILURE')
+        ->and($failed->metadata)->toMatchArray([
+            'bulk_import_id' => $import->uuid,
+            'failure_reason' => WasteBulkImportStarter::DISPATCH_FAILED_REASON,
+            'file_sha256' => $import->file_sha256,
+        ])
+        ->and(json_encode($failed->metadata).$failed->description)->not->toContain('wbi-no-existe');
+});
+
+test('spec 018 R2 el 403 sin relación activa no deja carga ni archivo', function () {
+    Queue::fake();
+    $actor = wbiActor(['wastes.create'], Organization::factory()->create()->id);
+
+    wbiImport($this, $actor, wbiFile(['nombre' => 'Sin Relación']), ['on_behalf_of_organization_id' => wbiOrganization()->id])->assertForbidden();
+
+    expect(WasteBulkImport::query()->count())->toBe(0)
+        ->and(Storage::disk(config('filesystems.bulk_imports_disk'))->allFiles())->toBe([]);
+    Queue::assertNothingPushed();
 });

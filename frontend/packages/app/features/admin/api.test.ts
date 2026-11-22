@@ -759,3 +759,112 @@ describe('Carga masiva de Generadores en segundo plano (spec 001)', () => {
     )
   })
 })
+
+// Spec 018 (contracts/api.md, T019): la carga masiva de Residuos va en cola.
+// POST devuelve 202 con la carga; historial y detalle por uuid (FR-014, FR-015).
+describe('Carga masiva de Residuos en segundo plano (spec 018)', () => {
+  const fetchMock = vi.fn()
+
+  const queued = {
+    uuid: '7a2d3c0f-0000-4000-8000-000000000018',
+    status: 'QUEUED',
+    acting_organization: { id: 31, legal_name: 'Generador S.A.S.' },
+    original_filename: 'residuos-noviembre.xlsx',
+    file_available: true,
+    total_rows: null,
+    processed_rows: 0,
+    created: 0,
+    error_count: 0,
+    failed_at_row: null,
+    failure_reason: null,
+    created_at: '2026-11-21T15:04:05Z',
+    started_at: null,
+    finished_at: null,
+    items: null,
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    fetchMock.mockReset()
+    vi.unstubAllGlobals()
+  })
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+    const parsed = new URL(String(url))
+    return { path: parsed.pathname, search: parsed.searchParams, init: (init ?? {}) as RequestInit }
+  }
+
+  test('importWastesBulk hace POST multipart y devuelve la carga del 202', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(202, { data: queued }))
+    const api = await import('./api')
+
+    const result = await api.importWastesBulk(new File(['xlsx'], 'residuos.xlsx'), { onBehalfOfOrganizationId: 31 })
+
+    const { path, init } = lastCall()
+    expect(path).toBe('/api/admin/wastes/bulk-import')
+    expect(init.method).toBe('POST')
+    const body = init.body as FormData
+    expect(body.get('file')).toBeInstanceOf(File)
+    expect(body.get('on_behalf_of_organization_id')).toBe('31')
+    expect(result).toEqual(queued)
+  })
+
+  test('importWastesBulk sin organización no manda on_behalf_of_organization_id', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(202, { data: queued }))
+    const api = await import('./api')
+
+    await api.importWastesBulk(new File(['xlsx'], 'residuos.xlsx'))
+
+    expect((lastCall().init.body as FormData).has('on_behalf_of_organization_id')).toBe(false)
+  })
+
+  test('fetchWasteBulkImports pide el historial paginado', async () => {
+    const list = { data: [queued], meta: { current_page: 2, per_page: 10, total: 11, last_page: 2 } }
+    fetchMock.mockResolvedValue(fakeResponse(200, list))
+    const api = await import('./api')
+
+    const result = await api.fetchWasteBulkImports({ page: 2, per_page: 10 })
+
+    const { path, search, init } = lastCall()
+    expect(path).toBe('/api/admin/wastes/bulk-imports')
+    expect(init.method ?? 'GET').toBe('GET')
+    expect(search.get('page')).toBe('2')
+    expect(search.get('per_page')).toBe('10')
+    expect(search.has('on_behalf_of_organization_id')).toBe(false)
+    expect(result).toEqual(list)
+  })
+
+  test('fetchWasteBulkImports manda on_behalf_of_organization_id (staff)', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: [], meta: { current_page: 1, per_page: 20, total: 0, last_page: 1 } }))
+    const api = await import('./api')
+
+    await api.fetchWasteBulkImports({ page: 1, per_page: 20, on_behalf_of_organization_id: 31 })
+
+    expect(lastCall().search.get('on_behalf_of_organization_id')).toBe('31')
+  })
+
+  test('fetchWasteBulkImport pide la carga por uuid y la desenvuelve de data', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: { ...queued, status: 'PROCESSING', total_rows: 1000 } }))
+    const api = await import('./api')
+
+    const result = await api.fetchWasteBulkImport(queued.uuid)
+
+    expect(lastCall().path).toBe(`/api/admin/wastes/bulk-imports/${queued.uuid}`)
+    expect(result.status).toBe('PROCESSING')
+    expect(result.total_rows).toBe(1000)
+  })
+
+  test('fetchWasteBulkImport convierte el 404 en NotFoundError', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(404, { message: 'No se encontró la carga masiva.' }))
+    const api = await import('./api')
+
+    const error = await api.fetchWasteBulkImport('no-existe').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(api.NotFoundError)
+    expect((error as Error).message).toBe('No se encontró la carga masiva.')
+  })
+})

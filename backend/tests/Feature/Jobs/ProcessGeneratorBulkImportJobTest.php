@@ -91,7 +91,25 @@ function pgbiLostConnection(): QueryException
     return new QueryException('pgsql', 'insert into security_logs', [], new PDOException('SSL connection has been closed unexpectedly'));
 }
 
-test('spec 001 R1 el job va en la cola bulk-import con timeout 75, sin tope de intentos, 3 excepciones, 30 min de ventana, backoff 10/30 y sin solaparse por carga', function () {
+/**
+ * Error de base con su SQLSTATE (deadlock, serialización, lock timeout).
+ */
+function pgbiDatabaseError(string $sqlState, string $message): QueryException
+{
+    $previous = new class($message, $sqlState) extends PDOException
+    {
+        public function __construct(string $message, string $sqlState)
+        {
+            parent::__construct($message);
+            $this->code = $sqlState;
+            $this->errorInfo = [$sqlState, 7, $message];
+        }
+    };
+
+    return new QueryException('pgsql', 'insert into organizations', [], $previous);
+}
+
+test('spec 001 R1 el job va en la cola bulk-import con timeout 75, sin tope de intentos, 3 excepciones, 6 horas de ventana, backoff 10/30 y sin solaparse por carga', function () {
     $this->freezeTime();
     $job = new ProcessGeneratorBulkImportJob('0b9a6f2e-6d1c-4c55-8f5e-0c3c7c2d6a11');
     $middleware = $job->middleware();
@@ -105,7 +123,7 @@ test('spec 001 R1 el job va en la cola bulk-import con timeout 75, sin tope de i
         ->and($job->tries)->toBe(0)
         ->and($job->maxExceptions)->toBe(3)
         ->and($job->retryUntil()->equalTo(now()->addMinutes(ProcessGeneratorBulkImportJob::RETRY_WINDOW_MINUTES)))->toBeTrue()
-        ->and(ProcessGeneratorBulkImportJob::RETRY_WINDOW_MINUTES)->toBe(30)
+        ->and(ProcessGeneratorBulkImportJob::RETRY_WINDOW_MINUTES)->toBe(360)
         ->and($job->backoff)->toBe([10, 30])
         ->and($middleware)->toHaveCount(1)
         ->and($middleware[0])->toBeInstanceOf(WithoutOverlapping::class)
@@ -316,7 +334,7 @@ test('spec 001 FR-005 failed() deja la carga FAILED con un motivo genérico y la
     expect(SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_FAILED')->count())->toBe(1);
 });
 
-test('spec 001 FR-027 R10.7 si cambia la autorización entre bloques, la carga queda FAILED y el bloque no crea nada', function (Closure $revoke) {
+test('spec 001 FR-027 R10.7 B6 si cambia la autorización entre bloques, la carga queda FAILED, el bloque no crea nada y la auditoría dice qué condición falló', function (Closure $revoke, string $condition) {
     $subgestor = pgbiSubgestor();
     $import = pgbiImport(pgbiNewRows(5), $subgestor);
     pgbiRunBlock($import);
@@ -330,22 +348,145 @@ test('spec 001 FR-027 R10.7 si cambia la autorización entre bloques, la carga q
         ->and($import->failed_at_row)->toBe(5)
         ->and($import->next_group_index)->toBe(3)
         ->and(Organization::query()->where('tax_id', '900100004')->exists())->toBeFalse()
-        ->and(SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_FAILED')->count())->toBe(1);
+        ->and(SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_FAILED')->sole()->metadata)->toMatchArray([
+            'failure_reason' => ProcessGeneratorBulkImportJob::AUTHORIZATION_CHANGED_REASON,
+            'authorization_failure' => $condition,
+        ]);
     Queue::assertPushed(ProcessGeneratorBulkImportJob::class, 1);
 })->with([
-    'actor desactivado' => fn (User $actor) => $actor->forceFill(['user_status_id' => UserStatus::query()->where('code', 'INACTIVE')->value('id')])->save(),
-    'actor bloqueado' => fn (User $actor) => $actor->forceFill(['locked_until' => now()->addHour()])->save(),
-    'sin el permiso del vínculo' => fn (User $actor) => RolePermission::query()
-        ->whereIn('role_id', DB::table('user_roles')->where('user_id', $actor->id)->pluck('role_id'))->update(['is_active' => false]),
-    'la organización pierde la capacidad' => fn (User $actor, Organization $acting) => OrganizationBusinessRole::query()
-        ->where('organization_id', $acting->id)->update(['is_active' => false]),
-    'la organización se desactiva' => fn (User $actor, Organization $acting) => $acting->forceFill(['is_active' => false])->save(),
+    'actor desactivado' => [fn (User $actor) => $actor->forceFill(['user_status_id' => UserStatus::query()->where('code', 'INACTIVE')->value('id')])->save(), 'actor_inactive'],
+    'actor bloqueado' => [fn (User $actor) => $actor->forceFill(['locked_until' => now()->addHour()])->save(), 'actor_inactive'],
+    'sin el permiso del vínculo' => [fn (User $actor) => RolePermission::query()
+        ->whereIn('role_id', DB::table('user_roles')->where('user_id', $actor->id)->pluck('role_id'))->update(['is_active' => false]), 'permission_revoked'],
+    'la organización pierde la capacidad' => [fn (User $actor, Organization $acting) => OrganizationBusinessRole::query()
+        ->where('organization_id', $acting->id)->update(['is_active' => false]), 'permission_revoked'],
+    // Aclaración 9 (decisión del usuario, 2026-11-21): para el actor no staff
+    // la organización actora es la suya.
+    'la organización de quien sube se desactiva' => [fn (User $actor, Organization $acting) => $acting->forceFill(['is_active' => false])->save(), 'uploader_organization_inactive'],
     // Revisión de seguridad H5: conserva rol y permisos, pero ya no es de la
     // organización actora (ni staff de EcoLink).
-    'el actor cambia de tenant' => fn (User $actor) => $actor->forceFill([
+    'el actor cambia de tenant' => [fn (User $actor) => $actor->forceFill([
         'tenant_organization_id' => Organization::factory()->create()->id,
-    ])->save(),
+    ])->save(), 'tenant_changed'],
 ]);
+
+test('spec 001 FR-027 B6 si el staff carga en nombre de una organización que se desactiva, la auditoría dice acting_organization_inactive', function () {
+    $acting = Fx::organizationWithCapability('can_transport_waste');
+    $staff = Fx::actor(['generator_subgestor_relationships.create'], Fx::platformOrganization()->id);
+    $import = pgbiImport(pgbiNewRows(5), ['actor' => $staff, 'acting' => $acting]);
+    pgbiRunBlock($import);
+
+    $acting->forceFill(['is_active' => false])->save();
+    pgbiRunBlock($import);
+
+    expect($import->fresh()->status)->toBe(GeneratorBulkImport::STATUS_FAILED)
+        ->and(SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_FAILED')->sole()->metadata['authorization_failure'])->toBe('acting_organization_inactive');
+});
+
+test('spec 001 FR-027 un cambio antes del primer bloque deja la carga FAILED sin crear nada, pero con los totales fijados', function () {
+    $subgestor = pgbiSubgestor();
+    $import = pgbiImport(pgbiNewRows(2), $subgestor);
+    $subgestor['actor']->forceFill(['locked_until' => now()->addHour()])->save();
+
+    pgbiRunBlock($import);
+    $import->refresh();
+
+    expect($import->status)->toBe(GeneratorBulkImport::STATUS_FAILED)
+        ->and($import->failure_reason)->toBe(ProcessGeneratorBulkImportJob::AUTHORIZATION_CHANGED_REASON)
+        ->and($import->failed_at_row)->toBe(2)
+        // Hallazgo de la revisión de código (2026-11-21): el usuario ve las filas.
+        ->and($import->total_rows)->toBe(2)
+        ->and($import->total_groups)->toBe(2)
+        ->and($import->parse_errors)->toBe([])
+        ->and(Organization::query()->where('tax_id', 'like', '9001000%')->exists())->toBeFalse();
+});
+
+/*
+ * Hallazgo de la revisión de código (2026-11-21): un deadlock, un fallo de
+ * serialización o un lock timeout no son errores del grupo: se relanzan para
+ * que el job reintente, igual que la conexión perdida.
+ */
+test('spec 001 aclaración 1 FR-005 un error de concurrencia de la base no queda como ERROR del grupo: se relanza y el reintento lo crea', function (string $sqlState, string $message) {
+    $import = pgbiImport(pgbiNewRows(4));
+
+    // Se lanza antes de insertar el Generador 2 (índice 1), una sola vez.
+    $failures = 0;
+    Organization::creating(function (Organization $organization) use (&$failures, $sqlState, $message) {
+        if ($organization->legal_name === 'Generador 2 S.A.S.' && $failures++ === 0) {
+            throw pgbiDatabaseError($sqlState, $message);
+        }
+    });
+
+    expect(fn () => pgbiRunBlock($import))->toThrow(PDOException::class);
+
+    $import->refresh();
+    expect($import->status)->toBe(GeneratorBulkImport::STATUS_PROCESSING)
+        ->and($import->next_group_index)->toBe(1)
+        ->and($import->error_count)->toBe(0)
+        ->and(GeneratorBulkImportItem::query()->where('generator_bulk_import_id', $import->id)->where('outcome', 'ERROR')->exists())->toBeFalse();
+
+    pgbiRunAll($import);
+    $import->refresh();
+
+    expect($import->status)->toBe(GeneratorBulkImport::STATUS_COMPLETED)
+        ->and($import->created_count)->toBe(4)
+        ->and($import->error_count)->toBe(0)
+        ->and(Organization::query()->where('tax_id', 'like', '9001000%')->count())->toBe(4);
+})->with([
+    'deadlock (40P01)' => ['40P01', 'SQLSTATE[40P01]: Deadlock detected: 7 ERROR:  deadlock detected'],
+    'serialización (40001)' => ['40001', 'SQLSTATE[40001]: Serialization failure: 7 ERROR:  could not serialize access due to concurrent update'],
+    'lock timeout (55P03)' => ['55P03', 'SQLSTATE[55P03]: Lock not available: 7 ERROR:  canceling statement due to lock timeout'],
+]);
+
+/*
+ * B1 (revisión de seguridad, 2026-11-21): un bloque que se solapa con el
+ * cierre de la carga no sigue escribiendo después de FAILED.
+ */
+test('spec 001 B1 si la carga pasa a FAILED a mitad del bloque, el bloque se corta sin crear más Generadores ni marcar error', function () {
+    $import = pgbiImport(pgbiNewRows(3));
+
+    Organization::created(function (Organization $organization) use ($import) {
+        if ($organization->legal_name === 'Generador 1 S.A.S.') {
+            DB::afterCommit(fn () => GeneratorBulkImport::query()->whereKey($import->id)->update([
+                'status' => GeneratorBulkImport::STATUS_FAILED,
+                'failure_reason' => ProcessGeneratorBulkImportJob::FAILURE_REASON,
+                'finished_at' => now(),
+            ]));
+        }
+    });
+
+    pgbiRunBlock($import);
+    $import->refresh();
+
+    expect($import->status)->toBe(GeneratorBulkImport::STATUS_FAILED)
+        ->and($import->next_group_index)->toBe(1)
+        ->and($import->created_count)->toBe(1)
+        ->and($import->error_count)->toBe(0)
+        ->and(Organization::query()->where('tax_id', 'like', '9001000%')->pluck('tax_id')->all())->toBe(['900100001'])
+        ->and(GeneratorBulkImportItem::query()->where('generator_bulk_import_id', $import->id)->count())->toBe(1)
+        ->and(DB::table('user_invitations')->count())->toBe(1)
+        ->and(SecurityLog::query()->where('event_type', 'GENERATOR_BULK_IMPORT_EXECUTED')->exists())->toBeFalse();
+    Queue::assertNothingPushed();
+});
+
+/*
+ * Hallazgo de la revisión de código (2026-11-21): `retryUntil()` se fija al
+ * despachar; la ventana cubre ahora una cola cargada (6 horas).
+ */
+test('spec 001 R1 un bloque despachado hace 2 horas (cola cargada) todavía no venció y se procesa', function () {
+    $import = pgbiImport(pgbiNewRows(2));
+    app()->forgetInstance('queue');
+    app()->forgetInstance('queue.worker');
+    Queue::clearResolvedInstance('queue');
+    app('queue')->connection('database')->pushOn(ProcessGeneratorBulkImportJob::QUEUE, new ProcessGeneratorBulkImportJob($import->uuid));
+
+    $this->travel(2)->hours();
+    app('queue.worker')->runNextJob('database', ProcessGeneratorBulkImportJob::QUEUE, new WorkerOptions(maxTries: 3, sleep: 0));
+
+    expect(DB::table('jobs')->count())->toBe(0)
+        ->and($import->fresh()->status)->toBe(GeneratorBulkImport::STATUS_COMPLETED)
+        ->and($import->fresh()->created_count)->toBe(2);
+});
 
 test('spec 001 R6 R10.9 los eventos por grupo llevan la carga, origin QUEUE, requested_at y la IP y el user agent guardados', function () {
     $import = pgbiImport(pgbiNewRows(1));
@@ -416,7 +557,7 @@ test('spec 001 revisión de seguridad H6 sin link_as el servicio lanza LogicExce
  * cada `release` de `WithoutOverlapping` gastaba un intento. Aquí corre el
  * worker real sobre la cola `database` con el candado de la carga tomado
  * por otro bloque: los releases no la hacen fallar, y al vencer la ventana
- * de 30 minutos el job falla y `failed()` deja la carga FAILED.
+ * (`RETRY_WINDOW_MINUTES`) el job falla y `failed()` deja la carga FAILED.
  */
 test('spec 001 R1 R10.6 los releases por candado no agotan los intentos y al vencer la ventana failed() cierra la carga', function () {
     $import = pgbiImport(pgbiNewRows(2));
@@ -442,7 +583,7 @@ test('spec 001 R1 R10.6 los releases por candado no agotan los intentos y al ven
         ->and((int) DB::table('jobs')->value('attempts'))->toBe(5)
         ->and($import->fresh()->status)->toBe(GeneratorBulkImport::STATUS_QUEUED);
 
-    // Vencida la ventana de 30 minutos desde el despacho, el siguiente intento
+    // Vencida la ventana desde el despacho, el siguiente intento
     // falla y `failed()` cierra la carga.
     $this->travel(ProcessGeneratorBulkImportJob::RETRY_WINDOW_MINUTES)->minutes();
     $worker->runNextJob('database', ProcessGeneratorBulkImportJob::QUEUE, $options);
@@ -451,4 +592,17 @@ test('spec 001 R1 R10.6 los releases por candado no agotan los intentos y al ven
     expect(DB::table('jobs')->count())->toBe(0)
         ->and($import->fresh()->status)->toBe(GeneratorBulkImport::STATUS_FAILED)
         ->and($import->fresh()->failure_reason)->toBe(ProcessGeneratorBulkImportJob::FAILURE_REASON);
+});
+
+// Prueba en navegador T028 de la spec 018: started_at y finished_at salen del
+// mismo reloj (antes uno del de la base y otro del de PHP).
+test('spec 001 started_at y finished_at salen del mismo reloj', function () {
+    $this->travelTo(now()->subDays(3)->startOfMinute());
+    $import = pgbiImport(pgbiNewRows(1));
+
+    pgbiRunAll($import);
+    $import->refresh();
+
+    expect($import->started_at->equalTo(now()))->toBeTrue()
+        ->and($import->started_at->lessThanOrEqualTo($import->finished_at))->toBeTrue();
 });

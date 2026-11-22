@@ -250,7 +250,8 @@ import type {
   UploadFilePayload,
   UserActivityEvent,
   VehicleKpis,
-  WasteBulkImportResult,
+  WasteBulkImport,
+  WasteBulkImportList,
   WasteFileCategory,
   WasteFilesByCategory,
   WasteKpis,
@@ -4425,16 +4426,45 @@ export async function downloadWasteBulkImportTemplate(
 // platform staff o tiene una relación Subgestor/Gestor ACTIVA hacia esa
 // organización Generador -- la autorización real la resuelve el backend
 // (WasteBulkImportController::store()).
+// Spec 018 (contracts/api.md): responde 202 `{ data: WasteBulkImport }` con
+// status QUEUED; el resultado se consulta después. 503 si no se pudo encolar.
 export async function importWastesBulk(
   file: File,
   options: { onBehalfOfOrganizationId?: number } = {}
-): Promise<WasteBulkImportResult> {
+): Promise<WasteBulkImport> {
   const formData = new FormData()
   formData.append('file', file)
   if (options.onBehalfOfOrganizationId) {
     formData.append('on_behalf_of_organization_id', String(options.onBehalfOfOrganizationId))
   }
-  return apiFetch('/api/admin/wastes/bulk-import', { method: 'POST', body: formData })
+  const response: { data: WasteBulkImport } = await apiFetch('/api/admin/wastes/bulk-import', {
+    method: 'POST',
+    body: formData,
+  })
+  return response.data
+}
+
+// Spec 018 FR-011/FR-015: cargas de los últimos 30 días, de la más reciente a
+// la más antigua, sin `items` ni `errors`. `on_behalf_of_organization_id`
+// solo lo usa el staff.
+export async function fetchWasteBulkImports(params: {
+  page?: number
+  per_page?: number
+  on_behalf_of_organization_id?: number
+}): Promise<WasteBulkImportList> {
+  const query = buildQuery({
+    page: params.page,
+    per_page: params.per_page,
+    on_behalf_of_organization_id: params.on_behalf_of_organization_id,
+  })
+  return apiFetch(`/api/admin/wastes/bulk-imports${query}`)
+}
+
+// Spec 018 FR-014: estado, avance y, al terminar, `items` y `errors`. 404 si
+// no existe, el uuid es inválido o no es visible para el actor (mismo cuerpo).
+export async function fetchWasteBulkImport(uuid: string): Promise<WasteBulkImport> {
+  const response: { data: WasteBulkImport } = await apiFetch(`/api/admin/wastes/bulk-imports/${encodeURIComponent(uuid)}`)
+  return response.data
 }
 
 // ---- Spec 015: descargue por totales (contracts/api.md §1–§4) --------------

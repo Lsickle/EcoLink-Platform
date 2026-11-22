@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
+use App\Exceptions\BulkImportNoLongerProcessing;
 use App\Exceptions\GroupAlreadyRecorded;
 use App\Models\Branch;
 use App\Models\BranchType;
@@ -18,8 +19,8 @@ use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
 use App\Models\OrganizationStatus;
 use App\Models\User;
+use App\Services\Concerns\DetectsRetryableDatabaseErrors;
 use App\Services\Spreadsheets\SafeXlsxReader;
-use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -49,7 +50,7 @@ use Throwable;
  */
 class GeneratorBulkImportService
 {
-    use DetectsLostConnections;
+    use DetectsRetryableDatabaseErrors;
 
     /**
      * Hallazgo #4 (especialista-seguridad, 2026-11-03): la carga era síncrona;
@@ -221,8 +222,12 @@ class GeneratorBulkImportService
      * muere antes nada del grupo quedó escrito. Devuelve el cursor final.
      *
      * Un error de fila (validación o interno) se registra como ítem ERROR y
-     * avanza el cursor, igual que la carga síncrona. Una conexión perdida a la
-     * base no es un error de la fila: se relanza para que el job reintente.
+     * avanza el cursor, igual que la carga síncrona. Un error transitorio de
+     * la base (conexión perdida, deadlock, serialización, lock timeout) no es
+     * un error de la fila: se relanza para que el job reintente.
+     *
+     * B1: si la carga deja de estar en PROCESSING a mitad del bloque, el
+     * grupo en curso se revierte y se lanza `BulkImportNoLongerProcessing`.
      *
      * @param  list<array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}>  $groups
      * @param  array{ip: string|null, user_agent: string|null, metadata: array<string, mixed>}  $context
@@ -306,10 +311,12 @@ class GeneratorBulkImportService
             }
         } catch (GroupAlreadyRecorded) {
             $this->advanceCursor($import, $index);
+        } catch (BulkImportNoLongerProcessing $e) {
+            throw $e;
         } catch (ValidationException $e) {
             $this->recordError($import, $index, $group, collect($e->errors())->flatten()->first() ?? 'Error de validación.');
         } catch (Throwable $e) {
-            if ($this->causedByLostConnection($e)) {
+            if ($this->isRetryableDatabaseError($e)) {
                 throw $e;
             }
 
@@ -330,6 +337,11 @@ class GeneratorBulkImportService
      * Ítem + cursor + contadores. `insertOrIgnore` (ON CONFLICT DO NOTHING)
      * en vez de capturar la violación del UNIQUE: en Postgres una violación
      * aborta la transacción en curso (R10.6). Devuelve si se insertó.
+     *
+     * B1 (revisión de seguridad de la spec 018, 2026-11-21): el cursor solo
+     * avanza si la carga sigue en PROCESSING; si no,
+     * `BulkImportNoLongerProcessing` revierte el grupo (está dentro de su
+     * transacción) y corta el bloque.
      *
      * @param  array{tax_id: string, tax_id_type: string, first_row: int, rows: list<array{row: int, data: array<string, mixed>}>}  $group
      * @param  array<string, mixed>  $attributes
@@ -352,12 +364,19 @@ class GeneratorBulkImportService
         $next = $index + 1;
         $rows = count($group['rows']);
 
-        GeneratorBulkImport::query()->whereKey($import->id)->update([
-            'next_group_index' => DB::raw("GREATEST(next_group_index, {$next})"),
-            'processed_rows' => DB::raw("processed_rows + {$rows}"),
-            $counter => DB::raw("{$counter} + 1"),
-            'updated_at' => now(),
-        ]);
+        $updated = GeneratorBulkImport::query()
+            ->whereKey($import->id)
+            ->where('status', GeneratorBulkImport::STATUS_PROCESSING)
+            ->update([
+                'next_group_index' => DB::raw("GREATEST(next_group_index, {$next})"),
+                'processed_rows' => DB::raw("processed_rows + {$rows}"),
+                $counter => DB::raw("{$counter} + 1"),
+                'updated_at' => now(),
+            ]);
+
+        if ($updated === 0) {
+            throw new BulkImportNoLongerProcessing("La carga {$import->uuid} ya no está en proceso.");
+        }
 
         return true;
     }

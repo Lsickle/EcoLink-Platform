@@ -5,6 +5,8 @@ use App\Models\GeneratorBulkImport;
 use App\Models\GeneratorBulkImportItem;
 use App\Models\Organization;
 use App\Models\UserStatus;
+use App\Models\WasteBulkImport;
+use App\Models\WasteBulkImportItem;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -179,5 +181,72 @@ test('spec 001 T037 imprime un resumen con los conteos', function () {
         ->expectsOutputToContain('Archivos de cargas borrados: 1')
         ->expectsOutputToContain('Archivos huérfanos borrados: 1')
         ->expectsOutputToContain('Temporales borrados: 0')
+        ->assertExitCode(0);
+});
+
+// ---- Spec 018 (T022, US4, FR-012, research R6): cargas de Residuos ----
+
+/** Carga de Residuos con su archivo en el disco, creada hace `$daysAgo` días. */
+function pbifWasteImport(int $daysAgo, string $state = 'completed'): WasteBulkImport
+{
+    $path = Str::uuid().'.xlsx';
+    pbifDisk()->put($path, 'contenido');
+
+    $import = WasteBulkImport::factory()->{$state}()->create([
+        'storage_disk' => config('filesystems.bulk_imports_disk'),
+        'stored_path' => $path,
+    ]);
+    $import->forceFill(['created_at' => now()->subDays($daysAgo)])->save();
+
+    return $import->fresh();
+}
+
+test('spec 018 T022 FR-012 una carga de Residuos de hace 31 días pierde su archivo y conserva la carga y sus ítems', function () {
+    $import = pbifWasteImport(31);
+    WasteBulkImportItem::factory()->created()->create(['waste_bulk_import_id' => $import->id]);
+    $path = $import->stored_path;
+
+    $this->artisan('bulk-imports:purge-files')->assertExitCode(0);
+
+    $import->refresh();
+    expect(pbifDisk()->exists($path))->toBeFalse()
+        ->and($import->stored_path)->toBeNull()
+        ->and($import->file_purged_at)->not->toBeNull()
+        ->and($import->status)->toBe(WasteBulkImport::STATUS_COMPLETED)
+        ->and($import->items()->count())->toBe(1);
+});
+
+test('spec 018 T022 una carga de Residuos de hace 29 días, o en cola o en proceso, conserva su archivo', function (int $days, string $state) {
+    $import = pbifWasteImport($days, $state);
+
+    $this->artisan('bulk-imports:purge-files')->assertExitCode(0);
+
+    expect(pbifDisk()->exists($import->stored_path))->toBeTrue()
+        ->and($import->fresh()->file_purged_at)->toBeNull();
+})->with([
+    'reciente' => [29, 'completed'],
+    'en cola de 40 días' => [40, 'queued'],
+    'en proceso de 40 días' => [40, 'processing'],
+]);
+
+test('spec 018 T022 R6 el archivo de una carga de Residuos viva de más de 31 días no se borra como huérfano', function () {
+    $live = pbifWasteImport(40, 'processing');
+    pbifAge($live->stored_path, 40);
+    $orphan = '6f1c2b9e-0000-4000-8000-00000000bb01.xlsx';
+    pbifDisk()->put($orphan, 'x');
+    pbifAge($orphan, 40);
+
+    $this->artisan('bulk-imports:purge-files')->assertExitCode(0);
+
+    expect(pbifDisk()->exists($live->stored_path))->toBeTrue()
+        ->and(pbifDisk()->exists($orphan))->toBeFalse();
+});
+
+test('spec 018 T022 el resumen cuenta las cargas de Generadores y de Residuos', function () {
+    pbifImport(31);
+    pbifWasteImport(31);
+
+    $this->artisan('bulk-imports:purge-files')
+        ->expectsOutputToContain('Archivos de cargas borrados: 2')
         ->assertExitCode(0);
 });

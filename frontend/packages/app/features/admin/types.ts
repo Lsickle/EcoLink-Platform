@@ -4807,29 +4807,56 @@ export type GeneratorBulkImportList = {
   meta: { current_page: number; per_page: number; total: number; last_page: number }
 }
 
-// Carga Masiva de Residuos (CSV) -- pedido explícito del usuario,
-// 2026-08-11 (POST /api/admin/wastes/bulk-import). Cada fila del CSV es un
-// residuo (a diferencia de Generadores, que agrupa filas por NIT) -- sin
-// `linked_existing` porque cada fila siempre crea un residuo nuevo, nunca
-// vincula uno existente.
+// Carga Masiva de Residuos -- pedido explícito del usuario, 2026-08-11.
+// Desde la spec 018 (contracts/api.md) la carga va en cola, como la de
+// Generadores (spec 001): POST /api/admin/wastes/bulk-import responde 202 con
+// la carga y el avance/resultado se consulta en
+// GET /api/admin/wastes/bulk-imports/{uuid}. Cada fila es un residuo nuevo
+// (sin `linked_existing`).
 export type WasteBulkImportRowError = { row: number; message: string }
 
-export type WasteBulkImportResultItem = {
-  id: number
+export type WasteBulkImportStatus = 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
+
+// Solo los CREATED, con los campos del `wastes[]` del resultado síncrono
+// anterior (`id` pasa a ser `waste_id`).
+export type WasteBulkImportItem = {
+  row: number
+  // null si el residuo se borró después (ON DELETE SET NULL, data-model.md).
+  waste_id: number | null
   name: string
   code: string | null
+  // null = "Todas las sedes" (spec 005).
   branch_name: string | null
-  waste_danger: string | null
-  // Nombre completo de la característica de peligrosidad -- mismo criterio
-  // que `AdminWaste.waste_danger_characteristic`, la UI muestra la palabra
-  // completa en vez del código corto de `waste_danger`.
+  // Nombre completo de la característica de peligrosidad (no el código corto).
   waste_danger_name: string | null
 }
 
-export type WasteBulkImportResult = {
+export type WasteBulkImport = {
+  uuid: string
+  status: WasteBulkImportStatus
+  // Organización destino: dueña de los residuos.
+  acting_organization: { id: number; legal_name: string } | null
+  original_filename: string
+  file_available: boolean
+  // null hasta que el primer bloque lee el archivo (cargas en cola y el 202).
+  total_rows: number | null
+  processed_rows: number
   created: number
-  errors: WasteBulkImportRowError[]
-  wastes: WasteBulkImportResultItem[]
+  error_count: number
+  failed_at_row: number | null
+  failure_reason: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  // Ausente en el listado (usa `error_count`); presente en el detalle.
+  errors?: WasteBulkImportRowError[]
+  // null mientras QUEUED/PROCESSING; ausente en el listado.
+  items?: WasteBulkImportItem[] | null
+}
+
+export type WasteBulkImportList = {
+  data: WasteBulkImport[]
+  meta: { current_page: number; per_page: number; total: number; last_page: number }
 }
 
 // ---- Módulos del Sidebar por Organización (/api/admin/sidebar-modules, ---

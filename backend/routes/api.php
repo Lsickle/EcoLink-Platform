@@ -457,6 +457,10 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         // Plantilla .xlsx por organización (spec 003-carga-masiva-residuos-excel,
         // research R3) -- mismo cuidado de orden que la ruta de arriba.
         Route::get('wastes/bulk-import/template', [WasteBulkImportController::class, 'template'])->name('wastes.bulk-import.template')->middleware('throttle:waste-bulk-import-template');
+        // Spec 018 (FR-010, FR-011, research R7): historial y resultado de las
+        // cargas en segundo plano; mismo orden ANTES de `wastes/{waste}`.
+        Route::get('wastes/bulk-imports', [WasteBulkImportController::class, 'index'])->name('wastes.bulk-imports.index');
+        Route::get('wastes/bulk-imports/{bulkImportUuid}', [WasteBulkImportController::class, 'show'])->name('wastes.bulk-imports.show');
         Route::get('wastes/next-code', [WasteController::class, 'nextCode'])->name('wastes.next-code');
         Route::get('wastes/{waste}', [WasteController::class, 'show'])->name('wastes.show');
         Route::put('wastes/{waste}', [WasteController::class, 'update'])->name('wastes.update');

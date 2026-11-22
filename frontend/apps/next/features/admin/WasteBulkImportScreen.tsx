@@ -10,17 +10,29 @@ import {
   downloadWasteBulkImportTemplate,
   fetchGeneratorGestorRelationships,
   fetchGeneratorSubgestorRelationships,
+  fetchWasteBulkImport,
+  fetchWasteBulkImports,
   importWastesBulk,
-  type WasteBulkImportResult,
 } from 'app/features/admin/api'
+import type { WasteBulkImport } from 'app/features/admin/types'
 import { fetchAllPages } from 'app/features/admin/fetchAllPages'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { BulkImportProgress, BulkImportStatusBadge, RecentBulkImports, formatBulkImportDateTime } from './bulk-import/BulkImportParts'
+import { isFinalBulkImportStatus, useBulkImportPolling } from './bulk-import/useBulkImportPolling'
 
+// Spec 018 (contracts/api.md): el 422 global puede venir en `file`, en
+// `on_behalf_of_organization_id` (organización destino inactiva o staff sin
+// elegirla) o en `organization` (tenant propio inactivo).
 function errorMessage(error: unknown): string {
   if (error instanceof ApiValidationError) {
-    return error.firstError('file') ?? error.message
+    return (
+      error.firstError('file') ??
+      error.firstError('on_behalf_of_organization_id') ??
+      error.firstError('organization') ??
+      error.message
+    )
   }
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
@@ -61,6 +73,12 @@ type LinkedGenerator = { id: number; legal_name: string }
  * después desde el residuo. Desde 2026-08-13 la carga ya no marca la ficha
  * como obligatoria por traer peligrosidad: eso lo decide el Gestor al
  * evaluar (ver WasteBulkImportService).
+ *
+ * Spec 018 (FR-014/FR-015, research R7): la carga va en cola. Al subir se
+ * muestra "En cola" y luego "Procesando N de M filas", con sondeo cada 3 s
+ * (pestaña visible) hasta el resultado; "Cargas recientes" lista los últimos
+ * 30 días. El sondeo y el historial salen de `useBulkImportPolling`,
+ * compartido con GeneratorBulkImportScreen.
  */
 export function WasteBulkImportScreen() {
   const { user } = useAuth()
@@ -76,8 +94,11 @@ export function WasteBulkImportScreen() {
   const [onBehalfOfId, setOnBehalfOfId] = useState<number | null>(null)
   const [onBehalfOfLabel, setOnBehalfOfLabel] = useState<string | null>(null)
   const [file, setFile] = useState<File | null>(null)
+  // Revisión de código spec 018: tras encolar se limpia el archivo (key nueva
+  // del input). Sin deduplicación entre cargas, un segundo clic con el mismo
+  // archivo crearía todos los residuos dos veces.
+  const [fileInputKey, setFileInputKey] = useState(0)
   const [isImporting, setIsImporting] = useState(false)
-  const [result, setResult] = useState<WasteBulkImportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false)
 
@@ -86,6 +107,30 @@ export function WasteBulkImportScreen() {
   const actsOnBehalf = isPlatformStaff || declareFor === 'generator'
   const targetOrganizationId = actsOnBehalf ? (onBehalfOfId ?? undefined) : undefined
   const isTargetMissing = actsOnBehalf && !onBehalfOfId
+
+  // Staff: el historial se filtra por la organización elegida en "En nombre
+  // de"; sin elegir, el backend devuelve todas. El resto ve lo que permite
+  // WasteBulkImportPolicy::view (las suyas y las de su organización).
+  const historyOrganizationId = isPlatformStaff ? (onBehalfOfId ?? undefined) : undefined
+
+  const {
+    current,
+    currentError,
+    isOpening,
+    showUploaded,
+    open,
+    history,
+    isHistoryLoading,
+    historyError,
+    hasMoreHistory,
+    loadMoreHistory,
+  } = useBulkImportPolling<WasteBulkImport>({
+    fetchList: fetchWasteBulkImports,
+    fetchOne: fetchWasteBulkImport,
+    enabled: isAuthorized && canImport,
+    historyOrganizationId,
+    errorMessage,
+  })
 
   useEffect(() => {
     if (!isAuthorized || isPlatformStaff) return
@@ -139,8 +184,11 @@ export function WasteBulkImportScreen() {
     setIsImporting(true)
     setError(null)
     try {
-      const importResult = await importWastesBulk(file, { onBehalfOfOrganizationId: targetOrganizationId })
-      setResult(importResult)
+      // Spec 018: 202 con la carga en cola; el resultado llega por sondeo.
+      const queued = await importWastesBulk(file, { onBehalfOfOrganizationId: targetOrganizationId })
+      showUploaded(queued)
+      setFile(null)
+      setFileInputKey((key) => key + 1)
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -256,6 +304,7 @@ export function WasteBulkImportScreen() {
             </Button>
           </div>
           <Input
+            key={fileInputKey}
             id="wasteBulkImport-file"
             aria-required="true"
             type="file"
@@ -282,54 +331,106 @@ export function WasteBulkImportScreen() {
         </div>
       </div>
 
-      {result && (
-        <div className="flex flex-col gap-3" role="status">
-          <p className="text-sm">
-            <strong>{result.created}</strong> residuo(s) creado(s) en Borrador
-            {result.errors.length > 0 && (
-              <>
-                , <strong>{result.errors.length}</strong> fila(s) con error
-              </>
-            )}
-            .
+      {isOpening && <EcoLinkSpinner />}
+
+      {currentError && (
+        <p className="text-sm text-destructive" role="alert">
+          {currentError}
+        </p>
+      )}
+
+      {current && !isFinalBulkImportStatus(current.status) && <BulkImportProgress bulkImport={current} />}
+
+      {current && isFinalBulkImportStatus(current.status) && <WasteBulkImportResultView bulkImport={current} />}
+
+      <RecentBulkImports
+        idPrefix="wasteBulkImport"
+        organizationHeader="Organización"
+        rows={history}
+        isLoading={isHistoryLoading}
+        error={historyError}
+        currentUuid={current?.uuid ?? null}
+        hasMore={hasMoreHistory}
+        totals={(row) => `${row.created} creados · ${row.error_count} con error`}
+        onLoadMore={loadMoreHistory}
+        onOpen={(uuid) => void open(uuid)}
+      />
+    </div>
+  )
+}
+
+// Resultado de una carga terminada o fallida: mismas columnas que el
+// resultado síncrono anterior (nombre, código, sede o "Todas las sedes" y
+// peligrosidad) y errores por fila.
+function WasteBulkImportResultView({ bulkImport }: { bulkImport: WasteBulkImport }) {
+  const items = bulkImport.items ?? []
+  const errors = bulkImport.errors ?? []
+  const isFailed = bulkImport.status === 'FAILED'
+
+  return (
+    <section aria-label="Resultado de la carga" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-medium">{bulkImport.original_filename}</h2>
+        <BulkImportStatusBadge status={bulkImport.status} />
+        <span className="text-xs text-muted-foreground">{formatBulkImportDateTime(bulkImport.created_at)}</span>
+      </div>
+
+      {/* FR-005 / US2: lo creado se conserva. A diferencia de Generadores, no
+          hay deduplicación entre cargas (spec 018, Assumptions): subir otra
+          vez el archivo completo repite los residuos ya creados. */}
+      {isFailed && (
+        <div className="flex flex-col gap-1 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm" role="alert">
+          {bulkImport.failure_reason && <p className="font-medium text-destructive">{bulkImport.failure_reason}</p>}
+          {bulkImport.failed_at_row !== null && <p>Se detuvo en la fila {bulkImport.failed_at_row}.</p>}
+          <p className="text-muted-foreground">
+            Los residuos creados hasta ese punto se conservan en Borrador. Si vuelves a subir el archivo completo, esas
+            filas se crearán otra vez: quita del archivo las que ya aparecen abajo.
           </p>
-
-          {result.wastes.length > 0 && (
-            <div className="overflow-hidden rounded-xl ring-1 ring-foreground/10">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Residuo</TableHead>
-                    <TableHead>Código</TableHead>
-                    <TableHead>Sede</TableHead>
-                    <TableHead>Peligrosidad</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {result.wastes.map((waste) => (
-                    <TableRow key={waste.id}>
-                      <TableCell>{waste.name}</TableCell>
-                      <TableCell>{waste.code ?? '—'}</TableCell>
-                      <TableCell>{waste.branch_name ?? 'Todas las sedes'}</TableCell>
-                      <TableCell>{waste.waste_danger_name ?? waste.waste_danger ?? '—'}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-
-          {result.errors.length > 0 && (
-            <ul className="flex flex-col gap-1 text-sm text-destructive" role="alert">
-              {result.errors.map((rowError, index) => (
-                <li key={`${rowError.row}-${index}`}>
-                  {rowErrorText(rowError.row, rowError.message)}
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
-    </div>
+
+      <p className="text-sm" role="status">
+        <strong>{bulkImport.created}</strong> residuo(s) creado(s) en Borrador
+        {bulkImport.error_count > 0 && (
+          <>
+            , <strong>{bulkImport.error_count}</strong> fila(s) con error
+          </>
+        )}
+        .
+      </p>
+
+      {items.length > 0 && (
+        <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/10">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Residuo</TableHead>
+                <TableHead>Código</TableHead>
+                <TableHead>Sede</TableHead>
+                <TableHead>Peligrosidad</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((waste) => (
+                <TableRow key={waste.row}>
+                  <TableCell>{waste.name}</TableCell>
+                  <TableCell>{waste.code ?? '—'}</TableCell>
+                  <TableCell>{waste.branch_name ?? 'Todas las sedes'}</TableCell>
+                  <TableCell>{waste.waste_danger_name ?? '—'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      {errors.length > 0 && (
+        <ul className="flex flex-col gap-1 text-sm text-destructive" role="alert">
+          {errors.map((rowError, index) => (
+            <li key={`${rowError.row}-${index}`}>{rowErrorText(rowError.row, rowError.message)}</li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }

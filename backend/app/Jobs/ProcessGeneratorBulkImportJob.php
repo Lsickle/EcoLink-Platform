@@ -2,19 +2,16 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\BulkImportNoLongerProcessing;
+use App\Jobs\Concerns\ProcessesBulkImportFile;
 use App\Models\GeneratorBulkImport;
 use App\Models\Organization;
 use App\Models\User;
 use App\Services\GeneratorBulkImportService;
 use App\Services\SecurityEventLogger;
-use DateTimeInterface;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
-use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Storage;
-use RuntimeException;
 use Throwable;
 
 /**
@@ -27,10 +24,14 @@ use Throwable;
  *
  * Sin transacción externa al bloque: cada grupo conserva la suya
  * (`GeneratorBulkImportService::processRange()`).
+ *
+ * Spec 018 (T004): la copia temporal, sus rutas, `retryUntil()` y el candado
+ * por carga viven en `ProcessesBulkImportFile`, compartido con
+ * `ProcessWasteBulkImportJob`.
  */
 class ProcessGeneratorBulkImportJob implements ShouldQueue
 {
-    use Queueable;
+    use ProcessesBulkImportFile, Queueable;
 
     public const QUEUE = 'bulk-import';
 
@@ -44,9 +45,6 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
 
     /** Tamaño del bloque; los tests lo bajan para no crear cientos de Generadores. */
     public static int $blockSize = self::BLOCK_SIZE;
-
-    /** Ventana de reintentos de un bloque, desde que se despacha. */
-    public const RETRY_WINDOW_MINUTES = 30;
 
     /**
      * Hallazgo del /code-review (2026-11-21): con `$tries = 3`, cada `release`
@@ -71,30 +69,6 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
         $this->onQueue(self::QUEUE);
     }
 
-    /**
-     * R10.6: un solo bloque a la vez por carga. `expireAfter` supera el
-     * timeout, para que un proceso muerto no deje el candado para siempre; y
-     * `releaseAfter(60)` hace que el reintento de un bloque que murió por
-     * timeout (reaparece a los 90 s) espere a que el candado venza (120 s).
-     * Cada `release` suma un intento, pero no cuenta para `$maxExceptions` y
-     * los intentos no tienen tope: solo lo limita `retryUntil()`.
-     *
-     * @return list<object>
-     */
-    public function middleware(): array
-    {
-        return [(new WithoutOverlapping("bulk-import:{$this->bulkImportUuid}"))->releaseAfter(60)->expireAfter(120)];
-    }
-
-    /**
-     * Se evalúa al despachar (va en el payload): cada bloque tiene su propia
-     * ventana de `RETRY_WINDOW_MINUTES`.
-     */
-    public function retryUntil(): DateTimeInterface
-    {
-        return now()->addMinutes(self::RETRY_WINDOW_MINUTES);
-    }
-
     public function handle(GeneratorBulkImportService $service): void
     {
         $import = GeneratorBulkImport::query()->where('uuid', $this->bulkImportUuid)->first();
@@ -106,15 +80,32 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
         $import->refresh();
         $parsed = self::withLocalCopy($import, $service->parse(...));
 
-        // FR-027 / R10.7: antes de cada bloque, y antes de escribir nada.
-        if (! self::isStillAuthorized($import)) {
-            $this->markFailed($import, self::AUTHORIZATION_CHANGED_REASON, $parsed['groups'][$import->next_group_index]['first_row'] ?? null);
+        // Hallazgo de la revisión de código de la spec 018 (2026-11-21): los
+        // totales y los errores de parseo se fijan antes de revisar la
+        // autorización (condicional e idempotente), así una carga que falla
+        // en el primer bloque muestra igual sus filas.
+        $service->initialize($import, $parsed);
+
+        // FR-027 / R10.7: antes de cada bloque, y antes de crear nada. B6: la
+        // auditoría guarda qué condición falló; el motivo visible es genérico.
+        $authorizationFailure = self::authorizationFailure($import);
+
+        if ($authorizationFailure !== null) {
+            $this->markFailed(
+                $import, self::AUTHORIZATION_CHANGED_REASON, $parsed['groups'][$import->next_group_index]['first_row'] ?? null,
+                ['authorization_failure' => $authorizationFailure],
+            );
 
             return;
         }
 
-        $service->initialize($import, $parsed);
-        $cursor = $service->processRange($import, $parsed['groups'], self::$blockSize, self::auditContext($import));
+        try {
+            $cursor = $service->processRange($import, $parsed['groups'], self::$blockSize, self::auditContext($import));
+        } catch (BulkImportNoLongerProcessing) {
+            // B1: otro intento cerró la carga a mitad de este bloque; el grupo
+            // en curso ya se revirtió y no queda nada más que hacer.
+            return;
+        }
 
         if ($cursor < count($parsed['groups'])) {
             // El segundo de espera deja que este bloque suelte el candado de
@@ -153,7 +144,8 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
             ->whereIn('status', [GeneratorBulkImport::STATUS_QUEUED, GeneratorBulkImport::STATUS_PROCESSING])
             ->update([
                 'status' => GeneratorBulkImport::STATUS_PROCESSING,
-                'started_at' => DB::raw('COALESCE(started_at, now())'),
+                // Mismo reloj que finished_at (PHP), no el de la base (T028 spec 018).
+                'started_at' => DB::raw('COALESCE(started_at, '.DB::getPdo()->quote(now()->toDateTimeString('microsecond')).')'),
                 'updated_at' => now(),
             ]) === 1;
     }
@@ -183,9 +175,12 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
         });
     }
 
-    private function markFailed(GeneratorBulkImport $import, string $reason, ?int $failedAtRow): void
+    /**
+     * @param  array<string, mixed>  $extra  metadata adicional del evento (B6: `authorization_failure`)
+     */
+    private function markFailed(GeneratorBulkImport $import, string $reason, ?int $failedAtRow, array $extra = []): void
     {
-        DB::transaction(function () use ($import, $reason, $failedAtRow) {
+        DB::transaction(function () use ($import, $reason, $failedAtRow, $extra) {
             $failed = GeneratorBulkImport::query()
                 ->whereKey($import->id)
                 ->whereIn('status', [GeneratorBulkImport::STATUS_QUEUED, GeneratorBulkImport::STATUS_PROCESSING])
@@ -205,7 +200,7 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
             $this->logBatchEvent(
                 $import, 'GENERATOR_BULK_IMPORT_FAILED', 'FAILURE',
                 "Carga masiva de Generadores en nombre de la organización #{$import->acting_organization_id} no terminó: {$reason}. Procesado hasta entonces: {$import->created_count} creados, {$import->linked_existing_count} vinculados, {$import->error_count} errores.",
-                ['failed_at_row' => $failedAtRow, 'failure_reason' => $reason],
+                ['failed_at_row' => $failedAtRow, 'failure_reason' => $reason, ...$extra],
             );
         });
     }
@@ -251,81 +246,63 @@ class ProcessGeneratorBulkImportJob implements ShouldQueue
     }
 
     /**
-     * FR-027 / R10.7: el actor sigue utilizable (mismo criterio que
-     * `EnsureUserIsActive`), la organización actora sigue activa, el actor
-     * sigue siendo de ella (o es staff de EcoLink, H5), y ambos
-     * conservan la capacidad y el permiso del vínculo de la carga (mismo
-     * criterio que `GeneratorBulkImportController::store()`).
+     * FR-027 / R10.7: quien subió la carga todavía puede ejecutarla.
      */
     public static function isStillAuthorized(GeneratorBulkImport $import): bool
     {
-        $actor = User::query()->with('status')->find($import->created_by);
-        $organization = Organization::query()->find($import->acting_organization_id);
+        return self::authorizationFailure($import) === null;
+    }
+
+    /**
+     * FR-027 / R10.7, aclaración 9 y B6 (revisión de seguridad de la spec
+     * 018): la primera condición que falla, o `null` si la carga sigue
+     * autorizada. El código va a la auditoría del
+     * `GENERATOR_BULK_IMPORT_FAILED`; el usuario ve el motivo genérico.
+     *
+     * 1. `actor_inactive`: el actor ya no existe o no es utilizable (mismo
+     *    criterio que `EnsureUserIsActive`).
+     * 2. `tenant_changed`: el actor ya no es de la organización actora ni
+     *    staff de EcoLink (revisión de seguridad H5).
+     * 3. `uploader_organization_inactive`: la organización del actor no staff
+     *    (que es la actora) se inactivó (aclaración 9, decisión del usuario,
+     *    2026-11-21).
+     * 4. `acting_organization_inactive`: la organización actora ya no existe
+     *    o se inactivó (caso del staff).
+     * 5. `permission_revoked`: la organización perdió la capacidad o el actor
+     *    el permiso del vínculo de la carga (mismo criterio que
+     *    `GeneratorBulkImportController::store()`).
+     */
+    public static function authorizationFailure(GeneratorBulkImport $import): ?string
+    {
+        $actor = User::query()->with(['status', 'tenantOrganization'])->find($import->created_by);
 
         if ($actor === null || $actor->locked_until !== null || $actor->status?->code !== 'ACTIVE') {
-            return false;
+            return 'actor_inactive';
         }
+
+        if (! $actor->isPlatformStaff()) {
+            if ($actor->tenant_organization_id !== $import->acting_organization_id) {
+                return 'tenant_changed';
+            }
+
+            if ($actor->tenantOrganization?->is_active !== true) {
+                return 'uploader_organization_inactive';
+            }
+        }
+
+        $organization = Organization::query()->find($import->acting_organization_id);
 
         if ($organization === null || ! $organization->is_active) {
-            return false;
+            return 'acting_organization_inactive';
         }
 
-        // Revisión de seguridad H5: el actor sigue siendo de la organización
-        // actora, o es staff de EcoLink (único que carga en nombre de otra).
-        if (! $actor->isPlatformStaff() && $actor->tenant_organization_id !== $import->acting_organization_id) {
-            return false;
-        }
-
-        return match ($import->link_as) {
+        $linkStillAllowed = match ($import->link_as) {
             'gestor' => $organization->hasCapability('can_treat_waste') && $actor->hasPermission('generator_gestor_relationships.create'),
             'subgestor' => $organization->hasCapability('can_transport_waste') && $actor->hasPermission('generator_subgestor_relationships.create'),
             default => false,
         };
-    }
 
-    /**
-     * R10.8: PhpSpreadsheet necesita una ruta local. La copia va a
-     * `storage/app/private/tmp-bulk/{uuid}.xlsx` (se sobrescribe en cada
-     * reintento) y se borra apenas termina de leerse, falle o no.
-     *
-     * @template T
-     *
-     * @param  callable(string): T  $callback
-     * @return T
-     */
-    public static function withLocalCopy(GeneratorBulkImport $import, callable $callback): mixed
-    {
-        if ($import->stored_path === null) {
-            throw new RuntimeException("La carga {$import->uuid} ya no tiene su archivo.");
-        }
-
-        $path = self::temporaryPath($import->uuid);
-        File::ensureDirectoryExists(dirname($path));
-
-        try {
-            $source = Storage::disk($import->storage_disk)->readStream($import->stored_path);
-            $target = fopen($path, 'wb');
-            stream_copy_to_stream($source, $target);
-            fclose($target);
-            if (is_resource($source)) {
-                fclose($source);
-            }
-
-            return $callback($path);
-        } finally {
-            File::delete($path);
-        }
-    }
-
-    public static function temporaryPath(string $uuid): string
-    {
-        return self::temporaryDirectory()."/{$uuid}.xlsx";
-    }
-
-    /** R10.8: directorio de las copias temporales (lo limpia `bulk-imports:purge-files`). */
-    public static function temporaryDirectory(): string
-    {
-        return storage_path('app/private/tmp-bulk');
+        return $linkStillAllowed ? null : 'permission_revoked';
     }
 
     private function firstRowAtCursor(GeneratorBulkImport $import): ?int

@@ -323,7 +323,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -2021,6 +2021,63 @@ CREATE TABLE generator_bulk_import_items (
   -- FK generator_bulk_import_id -> generator_bulk_imports.id  ON DELETE CASCADE
   -- FK organization_id -> organizations.id  ON DELETE RESTRICT
   -- FK invited_user_id -> users.id  ON DELETE RESTRICT
+
+-- waste_bulk_imports: Carga masiva de Residuos procesada en la cola bulk-import (spec 018)
+-- Migración 2026_11_21_000001. Mismo diseño que generator_bulk_imports; disco bulk_imports compartido.
+CREATE TABLE waste_bulk_imports (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  uploader_organization_id BIGINT NULL,           -- tenant de quien subió; NULL para staff (visibilidad y revalidación, R3/R4)
+  acting_organization_id BIGINT NOT NULL,         -- dueña de los residuos
+  created_by BIGINT NOT NULL,
+  status VARCHAR(20) NOT NULL,                    -- QUEUED -> PROCESSING -> COMPLETED | FAILED
+  original_filename VARCHAR(255) NOT NULL,
+  file_sha256 CHAR(64) NOT NULL,
+  file_size_bytes BIGINT NOT NULL,
+  storage_disk VARCHAR(50) NOT NULL,
+  stored_path VARCHAR(500) NULL,                  -- NULL tras la limpieza de 30 días
+  file_purged_at TIMESTAMPTZ NULL,
+  total_rows INTEGER NULL,
+  total_valid_rows INTEGER NULL,                  -- límite del cursor
+  next_row_index INTEGER NOT NULL DEFAULT 0,      -- cursor, avanzado en la transacción de cada residuo (sin duplicados)
+  processed_rows INTEGER NOT NULL DEFAULT 0,
+  created_count INTEGER NOT NULL DEFAULT 0,
+  error_count INTEGER NOT NULL DEFAULT 0,
+  parse_errors JSONB NOT NULL DEFAULT '[]',
+  failure_reason VARCHAR(255) NULL,
+  failed_at_row INTEGER NULL,
+  request_ip VARCHAR(45) NULL,
+  request_user_agent VARCHAR(500) NULL,
+  started_at TIMESTAMPTZ NULL,
+  finished_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+  -- CHECK waste_bulk_imports_status_check: status IN ('QUEUED','PROCESSING','COMPLETED','FAILED')
+  -- INDEX (created_by, created_at DESC), (uploader_organization_id, created_at DESC), (acting_organization_id, created_at DESC), (created_at)
+  -- FK uploader_organization_id, acting_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK created_by -> users.id  ON DELETE RESTRICT
+
+-- waste_bulk_import_items: Resultado de cada fila válida de una carga de Residuos (spec 018)
+-- Migración 2026_11_21_000002.
+CREATE TABLE waste_bulk_import_items (
+  id BIGINT PK AUTOINCREMENT,
+  waste_bulk_import_id BIGINT NOT NULL,
+  row_index INTEGER NOT NULL,                     -- índice en la lista de filas válidas
+  excel_row INTEGER NOT NULL,
+  outcome VARCHAR(20) NOT NULL,                   -- CREATED | ERROR
+  waste_id BIGINT NULL,                           -- solo CREATED
+  waste_name VARCHAR(255) NULL,                   -- copia para el resultado
+  waste_code VARCHAR(100) NULL,
+  branch_name VARCHAR(255) NULL,                  -- NULL = todas las sedes
+  waste_danger_name VARCHAR(255) NULL,
+  error_message VARCHAR(500) NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at
+);
+  -- CHECK waste_bulk_import_items_outcome_check: outcome IN ('CREATED','ERROR')
+  -- UNIQUE waste_bulk_import_items_import_row_unique (waste_bulk_import_id, row_index)
+  -- FK waste_bulk_import_id -> waste_bulk_imports.id  ON DELETE CASCADE
+  -- FK waste_id -> wastes.id  ON DELETE SET NULL
 
 -- transport_routes: Agrupación del Tablero de Despacho (GROUP) o recorrido de recolección del planificador (TRIP)
 -- Migraciones 2026_07_20_000016 (base), 2026_11_10_000001 (spec 012, R1) y 2026_11_11_000004/000005 (spec 012b). Filas anteriores: GROUP.

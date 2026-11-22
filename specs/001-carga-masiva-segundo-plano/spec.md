@@ -31,6 +31,7 @@ Retomada solo para Generadores; la carga de Residuos sigue síncrona y queda com
 5. Q: ¿Hay administradores creados por la carga síncrona (contraseña temporal, correo ficticio) con datos reales? → A: No, solo datos de prueba. No se migran; se elimina el código viejo.
 7. Q: La corrección de correo podía redirigir la invitación sin que el destinatario anterior se enterara. → A: Al corregir, el correo anterior recibe un aviso de anulación sin el correo nuevo (FR-023).
 8. Q (prueba en navegador, 2026-11-21): un administrador pendiente no se podía desactivar: el menú solo ofrecía "Activar" y la guarda de "último administrador" lo contaba como administrador activo. → A: Un usuario pendiente de activación no es un administrador activo: se puede desactivar aunque sea el único de su organización, no cuenta como cobertura para desactivar al último administrador activo, y el menú le ofrece "Desactivar" y nunca "Activar" (se activa solo aceptando su invitación). Aplica a todos los usuarios pendientes.
+9. Q: La organización de quien sube puede estar inactiva con sus usuarios activos. → A: Se rechaza al subir y la carga en cola se detiene, en las dos cargas masivas (FR-001, FR-027).
 
 ## User Scenarios & Testing *(mandatory)*
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Http\Controllers\Concerns\AssertsBulkImportOrganizationsActive;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\GeneratorBulkImportResource;
 use App\Models\GeneratorBulkImport;
@@ -14,7 +15,6 @@ use App\Services\Spreadsheets\SafeXlsxReader;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
-use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 /**
@@ -41,6 +41,8 @@ use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
  */
 class GeneratorBulkImportController extends Controller
 {
+    use AssertsBulkImportOrganizationsActive;
+
     public function __construct(private readonly GeneratorBulkImportStarter $starter) {}
 
     public function store(Request $request): JsonResponse
@@ -57,19 +59,15 @@ class GeneratorBulkImportController extends Controller
         $actingOrganization = Organization::query()->find($actingOrganizationId);
         abort_unless($actingOrganization !== null, 422, 'Organización actora inválida.');
 
-        // Hallazgo del /code-review de la spec 001 (2026-11-21), FR-027: el
-        // job exige la organización actora activa antes de cada bloque
-        // (`ProcessGeneratorBulkImportJob::isStillAuthorized()`); sin esto la
-        // subida respondía 202 y la carga fallaba después con "La autorización
-        // … cambió". Ningún middleware bloquea hoy a los usuarios de una
-        // organización inactiva (`EnsureUserIsActive` solo mira al usuario),
-        // así que el actor no staff también se rechaza aquí, con su propio
-        // campo porque no eligió la organización.
-        if (! $actingOrganization->is_active) {
-            throw ValidationException::withMessages($actor->isPlatformStaff()
-                ? ['on_behalf_of_organization_id' => ['La organización seleccionada está inactiva.']]
-                : ['organization' => ['Tu organización está inactiva.']]);
-        }
+        // Hallazgo del /code-review de la spec 001 (2026-11-21), FR-027, y
+        // aclaración 9 (decisión del usuario, 2026-11-21): el job exige la
+        // organización de quien sube y la actora activas antes de cada bloque
+        // (`ProcessGeneratorBulkImportJob::authorizationFailure()`); sin esto
+        // la subida respondía 202 y la carga fallaba después con "La
+        // autorización … cambió". Ningún middleware bloquea hoy a los usuarios
+        // de una organización inactiva (`EnsureUserIsActive` solo mira al
+        // usuario). Misma comprobación que la carga de Residuos.
+        $this->assertBulkImportOrganizationsActive($actor, $actingOrganization);
 
         $canActAsSubgestor = $actingOrganization->hasCapability('can_transport_waste')
             && $actor->hasPermission('generator_subgestor_relationships.create');

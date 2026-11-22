@@ -1,26 +1,26 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   ApiValidationError,
-  NotFoundError,
   correctGeneratorBulkImportInvitedEmail,
   downloadGeneratorBulkImportTemplate,
   fetchGeneratorBulkImport,
   fetchGeneratorBulkImports,
   importGeneratorsBulk,
 } from 'app/features/admin/api'
-import type { GeneratorBulkImport, GeneratorBulkImportItem, GeneratorBulkImportStatus } from 'app/features/admin/types'
+import type { GeneratorBulkImport, GeneratorBulkImportItem } from 'app/features/admin/types'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { OrganizationSearchSelect } from './OrganizationSearchSelect'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
+import { BulkImportProgress, BulkImportStatusBadge, RecentBulkImports, formatBulkImportDateTime } from './bulk-import/BulkImportParts'
+import { isFinalBulkImportStatus as isFinal, useBulkImportPolling } from './bulk-import/useBulkImportPolling'
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiValidationError) {
@@ -29,42 +29,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Error inesperado.'
 }
 
-// Spec 001 research R7: sondeo cada 3 s mientras la carga esté en cola o en
-// proceso y la pestaña esté visible (mismo criterio que el Inicio, spec 017).
-export const BULK_IMPORT_POLL_MS = 3_000
-const HISTORY_PER_PAGE = 20
-const FINAL_STATUSES: GeneratorBulkImportStatus[] = ['COMPLETED', 'FAILED']
-
-const STATUS_LABELS: Record<GeneratorBulkImportStatus, string> = {
-  QUEUED: 'En cola',
-  PROCESSING: 'Procesando',
-  COMPLETED: 'Completada',
-  FAILED: 'Fallida',
-}
-
-const STATUS_BADGE_VARIANT: Record<GeneratorBulkImportStatus, 'secondary' | 'outline' | 'default' | 'destructive'> = {
-  QUEUED: 'secondary',
-  PROCESSING: 'outline',
-  COMPLETED: 'default',
-  FAILED: 'destructive',
-}
-
-function isFinal(status: GeneratorBulkImportStatus): boolean {
-  return FINAL_STATUSES.includes(status)
-}
-
-const dateTimeFormat = new Intl.DateTimeFormat('es-CO', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Bogota' })
-
-function formatDateTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : dateTimeFormat.format(date)
-}
+// Spec 018 research R7: el sondeo, el historial y las piezas visuales
+// comunes viven en ./bulk-import, compartidos con la carga de Residuos.
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-function StatusBadge({ status }: { status: GeneratorBulkImportStatus }) {
-  return <Badge variant={STATUS_BADGE_VARIANT[status]}>{STATUS_LABELS[status]}</Badge>
-}
 
 type BulkImportFieldDoc = {
   column: string
@@ -154,20 +122,6 @@ export function GeneratorBulkImportScreen() {
   const [error, setError] = useState<string | null>(null)
   const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false)
 
-  // Spec 001: la carga que se está mirando (recién subida o abierta desde el
-  // historial) y su sondeo.
-  const [current, setCurrent] = useState<GeneratorBulkImport | null>(null)
-  const [isOpening, setIsOpening] = useState(false)
-  const [currentError, setCurrentError] = useState<string | null>(null)
-  const lastPollAtRef = useRef(0)
-
-  // FR-009: "Cargas recientes" (últimos 30 días).
-  const [history, setHistory] = useState<GeneratorBulkImport[]>([])
-  const [historyPage, setHistoryPage] = useState(1)
-  const [historyLastPage, setHistoryLastPage] = useState(1)
-  const [isHistoryLoading, setIsHistoryLoading] = useState(true)
-  const [historyError, setHistoryError] = useState<string | null>(null)
-
   // FR-023: fila cuyo correo se está corrigiendo.
   const [correcting, setCorrecting] = useState<GeneratorBulkImportItem | null>(null)
   const [correctionNotice, setCorrectionNotice] = useState<string | null>(null)
@@ -181,114 +135,36 @@ export function GeneratorBulkImportScreen() {
   // de"; sin elegir, el backend devuelve todas.
   const historyOrganizationId = isPlatformStaff ? (onBehalfOfId ?? undefined) : undefined
 
-  const loadHistory = useCallback(
-    async (page: number) => {
-      setIsHistoryLoading(true)
-      setHistoryError(null)
-      try {
-        const response = await fetchGeneratorBulkImports({
-          page,
-          per_page: HISTORY_PER_PAGE,
-          on_behalf_of_organization_id: historyOrganizationId,
-        })
-        // La página siguiente llega por desplazamiento: si se antepuso una
-        // carga recién subida, viene corrida y repetiría una fila ya listada.
-        setHistory((previous) => {
-          if (page === 1) return response.data
-          const known = new Set(previous.map((row) => row.uuid))
-          return [...previous, ...response.data.filter((row) => !known.has(row.uuid))]
-        })
-        setHistoryPage(response.meta.current_page)
-        setHistoryLastPage(response.meta.last_page)
-      } catch (err) {
-        setHistoryError(errorMessage(err))
-      } finally {
-        setIsHistoryLoading(false)
-      }
-    },
-    [historyOrganizationId]
-  )
-
-  useEffect(() => {
-    if (!isAuthorized || !canImport) return
-    void loadHistory(1)
-  }, [isAuthorized, canImport, loadHistory])
-
-  // Lo que llega del sondeo también actualiza la fila del historial.
-  const applyUpdate = useCallback((next: GeneratorBulkImport) => {
-    setCurrent((previous) => (previous && previous.uuid !== next.uuid ? previous : next))
-    setHistory((previous) => previous.map((row) => (row.uuid === next.uuid ? { ...next, items: undefined } : row)))
-  }, [])
-
-  const currentUuid = current?.uuid
-  const isRunning = current ? !isFinal(current.status) : false
-
-  // FR-020 / research R7: sondeo cada 3 s solo con la pestaña visible; en
-  // segundo plano no hay temporizador y al volver se pide de inmediato si ya
-  // pasó el intervalo. Se detiene en COMPLETED o FAILED. Cada petición se
-  // programa al terminar la anterior: no se solapan.
-  useEffect(() => {
-    if (!currentUuid || !isRunning) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const schedule = () => {
-      clearTimeout(timer)
-      if (cancelled || document.visibilityState !== 'visible') return
-      const wait = Math.max(0, BULK_IMPORT_POLL_MS - (Date.now() - lastPollAtRef.current))
-      timer = setTimeout(async () => {
-        lastPollAtRef.current = Date.now()
-        let finished = false
-        try {
-          const next = await fetchGeneratorBulkImport(currentUuid)
-          if (cancelled) return
-          setCurrentError(null)
-          applyUpdate(next)
-          finished = isFinal(next.status)
-        } catch (err) {
-          if (cancelled) return
-          setCurrentError(errorMessage(err))
-          // La carga ya no existe o no es visible: no tiene sentido seguir.
-          finished = err instanceof NotFoundError
-        }
-        if (!finished) schedule()
-      }, wait)
-    }
-    document.addEventListener('visibilitychange', schedule)
-    schedule()
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', schedule)
-    }
-  }, [currentUuid, isRunning, applyUpdate])
-
-  function showImport(bulkImport: GeneratorBulkImport) {
-    lastPollAtRef.current = Date.now()
-    setCurrentError(null)
-    setCorrectionNotice(null)
-    setCurrent(bulkImport)
-  }
+  // FR-009 / FR-020: carga mostrada, sondeo cada 3 s e historial (spec 018 R7).
+  const {
+    current,
+    currentError,
+    isOpening,
+    showUploaded,
+    open,
+    updateCurrent,
+    history,
+    isHistoryLoading,
+    historyError,
+    hasMoreHistory,
+    loadMoreHistory,
+  } = useBulkImportPolling<GeneratorBulkImport>({
+    fetchList: fetchGeneratorBulkImports,
+    fetchOne: fetchGeneratorBulkImport,
+    enabled: isAuthorized && canImport,
+    historyOrganizationId,
+    errorMessage,
+  })
 
   async function handleOpen(uuid: string) {
-    setIsOpening(true)
-    setCurrentError(null)
-    try {
-      const bulkImport = await fetchGeneratorBulkImport(uuid)
-      showImport(bulkImport)
-      applyUpdate(bulkImport)
-    } catch (err) {
-      setCurrentError(errorMessage(err))
-    } finally {
-      setIsOpening(false)
-    }
+    if (await open(uuid)) setCorrectionNotice(null)
   }
 
   function handleCorrected(updated: GeneratorBulkImportItem) {
-    setCurrent((previous) =>
-      previous
-        ? { ...previous, items: previous.items?.map((row) => (row.row === updated.row ? updated : row)) ?? previous.items }
-        : previous
-    )
+    updateCurrent((previous) => ({
+      ...previous,
+      items: previous.items?.map((row) => (row.row === updated.row ? updated : row)) ?? previous.items,
+    }))
     setCorrecting(null)
     setCorrectionNotice(
       updated.invited_email ? `Se envió una nueva invitación a ${updated.invited_email}, con vigencia de 30 días.` : null
@@ -325,8 +201,8 @@ export function GeneratorBulkImportScreen() {
         onBehalfOfOrganizationId: isPlatformStaff ? (onBehalfOfId ?? undefined) : undefined,
         linkAs: linkAs || undefined,
       })
-      showImport(queued)
-      setHistory((previous) => [{ ...queued, items: undefined }, ...previous.filter((row) => row.uuid !== queued.uuid)])
+      setCorrectionNotice(null)
+      showUploaded(queued)
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -472,12 +348,15 @@ export function GeneratorBulkImportScreen() {
       )}
 
       <RecentBulkImports
+        idPrefix="generatorBulkImport"
+        organizationHeader="En nombre de"
         rows={history}
         isLoading={isHistoryLoading}
         error={historyError}
         currentUuid={current?.uuid ?? null}
-        hasMore={historyPage < historyLastPage}
-        onLoadMore={() => void loadHistory(historyPage + 1)}
+        hasMore={hasMoreHistory}
+        totals={(row) => `${row.created} nuevos · ${row.linked_existing} vinculados · ${row.error_count} con error`}
+        onLoadMore={loadMoreHistory}
         onOpen={(uuid) => void handleOpen(uuid)}
       />
 
@@ -490,33 +369,6 @@ export function GeneratorBulkImportScreen() {
         />
       )}
     </div>
-  )
-}
-
-// FR-020: "En cola" y luego "Procesando N de M filas".
-function BulkImportProgress({ bulkImport }: { bulkImport: GeneratorBulkImport }) {
-  const { status, processed_rows: processed, total_rows: total } = bulkImport
-  const percent = total !== null && total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0
-  return (
-    <section aria-label="Estado de la carga" className="flex flex-col gap-3 rounded-xl border border-border p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-medium">{bulkImport.original_filename}</h2>
-        <StatusBadge status={status} />
-      </div>
-      <div role="status" className="flex flex-col gap-2">
-        {status === 'QUEUED' ? (
-          <p className="text-sm text-muted-foreground">La carga está en cola y empezará en breve.</p>
-        ) : (
-          <>
-            <p className="text-sm">{total !== null && total > 0 ? `Procesando ${processed} de ${total} filas` : 'Procesando…'}</p>
-            <Progress value={percent} aria-label="Avance de la carga" />
-          </>
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Puedes salir de esta pantalla: la carga sigue y su resultado queda en Cargas recientes.
-      </p>
-    </section>
   )
 }
 
@@ -548,8 +400,8 @@ function BulkImportResult({
     <section aria-label="Resultado de la carga" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-medium">{bulkImport.original_filename}</h2>
-        <StatusBadge status={bulkImport.status} />
-        <span className="text-xs text-muted-foreground">{formatDateTime(bulkImport.created_at)}</span>
+        <BulkImportStatusBadge status={bulkImport.status} />
+        <span className="text-xs text-muted-foreground">{formatBulkImportDateTime(bulkImport.created_at)}</span>
       </div>
 
       {isFailed && (
@@ -654,109 +506,6 @@ function BulkImportResult({
             </li>
           ))}
         </ul>
-      )}
-    </section>
-  )
-}
-
-function historyTotals(row: GeneratorBulkImport): string {
-  if (!isFinal(row.status)) return row.total_rows !== null && row.total_rows > 0 ? `${row.processed_rows} de ${row.total_rows} filas` : '—'
-  return `${row.created} nuevos · ${row.linked_existing} vinculados · ${row.error_count} con error`
-}
-
-// FR-009: cargas de los últimos 30 días; cada una se abre con su resultado o,
-// si no ha terminado, con su avance (y retoma el sondeo).
-function RecentBulkImports({
-  rows,
-  isLoading,
-  error,
-  currentUuid,
-  hasMore,
-  onLoadMore,
-  onOpen,
-}: {
-  rows: GeneratorBulkImport[]
-  isLoading: boolean
-  error: string | null
-  currentUuid: string | null
-  hasMore: boolean
-  onLoadMore: () => void
-  onOpen: (uuid: string) => void
-}) {
-  return (
-    <section aria-labelledby="generatorBulkImport-history" className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <h2 id="generatorBulkImport-history" className="text-base font-medium">
-          Cargas recientes
-        </h2>
-        {rows.length > 0 && <Badge variant="secondary">{rows.length}</Badge>}
-      </div>
-      <p className="text-xs text-muted-foreground">Cargas de los últimos 30 días, de la más reciente a la más antigua.</p>
-
-      {error && (
-        <p className="text-sm text-destructive" role="alert">
-          {error}
-        </p>
-      )}
-
-      {!error && !isLoading && rows.length === 0 && (
-        <p className="text-sm text-muted-foreground">No hay cargas en los últimos 30 días.</p>
-      )}
-
-      {rows.length > 0 && (
-        <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/10">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Fecha</TableHead>
-                <TableHead>Archivo</TableHead>
-                <TableHead>En nombre de</TableHead>
-                <TableHead>Estado</TableHead>
-                <TableHead>Totales</TableHead>
-                <TableHead>
-                  <span className="sr-only">Acciones</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => {
-                const action = isFinal(row.status) ? 'Ver resultado' : 'Ver avance'
-                return (
-                  <TableRow key={row.uuid} data-state={row.uuid === currentUuid ? 'selected' : undefined}>
-                    <TableCell className="whitespace-nowrap">{formatDateTime(row.created_at)}</TableCell>
-                    <TableCell>{row.original_filename}</TableCell>
-                    <TableCell>{row.acting_organization?.legal_name ?? '—'}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={row.status} />
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">{historyTotals(row)}</TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="sm"
-                        aria-label={`${action} de ${row.original_filename}`}
-                        onClick={() => onOpen(row.uuid)}
-                      >
-                        {action}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-
-      {isLoading && <EcoLinkSpinner />}
-
-      {hasMore && !isLoading && (
-        <div>
-          <Button type="button" variant="outline" size="sm" onClick={onLoadMore}>
-            Ver más cargas
-          </Button>
-        </div>
       )}
     </section>
   )

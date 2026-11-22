@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Jobs\ProcessGeneratorBulkImportJob;
 use App\Models\GeneratorBulkImport;
+use App\Models\WasteBulkImport;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\File;
@@ -53,14 +54,39 @@ class PurgeBulkImportFilesCommand extends Command
         return self::SUCCESS;
     }
 
+    /**
+     * Spec 018 (R6): las cargas de Generadores y de Residuos comparten disco
+     * y retención; se recorren las dos tablas.
+     *
+     * @return list<class-string<GeneratorBulkImport|WasteBulkImport>>
+     */
+    private function importModels(): array
+    {
+        return [GeneratorBulkImport::class, WasteBulkImport::class];
+    }
+
     private function purgeExpiredImportFiles(): int
     {
         $count = 0;
 
-        GeneratorBulkImport::query()
+        foreach ($this->importModels() as $model) {
+            $count += $this->purgeExpiredFilesOf($model);
+        }
+
+        return $count;
+    }
+
+    /**
+     * @param  class-string<GeneratorBulkImport|WasteBulkImport>  $model
+     */
+    private function purgeExpiredFilesOf(string $model): int
+    {
+        $count = 0;
+
+        $model::query()
             ->whereNotNull('stored_path')
             ->where('created_at', '<', now()->subDays(self::RETENTION_DAYS))
-            ->whereNotIn('status', [GeneratorBulkImport::STATUS_QUEUED, GeneratorBulkImport::STATUS_PROCESSING])
+            ->whereNotIn('status', [$model::STATUS_QUEUED, $model::STATUS_PROCESSING])
             ->chunkById(self::CHUNK_SIZE, function (Collection $imports) use (&$count): void {
                 foreach ($imports as $import) {
                     Storage::disk($import->storage_disk)->delete($import->stored_path);
@@ -87,10 +113,15 @@ class PurgeBulkImportFilesCommand extends Command
         ));
 
         foreach (array_chunk($candidates, self::CHUNK_SIZE) as $paths) {
-            $referenced = GeneratorBulkImport::query()
-                ->where('storage_disk', $diskName)
-                ->whereIn('stored_path', $paths)
-                ->pluck('stored_path')
+            // Spec 018 (R6): referenciado por una carga de cualquiera de las
+            // dos tablas; si no, el archivo de una carga de Residuos viva se
+            // tomaría por huérfano.
+            $referenced = collect($this->importModels())
+                ->flatMap(fn (string $model) => $model::query()
+                    ->where('storage_disk', $diskName)
+                    ->whereIn('stored_path', $paths)
+                    ->pluck('stored_path'))
+                ->unique()
                 ->all();
 
             foreach (array_diff($paths, $referenced) as $path) {
