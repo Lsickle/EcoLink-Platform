@@ -30,6 +30,7 @@ import {
   FlaskConicalIcon,
   FlaskRoundIcon,
   GlobeIcon,
+  HandshakeIcon,
   IdCardIcon,
   KeyRoundIcon,
   LandPlotIcon,
@@ -413,12 +414,17 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
     code: "CERTIFICADOS",
     label: "Certificados",
     colorVar: "--sidebar-group-certificados",
-    // Sin ítems todavía -- sin pantallas construidas para este dominio. No
-    // inventar ítems (ver prompt del lote "Reorganización del sidebar en 7
-    // grupos"). El grupo queda oculto siempre (visibleGroups lo filtra por
-    // tener 0 ítems), pero se declara aquí para que el catálogo de 7 módulos
-    // del backend tenga su contraparte completa en el frontend.
-    items: [],
+    items: [
+      // Spec 019 (T025, research R11, FR-020): primer paso de la cadena
+      // conciliación -> distribución -> certificado. Tenant y staff (el staff
+      // solo consulta; el backend le niega proponer/aceptar).
+      {
+        title: "Conciliación de pesos",
+        url: "/admin/conciliations",
+        icon: <HandshakeIcon />,
+        permission: "conciliations.read",
+      },
+    ],
   },
   {
     code: "ADMINISTRACION",

@@ -7,13 +7,14 @@ use App\Http\Controllers\Controller;
 use App\Models\File;
 use App\Models\Waste;
 use App\Policies\PreapprovedWastePolicy;
+use App\Services\StoredFileWriter;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -100,6 +101,9 @@ class FileController extends Controller
         'MANIFEST_LOAD' => [],
         // Spec 015 (US3, T025, R7): comprobante del gestor externo.
         'UNLOAD_RECEPTION' => ['UNLOAD_RECEIPT'],
+        // Spec 019 (R7): nada se sube por aquí; las evidencias de una propuesta
+        // van en la misma petición que la crea (servicio de conciliación).
+        'CONCILIATION_PROPOSAL' => [],
     ];
 
     /**
@@ -130,20 +134,6 @@ class FileController extends Controller
         'PHOTO_EVIDENCE' => ['jpg', 'jpeg', 'png', 'webp'],
         // Spec 015 (R7): el manifiesto que entrega la plataforma del gestor, en PDF o foto.
         'UNLOAD_RECEIPT' => ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
-    ];
-
-    /**
-     * Mapa mime real (detectado vía fileinfo, ver `UploadedFile::getMimeType()`)
-     * -> extensión canónica para nombrar el `stored_filename` -- evita
-     * depender de la extensión del nombre original del cliente.
-     *
-     * @var array<string, string>
-     */
-    private const MIME_EXTENSIONS = [
-        'image/jpeg' => 'jpg',
-        'image/png' => 'png',
-        'image/webp' => 'webp',
-        'application/pdf' => 'pdf',
     ];
 
     public function store(Request $request)
@@ -191,46 +181,16 @@ class FileController extends Controller
         /** @var UploadedFile $uploadedFile */
         $uploadedFile = $request->file('file');
 
-        $mimeType = $uploadedFile->getMimeType();
-        $extension = self::MIME_EXTENSIONS[$mimeType] ?? strtolower($uploadedFile->extension() ?? 'bin');
-        $storedFilename = Str::uuid()->toString().'.'.$extension;
-        $disk = config('filesystems.default');
-        $directory = 'files/'.strtolower($data['entity_type']).'/'.$data['entity_id'].'/'.$data['file_category'];
-
-        $storagePath = Storage::disk($disk)->putFileAs($directory, $uploadedFile, $storedFilename);
-
-        if ($storagePath === false) {
-            throw ValidationException::withMessages([
-                'file' => ['No se pudo almacenar el archivo. Intente nuevamente.'],
-            ]);
-        }
-
-        try {
-            $file = File::query()->create([
-                'tenant_organization_id' => $entity->tenant_organization_id ?? null,
-                'entity_type' => $data['entity_type'],
-                'entity_id' => $data['entity_id'],
-                'file_category' => $data['file_category'],
-                'original_filename' => $uploadedFile->getClientOriginalName(),
-                'stored_filename' => $storedFilename,
-                'file_extension' => $extension,
-                'mime_type' => $mimeType,
-                'file_size_bytes' => $uploadedFile->getSize(),
-                'file_hash_sha256' => hash_file('sha256', $uploadedFile->getRealPath()),
-                'storage_provider' => $disk,
-                'storage_path' => $storagePath,
-                'visibility_level' => 'INTERNAL',
-                'description' => $data['description'] ?? null,
-                'uploaded_by_user_id' => $actor->id,
-                'uploaded_at' => now(),
-                'is_active' => true,
-            ]);
-        } catch (\Throwable $exception) {
-            // Evita huérfanos en disco si la fila no pudo crearse.
-            Storage::disk($disk)->delete($storagePath);
-
-            throw $exception;
-        }
+        // Spec 019 (R7, T006): nombre en el servidor, disco, hash y metadatos en un servicio reutilizable.
+        $file = StoredFileWriter::store(
+            $uploadedFile,
+            $data['entity_type'],
+            (int) $data['entity_id'],
+            $data['file_category'],
+            $entity->tenant_organization_id ?? null,
+            $actor,
+            $data['description'] ?? null,
+        );
 
         // Spec 004 (simetría con la copia de la SDS de un preaprobado,
         // hallazgo B5): la SDS reemplazada queda auditada.
@@ -257,7 +217,7 @@ class FileController extends Controller
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
         $this->assertServable($file);
 
-        $this->authorizeEntity('view', $entity);
+        $this->authorizeEntity('view', $entity, $file);
 
         return response()->json(['file' => $file]);
     }
@@ -275,7 +235,8 @@ class FileController extends Controller
      * renderizar el archivo en vez de descargarlo) -- se usa `download()`
      * explícitamente para forzar `attachment`, con `original_filename` (el
      * nombre legible guardado en BD) como nombre de descarga, nunca
-     * `stored_filename` (el UUID interno).
+     * `stored_filename` (el UUID interno). Spec 019 (T034b, H4): con la
+     * extensión guardada (`File::downloadFilename()`).
      */
     public function download(Request $request, File $file)
     {
@@ -283,12 +244,13 @@ class FileController extends Controller
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
         $this->assertServable($file);
 
-        $this->authorizeEntity('view', $entity);
+        $this->authorizeEntity('view', $entity, $file);
 
         // Spec 015 (T029, hallazgo T6): el archivo lo sube un usuario (p. ej.
         // el comprobante del gestor externo); el navegador no debe adivinar su
         // tipo ni ejecutarlo si se abre en línea.
-        return Storage::disk($file->storage_provider)->download($file->storage_path, $file->original_filename, [
+        // T034b (H4): la extensión del nombre de descarga es la guardada.
+        return Storage::disk($file->storage_provider)->download($file->storage_path, $file->downloadFilename(), [
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => 'sandbox',
         ]);
@@ -309,12 +271,12 @@ class FileController extends Controller
         // Spec 015 (T022): tampoco el PDF ni las firmas del manifiesto de descargue.
         if ($file->entity_type === 'MANIFEST_LOAD'
             || ($file->entity_type === 'MANIFEST_UNLOAD' && in_array($file->file_category, ['MANIFEST_PDF', 'SIGNATURE'], true))) {
-            $this->authorizeEntity('view', $entity);
+            $this->authorizeEntity('view', $entity, $file);
 
             throw ValidationException::withMessages(['file' => ['Los archivos del manifiesto no se pueden borrar (RN-MAN-019).']]);
         }
 
-        $this->authorizeEntity('update', $entity);
+        $this->authorizeEntity('update', $entity, $file);
         $this->assertNotLastRequiredSds($file, $entity);
 
         $file->forceFill(['is_active' => false])->save();
@@ -340,8 +302,11 @@ class FileController extends Controller
      * + misma organización), no por `WastePolicy` -- esa clase no se
      * auto-descubre para `Waste` (ver su docblock), así que se invoca
      * explícitamente. Todo lo demás sigue por `Gate`.
+     *
+     * `$file` (el archivo pedido; null al subir) solo sirve para responder,
+     * ante un `denyAsNotFound()`, el 404 idéntico al de un archivo inexistente.
      */
-    private function authorizeEntity(string $ability, Model $entity): void
+    private function authorizeEntity(string $ability, Model $entity, ?File $file = null): void
     {
         if ($entity instanceof Waste && $entity->isPreapprovedReference()) {
             abort_unless((new PreapprovedWastePolicy)->{$ability}(request()->user(), $entity), 403, 'No tiene acceso a este residuo preaprobado.');
@@ -358,7 +323,19 @@ class FileController extends Controller
             return;
         }
 
-        Gate::authorize($ability, $entity);
+        // Spec 019 (T029, research R4, US4-3; T034b H6; revisión de código,
+        // hallazgo 4): si la policy de la entidad dueña responde
+        // `denyAsNotFound()` (p. ej. la evidencia de una conciliación ajena,
+        // `ConciliationProposalPolicy`), el cliente recibe EXACTAMENTE el 404
+        // de un archivo inexistente (el de la vinculación de ruta), no un 404
+        // distinto que confirme que el archivo existe.
+        $response = Gate::inspect($ability, $entity);
+
+        if ($file !== null && $response->denied() && $response->status() === 404) {
+            throw (new ModelNotFoundException)->setModel(File::class, [$file->getKey()]);
+        }
+
+        $response->authorize();
     }
 
     /**

@@ -22,6 +22,12 @@ interface CatalogStatCardProps {
    * resuelve el pendiente (Inicio). Excluyente con `onSelect`.
    */
   href?: string
+  /**
+   * Spec 019 (FR-023): contenido interactivo bajo la etiqueta (p. ej. un
+   * enlace por contador del desglose). Con `href`, el enlace de la ficha
+   * cubre solo el valor y la etiqueta, para no anidar enlaces.
+   */
+  footer?: ReactNode
 }
 
 // Tarjeta KPI del patrón "Catálogos Maestros" (Figma CountriesPage /
@@ -46,6 +52,7 @@ export function CatalogStatCard({
   selected = false,
   onSelect,
   href,
+  footer,
 }: CatalogStatCardProps) {
   const colors = CATALOG_COLOR_CLASSES[colorVariant]
   const interactive = Boolean(onSelect || href)
@@ -63,6 +70,37 @@ export function CatalogStatCard({
   const accentIconStyle = accentColor
     ? { color: accentColor, backgroundColor: `color-mix(in oklch, ${accentColor} 15%, transparent)` }
     : undefined
+
+  const content = (
+    <CardContent className="flex items-start justify-between gap-2 py-2.5">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-xl leading-tight font-semibold tabular-nums text-foreground">{value}</span>
+        <span className="text-xs font-medium text-foreground">{label}</span>
+        {sublabel && <span className="text-xs text-muted-foreground">{sublabel}</span>}
+      </div>
+      {selected ? (
+        <CircleCheck
+          data-testid="catalog-stat-card-check"
+          className={cn('size-4 shrink-0', !accentColor && colors.icon)}
+          style={accentColor ? { color: accentColor } : undefined}
+          aria-hidden="true"
+        />
+      ) : (
+        icon && (
+          <span
+            className={cn(
+              'flex size-7 shrink-0 items-center justify-center rounded-md [&>svg]:size-4',
+              !accentColor && colors.badge
+            )}
+            style={accentIconStyle}
+            aria-hidden="true"
+          >
+            {icon}
+          </span>
+        )
+      )}
+    </CardContent>
+  )
 
   const card = (
     // Compacta (pedido del usuario, 2026-11-03): variante `sm` del Card del
@@ -84,36 +122,26 @@ export function CatalogStatCard({
       )}
       style={accentStyle}
     >
-      <CardContent className="flex items-start justify-between gap-2 py-2.5">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-xl leading-tight font-semibold tabular-nums text-foreground">{value}</span>
-          <span className="text-xs font-medium text-foreground">{label}</span>
-          {sublabel && <span className="text-xs text-muted-foreground">{sublabel}</span>}
-        </div>
-        {selected ? (
-          <CircleCheck
-            data-testid="catalog-stat-card-check"
-            className={cn('size-4 shrink-0', !accentColor && colors.icon)}
-            style={accentColor ? { color: accentColor } : undefined}
-            aria-hidden="true"
-          />
-        ) : (
-          icon && (
-            <span
-              className={cn(
-                'flex size-7 shrink-0 items-center justify-center rounded-md [&>svg]:size-4',
-                !accentColor && colors.badge
-              )}
-              style={accentIconStyle}
-              aria-hidden="true"
-            >
-              {icon}
-            </span>
-          )
-        )}
-      </CardContent>
+      {footer ? (
+        <>
+          {href ? (
+            <Link href={href} className="block outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              {content}
+            </Link>
+          ) : (
+            content
+          )}
+          <div className="-mt-1.5 px-(--card-spacing) pb-2.5 text-xs text-muted-foreground">{footer}</div>
+        </>
+      ) : (
+        content
+      )}
     </Card>
   )
+
+  // Con `footer` el enlace va dentro de la ficha (arriba); `group` mantiene
+  // la sombra al pasar el puntero.
+  if (href && footer) return <div className="group h-full">{card}</div>
 
   if (href) {
     return (

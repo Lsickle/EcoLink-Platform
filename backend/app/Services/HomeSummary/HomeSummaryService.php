@@ -5,14 +5,13 @@ namespace App\Services\HomeSummary;
 use App\Models\Organization;
 use App\Models\User;
 use App\Services\HomeSummary\Cards\ClientBranchesToConfirmCard;
+use App\Services\HomeSummary\Cards\ConciliationsPendingCard;
 use App\Services\HomeSummary\Cards\EvaluationsAwaitingCard;
 use App\Services\HomeSummary\Cards\EvaluationsWaitingCard;
+use App\Services\HomeSummary\Cards\InvitationRequestsCard;
 use App\Services\HomeSummary\Cards\LoadRequestsAwaitingCard;
 use App\Services\HomeSummary\Cards\LoadRequestsInProgressCard;
 use App\Services\HomeSummary\Cards\MyRoutesTodayCard;
-use App\Services\HomeSummary\Cards\UnloadRequestsAwaitingCard;
-use App\Services\HomeSummary\Cards\UnloadRequestsInProgressCard;
-use App\Services\HomeSummary\Cards\InvitationRequestsCard;
 use App\Services\HomeSummary\Cards\OrganizationsToReviewCard;
 use App\Services\HomeSummary\Cards\OwnBranchesToConfirmCard;
 use App\Services\HomeSummary\Cards\ReceptionsTodayCard;
@@ -20,6 +19,8 @@ use App\Services\HomeSummary\Cards\ReceptionsToRegisterCard;
 use App\Services\HomeSummary\Cards\RetentionExpiredCard;
 use App\Services\HomeSummary\Cards\RoutesTodayCard;
 use App\Services\HomeSummary\Cards\ToScheduleCard;
+use App\Services\HomeSummary\Cards\UnloadRequestsAwaitingCard;
+use App\Services\HomeSummary\Cards\UnloadRequestsInProgressCard;
 use App\Services\HomeSummary\Cards\UnloadsToResolveCard;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -38,7 +39,7 @@ use Throwable;
 class HomeSummaryService
 {
     /** Orden de los grupos (data-model "Orden"; el del menú lateral). */
-    public const MODULE_ORDER = ['ORGANIZACION', 'RESIDUOS', 'SERVICIOS', 'LOGISTICA', 'OPERACIONES', HomeSummaryCard::MODULE_PLATFORM];
+    public const MODULE_ORDER = ['ORGANIZACION', 'RESIDUOS', 'SERVICIOS', 'LOGISTICA', 'OPERACIONES', 'CERTIFICADOS', HomeSummaryCard::MODULE_PLATFORM];
 
     /** @var list<HomeSummaryCard> */
     private array $cards;
@@ -72,6 +73,7 @@ class HomeSummaryService
             new UnloadsToResolveCard,
             new MyRoutesTodayCard,
             new ReceptionsToRegisterCard,
+            new ConciliationsPendingCard,
             new InvitationRequestsCard,
             new OrganizationsToReviewCard,
             new RetentionExpiredCard,
@@ -87,7 +89,8 @@ class HomeSummaryService
      * de sus permisos efectivos, los módulos habilitados y los roles de
      * negocio activos: un cambio de rol, de módulo o de tipo de organización
      * no sirve tarjetas viejas. `$refresh` recalcula y reescribe.
-     * `generated_at` es el momento del cálculo.
+     * `generated_at` es el momento del cálculo. `v2` (spec 019 FR-023): el
+     * desglose admite `href` por contador; las entradas `v1` no se reutilizan.
      *
      * @return array{generated_at: string, today: string, timezone: string, cards: list<array<string, mixed>>}
      */
@@ -139,7 +142,7 @@ class HomeSummaryService
             $context['is_staff'], $context['permissions'], $context['modules'], $context['business_roles'], $context['organization']?->timezone,
         ], JSON_THROW_ON_ERROR));
 
-        return 'home_summary:v1:'.$user->id.':'.($user->tenant_organization_id ?? 'none').':'.$fingerprint;
+        return 'home_summary:v2:'.$user->id.':'.($user->tenant_organization_id ?? 'none').':'.$fingerprint;
     }
 
     /**

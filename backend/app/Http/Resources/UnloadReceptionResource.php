@@ -2,16 +2,21 @@
 
 namespace App\Http\Resources;
 
+use App\Models\File;
 use App\Models\Organization;
-use App\Models\Treatment;
+use App\Models\TransportRouteCheckpoint;
 use App\Models\TransportRouteStop;
 use App\Models\TransportScheduleItem;
+use App\Models\Treatment;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
+use App\Models\UnloadReceptionGroupItem;
 use App\Models\User;
+use App\Policies\ConciliationPolicy;
 use App\Policies\UnloadReceptionPolicy;
 use App\Services\UnloadReceptionBuilder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 /**
@@ -36,7 +41,9 @@ final class UnloadReceptionResource
             'manifestUnload.manifestStatus:id,code,name',
             'groups' => fn ($query) => $query->orderBy('id'),
             'groups.items',
+            ...self::CONCILIATION_RELATIONS,
         ]);
+        $canReadConciliations = $actor->hasPermission(ConciliationPolicy::READ_PERMISSION);
         $stillOnBoard = $reception->isClosed() ? [] : UnloadReceptionBuilder::forStop($reception->stop()->firstOrFail())['still_on_board'];
         $treatments = Treatment::query()
             ->whereIn('id', $reception->groups->pluck('treatment_id')->merge(array_column($stillOnBoard, 'treatment_id'))->unique()->all())
@@ -91,6 +98,7 @@ final class UnloadReceptionResource
                 'discrepancy_percentage' => $group->discrepancy_percentage,
                 'tolerance_percent' => $group->tolerance_percent,
                 'requires_conciliation' => $group->requires_conciliation,
+                'conciliation' => self::conciliationBadge($group, $canReadConciliations),
             ])->values()->all(),
             'still_on_board' => array_map(fn (array $entry) => [
                 'treatment' => ['id' => $entry['treatment_id'], 'name' => $treatments[$entry['treatment_id']] ?? null],
@@ -103,7 +111,7 @@ final class UnloadReceptionResource
             ], $stillOnBoard),
             // US3 (R7, T025): comprobantes del gestor externo; se descargan por `GET /files/{id}/download`.
             'receipts' => $reception->receipts()->orderBy('id')->get(['id', 'original_filename', 'mime_type', 'file_size_bytes', 'uploaded_at'])
-                ->map(fn (\App\Models\File $file) => [
+                ->map(fn (File $file) => [
                     'id' => $file->id,
                     'original_filename' => $file->original_filename,
                     'mime_type' => $file->mime_type,
@@ -137,6 +145,7 @@ final class UnloadReceptionResource
         $manifest = $reception->manifestUnload;
         $policy = app(UnloadReceptionPolicy::class);
         $arrival = $context['arrivals'][$reception->transport_route_stop_id] ?? null;
+        $canReadConciliations = $actor->hasPermission(ConciliationPolicy::READ_PERMISSION);
 
         return [
             'id' => $reception->id,
@@ -153,7 +162,7 @@ final class UnloadReceptionResource
                 'vehicle_plate' => $reception->route?->vehicle?->plate_number,
                 'driver_name' => $reception->route?->driver?->person?->full_name,
             ],
-            'arrived_at' => $arrival === null ? null : \Illuminate\Support\Carbon::parse($arrival)->toJSON(),
+            'arrived_at' => $arrival === null ? null : Carbon::parse($arrival)->toJSON(),
             'declared_at' => $reception->declared_at?->toJSON(),
             'weighed_at' => $reception->weighed_at?->toJSON(),
             'closed_at' => $reception->closed_at?->toJSON(),
@@ -172,6 +181,7 @@ final class UnloadReceptionResource
                 'discrepancy_percentage' => $group->discrepancy_percentage,
                 'tolerance_percent' => $group->tolerance_percent,
                 'requires_conciliation' => $group->requires_conciliation,
+                'conciliation' => self::conciliationBadge($group, $canReadConciliations),
             ])->values()->all(),
             'manifest_unload' => $manifest === null ? null : [
                 'id' => $manifest->id,
@@ -232,15 +242,15 @@ final class UnloadReceptionResource
      */
     public static function plantContext(EloquentCollection $receptions): array
     {
-        $receptions->loadMissing([...self::PLANT_RELATIONS, 'groups' => fn ($query) => $query->orderBy('id')]);
+        $receptions->loadMissing([...self::PLANT_RELATIONS, 'groups' => fn ($query) => $query->orderBy('id'), ...self::CONCILIATION_RELATIONS]);
         $groups = $receptions->flatMap(fn (UnloadReception $reception) => $reception->groups);
 
         return [
             'treatments' => Treatment::query()->whereIn('id', $groups->pluck('treatment_id')->unique()->all())->pluck('name', 'id'),
             'organizations' => Organization::query()->whereIn('id', $groups->pluck('gestor_organization_id')->unique()->all())->pluck('legal_name', 'id'),
-            'arrivals' => \App\Models\TransportRouteCheckpoint::query()
+            'arrivals' => TransportRouteCheckpoint::query()
                 ->whereIn('transport_route_stop_id', $receptions->pluck('transport_route_stop_id')->unique()->all())
-                ->where('checkpoint_type', \App\Models\TransportRouteCheckpoint::TYPE_ARRIVAL)
+                ->where('checkpoint_type', TransportRouteCheckpoint::TYPE_ARRIVAL)
                 ->active()
                 ->pluck('recorded_at', 'transport_route_stop_id'),
         ];
@@ -274,6 +284,42 @@ final class UnloadReceptionResource
             ->map(fn (UnloadReception $reception) => self::presentForCarrierList($reception, $actor, $context))->values()->all());
     }
 
+    /** Spec 019 (R10): la conciliación de cada grupo, en una consulta por lote (sin N+1). */
+    private const CONCILIATION_RELATIONS = [
+        'groups.conciliation:id,uuid,unload_reception_group_id,reference_number,conciliation_status_id,agreed_quantity_kg,agreed_at',
+        'groups.conciliation.conciliationStatus:id,code',
+    ];
+
+    /**
+     * Spec 019 (US4, T031, contracts §7, research R10): estado de la
+     * conciliación del grupo para el badge de la 015. `null` si el grupo está
+     * dentro de tolerancia; `NONE` si la requiere y nadie la ha abierto.
+     *
+     * T034b (H7, decisión del usuario 2026-11-22): sin `conciliations.read`
+     * (p. ej. la tripulación) solo el estado, sin enlace ni cantidad. El
+     * permiso lo calcula una vez el llamador (revisión de código, hallazgo 3).
+     *
+     * @return array{status: string, uuid: ?string, reference_number: ?string, agreed_quantity_kg: ?string}|null
+     */
+    private static function conciliationBadge(UnloadReceptionGroup $group, bool $canReadConciliations): ?array
+    {
+        if (! $group->requires_conciliation) {
+            return null;
+        }
+
+        $conciliation = $canReadConciliations ? $group->conciliation : null;
+
+        return [
+            'status' => $group->conciliation === null ? self::CONCILIATION_NONE : $group->conciliation->conciliationStatus->code,
+            'uuid' => $conciliation?->uuid,
+            'reference_number' => $conciliation?->reference_number,
+            'agreed_quantity_kg' => $conciliation?->agreed_quantity_kg,
+        ];
+    }
+
+    /** Spec 019 (contracts §7): el grupo requiere conciliación y nadie la ha abierto. */
+    public const CONCILIATION_NONE = 'NONE';
+
     /** T029 (N3): quién registró el peso recibido según el modo: `CARRIER` (EXTERNAL) o `PLANT` (PLATFORM). */
     public const DECLARED_BY_CARRIER = 'CARRIER';
 
@@ -298,7 +344,7 @@ final class UnloadReceptionResource
             return [];
         }
 
-        return \App\Models\UnloadReceptionGroupItem::query()
+        return UnloadReceptionGroupItem::query()
             ->join('unload_reception_groups as g', 'g.id', '=', 'unload_reception_group_items.unload_reception_group_id')
             ->join('unload_receptions as r', 'r.id', '=', 'g.unload_reception_id')
             ->join('transport_route_stops as st', 'st.id', '=', 'r.transport_route_stop_id')
@@ -311,7 +357,7 @@ final class UnloadReceptionResource
             ->all();
     }
 
-    /** @param  Collection<int, \App\Models\UnloadReceptionGroupItem>  $items */
+    /** @param  Collection<int, UnloadReceptionGroupItem>  $items */
     private static function sumLoaded(Collection $items): string
     {
         return $items->whereNotNull('loaded_weight_kg')

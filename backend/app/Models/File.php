@@ -61,6 +61,12 @@ class File extends Model
         // (UNLOAD_RECEIPT), autorizado por `UnloadReceptionPolicy` (`update` =
         // subir/borrar mientras no esté CLOSED, `view` = quien ve la recepción).
         'UNLOAD_RECEPTION' => UnloadReception::class,
+        // Spec 019 (research R7, data-model §3): evidencias de una propuesta de
+        // conciliación (CONCILIATION_EVIDENCE). Solo las escribe el servicio de
+        // conciliación en la misma petición que crea la propuesta: `FileController`
+        // no las sube (`ENTITY_FILE_CATEGORIES` vacío). La descarga la autoriza
+        // `ConciliationProposalPolicy::view()`.
+        'CONCILIATION_PROPOSAL' => ConciliationProposal::class,
     ];
 
     protected function casts(): array
@@ -125,5 +131,32 @@ class File extends Model
                 $previous->forceFill(['is_active' => false])->save();
                 $previous->delete();
             });
+    }
+
+    /**
+     * Spec 019 (T034b, hallazgo H4): nombre de descarga con la extensión
+     * guardada (`file_extension`, derivada del tipo real del archivo). Si la
+     * del nombre original es otra (sin distinguir mayúsculas), se reemplaza;
+     * si no tiene, se agrega. Así `acta.html` guardada como PDF baja como
+     * `acta.pdf`.
+     */
+    public function downloadFilename(): string
+    {
+        $original = (string) $this->original_filename;
+        $extension = (string) $this->file_extension;
+
+        if ($extension === '') {
+            return $original;
+        }
+
+        $current = pathinfo($original, PATHINFO_EXTENSION);
+
+        if (strcasecmp($current, $extension) === 0) {
+            return $original;
+        }
+
+        $base = $current === '' ? $original : substr($original, 0, -strlen($current) - 1);
+
+        return ($base === '' ? 'archivo' : $base).'.'.$extension;
     }
 }

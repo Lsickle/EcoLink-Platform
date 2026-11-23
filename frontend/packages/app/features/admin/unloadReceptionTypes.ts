@@ -31,6 +31,18 @@ export type UnloadReceptionEstimatedSplit = {
   }>
 }
 
+/**
+ * Spec 019 (T032, contracts §7, FR-022): estado de la conciliación del grupo.
+ * `null` si el grupo no requiere conciliación; `NONE` si la requiere y nadie
+ * la abrió todavía.
+ */
+export type UnloadReceptionGroupConciliation = {
+  status: 'NONE' | 'OPEN' | 'AGREED'
+  uuid: string | null
+  reference_number: string | null
+  agreed_quantity_kg: string | null
+}
+
 /** Grupo común a las dos vistas (transportador y planta). */
 export type UnloadReceptionGroupBase = {
   id: number
@@ -47,6 +59,8 @@ export type UnloadReceptionGroupBase = {
   discrepancy_percentage: string | null
   tolerance_percent: string | null
   requires_conciliation: boolean
+  /** Spec 019 (contracts §7). Opcional: ausente en respuestas anteriores a la 019. */
+  conciliation?: UnloadReceptionGroupConciliation | null
 }
 
 /** Vista del transportador (`UnloadReceptionResource::present()`). */

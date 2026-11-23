@@ -20,6 +20,10 @@ export type HomeCardCatalogEntry = {
   businessRoles?: string[]
   /** `href` de ejemplo con la forma del contrato (contracts/api.md, tasks.md). */
   exampleHref: string
+  /** Etiqueta del servidor (`label()`); solo documentada en las tarjetas que la fijan en su spec. */
+  label?: string
+  /** Desglose del servidor (`breakdown()`), sin los conteos; solo donde su spec lo fija. `href`: enlace del contador (spec 019 FR-023). */
+  breakdown?: { key: string; label: string; href?: string }[]
 }
 
 const TODAY = '2026-11-17'
@@ -41,13 +45,16 @@ export const HOME_CARD_CATALOG: HomeCardCatalogEntry[] = [
     audience: 'tenant',
     exampleHref: `/admin/collection-routes?date=${TODAY}&panel=pending`,
   },
-  // Cards/UnloadsToResolveCard.php (T013)
+  // Cards/UnloadsToResolveCard.php (T013). Spec 019 (T024, R9, FR-023): pierde
+  // el desglose "Fuera de tolerancia (30 días)" (lo cubre `conciliations_pending`)
+  // y su enlace deja de pedir `since=30d`.
   {
     key: 'unloads_to_resolve',
     module: 'LOGISTICA',
     permission: ['transport_schedules.read'],
     audience: 'tenant',
-    exampleHref: '/admin/unload-receptions/carrier?since=30d',
+    exampleHref: '/admin/unload-receptions/carrier',
+    breakdown: [{ key: 'pending_unload', label: 'Remanentes por descargar' }],
   },
   // Cards/MyRoutesTodayCard.php (T028). Con un solo recorrido En ruta hoy el
   // backend enlaza a `/admin/collection-routes/{id}`: el editor abre con
@@ -154,6 +161,22 @@ export const HOME_CARD_CATALOG: HomeCardCatalogEntry[] = [
     permission: ['unload_receptions.weigh'],
     audience: 'tenant',
     exampleHref: '/admin/unload-receptions?status=DECLARED',
+  },
+  // Cards/ConciliationsPendingCard.php (spec 019, T024, research R9, FR-023):
+  // sin ventana de días, los dos lados (transportador y receptora). Enlaza a
+  // `?tab=awaiting_me`, o a `?tab=to_conciliate` si nada espera respuesta;
+  // cada contador del desglose enlaza a su pestaña.
+  {
+    key: 'conciliations_pending',
+    module: 'CERTIFICADOS',
+    permission: ['conciliations.read'],
+    audience: 'tenant',
+    exampleHref: '/admin/conciliations?tab=awaiting_me',
+    label: 'Conciliaciones de peso',
+    breakdown: [
+      { key: 'awaiting_me', label: 'Esperan tu respuesta', href: '/admin/conciliations?tab=awaiting_me' },
+      { key: 'to_conciliate', label: 'Por conciliar', href: '/admin/conciliations?tab=to_conciliate' },
+    ],
   },
   // Cards/InvitationRequestsCard.php (T030)
   {

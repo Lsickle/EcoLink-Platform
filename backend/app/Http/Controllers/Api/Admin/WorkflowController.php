@@ -92,9 +92,14 @@ class WorkflowController extends Controller
      * workflow de sistema por tipo -- no sufren esta ambigüedad y no se ven
      * afectados por esta guarda.
      *
+     * Spec 019 (H1, research R2 "Flujo único", decisión del usuario
+     * 2026-11-22): `CONCILIATION` también se bloquea, pero por otra razón:
+     * su flujo es único del sistema, para que una parte no pueda definir qué
+     * roles de la otra aceptan una conciliación.
+     *
      * @var list<string>
      */
-    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST'];
+    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST', 'CONCILIATION'];
 
     /**
      * `organization_id`: filtro OPCIONAL para platform staff (sin filtro ve
@@ -181,7 +186,9 @@ class WorkflowController extends Controller
 
         if (in_array($workflow->entity_type, self::CLONE_UNSUPPORTED_ENTITY_TYPES, true)) {
             throw ValidationException::withMessages([
-                'entity_type' => ['La personalización de workflows para Manifiestos aún no está soportada, contacte al equipo de producto.'],
+                'entity_type' => [$workflow->entity_type === 'CONCILIATION'
+                    ? 'El workflow de Conciliación es único del sistema y no se puede personalizar.'
+                    : 'La personalización de workflows para Manifiestos aún no está soportada, contacte al equipo de producto.'],
             ]);
         }
 

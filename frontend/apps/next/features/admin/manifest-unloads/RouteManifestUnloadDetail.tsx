@@ -237,6 +237,13 @@ export function RouteManifestUnloadDetail({ manifest, onChange, onReload }: Rout
                       <TableCell className="text-right align-top tabular-nums">{formatPercent(group.discrepancy_percentage, true)}</TableCell>
                       <TableCell className="text-right align-top tabular-nums">{formatPercent(group.tolerance_percent)}</TableCell>
                       <TableCell className="align-top">
+                        {/*
+                          Spec 019 (T032): aquí queda la marca general. La
+                          instantánea congelada del MDE no trae el id del grupo
+                          ni su estado de conciliación (contracts §7 no lo agrega
+                          a `GET manifest-unloads/{id}`), así que no hay a dónde
+                          enlazar sin otra llamada.
+                        */}
                         {group.requires_conciliation ? <ConciliationBadge /> : <Badge variant="outline">Dentro de la tolerancia</Badge>}
                       </TableCell>
                     </TableRow>

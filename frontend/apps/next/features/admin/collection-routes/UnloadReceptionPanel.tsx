@@ -75,6 +75,8 @@ export interface UnloadReceptionPanelProps {
    * lo que falta para salir; muestra grupos, resultados y el enlace al MDE.
    */
   readOnly?: boolean
+  /** H7 (spec 019): el usuario tiene `conciliations.read`; "Por conciliar" enlaza al grupo. */
+  canReadConciliations?: boolean
 }
 
 /**
@@ -93,7 +95,7 @@ export interface UnloadReceptionPanelProps {
  *
  * Una sola columna hasta `sm` (390 px); el servidor revalida todo.
  */
-export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingManifests, readOnly = false }: UnloadReceptionPanelProps) {
+export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingManifests, readOnly = false, canReadConciliations = false }: UnloadReceptionPanelProps) {
   const [reception, setReception] = useState<UnloadReception | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [missingManifests, setMissingManifests] = useState<MissingManifest[]>([])
@@ -434,7 +436,13 @@ export function UnloadReceptionPanel({ routeId, stopId, onChanged, onMissingMani
                   </dl>
                 )}
                 {showResults && group.received_weight_kg !== null && (
-                  <div>{group.requires_conciliation ? <ConciliationBadge /> : <Badge variant="outline">Dentro de la tolerancia</Badge>}</div>
+                  <div>
+                    {group.requires_conciliation ? (
+                      <ConciliationBadge groupId={group.id} conciliation={group.conciliation} canReadConciliations={canReadConciliations} />
+                    ) : (
+                      <Badge variant="outline">Dentro de la tolerancia</Badge>
+                    )}
+                  </div>
                 )}
 
                 {canClose && (

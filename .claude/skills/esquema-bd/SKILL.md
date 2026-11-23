@@ -210,7 +210,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **`organization_status_settings`** (**nueva**, D-WF-01, resuelve también RN-190 de forma unificada): `id, organization_id FK ON DELETE CASCADE, status_catalog_table, status_id, is_active`. `UNIQUE(organization_id, status_catalog_table, status_id)` — reemplaza las 4 implementaciones distintas e inconsistentes de activación por organización ya encontradas en `service_statuses`/`certificate_statuses`/`transport_statuses`/`organization_statuses`.
     - **RN-WF-005/007 (retroceso desde estado final / reapertura formal)** (D-WF-05): no requieren tabla nueva — se modelan como `workflow_transition` adicional desde un estado final hacia uno no-final, con `requires_approval=true` y `workflow_transition_roles` restringido (ej. solo `ADMINISTRADOR`).
     - **`respel_statuses`** (D-WF-02, **revierte parcialmente D-R07**): se recupera el catálogo huérfano. `waste_treatment_approvals.technical_status`/`commercial_status` (hoy `VARCHAR` hardcodeado) pasan a `technical_status_id`/`commercial_status_id FK respel_statuses.id` (mismo catálogo genérico, dos usos). Códigos prefijados por dominio para evitar colisión de `code` único: técnico `TECH_PENDING/TECH_UNDER_REVIEW/TECH_APPROVED/TECH_REJECTED/TECH_RESTRICTED`; comercial `COM_DRAFT/COM_QUOTED/COM_NEGOTIATING/COM_APPROVED/COM_REJECTED/COM_CANCELLED`.
-    - **`conciliation_statuses`** (**nueva**, D-WF-06): `conciliations.status` (`VARCHAR`) se reemplaza por `conciliation_status_id FK conciliation_statuses.id` — consistente con la pantalla Figma "Estados de Conciliación" ya diseñada.
+    - **`conciliation_statuses`** (**nueva**, D-WF-06): `conciliations.status` (`VARCHAR`) se reemplaza por `conciliation_status_id FK conciliation_statuses.id` — consistente con la pantalla Figma "Estados de Conciliación" ya diseñada. **Aplicado en la spec 019** (2026-11-22, migración `2026_11_22_000001`): solo `OPEN`/`AGREED`, ver punto 25.
     - **`transport_schedules.transport_status_id`**: FK corregida de `transport_service_statuses` (inexistente) a `transport_statuses` — ya aplicado en `diccionario.csv`.
     - **`security_logs.event_type`**: agregado valor `WORKFLOW_TRANSITION_DENIED` al catálogo de valores permitidos — ya aplicado en `diccionario.csv`.
     - **`workflow_logs`**: sin cambios de estructura. Confirmado que sus dos pares polimórficos (`process_type`/`process_id` y `related_entity`/`related_entity_id`) tienen roles distintos, no son redundantes (D-WF-04) — el primero identifica la entidad principal que transiciona, el segundo una entidad secundaria opcional mencionada en el evento. Confirmado también que no necesita columnas offline propias (D-WF-03) — hereda el estado sincronizado de la entidad subyacente.
@@ -242,7 +242,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Decisiones confirmadas por el usuario (2026-07-08)**:
       - **D-RCP-01**: se adopta ya el patrón D-R02 para `CU-069.3` (Verificar Compatibilidad de Residuos) — deja de referenciar el motor genérico `waste_compatibility_rules` (descartado) y pasa a consultar `branch_treatments` + corrientes/UN permitidos del gestor receptor. Dependencia explícita, no bloqueante para el resto del módulo: `waste_un_codes`/`branch_treatment_allowed_waste_streams`/`_un_codes` (diseñadas en D-R01/D-R02) deben materializarse en el DDL real antes de poder construir código para este subcaso.
       - **D-RCP-02**: `unload_requests` **sí** lleva columna explícita de modalidad — `service_modality VARCHAR(20) NOT NULL DEFAULT 'COLLECTION'` (valores `COLLECTION`/`SELF_TRANSPORT`). El usuario prefirió el discriminador explícito sobre la inferencia indirecta usada en `transport_schedules` (D-PRG-03) — **precedente distinto a propósito, no error de consistencia**: evita depender de un JOIN implícito en cada validación de modalidad (CU-066.5 FA-02, CU-068, CU-072).
-      - **D-RCP-03**: no se crea catálogo `difference_reasons` — `manifest_unload_items.rejection_reason`/`conciliation_items.discrepancy_reason` quedan como texto libre, mismo criterio que otros catálogos "pendientes de definición" mientras el negocio no lo pida explícitamente.
+      - **D-RCP-03**: no se crea catálogo `difference_reasons` — `manifest_unload_items.rejection_reason`/`conciliation_items.discrepancy_reason` quedan como texto libre (spec 019: el motivo va en `conciliation_proposals.reason`, texto libre; `conciliation_items` aún no se crea), mismo criterio que otros catálogos "pendientes de definición" mientras el negocio no lo pida explícitamente.
       - **D-RCP-04**: `RN-RCP-016`/`RN-RCP-017` quedan documentadas como hueco de numeración sin explicación (nunca existieron o se perdieron) — no bloqueante, no se inventa contenido.
       - **Tablas nuevas candidatas del módulo** (necesarias, no redundantes con `manifest_unload_items`; heredan patrón offline RN-181-190 — `sync_status`/`device_captured_at`/`offline_integrity_hash`/`synced_at`): `vehicle_checkins`, `vehicle_checkin_incidents`, `reception_inspections`, `reception_inspection_items`, `weight_tickets`, `difference_tickets` (con `discrepancy_reason` texto libre, sin catálogo por D-RCP-03). Diseño completo de columnas queda para el paso 3/ejecución de lotes — mismo tratamiento en prosa que `unload_requests`/`plant_reception_schedules` (D-PRG-02), sin bloque `CREATE TABLE` propio todavía.
     - **Recepción en Planta sigue sin componente C4 propio** (confirma D-PRG-10) — corresponde al paso 3 (`arquitecto-soluciones`), no se resuelve aquí.
@@ -314,6 +314,12 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **D-MAN-03 sin cambio**: con el consecutivo `MAN-{año}-{NNNNNN}` dos transportadoras pueden tener el mismo número; es único por organización, no global.
     - Gaps que siguen: `notification_deliveries` (punto 82) sigue **sin construir**; los envíos del manifiesto viven en sus propias tablas, como en la spec 010. Deuda de despliegue: versionado y Object Lock del bucket S3.
 
+25. **Spec 019 — Conciliación de pesos de descargue** (2026-11-22, `specs/019-conciliacion-pesos/data-model.md`, research R1–R12, CU-073, D-WF-06, D-RCP-03). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_22_000001` a `000003`, todas aditivas. `conciliation_statuses` y `conciliation_proposals` (nuevas) y `conciliations` (reemplaza el DDL documentado) ya están en sus bloques `CREATE TABLE`. Aquí lo que solo vive en prosa:
+    - **Desvíos aprobados del DDL documentado de `conciliations`** (research R1/R2, spec 019, 2026-11-22): una conciliación **por grupo** tratamiento + gestor (`unload_reception_group_id` UNIQUE) con referencias explícitas a `unload_receptions`, `transport_routes` y `manifest_unloads` (opcional). `requesting_organization_id`/`counterpart_organization_id` -> `carrier_organization_id`, `receiving_organization_id`, `opened_by_organization_id` y `awaiting_organization_id` (partes fijas, turno alterno). `reason`/`description` pasan a cada propuesta (`conciliation_proposals.reason TEXT NOT NULL`). `status VARCHAR` -> `conciliation_status_id` FK `conciliation_statuses` (D-WF-06). `agreed_quantity NOT NULL DEFAULT 0` -> `agreed_quantity_kg NULL` (distingue un 0 acordado de "sin acordar"). `reference_number` UNIQUE global -> UNIQUE (`tenant_organization_id`, `reference_number`). Se eliminan `disputed_quantity`, `allows_certificate_generation` (lo decide la spec de certificados), `transport_schedule_id`, `manifest_load_id` (la trazabilidad a residuos la da `unload_reception_group_items`), `is_active`, `deleted_at`, `metadata` (no se borra ni se desactiva) y `counterpart_user_id` (-> `agreed_by_user_id` + `agreed_by_organization_id`). **`conciliation_items` no se crea**: es por residuo y pertenece a la distribución de pesos (spec siguiente).
+    - **Estado (R2, decisión del usuario 2026-11-22)**: motor de Workflow genérico, `entity_type = CONCILIATION`. Solo dos estados: `OPEN` "Abierta" (inicial) y `AGREED` "Acordada" (final); los demás de Notion no se cargan, las contrapropuestas cambian el turno, no el estado. Workflow de sistema `CONCILIATION` (`ConciliationStatusSeeder` + `ConciliationWorkflowSeeder`, en `DatabaseSeeder`; **correr al desplegar**): una transición `OPEN -> AGREED` (ADMINISTRADOR, LOGÍSTICA, OPERACIONES) y el `workflow_entity_bindings` (`conciliations`, `conciliation_status_id`, `conciliation_statuses`). Flujo único: `CONCILIATION` está en `CLONE_UNSUPPORTED_ENTITY_TYPES` (una parte no define qué roles de la otra aceptan). Un CHECK no puede leer el código del catálogo, así que la invariante va sobre `agreed_at`/`awaiting_organization_id`. En SINGLE_PARTY se inserta `OPEN` y se acuerda en la misma transacción.
+    - **Número**: `CNC-{año}-{000001}` por organización transportadora (`document_sequences`, `sequence_code = CONCILIATION`, R6).
+    - **`files`**: `entity_type` nuevo `CONCILIATION_PROPOSAL` con categoría `CONCILIATION_EVIDENCE` (R7): PDF/JPG/PNG/WEBP hasta 10 MB, hasta 5 por propuesta (mínimo 1 en SINGLE_PARTY), sin chequeo de hash duplicado. Se suben en la misma petición multipart que la propuesta; `POST /files` no los acepta (`ENTITY_FILE_CATEGORIES['CONCILIATION_PROPOSAL'] = []`); la descarga usa `GET files/{file}/download` con `ConciliationProposalPolicy::view`.
+
 ## Convención de este documento
 
 - `PK` = llave primaria. `FK` = llave foránea (detallada en comentario debajo de cada tabla, con la regla ON DELETE/ON UPDATE cuando está definida).
@@ -323,7 +329,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -646,6 +652,7 @@ CREATE TABLE certificates (
   -- FK delivered_by_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
 -- conciliation_items: Detalle de residuos conciliados
+-- NO CREADA — pertenece a la distribución de pesos (spec siguiente). La spec 019 (research R1) no la construye: es por residuo y no aplica a la conciliación por grupo. DDL de diseño, sin migración.
 CREATE TABLE conciliation_items (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -669,43 +676,106 @@ CREATE TABLE conciliation_items (
   -- FK waste_service_request_item_id -> waste_service_request_items.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK waste_id -> wastes.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
--- conciliations: Procesos de conciliación de residuos
-CREATE TABLE conciliations (
+-- conciliation_proposals: Propuestas de cantidad de una conciliación, con su motivo (NUEVO spec 019, migración 2026_11_22_000003; FR-005 a FR-008, D-RCP-03)
+CREATE TABLE conciliation_proposals (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  conciliation_id BIGINT NOT NULL,
+  sequence SMALLINT NOT NULL,                     -- orden de la propuesta dentro de la conciliación
+  proposed_by_user_id BIGINT NOT NULL,
+  proposed_by_organization_id BIGINT NOT NULL,
+  quantity_kg DECIMAL(18,3) NOT NULL,
+  reason TEXT NOT NULL,                           -- D-RCP-03: texto libre, sin catálogo difference_reasons
+  status VARCHAR(10) NOT NULL,                    -- PENDING | ACCEPTED | REJECTED; en SINGLE_PARTY la única nace ACCEPTED con responded_* = quien propone
+  responded_by_user_id BIGINT NULL,
+  responded_by_organization_id BIGINT NULL,
+  responded_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE (conciliation_id, sequence)
+  -- UNIQUE INDEX conciliation_proposals_one_pending_unique (conciliation_id) WHERE status = 'PENDING' -- a lo sumo una pendiente: el turno
+  -- CHECK status IN ('PENDING','ACCEPTED','REJECTED'); CHECK quantity_kg >= 0; CHECK char_length(btrim(reason)) > 0
+  -- CHECK response_check: PENDING sin responded_*; ACCEPTED/REJECTED con los tres responded_* (by_user, by_organization, at)
+  -- TRIGGER conciliation_proposals_respond_only: BEFORE UPDATE -> solo una PENDING pasa a ACCEPTED/REJECTED, cambiando únicamente status, responded_* y updated_at (FR-010)
+  -- TRIGGER conciliation_proposals_no_delete: BEFORE DELETE -> excepción (FR-010)
+  -- Evidencias: files (entity_type CONCILIATION_PROPOSAL, file_category CONCILIATION_EVIDENCE), ver punto 25
+  -- FK conciliation_id -> conciliations.id  ON DELETE RESTRICT
+  -- FK proposed_by_user_id -> users.id  ON DELETE RESTRICT;  FK proposed_by_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK responded_by_user_id -> users.id  ON DELETE RESTRICT;  FK responded_by_organization_id -> organizations.id  ON DELETE RESTRICT
+
+-- conciliation_statuses: Estados de conciliación (NUEVO spec 019, migración 2026_11_22_000001; D-WF-06, research R2)
+CREATE TABLE conciliation_statuses (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-  tenant_organization_id BIGINT NOT NULL,
-  reference_number VARCHAR(50) NOT NULL UNIQUE,
-  transport_schedule_id BIGINT NULL,
-  manifest_load_id BIGINT NULL,
-  manifest_unload_id BIGINT NULL,
-  requesting_organization_id BIGINT NOT NULL,
-  counterpart_organization_id BIGINT NOT NULL,
-  reason VARCHAR(100) NOT NULL,
-  description TEXT NOT NULL,
-  disputed_quantity NUMERIC(18,3) NULL,
-  unit_of_measure VARCHAR(20) NOT NULL DEFAULT KG,
-  status VARCHAR(30) NOT NULL DEFAULT OPEN,
-  agreed_quantity NUMERIC(18,3) NULL,
-  opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  agreed_at TIMESTAMPTZ NULL,
-  requester_user_id BIGINT NOT NULL,
-  counterpart_user_id BIGINT NULL,
-  final_observations TEXT NULL,
-  allows_certificate_generation BOOLEAN NOT NULL DEFAULT FALSE,
+  tenant_organization_id BIGINT NOT NULL,         -- catálogo BASE bajo la organización plataforma
+  code VARCHAR(50) NOT NULL,                      -- OPEN | AGREED (catálogo del Workflow, entity_type CONCILIATION)
+  name VARCHAR(100) NOT NULL,
+  description TEXT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 1,
+  is_initial BOOLEAN NOT NULL DEFAULT FALSE,
+  is_final BOOLEAN NOT NULL DEFAULT FALSE,
+  color_hex VARCHAR(7) NULL,
+  icon VARCHAR(100) NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ NULL
 );
-  -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK transport_schedule_id -> transport_schedules.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK manifest_load_id -> manifest_loads.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK manifest_unload_id -> manifest_unloads.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK requesting_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK counterpart_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK requester_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK counterpart_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- UNIQUE (tenant_organization_id, code)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- Mismas columnas que unload_request_statuses. conciliations.conciliation_status_id -> conciliation_statuses.id
+  -- Seed (ConciliationStatusSeeder, decisión del usuario 2026-11-22) — code/sort_order/is_initial/is_final:
+  --   OPEN "Abierta" (initial) · AGREED "Acordada" (final). Los otros estados de Notion no se cargan; ver punto 25.
+
+-- conciliations: Conciliación de pesos de un grupo tratamiento + gestor fuera de tolerancia (spec 019, migración 2026_11_22_000002; CU-073, research R1, R2, R3, R5 y R6)
+-- Reemplaza el DDL de diseño anterior (requesting/counterpart, status VARCHAR, items por residuo); desvíos aprobados en el punto 25.
+CREATE TABLE conciliations (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  tenant_organization_id BIGINT NOT NULL,         -- transportadora (= organización del recorrido)
+  reference_number VARCHAR(30) NOT NULL,          -- CNC-{año}-{000001} por transportadora (document_sequences, CONCILIATION; R6)
+  unload_reception_group_id BIGINT NOT NULL UNIQUE, -- una conciliación por grupo (FR-001)
+  unload_reception_id BIGINT NOT NULL,
+  transport_route_id BIGINT NOT NULL,
+  manifest_unload_id BIGINT NULL,                 -- MDE del punto, si existe
+  carrier_organization_id BIGINT NOT NULL,
+  receiving_organization_id BIGINT NOT NULL,
+  mode VARCHAR(15) NOT NULL,                      -- BILATERAL | SINGLE_PARTY
+  conciliation_status_id BIGINT NOT NULL,         -- D-WF-06: gobernado por el motor de Workflow (entity_type CONCILIATION)
+  awaiting_organization_id BIGINT NULL,           -- turno: a quién le toca responder; NULL = acordada
+  opened_by_user_id BIGINT NOT NULL,
+  opened_by_organization_id BIGINT NOT NULL,
+  loaded_weight_kg DECIMAL(18,3) NOT NULL,        -- pesos del grupo copiados al abrir (FR-013)
+  declared_unload_kg DECIMAL(18,3) NULL,
+  received_weight_kg DECIMAL(18,3) NULL,
+  discrepancy_kg DECIMAL(18,3) NULL,
+  discrepancy_percentage DECIMAL(8,2) NULL,
+  tolerance_percent DECIMAL(5,2) NULL,
+  agreed_quantity_kg DECIMAL(18,3) NULL,          -- NULL = sin acordar (distingue un 0 acordado)
+  agreed_at TIMESTAMPTZ NULL,
+  agreed_by_user_id BIGINT NULL,
+  agreed_by_organization_id BIGINT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE conciliations_tenant_reference_unique (tenant_organization_id, reference_number)
+  -- INDEX (carrier_organization_id, conciliation_status_id); INDEX (receiving_organization_id, conciliation_status_id); INDEX (unload_reception_id)
+  -- INDEX conciliations_awaiting_open_index (awaiting_organization_id) WHERE agreed_at IS NULL
+  -- CHECK mode IN ('BILATERAL','SINGLE_PARTY'); CHECK agreed_quantity_kg IS NULL OR agreed_quantity_kg >= 0
+  -- CHECK turn_check: (agreed_at IS NULL) = (awaiting_organization_id IS NOT NULL) -- sin acordar hay turno, acordada no
+  -- CHECK agreed_check: agreed_quantity_kg, agreed_at, agreed_by_user_id y agreed_by_organization_id van todos o ninguno
+  -- CHECK awaiting_party_check: awaiting_organization_id IS NULL OR IN (carrier_organization_id, receiving_organization_id)
+  -- TRIGGER conciliations_frozen_when_agreed: BEFORE UPDATE con OLD.agreed_at IS NOT NULL -> excepción (FR-010)
+  -- TRIGGER conciliations_no_delete: BEFORE DELETE -> excepción (FR-009)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK unload_reception_group_id -> unload_reception_groups.id  ON DELETE RESTRICT
+  -- FK unload_reception_id -> unload_receptions.id  ON DELETE RESTRICT
+  -- FK transport_route_id -> transport_routes.id  ON DELETE RESTRICT
+  -- FK manifest_unload_id -> manifest_unloads.id  ON DELETE RESTRICT
+  -- FK carrier_organization_id, receiving_organization_id, awaiting_organization_id, opened_by_organization_id, agreed_by_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK conciliation_status_id -> conciliation_statuses.id  ON DELETE RESTRICT
+  -- FK opened_by_user_id, agreed_by_user_id -> users.id  ON DELETE RESTRICT
 
 -- custom_field_values: Valores de campos personalizados
 CREATE TABLE custom_field_values (
@@ -1158,14 +1228,14 @@ CREATE TABLE manifest_load_delivery_recipients (
 -- seguro con concurrencia y un rollback no consume número. Sin backfill.
 CREATE TABLE document_sequences (
   organization_id BIGINT NOT NULL,                -- para manifiestos: la transportadora
-  sequence_code VARCHAR(30) NOT NULL,             -- 'MANIFEST_LOAD'
+  sequence_code VARCHAR(30) NOT NULL,             -- 'MANIFEST_LOAD' | 'MANIFEST_UNLOAD' (spec 015) | 'CONCILIATION' (spec 019, CNC-)
   year SMALLINT NOT NULL,                         -- año en organizations.timezone de la transportadora; reinicio anual
   last_value INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
   -- PK (organization_id, sequence_code, year)
-  -- CHECK last_value >= 0; CHECK year BETWEEN 2000 AND 9999; CHECK sequence_code IN ('MANIFEST_LOAD')
+  -- CHECK last_value >= 0; CHECK year BETWEEN 2000 AND 9999; CHECK sequence_code IN ('MANIFEST_LOAD','MANIFEST_UNLOAD','CONCILIATION') (spec 019, migración 2026_11_22_000002)
   -- FK organization_id -> organizations.id  ON DELETE RESTRICT
 
 -- manifest_unload_items: Detalle de residuos descargados
@@ -1309,7 +1379,7 @@ CREATE TABLE unload_reception_groups (
   discrepancy_percentage DECIMAL(8,2) NULL,       -- sobre lo declarado
   tolerance_percent DECIMAL(5,2) NULL,            -- copiada al evaluar (FR-012)
   tolerance_source_organization_id BIGINT NULL,
-  requires_conciliation BOOLEAN NOT NULL DEFAULT false, -- |%| > tolerancia
+  requires_conciliation BOOLEAN NOT NULL DEFAULT false, -- |%| > tolerancia. Spec 019: abre a lo sumo una conciliations (unload_reception_group_id UNIQUE)
   pending_unload BOOLEAN NOT NULL DEFAULT false,  -- remanente sin descargar al finalizar el recorrido
   created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
 );

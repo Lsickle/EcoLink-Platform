@@ -202,5 +202,11 @@ class DatabaseSeeder extends Seeder
         // vocabulario compartido) y de RoleSeeder (rol LOGÍSTICA, ya
         // sembrado arriba). Sin datos de demo de manifest_unloads todavía.
         $this->call(ManifestUnloadWorkflowSeeder::class);
+
+        // Spec 019 (research R2, D-WF-06): catálogo `conciliation_statuses`
+        // (OPEN/AGREED) y workflow de sistema CONCILIATION. Después de
+        // RoleSeeder (roles de la transición). Se corre al desplegar.
+        $this->call(ConciliationStatusSeeder::class);
+        $this->call(ConciliationWorkflowSeeder::class);
     }
 }

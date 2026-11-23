@@ -184,6 +184,64 @@ describe('UnloadReceptionPanel (spec 015, T031)', () => {
     expect(screen.getByText(/las firmas del manifiesto de descargue/)).toBeInTheDocument()
   })
 
+  // Spec 019 (T032, FR-022, contracts §7): estado de conciliación del grupo con enlace.
+  test('grupo con conciliación abierta: badge con enlace al detalle', async () => {
+    fetchMock.mockResolvedValue({
+      reception: carrierReception({
+        status: 'CLOSED',
+        requires_conciliation: true,
+        groups: [
+          carrierGroup({
+            declared_unload_kg: '340.000',
+            received_weight_kg: '350.000',
+            discrepancy_kg: '10.000',
+            discrepancy_percentage: '2.94',
+            tolerance_percent: '2.00',
+            requires_conciliation: true,
+            conciliation: { status: 'OPEN', uuid: 'c-1', reference_number: 'CNC-2026-000001', agreed_quantity_kg: null },
+          }),
+        ],
+        permissions: { can_declare: false, can_weigh: false, can_upload_receipt: false, can_close: false },
+      }),
+    })
+    renderPanel()
+    const group = await screen.findByRole('group', { name: 'Incineración · Veolia' })
+    expect(within(group).getByRole('link', { name: 'Conciliación abierta' })).toHaveAttribute('href', '/admin/conciliations/c-1')
+  })
+
+  // H7: "Por conciliar" enlaza al grupo solo con `conciliations.read`.
+  test.each([
+    [true, true],
+    [false, false],
+  ])('grupo por conciliar (canReadConciliations=%s): enlace=%s', async (canReadConciliations, linked) => {
+    fetchMock.mockResolvedValue({
+      reception: carrierReception({
+        status: 'CLOSED',
+        requires_conciliation: true,
+        groups: [
+          carrierGroup({
+            declared_unload_kg: '340.000',
+            received_weight_kg: '350.000',
+            discrepancy_kg: '10.000',
+            discrepancy_percentage: '2.94',
+            tolerance_percent: '2.00',
+            requires_conciliation: true,
+            conciliation: { status: 'NONE', uuid: null, reference_number: null, agreed_quantity_kg: null },
+          }),
+        ],
+        permissions: { can_declare: false, can_weigh: false, can_upload_receipt: false, can_close: false },
+      }),
+    })
+    renderPanel({ canReadConciliations })
+    const group = await screen.findByRole('group', { name: 'Incineración · Veolia' })
+    expect(within(group).getByText('Por conciliar')).toBeInTheDocument()
+    if (linked) {
+      expect(within(group).getByRole('link', { name: 'Por conciliar' })).toHaveAttribute('href', `/admin/conciliations/groups/${carrierGroup().id}`)
+    } else {
+      expect(within(group).queryByRole('link', { name: 'Por conciliar' })).not.toBeInTheDocument()
+    }
+  })
+
   test('US3 EXTERNAL: sube comprobante, valida tipo y cierra con lo recibido', async () => {
     const declared = carrierReception({
       status: 'DECLARED',

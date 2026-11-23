@@ -1,5 +1,7 @@
 'use client'
 
+import { Fragment } from 'react'
+import Link from 'next/link'
 import { RotateCwIcon } from 'lucide-react'
 import type { HomeSummaryCard as HomeSummaryCardData } from 'app/features/home/types'
 import { Button } from '@/components/ui/button'
@@ -30,6 +32,29 @@ export function safeInternalHref(href: string): string {
 function breakdownText(card: HomeSummaryCardData): string | undefined {
   if (card.breakdown.length === 0) return undefined
   return card.breakdown.map((item) => `${item.label}: ${item.count}`).join(' · ')
+}
+
+// Spec 019 (FR-023, research R9): si alguna entrada trae `href`, cada contador
+// con enlace es su propio <a> (misma regla de rutas internas) y va en el pie
+// de la ficha, fuera del enlace de la tarjeta (no se anidan enlaces). Sin
+// `href` en ninguna entrada, el desglose queda como texto (spec 017).
+function breakdownLinks(card: HomeSummaryCardData) {
+  if (!card.breakdown.some((item) => item.href)) return undefined
+  return card.breakdown.map((item, index) => {
+    const text = `${item.label}: ${item.count}`
+    return (
+      <Fragment key={item.key}>
+        {index > 0 && ' · '}
+        {item.href ? (
+          <Link href={safeInternalHref(item.href)} className="underline-offset-2 hover:text-foreground hover:underline">
+            {text}
+          </Link>
+        ) : (
+          text
+        )}
+      </Fragment>
+    )
+  })
 }
 
 // FR-008: texto en cero; las demás tarjetas dicen "Al día". Aclaración 27: la
@@ -65,12 +90,14 @@ export function HomeSummaryCard({ card, colorVar, onRetry, retryDisabled = false
   // FR-008: en cero, atenuada y con "Al día", para que se note que no hay
   // pendientes y no que la pantalla está vacía.
   const isEmpty = card.count === 0
+  const footer = isEmpty ? undefined : breakdownLinks(card)
 
   return (
     <CatalogStatCard
       value={card.count}
       label={card.label}
-      sublabel={isEmpty ? (ZERO_TEXT_BY_KEY[card.key] ?? 'Al día') : breakdownText(card)}
+      sublabel={isEmpty ? (ZERO_TEXT_BY_KEY[card.key] ?? 'Al día') : footer ? undefined : breakdownText(card)}
+      footer={footer}
       accentColor={accentColor}
       icon={icon}
       href={href}

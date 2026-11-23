@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BusinessRoleController;
 use App\Http\Controllers\Api\Admin\CancellationReasonController;
 use App\Http\Controllers\Api\Admin\CollectionRouteController;
+use App\Http\Controllers\Api\Admin\ConciliationController;
 use App\Http\Controllers\Api\Admin\ContactController;
 use App\Http\Controllers\Api\Admin\CountryController;
 use App\Http\Controllers\Api\Admin\DepartmentController;
@@ -21,8 +22,8 @@ use App\Http\Controllers\Api\Admin\GeneratorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeneratorSubgestorRelationshipController;
 use App\Http\Controllers\Api\Admin\GeocodingController;
 use App\Http\Controllers\Api\Admin\GestorCarrierAuthorizationController;
-use App\Http\Controllers\Api\Admin\HomeSummaryController;
 use App\Http\Controllers\Api\Admin\HazardCharacteristicController;
+use App\Http\Controllers\Api\Admin\HomeSummaryController;
 use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\LocalityController;
 use App\Http\Controllers\Api\Admin\ManifestLoadController;
@@ -840,6 +841,16 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::post('manifest-unloads/{manifestUnload}/sign', [ManifestUnloadController::class, 'sign'])->name('manifest-unloads.sign');
         Route::post('manifest-unloads/{manifestUnload}/complete', [ManifestUnloadController::class, 'complete'])->name('manifest-unloads.complete');
         Route::post('manifest-unloads/{manifestUnload}/cancel', [ManifestUnloadController::class, 'cancel'])->name('manifest-unloads.cancel');
+
+        // Spec 019 (US1, contracts §3 a §6): conciliación de pesos de descargue.
+        // Spec 019 (US2, contracts §1, §1b y §2): `filters` y `groups/{group}` antes de `{conciliation}`.
+        Route::get('conciliations', [ConciliationController::class, 'index'])->name('conciliations.index');
+        Route::get('conciliations/filters', [ConciliationController::class, 'filters'])->name('conciliations.filters');
+        Route::get('conciliations/groups/{group}', [ConciliationController::class, 'group'])->name('conciliations.group');
+        Route::post('conciliations', [ConciliationController::class, 'store'])->name('conciliations.store');
+        Route::get('conciliations/{conciliation}', [ConciliationController::class, 'show'])->name('conciliations.show');
+        Route::post('conciliations/{conciliation}/accept', [ConciliationController::class, 'accept'])->name('conciliations.accept');
+        Route::post('conciliations/{conciliation}/counter', [ConciliationController::class, 'counter'])->name('conciliations.counter');
 
         // Subsistema TRANSVERSAL de archivos (esquema-bd: `files`). La
         // autorización real vive SIEMPRE en la entidad dueña (Policy

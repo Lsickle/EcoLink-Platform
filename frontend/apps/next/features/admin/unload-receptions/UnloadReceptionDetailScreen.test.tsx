@@ -7,6 +7,7 @@ import { plantReception } from './receptionTestFixtures'
 const fetchMock = vi.fn()
 const weighMock = vi.fn()
 const reweighMock = vi.fn()
+let permissions: string[] = []
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -19,7 +20,7 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
 })
 
 vi.mock('app/provider/auth', () => ({
-  useRequireAuth: () => ({ isAuthorized: true, user: { id: 1, is_platform_staff: false, permissions: ['unload_receptions.weigh'] }, isLoading: false }),
+  useRequireAuth: () => ({ isAuthorized: true, user: { id: 1, is_platform_staff: false, permissions }, isLoading: false }),
 }))
 
 const weighed = plantReception({
@@ -43,6 +44,7 @@ const weighed = plantReception({
 
 describe('UnloadReceptionDetailScreen (spec 015, T032)', () => {
   beforeEach(() => {
+    permissions = ['unload_receptions.weigh', 'conciliations.read']
     fetchMock.mockReset()
     weighMock.mockReset()
     reweighMock.mockReset()
@@ -80,6 +82,34 @@ describe('UnloadReceptionDetailScreen (spec 015, T032)', () => {
     expect(within(row).getByText('2 %')).toBeInTheDocument()
     expect(within(row).getByText('Pendiente de conciliación')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'MDE-2026-000001' })).toHaveAttribute('href', '/admin/manifest-unloads/3')
+  })
+
+  // Spec 019 (T032, FR-022, contracts §7): estado de conciliación por grupo con enlace.
+  test.each([
+    [{ status: 'NONE' as const, uuid: null, reference_number: null, agreed_quantity_kg: null }, 'Por conciliar', '/admin/conciliations/groups/11'],
+    [{ status: 'OPEN' as const, uuid: 'c-1', reference_number: 'CNC-2026-000001', agreed_quantity_kg: null }, 'Conciliación abierta', '/admin/conciliations/c-1'],
+    [{ status: 'AGREED' as const, uuid: 'c-2', reference_number: 'CNC-2026-000002', agreed_quantity_kg: '345.000' }, 'Acordada: 345 kg', '/admin/conciliations/c-2'],
+  ])('grupo con conciliación (caso %#): badge con enlace', async (conciliation, label, href) => {
+    fetchMock.mockResolvedValue({ reception: { ...weighed, groups: [{ ...weighed.groups[0]!, conciliation }] } })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    const row = (await screen.findByRole('row', { name: /Incineración · Veolia/ })) as HTMLElement
+    expect(within(row).getByRole('link', { name: label })).toHaveAttribute('href', href)
+    expect(within(row).queryByText('Pendiente de conciliación')).not.toBeInTheDocument()
+  })
+
+  // H7: sin `conciliations.read` el backend anula uuid/referencia/cantidad;
+  // el estado se ve sin enlace.
+  test.each([
+    [{ status: 'NONE' as const, uuid: null, reference_number: null, agreed_quantity_kg: null }, 'Por conciliar'],
+    [{ status: 'OPEN' as const, uuid: null, reference_number: null, agreed_quantity_kg: null }, 'Conciliación abierta'],
+    [{ status: 'AGREED' as const, uuid: null, reference_number: null, agreed_quantity_kg: null }, 'Acordada'],
+  ])('sin conciliations.read (caso %#): estado sin enlace', async (conciliation, label) => {
+    permissions = ['unload_receptions.weigh']
+    fetchMock.mockResolvedValue({ reception: { ...weighed, groups: [{ ...weighed.groups[0]!, conciliation }] } })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    const row = (await screen.findByRole('row', { name: /Incineración · Veolia/ })) as HTMLElement
+    expect(within(row).getByText(label)).toBeInTheDocument()
+    expect(within(row).queryByRole('link', { name: label })).not.toBeInTheDocument()
   })
 
   test('corrige el peso con motivo obligatorio (reweigh)', async () => {

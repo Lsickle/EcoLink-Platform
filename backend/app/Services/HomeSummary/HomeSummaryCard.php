@@ -73,8 +73,10 @@ abstract class HomeSummaryCard
     /**
      * Desglose opcional (FR-007). La suma de `count` debe ser igual a
      * {@see self::count()}; los que estén en cero se omiten en la respuesta.
+     * `href` opcional (spec 019 FR-023): enlace propio de ese contador; sin
+     * él, el contador es solo texto y lleva el enlace de la tarjeta.
      *
-     * @return list<array{key: string, label: string, count: int}>
+     * @return list<array{key: string, label: string, count: int, href?: string}>
      */
     public function breakdown(User $user, string $today): array
     {
@@ -88,7 +90,7 @@ abstract class HomeSummaryCard
      * Número y desglose en una sola pasada. Las tarjetas con desglose lo
      * sobreescriben para no consultar dos veces.
      *
-     * @return array{count: int, breakdown: list<array{key: string, label: string, count: int}>}
+     * @return array{count: int, breakdown: list<array{key: string, label: string, count: int, href?: string}>}
      */
     public function measure(User $user, string $today): array
     {

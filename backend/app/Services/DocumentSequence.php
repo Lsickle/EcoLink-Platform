@@ -22,6 +22,9 @@ final class DocumentSequence
     /** Spec 015 (R6): manifiesto de descargue `MDE-{año}-{000001}`, por organización receptora. */
     public const MANIFEST_UNLOAD = 'MANIFEST_UNLOAD';
 
+    /** Spec 019 (R6): conciliación de pesos `CNC-{año}-{000001}`, por organización transportadora. */
+    public const CONCILIATION = 'CONCILIATION';
+
     public static function next(int $organizationId, string $code, int $year, ?string $connection = null): int
     {
         $db = DB::connection($connection);

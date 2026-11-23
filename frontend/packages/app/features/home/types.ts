@@ -18,6 +18,8 @@ export type HomeSummaryBreakdownItem = {
   key: string
   label: string
   count: number
+  /** Spec 019 (FR-023): enlace propio de este contador; sin él es solo texto. */
+  href?: string
 }
 
 export type HomeSummaryCard = {

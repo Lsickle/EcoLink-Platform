@@ -11,9 +11,12 @@ use App\Models\User;
 use App\Models\UserRole;
 use App\Models\WasteTreatmentApproval;
 use App\Models\Workflow;
+use App\Models\WorkflowLog;
 use App\Models\WorkflowServiceBinding;
 use App\Models\WorkflowVersion;
 use Database\Seeders\BusinessRoleSeeder;
+use Database\Seeders\ConciliationStatusSeeder;
+use Database\Seeders\ConciliationWorkflowSeeder;
 use Database\Seeders\ManifestUnloadWorkflowSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
@@ -23,6 +26,8 @@ use Database\Seeders\RoleSeeder;
 use Database\Seeders\ServiceRequestWorkflowSeeder;
 use Database\Seeders\TransportScheduleWorkflowSeeder;
 use Database\Seeders\WorkflowSeeder;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 // CU-021 "Configurar Workflow" -- administración del motor de Workflow
@@ -266,11 +271,11 @@ test('requisito 3: la BD rechaza dos workflow_service_bindings activos apuntando
     // Envuelto en su propia transacción (SAVEPOINT) -- si no, el violation
     // de UNIQUE deja la transacción envolvente de RefreshDatabase abortada
     // para el resto del test (comportamiento estándar de Postgres).
-    expect(fn () => \Illuminate\Support\Facades\DB::transaction(fn () => WorkflowServiceBinding::query()->create([
+    expect(fn () => DB::transaction(fn () => WorkflowServiceBinding::query()->create([
         'workflow_id' => $workflowTwo->id,
         'scope_type' => 'organization',
         'scope_id' => $organization->id,
-    ])))->toThrow(\Illuminate\Database\QueryException::class);
+    ])))->toThrow(QueryException::class);
 
     expect(WorkflowServiceBinding::query()->where('scope_type', 'organization')->where('scope_id', $organization->id)->count())->toBe(1);
 });
@@ -380,7 +385,7 @@ test('requisito 2: cada cambio de definición (versionar, crear/editar/eliminar 
 
     // NUNCA workflow_logs -- esa tabla es para EJECUCIÓN de transiciones
     // sobre una entidad real, no para cambios de configuración.
-    expect(\App\Models\WorkflowLog::query()->count())->toBe(0);
+    expect(WorkflowLog::query()->count())->toBe(0);
 });
 
 test('requisito 2: editar/versionar/publicar exige el permiso workflows.manage (no basta ser dueño de la organización)', function () {
@@ -658,7 +663,7 @@ test('gap 1: show()/clone()/storeVersion()/storeTransition() resuelven from_stat
         ->and($created->json('workflow_transition.to_status.is_approved_status'))->toBeTrue();
 
     // storeVersion(): tras publicar, una nueva versión DRAFT también resuelve from_status/to_status.
-    $draftVersion = \App\Models\Workflow::query()->findOrFail($customWorkflowId)->versions()->where('status', 'DRAFT')->firstOrFail();
+    $draftVersion = Workflow::query()->findOrFail($customWorkflowId)->versions()->where('status', 'DRAFT')->firstOrFail();
     $this->actingAs($actor)->postJson("/api/admin/workflows/{$customWorkflowId}/versions/{$draftVersion->id}/publish")->assertOk();
 
     $newVersion = $this->actingAs($actor)->postJson("/api/admin/workflows/{$customWorkflowId}/versions")->assertCreated();
@@ -720,6 +725,22 @@ test('clone: rechaza (422) clonar el workflow base MANIFEST_UNLOAD -- personaliz
         ->assertJsonValidationErrors('entity_type');
 
     expect(Workflow::query()->where('tenant_organization_id', $gestor->id)->where('entity_type', 'MANIFEST')->exists())->toBeFalse();
+});
+
+test('spec 019 R2 (H1, flujo único): rechaza (422) clonar el workflow base CONCILIATION, igual que MANIFEST', function () {
+    $this->seed(ConciliationStatusSeeder::class);
+    $this->seed(ConciliationWorkflowSeeder::class);
+
+    $gestor = workflowGestorOrganization();
+    $actor = workflowControllerActor(tenantOrganizationId: $gestor->id);
+
+    $baseConciliation = Workflow::query()->where('entity_type', 'CONCILIATION')->whereNull('tenant_organization_id')->firstOrFail();
+
+    $this->actingAs($actor)->postJson("/api/admin/workflows/{$baseConciliation->id}/clone")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('entity_type');
+
+    expect(Workflow::query()->where('tenant_organization_id', $gestor->id)->where('entity_type', 'CONCILIATION')->exists())->toBeFalse();
 });
 
 test('clone: otros entity_type (SERVICE/SCHEDULING) que SÍ soportan personalización real NO se ven afectados por la guarda de MANIFEST', function () {

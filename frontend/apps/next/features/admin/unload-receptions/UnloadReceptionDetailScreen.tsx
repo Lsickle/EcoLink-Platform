@@ -66,7 +66,9 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
  * Solo datos de su planta (FR-018): sin "sigue a bordo" ni Generadores.
  */
 export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: string }) {
-  const { isAuthorized } = useRequireAuth('unload_receptions.weigh')
+  const { isAuthorized, user } = useRequireAuth('unload_receptions.weigh')
+  // H7 (spec 019): "Por conciliar" enlaza al grupo solo con `conciliations.read`.
+  const canReadConciliations = (user?.permissions ?? []).includes('conciliations.read')
   const [reception, setReception] = useState<PlantUnloadReception | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [weights, setWeights] = useState<Record<number, string>>({})
@@ -260,7 +262,11 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
                       </TableCell>
                       <TableCell className="text-right align-top tabular-nums">{showResults ? formatPercent(group.tolerance_percent) : '—'}</TableCell>
                       <TableCell className="align-top">
-                        {!showResults ? '—' : group.requires_conciliation ? <ConciliationBadge /> : <Badge variant="outline">Dentro de la tolerancia</Badge>}
+                        {!showResults ? '—' : group.requires_conciliation ? (
+                          <ConciliationBadge groupId={group.id} conciliation={group.conciliation} canReadConciliations={canReadConciliations} />
+                        ) : (
+                          <Badge variant="outline">Dentro de la tolerancia</Badge>
+                        )}
                       </TableCell>
                     </TableRow>
                   )

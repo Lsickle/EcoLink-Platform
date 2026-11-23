@@ -7,11 +7,13 @@ use App\Services\CarrierUnloadFollowUpQuery;
 use App\Services\HomeSummary\HomeSummaryCard;
 
 /**
- * Spec 017 (T013, FR-006, aclaraciones 3 y 8): "Descargues por resolver" =
- * grupos con remanente pendiente de descargue (siempre) + recepciones fuera
- * de tolerancia de los últimos 30 días. Mismos alcances que
- * `GET unload-receptions/pending-unload` y `GET unload-receptions?side=carrier
- * &requires_conciliation=1&since=30d` (`CarrierUnloadFollowUpQuery`).
+ * Spec 017 (T013, FR-006): "Descargues por resolver" = grupos con remanente
+ * pendiente de descargue. Mismo alcance que `GET unload-receptions/
+ * pending-unload` (`CarrierUnloadFollowUpQuery`).
+ *
+ * Spec 019 (T024, R9, FR-023): pierde el desglose "Fuera de tolerancia (30
+ * días)", que pasa a `ConciliationsPendingCard`, y su enlace deja de pedir
+ * `since=30d` (el filtro sigue existiendo en la lista del transportador).
  */
 final class UnloadsToResolveCard extends HomeSummaryCard
 {
@@ -49,7 +51,6 @@ final class UnloadsToResolveCard extends HomeSummaryCard
     {
         return [
             ['key' => 'pending_unload', 'label' => 'Remanentes por descargar', 'count' => CarrierUnloadFollowUpQuery::pendingUnloadGroups($user)->count()],
-            ['key' => 'conciliation', 'label' => 'Fuera de tolerancia ('.CarrierUnloadFollowUpQuery::CONCILIATION_WINDOW_DAYS.' días)', 'count' => CarrierUnloadFollowUpQuery::conciliationInWindow($user)->count()],
         ];
     }
 
@@ -62,6 +63,6 @@ final class UnloadsToResolveCard extends HomeSummaryCard
 
     public function href(User $user, string $today): string
     {
-        return '/admin/unload-receptions/carrier?since='.CarrierUnloadFollowUpQuery::SINCE_CONCILIATION_WINDOW;
+        return '/admin/unload-receptions/carrier';
     }
 }

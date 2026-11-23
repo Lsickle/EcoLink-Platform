@@ -151,7 +151,7 @@ describe('AppSidebar -- filtrado de dos capas (módulo habilitado + permiso)', (
     expect(screen.queryByText('Residuos', { selector: 'span' })).not.toBeInTheDocument()
   })
 
-  test('el grupo "Certificados" nunca se muestra -- todavía no tiene ítems', () => {
+  test('el grupo "Certificados" sigue oculto sin `conciliations.read`', () => {
     mockUser = {
       username: 'ana',
       email: 'ana@example.com',
@@ -162,6 +162,40 @@ describe('AppSidebar -- filtrado de dos capas (módulo habilitado + permiso)', (
     renderSidebar()
 
     expect(screen.queryByText('Certificados')).not.toBeInTheDocument()
+  })
+
+  // Spec 019 (T025, research R11): "Conciliación de pesos" en Certificados,
+  // con `conciliations.read`, para tenant y staff.
+  test.each([
+    ['tenant', false, ['CERTIFICADOS']],
+    ['staff', true, []],
+  ])('Certificados muestra "Conciliación de pesos" al %s con conciliations.read', (_audience, isStaff, modules) => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['conciliations.read'],
+      is_platform_staff: isStaff as boolean,
+      organization_enabled_sidebar_modules: modules as string[],
+    }
+    mockPathname = '/admin/conciliations'
+    renderSidebar()
+
+    expect(screen.getByText('Certificados')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Conciliación de pesos/ })).toHaveAttribute('href', '/admin/conciliations')
+  })
+
+  test('un tenant sin el módulo Certificados habilitado no ve "Conciliación de pesos"', () => {
+    mockUser = {
+      username: 'ana',
+      email: 'ana@example.com',
+      permissions: ['conciliations.read'],
+      organization_enabled_sidebar_modules: ['LOGISTICA'],
+    }
+    mockPathname = '/admin/conciliations'
+    renderSidebar()
+
+    expect(screen.queryByText('Certificados')).not.toBeInTheDocument()
+    expect(screen.queryByText('Conciliación de pesos')).not.toBeInTheDocument()
   })
 
   test('"Inicio" y "Plataforma" quedan fuera del mecanismo de 2 capas', () => {

@@ -36,12 +36,11 @@ final class CarrierUnloadFollowUpQuery
             ->whereHas('route', fn (Builder $query) => self::scopeVisibleCarrierRoutes($query, $actor));
     }
 
-    /** Recepciones fuera de tolerancia pesadas en la ventana de conciliación. */
-    public static function conciliationInWindow(User $actor): Builder
-    {
-        return self::withinConciliationWindow(self::receptions($actor)->where('requires_conciliation', true));
-    }
-
+    /**
+     * Filtro `since=30d` de la lista del transportador ("Descargues por
+     * resolver"). Spec 019 (T024): `conciliationInWindow()` se retiró al
+     * quedar sin uso (la tarjeta del Inicio ya no cuenta la ventana, FR-023).
+     */
     public static function withinConciliationWindow(Builder $query): Builder
     {
         return $query->where('weighed_at', '>=', now()->subDays(self::CONCILIATION_WINDOW_DAYS));

@@ -73,6 +73,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 015 (US5, contracts §3): tolerancia de descargue de la propia
         // organización (T029, T9: antes `organizations.update`).
         'organizations.update_unload_tolerance',
+        // Spec 019 (research R4, Clarification 8): conciliación de pesos de
+        // descargue. `ConciliationPolicy` exige además ser parte del grupo.
+        'conciliations.read', 'conciliations.manage',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
     ];
@@ -196,6 +199,9 @@ class RolePermissionSeeder extends Seeder
         'service_requests.read',
         'branches.read',
         'geography.read',
+        // Spec 019 (research R4, Clarification 8): conciliación de pesos de
+        // descargue. `ConciliationPolicy` exige además ser parte del grupo.
+        'conciliations.read', 'conciliations.manage',
     ];
 
     /**
@@ -305,6 +311,9 @@ class RolePermissionSeeder extends Seeder
         // ContactSearchSelect -- misma omisión que ya causó un bug en
         // LOGÍSTICA (ver su `contacts.read`).
         'contacts.read',
+        // Spec 019 (research R4, Clarification 8): conciliación de pesos de
+        // descargue. `ConciliationPolicy` exige además ser parte del grupo.
+        'conciliations.read', 'conciliations.manage',
     ];
 
     /**

@@ -14,6 +14,7 @@ use App\Models\Waste;
 use App\Models\WasteStream;
 use App\Models\WasteStreamAssignment;
 use App\Models\WasteType;
+use App\Services\StoredFileWriter;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -537,6 +538,33 @@ test('download responde con Content-Disposition attachment usando original_filen
         ->and($disposition)->not->toContain('inline')
         ->and($disposition)->toContain('mi-foto-original.jpg');
 });
+
+// ---- Spec 019 T034b (hallazgo H4): la extensión del nombre de descarga es la guardada ----
+
+test('spec 019 T034b H4: el nombre de descarga lleva la extensión guardada (file_extension), no la del nombre original', function (string $originalName, string $expected) {
+    Storage::fake(config('filesystems.default'));
+    $organization = Organization::factory()->create();
+    $waste = Waste::factory()->create(['organization_id' => $organization->id]);
+    $actor = fileActor(['wastes.read', 'wastes.update'], $organization->id);
+
+    $file = StoredFileWriter::store(
+        UploadedFile::fake()->create($originalName, 20, 'application/pdf'),
+        'WASTE', $waste->id, 'ADDITIONAL_DOCUMENT', $organization->id, $actor,
+    );
+    expect($file->file_extension)->toBe('pdf')
+        ->and($file->original_filename)->toBe($originalName);
+
+    $disposition = $this->actingAs($actor)->get("/api/admin/files/{$file->id}/download")->assertOk()->headers->get('Content-Disposition');
+
+    expect($disposition)->toContain('attachment')
+        ->and($disposition)->toContain('filename='.$expected)
+        ->and($disposition)->not->toContain('.html');
+})->with([
+    'otra extensión' => ['acta.html', 'acta.pdf'],
+    'sin extensión' => ['acta', 'acta.pdf'],
+    'misma extensión en mayúsculas' => ['ACTA.PDF', 'ACTA.PDF'],
+    'doble extensión' => ['acta.pdf.html', 'acta.pdf.pdf'],
+]);
 
 // ---- destroy(): soft-delete anti-tampering (RN-158) ----
 

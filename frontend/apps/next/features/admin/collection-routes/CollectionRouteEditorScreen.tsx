@@ -1220,6 +1220,7 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
                         routeId={current.id}
                         stopId={stop.stop_id}
                         readOnly={readOnly}
+                        canReadConciliations={permissions.includes('conciliations.read')}
                         onChanged={() => void load()}
                         onMissingManifests={(message, list) => setMissingManifests({ message, list })}
                       />

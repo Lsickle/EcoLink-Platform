@@ -35,6 +35,7 @@ describe('catálogo de tarjetas de Inicio alineado con el menú (spec 017 T008)'
       'evaluations_awaiting',
       'evaluations_waiting',
       'receptions_to_register',
+      'conciliations_pending',
       'invitation_requests',
       'organizations_to_review',
       'retention_expired',
@@ -85,5 +86,29 @@ describe('catálogo de tarjetas de Inicio alineado con el menú (spec 017 T008)'
   test('las dos tarjetas de sedes piden el permiso de su pestaña', () => {
     expect(HOME_CARD_CATALOG.find((entry) => entry.key === 'own_branches_to_confirm')?.permission).toEqual(['branches.read'])
     expect(HOME_CARD_CATALOG.find((entry) => entry.key === 'client_branches_to_confirm')?.permission).toEqual(['transport_schedules.update'])
+  })
+
+  // Spec 019 (T024, research R9, FR-023): tarjeta nueva de conciliaciones y
+  // "Descargues por resolver" sin el desglose de 30 días.
+  test('conciliations_pending: módulo Certificados, sus dos desgloses y enlace a la bandeja', () => {
+    const entry = HOME_CARD_CATALOG.find((candidate) => candidate.key === 'conciliations_pending')
+    expect(entry).toMatchObject({
+      module: 'CERTIFICADOS',
+      label: 'Conciliaciones de peso',
+      permission: ['conciliations.read'],
+      audience: 'tenant',
+      exampleHref: '/admin/conciliations?tab=awaiting_me',
+    })
+    // FR-023: cada contador enlaza a su pestaña.
+    expect(entry?.breakdown).toEqual([
+      { key: 'awaiting_me', label: 'Esperan tu respuesta', href: '/admin/conciliations?tab=awaiting_me' },
+      { key: 'to_conciliate', label: 'Por conciliar', href: '/admin/conciliations?tab=to_conciliate' },
+    ])
+  })
+
+  test('unloads_to_resolve ya no tiene el desglose de conciliación de 30 días', () => {
+    const entry = HOME_CARD_CATALOG.find((candidate) => candidate.key === 'unloads_to_resolve')
+    expect(entry?.breakdown).toEqual([{ key: 'pending_unload', label: 'Remanentes por descargar' }])
+    expect(entry?.exampleHref).not.toContain('since=30d')
   })
 })

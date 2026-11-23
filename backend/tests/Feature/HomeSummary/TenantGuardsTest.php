@@ -37,7 +37,6 @@ test('spec 017 T034 #4: UnloadReception::visibleToPlant con tenant NULL no devue
 test('spec 017 T034 #4: CarrierUnloadFollowUpQuery con tenant NULL no devuelve nada', function () {
     foreach ([
         CarrierUnloadFollowUpQuery::receptions($this->noTenant),
-        CarrierUnloadFollowUpQuery::conciliationInWindow($this->noTenant),
         CarrierUnloadFollowUpQuery::pendingUnloadGroups($this->noTenant),
     ] as $query) {
         expect($query->toRawSql())->toContain('1 = 0')

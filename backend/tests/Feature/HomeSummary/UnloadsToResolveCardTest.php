@@ -12,9 +12,9 @@ use Database\Seeders\SidebarModuleSeeder;
 use Tests\Support\CollectionRouteScenario;
 
 // Spec 017 (T013, US1 escenario 3, aclaraciones 3 y 8, SC-002, SC-003):
-// tarjeta "Descargues por resolver" = remanentes pendientes de descargue
-// (siempre) + descargues fuera de tolerancia de los últimos 30 días, con
-// desglose en dos; enlaza a la vista del transportador con `since=30d`.
+// tarjeta "Descargues por resolver" = remanentes pendientes de descargue.
+// Spec 019 (T022, R9, FR-023): pierde el desglose "Fuera de tolerancia (30
+// días)" y su enlace deja de pedir `since=30d`.
 
 beforeEach(function () {
     CollectionRouteScenario::seedCatalogs($this);
@@ -59,11 +59,9 @@ function utrCard($test, User $user): ?array
     return collect($test->actingAs($user)->getJson('/api/admin/home-summary?refresh=1')->assertOk()->json('cards'))->firstWhere('key', 'unloads_to_resolve');
 }
 
-test('spec 017 T013 US1-3 / aclaración 3: remanentes pendientes más fuera de tolerancia de los últimos 30 días, desglosados en dos', function () {
+test('spec 017 T013 US1-3 / spec 019 T022 FR-023: solo los remanentes pendientes; los fuera de tolerancia ya no cuentan (los cubre conciliations_pending)', function () {
     utrReception($this, $this->carrier, group: ['pending_unload' => true]);
     utrReception($this, $this->carrier, ['requires_conciliation' => true, 'weighed_at' => now()->subDays(3)]);
-    utrReception($this, $this->carrier, ['requires_conciliation' => true, 'weighed_at' => now()->subDays(10)]);
-    // Fuera de la ventana y dentro de la tolerancia: no cuentan.
     utrReception($this, $this->carrier, ['requires_conciliation' => true, 'weighed_at' => now()->subDays(45)]);
     utrReception($this, $this->carrier, ['requires_conciliation' => false, 'weighed_at' => now()]);
 
@@ -72,26 +70,23 @@ test('spec 017 T013 US1-3 / aclaración 3: remanentes pendientes más fuera de t
         'module' => 'LOGISTICA',
         'label' => 'Descargues por resolver',
         'status' => 'ok',
-        'count' => 3,
+        'count' => 1,
         'breakdown' => [
             ['key' => 'pending_unload', 'label' => 'Remanentes por descargar', 'count' => 1],
-            ['key' => 'conciliation', 'label' => 'Fuera de tolerancia (30 días)', 'count' => 2],
         ],
-        'href' => '/admin/unload-receptions/carrier?since=30d',
+        'href' => '/admin/unload-receptions/carrier',
     ]);
 });
 
-test('spec 017 T013 SC-002: el número es la suma de los totales de los dos listados que muestra la vista con since=30d', function () {
+test('spec 017 T013 SC-002: el número es el total del listado de remanentes', function () {
     utrReception($this, $this->carrier, group: ['pending_unload' => true]);
     utrReception($this, $this->carrier, group: ['pending_unload' => true]);
     utrReception($this, $this->carrier, ['requires_conciliation' => true, 'weighed_at' => now()->subDays(29)]);
-    utrReception($this, $this->carrier, ['requires_conciliation' => true, 'weighed_at' => now()->subDays(31)]);
 
     $card = utrCard($this, $this->logistics);
     $pending = $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions/pending-unload')->assertOk()->json('meta.total');
-    $conciliation = $this->actingAs($this->logistics)->getJson('/api/admin/unload-receptions?side=carrier&requires_conciliation=1&since=30d')->assertOk()->json('meta.total');
 
-    expect($card['count'])->toBe($pending + $conciliation)->toBe(3);
+    expect($card['count'])->toBe($pending)->toBe(2);
 });
 
 test('spec 017 T013 SC-003: los descargues de otra organización no cuentan', function () {
@@ -101,7 +96,7 @@ test('spec 017 T013 SC-003: los descargues de otra organización no cuentan', fu
         ->forceFill(['tenant_organization_id' => $this->carrier->id])->save();
 
     expect(utrCard($this, $this->logistics))->toMatchArray(['count' => 0, 'breakdown' => []])
-        ->and(utrCard($this, $this->otherLogistics)['count'])->toBe(2);
+        ->and(utrCard($this, $this->otherLogistics)['count'])->toBe(1);
 });
 
 test('spec 017 T013 aclaración 1: la tarjeta es tenant; el personal de EcoLink no la recibe (los listados le responden 403)', function () {
