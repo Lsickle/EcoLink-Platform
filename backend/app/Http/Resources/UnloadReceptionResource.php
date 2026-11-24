@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Policies\ConciliationPolicy;
 use App\Policies\UnloadReceptionPolicy;
 use App\Services\UnloadReceptionBuilder;
+use App\Services\WeightDistribution\WeightDistributionSummary;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -42,6 +43,7 @@ final class UnloadReceptionResource
             'groups' => fn ($query) => $query->orderBy('id'),
             'groups.items',
             ...self::CONCILIATION_RELATIONS,
+            ...self::WEIGHT_DISTRIBUTION_RELATIONS,
         ]);
         $canReadConciliations = $actor->hasPermission(ConciliationPolicy::READ_PERMISSION);
         $stillOnBoard = $reception->isClosed() ? [] : UnloadReceptionBuilder::forStop($reception->stop()->firstOrFail())['still_on_board'];
@@ -57,6 +59,8 @@ final class UnloadReceptionResource
 
         return [
             'id' => $reception->id,
+            // Spec 020 (contracts §7): para `POST unload-receptions/{uuid}/weight-distribution`.
+            'uuid' => $reception->uuid,
             'status' => $reception->status,
             'mode' => $reception->mode,
             'version' => $reception->version,
@@ -123,6 +127,8 @@ final class UnloadReceptionResource
                 'manifest_number' => $manifest->manifest_number,
                 'status' => $manifest->manifestStatus?->only(['code', 'name']),
             ],
+            // Spec 020 (US4, T042, contracts §7, FR-023).
+            'weight_distribution' => WeightDistributionSummary::for($reception, $actor),
             'permissions' => app(UnloadReceptionPolicy::class)->permissionsFor($actor, $reception),
         ];
     }
@@ -149,6 +155,8 @@ final class UnloadReceptionResource
 
         return [
             'id' => $reception->id,
+            // Spec 020 (contracts §7).
+            'uuid' => $reception->uuid,
             'status' => $reception->status,
             'mode' => $reception->mode,
             'version' => $reception->version,
@@ -188,6 +196,8 @@ final class UnloadReceptionResource
                 'manifest_number' => $manifest->manifest_number,
                 'status' => $manifest->manifestStatus?->only(['code', 'name']),
             ],
+            // Spec 020 (US4, T042, contracts §7, FR-023).
+            'weight_distribution' => WeightDistributionSummary::for($reception, $actor),
             'permissions' => [
                 'can_weigh' => $reception->status === UnloadReception::STATUS_DECLARED && $policy->weigh($actor, $reception),
                 // T029 (aclaración 15): corregir antes de las dos firmas.
@@ -242,7 +252,7 @@ final class UnloadReceptionResource
      */
     public static function plantContext(EloquentCollection $receptions): array
     {
-        $receptions->loadMissing([...self::PLANT_RELATIONS, 'groups' => fn ($query) => $query->orderBy('id'), ...self::CONCILIATION_RELATIONS]);
+        $receptions->loadMissing([...self::PLANT_RELATIONS, 'groups' => fn ($query) => $query->orderBy('id'), ...self::CONCILIATION_RELATIONS, ...self::WEIGHT_DISTRIBUTION_RELATIONS]);
         $groups = $receptions->flatMap(fn (UnloadReception $reception) => $reception->groups);
 
         return [
@@ -316,6 +326,13 @@ final class UnloadReceptionResource
             'agreed_quantity_kg' => $conciliation?->agreed_quantity_kg,
         ];
     }
+
+    /**
+     * Spec 020 (T042, contracts §7): la distribución del descargue, en una
+     * consulta por lote. Los grupos y su conciliación ya los carga
+     * `CONCILIATION_RELATIONS`.
+     */
+    private const WEIGHT_DISTRIBUTION_RELATIONS = WeightDistributionSummary::DISTRIBUTION_RELATIONS;
 
     /** Spec 019 (contracts §7): el grupo requiere conciliación y nadie la ha abierto. */
     public const CONCILIATION_NONE = 'NONE';

@@ -63,6 +63,7 @@ use App\Http\Controllers\Api\Admin\WastePreapprovedSourceController;
 use App\Http\Controllers\Api\Admin\WasteStreamController;
 use App\Http\Controllers\Api\Admin\WasteTreatmentApprovalController;
 use App\Http\Controllers\Api\Admin\WasteTypeController;
+use App\Http\Controllers\Api\Admin\WeightDistributionController;
 use App\Http\Controllers\Api\Admin\WorkflowController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\InvitationController;
@@ -851,6 +852,20 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::get('conciliations/{conciliation}', [ConciliationController::class, 'show'])->name('conciliations.show');
         Route::post('conciliations/{conciliation}/accept', [ConciliationController::class, 'accept'])->name('conciliations.accept');
         Route::post('conciliations/{conciliation}/counter', [ConciliationController::class, 'counter'])->name('conciliations.counter');
+
+        // Spec 020 (US1, contracts §2 a §4): distribución de pesos de descargue.
+        // Spec 020 (US4, contracts §1): bandeja, antes de `{distribution}`.
+        Route::get('weight-distributions', [WeightDistributionController::class, 'index'])->name('weight-distributions.index');
+        Route::get('weight-distributions/{distribution}', [WeightDistributionController::class, 'show'])->name('weight-distributions.show');
+        Route::put('weight-distributions/{distribution}', [WeightDistributionController::class, 'update'])->name('weight-distributions.update');
+        Route::post('weight-distributions/{distribution}/confirm', [WeightDistributionController::class, 'confirm'])->name('weight-distributions.confirm');
+        // Spec 020 (US5, contracts §4b, FR-025): anular una confirmada; H1 (revisión T047): limitador propio.
+        Route::post('weight-distributions/{distribution}/annul', [WeightDistributionController::class, 'annul'])->name('weight-distributions.annul')->middleware('throttle:weight-distribution-annul');
+        // Spec 020 (US2, contracts §5 y §6): plantilla de Excel.
+        Route::get('weight-distributions/{distribution}/template', [WeightDistributionController::class, 'template'])->name('weight-distributions.template')->middleware('throttle:weight-distribution-template');
+        Route::post('weight-distributions/{distribution}/import', [WeightDistributionController::class, 'import'])->name('weight-distributions.import')->middleware('throttle:weight-distribution-import');
+        // Spec 020 (US3, contracts §1b, FR-024): "Solicitar distribución" (reintento manual).
+        Route::post('unload-receptions/{reception}/weight-distribution', [WeightDistributionController::class, 'request'])->name('unload-receptions.weight-distribution.request')->middleware('throttle:weight-distribution-request');
 
         // Subsistema TRANSVERSAL de archivos (esquema-bd: `files`). La
         // autorización real vive SIEMPRE en la entidad dueña (Policy

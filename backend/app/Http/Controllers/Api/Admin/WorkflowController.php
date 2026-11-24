@@ -95,11 +95,12 @@ class WorkflowController extends Controller
      * Spec 019 (H1, research R2 "Flujo único", decisión del usuario
      * 2026-11-22): `CONCILIATION` también se bloquea, pero por otra razón:
      * su flujo es único del sistema, para que una parte no pueda definir qué
-     * roles de la otra aceptan una conciliación.
+     * roles de la otra aceptan una conciliación. Spec 020 (research R2):
+     * `WEIGHT_DISTRIBUTION`, por la misma razón (flujo único del sistema).
      *
      * @var list<string>
      */
-    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST', 'CONCILIATION'];
+    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST', 'CONCILIATION', 'WEIGHT_DISTRIBUTION'];
 
     /**
      * `organization_id`: filtro OPCIONAL para platform staff (sin filtro ve
@@ -186,9 +187,11 @@ class WorkflowController extends Controller
 
         if (in_array($workflow->entity_type, self::CLONE_UNSUPPORTED_ENTITY_TYPES, true)) {
             throw ValidationException::withMessages([
-                'entity_type' => [$workflow->entity_type === 'CONCILIATION'
-                    ? 'El workflow de Conciliación es único del sistema y no se puede personalizar.'
-                    : 'La personalización de workflows para Manifiestos aún no está soportada, contacte al equipo de producto.'],
+                'entity_type' => [match ($workflow->entity_type) {
+                    'CONCILIATION' => 'El workflow de Conciliación es único del sistema y no se puede personalizar.',
+                    'WEIGHT_DISTRIBUTION' => 'El workflow de Distribución de pesos es único del sistema y no se puede personalizar.',
+                    default => 'La personalización de workflows para Manifiestos aún no está soportada, contacte al equipo de producto.',
+                }],
             ]);
         }
 

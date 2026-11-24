@@ -4,6 +4,7 @@ namespace App\Services\Spreadsheets;
 
 use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use PhpOffice\PhpSpreadsheet\RichText\RichText;
@@ -25,7 +26,10 @@ use ZipArchive;
  *   plantilla. Una sola celda en XFD hacía que `toArray()` armara 16.384
  *   columnas por fila y agotara la memoria;
  * - NUNCA se calculan fórmulas: una fórmula llega como su texto y no pasa
- *   la validación.
+ *   la validación. Spec 020 (research R7, Clarification 18): con
+ *   `cachedFormulaValues`, llega el valor que GUARDÓ la hoja de cálculo
+ *   (`getOldCalculatedValue()`), o `UncachedFormula` si no trae ninguno;
+ *   tampoco entonces se calcula nada.
  * PhpSpreadsheet solo recibe la ruta temporal local de la subida.
  */
 final class SafeXlsxReader
@@ -44,9 +48,13 @@ final class SafeXlsxReader
      * pasó del tope). Los valores llegan crudos (número, texto, booleano):
      * convertirlos es del llamador (`cellToString()`).
      *
+     * Spec 020 (R7): `$cachedFormulaValues` cambia lo que llega en una celda
+     * con fórmula: el valor guardado en el archivo, o `UncachedFormula`. Sin
+     * la opción, el texto de la fórmula (specs 001/018, sin cambios).
+     *
      * @return array<int, array<int, mixed>> filas indexadas por número de fila de Excel
      */
-    public static function read(string $path, string $sheetName, int $columnCount, int $maxRows): array
+    public static function read(string $path, string $sheetName, int $columnCount, int $maxRows, bool $cachedFormulaValues = false): array
     {
         $reader = self::readableReader($path, $sheetName);
 
@@ -72,7 +80,41 @@ final class SafeXlsxReader
             $rows[$index + 1] = $row;
         }
 
+        if ($cachedFormulaValues) {
+            foreach ($sheet->getCoordinates() as $coordinate) {
+                $cell = $sheet->getCell($coordinate);
+                [$column, $row] = Coordinate::indexesFromString($coordinate);
+
+                if ($cell->getDataType() === DataType::TYPE_FORMULA && isset($rows[$row]) && $column <= $columnCount) {
+                    $rows[$row][$column - 1] = $cell->getOldCalculatedValue() ?? new UncachedFormula;
+                }
+            }
+        }
+
         return $rows;
+    }
+
+    /**
+     * Spec 020 (R7): filas y columnas usadas de la hoja (de su información,
+     * sin cargar celdas), con los mismos controles que `read()` (zip bomb,
+     * .xlsx, hoja). Sirve para rechazar un archivo que excede los topes antes
+     * de leerlo.
+     *
+     * @return array{rows: int, columns: int}
+     *
+     * @throws ValidationException
+     */
+    public static function dimensions(string $path, string $sheetName): array
+    {
+        $reader = self::readableReader($path, $sheetName);
+
+        foreach ($reader->listWorksheetInfo($path) as $info) {
+            if ($info['worksheetName'] === $sheetName) {
+                return ['rows' => (int) $info['totalRows'], 'columns' => (int) $info['totalColumns']];
+            }
+        }
+
+        throw self::invalidFile();
     }
 
     /**
@@ -123,6 +165,46 @@ final class SafeXlsxReader
         }
 
         return (string) $value;
+    }
+
+    /**
+     * Spec 020 (FR-007, T048): un número de celda como decimal exacto de 15
+     * cifras significativas -- la precisión que muestra Excel, así que el
+     * ruido de coma flotante (0.30000000000000004) queda en 0.3 --, sin
+     * notación científica ni el redondeo a 14 cifras de `(string)`. Null si
+     * no es finito. `cellToString()` (specs 001/018) no cambia.
+     */
+    public static function numberToDecimal(int|float $value): ?string
+    {
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        if (! is_finite($value)) {
+            return null;
+        }
+
+        // "-d.dddddddddddddde±N": 15 cifras ya redondeadas, sin pasar otra vez por float.
+        [$mantissa, $exponent] = explode('e', sprintf('%.14e', $value));
+        $negative = str_starts_with($mantissa, '-');
+        $digits = str_replace(['-', '.'], '', $mantissa);
+        $point = (int) $exponent + 1;
+
+        if ($point <= 0) {
+            $integer = '0';
+            $fraction = str_repeat('0', -$point).$digits;
+        } elseif ($point >= strlen($digits)) {
+            $integer = $digits.str_repeat('0', $point - strlen($digits));
+            $fraction = '';
+        } else {
+            $integer = substr($digits, 0, $point);
+            $fraction = substr($digits, $point);
+        }
+
+        $fraction = rtrim($fraction, '0');
+        $text = $integer.($fraction === '' ? '' : '.'.$fraction);
+
+        return $negative && $text !== '0' ? '-'.$text : $text;
     }
 
     private static function readableReader(string $path, string $sheetName): Xlsx

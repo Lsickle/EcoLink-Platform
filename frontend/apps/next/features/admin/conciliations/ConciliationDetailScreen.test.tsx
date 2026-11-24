@@ -25,6 +25,18 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
   return { ...actual, downloadFile: (...args: unknown[]) => downloadFileMock(...args) }
 })
 
+const pushMock = vi.fn()
+const requestMock = vi.fn()
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: pushMock, replace: vi.fn() }),
+}))
+
+vi.mock('app/features/admin/weightDistributionApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/weightDistributionApi')>()
+  return { ...actual, requestWeightDistribution: (...args: unknown[]) => requestMock(...args) }
+})
+
 vi.mock('app/provider/auth', () => ({
   useRequireAuth: () => ({ isAuthorized: true, user: { id: 1, is_platform_staff: false, permissions: ['conciliations.read'] }, isLoading: false }),
 }))
@@ -211,5 +223,38 @@ describe('ConciliationDetailScreen (spec 019, T020)', () => {
     getMock.mockResolvedValue(withHistory)
     render(<ConciliationDetailScreen uuid="c-1" />)
     expect(await screen.findByText('Todavía no hay eventos registrados.')).toBeInTheDocument()
+  })
+
+  // Spec 020 (T045, FR-023, FR-024, contracts §7): distribución del descargue de la conciliación.
+  describe('distribución de pesos (spec 020, T045)', () => {
+    test('acordada con distribución automática: "Automática" con enlace', async () => {
+      getMock.mockResolvedValue({ ...agreed, weight_distribution: { status: 'CONFIRMED', mode: 'AUTOMATIC', uuid: 'wd-9', can_request: false } })
+      render(<ConciliationDetailScreen uuid="c-1" />)
+      expect(await screen.findByText('Distribución de pesos')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Automática' })).toHaveAttribute('href', '/admin/weight-distributions/wd-9')
+    })
+
+    test('sin preparar con can_request: "Solicitar distribución" con el uuid del descargue', async () => {
+      requestMock.mockResolvedValue({ uuid: 'wd-new' })
+      getMock.mockResolvedValue({ ...agreed, weight_distribution: { status: 'NOT_PREPARED', mode: 'SUBGESTOR', uuid: null, can_request: true } })
+      render(<ConciliationDetailScreen uuid="c-1" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Solicitar distribución' }))
+      await waitFor(() => expect(requestMock).toHaveBeenCalledWith(agreed.reception.uuid))
+      await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/weight-distributions/wd-new'))
+    })
+
+    test('weight_distribution null (descargue sin cerrar) no rompe la pantalla ni se muestra', async () => {
+      getMock.mockResolvedValue({ ...agreed, weight_distribution: null })
+      render(<ConciliationDetailScreen uuid="c-1" />)
+      await screen.findByText('Línea de tiempo')
+      expect(screen.queryByText('Distribución de pesos')).not.toBeInTheDocument()
+    })
+
+    test('sin el campo no se muestra', async () => {
+      getMock.mockResolvedValue(agreed)
+      render(<ConciliationDetailScreen uuid="c-1" />)
+      await screen.findByText('Línea de tiempo')
+      expect(screen.queryByText('Distribución de pesos')).not.toBeInTheDocument()
+    })
   })
 })

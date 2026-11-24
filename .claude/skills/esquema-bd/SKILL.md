@@ -319,6 +319,14 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Estado (R2, decisión del usuario 2026-11-22)**: motor de Workflow genérico, `entity_type = CONCILIATION`. Solo dos estados: `OPEN` "Abierta" (inicial) y `AGREED` "Acordada" (final); los demás de Notion no se cargan, las contrapropuestas cambian el turno, no el estado. Workflow de sistema `CONCILIATION` (`ConciliationStatusSeeder` + `ConciliationWorkflowSeeder`, en `DatabaseSeeder`; **correr al desplegar**): una transición `OPEN -> AGREED` (ADMINISTRADOR, LOGÍSTICA, OPERACIONES) y el `workflow_entity_bindings` (`conciliations`, `conciliation_status_id`, `conciliation_statuses`). Flujo único: `CONCILIATION` está en `CLONE_UNSUPPORTED_ENTITY_TYPES` (una parte no define qué roles de la otra aceptan). Un CHECK no puede leer el código del catálogo, así que la invariante va sobre `agreed_at`/`awaiting_organization_id`. En SINGLE_PARTY se inserta `OPEN` y se acuerda en la misma transacción.
     - **Número**: `CNC-{año}-{000001}` por organización transportadora (`document_sequences`, `sequence_code = CONCILIATION`, R6).
     - **`files`**: `entity_type` nuevo `CONCILIATION_PROPOSAL` con categoría `CONCILIATION_EVIDENCE` (R7): PDF/JPG/PNG/WEBP hasta 10 MB, hasta 5 por propuesta (mínimo 1 en SINGLE_PARTY), sin chequeo de hash duplicado. Se suben en la misma petición multipart que la propuesta; `POST /files` no los acepta (`ENTITY_FILE_CATEGORIES['CONCILIATION_PROPOSAL'] = []`); la descarga usa `GET files/{file}/download` con `ConciliationProposalPolicy::view`.
+26. **Spec 020 — Distribución de pesos de descargue** (2026-11-23/24, `specs/020-distribucion-pesos/data-model.md`, research R1–R13, CU-073.8, D-WF-06, Clarification 15/19/21, FR-001 a FR-026). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_23_000001` a `000005` (tablas nuevas) y `2026_11_24_000001` (anulación), todas aditivas. `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports` (nuevas) ya están en sus bloques `CREATE TABLE`, con el estado final tras todas las migraciones. Ninguna columna nueva en tablas existentes. Aquí lo que solo vive en prosa:
+    - **Desvío aprobado: `conciliation_items` no se crea** (research R1): su DDL es por residuo y exige `conciliation_id`, pero los grupos dentro de tolerancia no tienen conciliación. Las líneas (`weight_distribution_lines`) cuelgan de `unload_reception_group_items` y las bases (`weight_distribution_groups`) de `unload_reception_groups`. `unload_reception_group_items.unloaded_weight_kg` (estimado de la 015) no se toca. Generador, sede y residuo de cada línea se denormalizan al crear por la cadena `unload_reception_group_items.transport_schedule_item_id` -> `transport_schedule_items.waste_service_request_item_id` -> `waste_service_request_items.service_request_id` -> `waste_service_requests.organization_id`/`branch_id`; `waste_id = transport_schedule_items.waste_id` (el servicio que solicitó el generador, Clarification 15). Cantidades en kg `DECIMAL(18,3)`, calculadas en gramos enteros (bcmath); la sugerencia es por mayor resto (R5).
+    - **Estado (R2, R13, D-WF-06)**: motor de Workflow genérico, `entity_type = WEIGHT_DISTRIBUTION` (nuevo en `Workflow::ENTITY_TYPES`; la BD no tiene CHECK). Tres estados en `weight_distribution_statuses`: `DRAFT` "Borrador" (inicial), `CONFIRMED` "Confirmada" (**no final** desde la anulación) y `ANNULLED` "Anulada" (final). "Por distribuir" / "En borrador" no son estados: son DRAFT con `draft_saved_at` NULL o fijado. Workflow de sistema `WEIGHT_DISTRIBUTION` v1 PUBLISHED (`WeightDistributionStatusSeeder` + `WeightDistributionWorkflowSeeder`, en `DatabaseSeeder`): transiciones `DRAFT -> CONFIRMED` y `CONFIRMED -> ANNULLED`, ambas humanas con ADMINISTRADOR, LOGÍSTICA y OPERACIONES, y el `workflow_entity_bindings` (`weight_distributions`, `weight_distribution_status_id`, `weight_distribution_statuses`). Guardar borradores no es transición. **Flujo único**: `WEIGHT_DISTRIBUTION` está en `CLONE_UNSUPPORTED_ENTITY_TYPES` (igual que CONCILIATION) y el servicio resuelve siempre el workflow de sistema. Un CHECK no puede leer el código del catálogo, así que "`confirmed_at` va con CONFIRMED" lo verifica el servicio.
+    - **Modo (R3, Clarification 19)**, en `weight_distributions.mode`, deducido al crear: `SUBGESTOR` si la transportadora (`unload_receptions.tenant_organization_id`) tiene el rol de negocio SUBGESTOR activo, es distinta de la receptora y alguna línea tiene un generador distinto de ella; `AUTOMATIC` en los demás casos (autotransporte, gestor que recoge, transportador sin rol Subgestor). La AUTOMATIC se inserta DRAFT y se confirma en la misma transacción por `transitionAsSystem()` (sin revisión de rol, sin `confirmed_by_user_id`; `workflow_logs.source = 'system'` con `user_id` = quien disparó el cierre/acuerdo); en BD, CHECK `confirmed_by_user_id IS NULL OR mode = 'SUBGESTOR'`.
+    - **Anulación (R13, Clarification 21, FR-025; migración `2026_11_24_000001`)**: transición `CONFIRMED -> ANNULLED` con motivo obligatorio (`annulment_reason`, 1–2000) y `expected_version`. La fila conserva sus valores. El UNIQUE de `unload_reception_id` pasa a **UNIQUE parcial sobre la vigente** (`weight_distributions_current_reception_unique ... WHERE annulled_at IS NULL`) y los UNIQUE de grupos y líneas pasan a ser por distribución (`(weight_distribution_id, unload_reception_group_id)` y `(weight_distribution_id, unload_reception_group_item_id)`), porque la nueva reutiliza los mismos grupos y líneas de la 015. Tras el commit se despacha `PrepareWeightDistribution`: Readiness crea la nueva con el **modo vigente** y fija una sola vez `replaced_by_distribution_id` en la anulada. El trigger `weight_distributions_frozen` (reescrito) solo permite: un borrador sin anular/enlazar/ANNULLED; sobre una confirmada, (a) el UPDATE que la anula una vez cambiando solo estado, `annulled_*`, `annulment_reason`, `version`, `updated_at`; (b) después, fijar una vez `replaced_by_distribution_id` con una del mismo descargue. Líneas y grupos siguen congelados (`weight_distribution_lines_frozen` mira `confirmed_at`, que la anulada conserva). Rollback falla si ya hay anuladas. La spec de certificados bloqueará la anulación si hay certificado.
+    - **Permisos** (`PermissionSeeder`, `RolePermissionSeeder`): `weight_distributions.read` (prioridad 1), `weight_distributions.manage` (prioridad 2) y `weight_distributions.annul` (prioridad 3), para ADMINISTRADOR, LOGÍSTICA y OPERACIONES. `WeightDistributionPolicy` exige además ser la transportadora (la receptora solo consulta si la recepción es PLATFORM; staff con `read`) y, para gestionar, modo SUBGESTOR, estado DRAFT y un rol de la transición.
+    - **Base certificable (FR-022)**: las líneas (`weight_distribution_lines.quantity_kg`) de la distribución **CONFIRMED no anulada** del descargue. Al confirmar (servicio): ninguna `quantity_kg` NULL y, por grupo, Σ `quantity_kg` = `weight_distribution_groups.base_kg` (base `AGREED` = cantidad acordada de la conciliación de la 019, o `SCALE` = peso de báscula de la 015).
+    - **Correr al desplegar**: `WeightDistributionStatusSeeder` y `WeightDistributionWorkflowSeeder` (el primero corrige con `updateOrCreate` el `is_final` de CONFIRMED en bases ya sembradas), los permisos (`PermissionSeeder`, `RolePermissionSeeder`) y, después de los seeders, `php artisan weight-distributions:backfill --actor=<user id>` (obligatorio el actor; idempotente; prepara las distribuciones de las recepciones CLOSED sin distribución, R12).
 
 ## Convención de este documento
 
@@ -329,7 +337,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`; desde la spec 020, `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -653,6 +661,7 @@ CREATE TABLE certificates (
 
 -- conciliation_items: Detalle de residuos conciliados
 -- NO CREADA — pertenece a la distribución de pesos (spec siguiente). La spec 019 (research R1) no la construye: es por residuo y no aplica a la conciliación por grupo. DDL de diseño, sin migración.
+-- La spec 020 (research R1) TAMPOCO la usa: la distribución de pesos va en weight_distribution_groups/weight_distribution_lines, colgadas de unload_reception_groups/unload_reception_group_items (los grupos dentro de tolerancia no tienen conciliation_id). Ver punto 26.
 CREATE TABLE conciliation_items (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -3092,6 +3101,137 @@ CREATE TABLE reception_inspection_items (
   -- FK waste_id -> wastes.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK manifest_unload_item_id -> manifest_unload_items.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK photo_file_id -> files.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+
+-- weight_distribution_statuses: Estados de la distribución de pesos (NUEVO spec 020, migración 2026_11_23_000001; D-WF-06, research R2 y R13)
+CREATE TABLE weight_distribution_statuses (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  tenant_organization_id BIGINT NOT NULL,         -- catálogo BASE bajo la organización plataforma
+  code VARCHAR(50) NOT NULL,                      -- DRAFT | CONFIRMED | ANNULLED (catálogo del Workflow, entity_type WEIGHT_DISTRIBUTION)
+  name VARCHAR(100) NOT NULL,
+  description TEXT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 1,
+  is_initial BOOLEAN NOT NULL DEFAULT FALSE,
+  is_final BOOLEAN NOT NULL DEFAULT FALSE,
+  color_hex VARCHAR(7) NULL,
+  icon VARCHAR(100) NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  metadata JSONB NULL DEFAULT {},
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ NULL
+);
+  -- UNIQUE (tenant_organization_id, code)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- Mismas columnas que conciliation_statuses. weight_distributions.weight_distribution_status_id -> weight_distribution_statuses.id
+  -- Seed (WeightDistributionStatusSeeder, decisiones del usuario 2026-11-23 y 2026-11-24) — code/sort_order/is_initial/is_final:
+  --   DRAFT "Borrador" (1, initial) · CONFIRMED "Confirmada" (2, NO final desde la anulación) · ANNULLED "Anulada" (3, final). Ver punto 26.
+
+-- weight_distributions: Distribución de los pesos de un descargue cerrado entre los generadores (NUEVO spec 020, migraciones 2026_11_23_000002 y 2026_11_24_000001; CU-073.8, research R2, R3, R4, R6 y R13)
+CREATE TABLE weight_distributions (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  tenant_organization_id BIGINT NOT NULL,         -- = la transportadora
+  unload_reception_id BIGINT NOT NULL,            -- una VIGENTE por descargue (UNIQUE parcial, FR-004)
+  carrier_organization_id BIGINT NOT NULL,        -- = unload_receptions.tenant_organization_id (R3)
+  receiving_organization_id BIGINT NOT NULL,
+  mode VARCHAR(12) NOT NULL,                      -- SUBGESTOR | AUTOMATIC (R3)
+  weight_distribution_status_id BIGINT NOT NULL,  -- D-WF-06: gobernado por el motor de Workflow (entity_type WEIGHT_DISTRIBUTION)
+  structure_hash CHAR(64) NOT NULL,               -- huella de la matriz (R6)
+  version INTEGER NOT NULL DEFAULT 1,             -- concurrencia (expected_version)
+  draft_saved_at TIMESTAMPTZ NULL,                -- NULL = "Por distribuir"; fijado = "En borrador"
+  draft_saved_by BIGINT NULL,
+  confirmed_at TIMESTAMPTZ NULL,
+  confirmed_by_user_id BIGINT NULL,               -- NULL en AUTOMATIC
+  created_by_trigger_user_id BIGINT NULL,         -- quién disparó la creación (cierre, acuerdo o --actor del backfill)
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
+  annulled_at TIMESTAMPTZ NULL,                   -- migración 2026_11_24_000001 (FR-025)
+  annulled_by_user_id BIGINT NULL,
+  annulment_reason TEXT NULL,                     -- 1–2000 caracteres
+  replaced_by_distribution_id BIGINT NULL         -- la que se preparó después para el mismo descargue
+);
+  -- UNIQUE INDEX weight_distributions_current_reception_unique (unload_reception_id) WHERE annulled_at IS NULL -- reemplaza el UNIQUE simple de 2026_11_23_000002
+  -- INDEX (carrier_organization_id, weight_distribution_status_id); INDEX (receiving_organization_id); INDEX (unload_reception_id); INDEX (replaced_by_distribution_id)
+  -- CHECK weight_distributions_mode_check: mode IN ('SUBGESTOR','AUTOMATIC')
+  -- CHECK weight_distributions_confirmed_by_check: confirmed_by_user_id IS NULL OR mode = 'SUBGESTOR'
+  -- CHECK weight_distributions_annulment_check: annulled_at, annulled_by_user_id y annulment_reason van todos o ninguno
+  -- CHECK weight_distributions_annulment_reason_check: annulment_reason IS NULL OR (char_length(btrim(annulment_reason)) > 0 AND char_length(annulment_reason) <= 2000)
+  -- CHECK weight_distributions_annulled_confirmed_check: annulled_at IS NULL OR confirmed_at IS NOT NULL
+  -- CHECK weight_distributions_replaced_by_check: replaced_by_distribution_id IS NULL OR (annulled_at IS NOT NULL AND replaced_by_distribution_id <> id)
+  -- (servicio, no CHECK: confirmed_at NOT NULL <=> estado CONFIRMED/ANNULLED; el CHECK no lee el código del catálogo)
+  -- TRIGGER weight_distributions_frozen: BEFORE UPDATE, función weight_distributions_immutable() (versión de 2026_11_24_000001):
+  --   OLD.confirmed_at IS NULL -> se permite, salvo que NEW quede anulada, enlazada (replaced_by) o en ANNULLED (T058 A1)
+  --   confirmada -> solo (a) anularla una vez cambiando únicamente weight_distribution_status_id (a ANNULLED), annulled_*, annulment_reason, version, updated_at;
+  --   (b) ya anulada, fijar una vez replaced_by_distribution_id (desde NULL) con una del mismo unload_reception_id, cambiando solo eso y updated_at; lo demás -> excepción (FR-010, FR-025)
+  -- TRIGGER weight_distributions_no_delete: BEFORE DELETE -> excepción (FR-010)
+  -- FK tenant_organization_id, carrier_organization_id, receiving_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK unload_reception_id -> unload_receptions.id  ON DELETE RESTRICT
+  -- FK weight_distribution_status_id -> weight_distribution_statuses.id  ON DELETE RESTRICT
+  -- FK draft_saved_by, confirmed_by_user_id, created_by_trigger_user_id, annulled_by_user_id -> users.id  ON DELETE RESTRICT
+  -- FK replaced_by_distribution_id -> weight_distributions.id  ON DELETE RESTRICT
+
+-- weight_distribution_groups: Base congelada de cada grupo tratamiento + gestor de la distribución (NUEVO spec 020, migraciones 2026_11_23_000003 y 2026_11_24_000001; FR-001, research R1 y R4)
+CREATE TABLE weight_distribution_groups (
+  id BIGINT PK AUTOINCREMENT,
+  weight_distribution_id BIGINT NOT NULL,
+  unload_reception_group_id BIGINT NOT NULL,      -- grupo de la spec 015
+  base_kg DECIMAL(18,3) NOT NULL,                 -- Σ quantity_kg de sus líneas al confirmar
+  base_source VARCHAR(10) NOT NULL,               -- AGREED (cantidad acordada, spec 019) | SCALE (báscula, spec 015)
+  conciliation_id BIGINT NULL,                    -- obligatorio si AGREED
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE weight_distribution_groups_distribution_group_unique (weight_distribution_id, unload_reception_group_id) -- reemplaza el UNIQUE de unload_reception_group_id (2026_11_24_000001)
+  -- INDEX (weight_distribution_id); INDEX (unload_reception_group_id)
+  -- CHECK base_kg >= 0; CHECK base_source IN ('AGREED','SCALE')
+  -- CHECK weight_distribution_groups_agreed_conciliation_check: base_source <> 'AGREED' OR conciliation_id IS NOT NULL
+  -- TRIGGER weight_distribution_groups_frozen: BEFORE UPDATE OR DELETE -> excepción siempre (la base se escribe una vez al preparar, R4)
+  -- FK weight_distribution_id -> weight_distributions.id  ON DELETE CASCADE
+  -- FK unload_reception_group_id -> unload_reception_groups.id  ON DELETE RESTRICT
+  -- FK conciliation_id -> conciliations.id  ON DELETE RESTRICT
+
+-- weight_distribution_lines: Línea por servicio solicitado; base certificable (NUEVO spec 020, migraciones 2026_11_23_000004 y 2026_11_24_000001; FR-022, research R1, R5 y R6, Clarification 15)
+CREATE TABLE weight_distribution_lines (
+  id BIGINT PK AUTOINCREMENT,
+  weight_distribution_id BIGINT NOT NULL,
+  weight_distribution_group_id BIGINT NOT NULL,
+  unload_reception_group_item_id BIGINT NOT NULL, -- línea de la 015 -> servicio solicitado
+  generator_organization_id BIGINT NOT NULL,      -- denormalizado al crear (waste_service_requests.organization_id)
+  generator_branch_id BIGINT NOT NULL,            -- denormalizado (waste_service_requests.branch_id)
+  waste_id BIGINT NOT NULL,                       -- denormalizado (transport_schedule_items.waste_id)
+  suggested_kg DECIMAL(18,3) NOT NULL,            -- reparto sugerido por mayor resto (R5)
+  quantity_kg DECIMAL(18,3) NULL,                 -- borrador (NULL = celda vacía, FR-008); final al confirmar (NOT NULL exigido por el servicio, FR-009)
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE weight_distribution_lines_distribution_item_unique (weight_distribution_id, unload_reception_group_item_id) -- reemplaza el UNIQUE de unload_reception_group_item_id (2026_11_24_000001)
+  -- INDEX (weight_distribution_id); INDEX (weight_distribution_group_id); INDEX (unload_reception_group_item_id)
+  -- CHECK suggested_kg >= 0; CHECK quantity_kg IS NULL OR quantity_kg >= 0
+  -- TRIGGER weight_distribution_lines_frozen: BEFORE UPDATE OR DELETE -> excepción si la distribución tiene confirmed_at (también la anulada, que lo conserva) (FR-010)
+  -- (servicio, al confirmar: por grupo Σ quantity_kg = weight_distribution_groups.base_kg)
+  -- FK weight_distribution_id -> weight_distributions.id  ON DELETE CASCADE
+  -- FK weight_distribution_group_id -> weight_distribution_groups.id  ON DELETE RESTRICT
+  -- FK unload_reception_group_item_id -> unload_reception_group_items.id  ON DELETE RESTRICT
+  -- FK generator_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK generator_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK waste_id -> wastes.id  ON DELETE RESTRICT
+
+-- weight_distribution_imports: Registro de cada plantilla .xlsx cargada; el archivo no se guarda (NUEVO spec 020, migración 2026_11_23_000005; FR-014, FR-015, research R7)
+CREATE TABLE weight_distribution_imports (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  weight_distribution_id BIGINT NOT NULL,
+  uploaded_by BIGINT NOT NULL,
+  original_filename VARCHAR(255) NOT NULL,
+  file_sha256 CHAR(64) NOT NULL,
+  status VARCHAR(10) NOT NULL,                    -- ACCEPTED | REJECTED
+  error_count INTEGER NOT NULL DEFAULT 0,
+  errors JSONB NULL,                              -- los primeros 200: {row, column, header, code, message}
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at: solo inserción
+);
+  -- INDEX (weight_distribution_id)
+  -- CHECK status IN ('ACCEPTED','REJECTED')
+  -- TRIGGER weight_distribution_imports_append_only: BEFORE UPDATE OR DELETE -> excepción (R7)
+  -- FK weight_distribution_id -> weight_distributions.id  ON DELETE RESTRICT
+  -- FK uploaded_by -> users.id  ON DELETE RESTRICT
 
 -- weight_tickets: Ticket de pesaje de entrada/salida (CU-070)
 CREATE TABLE weight_tickets (

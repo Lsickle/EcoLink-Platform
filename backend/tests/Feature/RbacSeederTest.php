@@ -97,11 +97,12 @@ beforeEach(function () {
     $this->seed(RolePermissionSeeder::class);
 });
 
-test('siembra exactamente 140 permisos con los códigos exactos del catálogo', function () {
+test('siembra exactamente 143 permisos con los códigos exactos del catálogo', function () {
     // 136 desde la spec 014: + transport_routes.execute/.read_assigned/.void_checkpoint.
     // 137 desde la spec 015: + unload_receptions.weigh; 138: + organizations.update_unload_tolerance (US5; T029 lo renombró desde organizations.update).
     // 140 desde la spec 019: + conciliations.read/.manage.
-    expect(Permission::query()->count())->toBe(140);
+    // 142 desde la spec 020: + weight_distributions.read/.manage; 143 con la anulación (T055): + weight_distributions.annul.
+    expect(Permission::query()->count())->toBe(143);
 
     $expectedCodes = [
         'users.create', 'users.read', 'users.update', 'users.delete', 'users.activate', 'users.deactivate', 'users.reset-password',
@@ -156,6 +157,8 @@ test('siembra exactamente 140 permisos con los códigos exactos del catálogo', 
         'treatment_approvals.assign_delegated',
         // Spec 019 (R4): conciliación de pesos de descargue.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (R8): distribución de pesos de descargue.
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ];
 
     expect(Permission::query()->pluck('code')->sort()->values()->all())
@@ -239,6 +242,8 @@ test('OPERACIONES queda con wastes.*/treatment_approvals.read+create/relaciones 
         'contacts.read',
         // Spec 019 (R4): conciliación de pesos de descargue.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (R8): distribución de pesos de descargue.
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ])->sort()->values()->all());
 });
 
@@ -323,6 +328,8 @@ test('ADMINISTRADOR queda con todos los permisos de Usuarios, Roles, Permisos, A
         'treatment_approvals.assign_delegated',
         // Spec 019 (R4): conciliación de pesos de descargue.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (R8): distribución de pesos de descargue.
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ])->sort()->values()->all();
 
     expect($codes)->toBe($expected);
@@ -367,6 +374,8 @@ test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read 
         'service_requests.read', 'branches.read', 'geography.read',
         // Spec 019 (R4): conciliación de pesos de descargue.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (R8): distribución de pesos de descargue.
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ])->sort()->values()->all());
 });
 
@@ -413,18 +422,19 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     // Lo que LOGÍSTICA conserva sigue activo, y ADMINISTRADOR no pierde nada.
     expect($actor->hasPermission('unload_requests.create'))->toBeTrue()
         ->and($actor->hasPermission('manifest_unloads.sign'))->toBeTrue()
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(31);
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(34);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
 
     // 135 desde la spec 014: todo el catálogo menos transport_routes.read_assigned; 136 desde la 015 (+ unload_receptions.weigh); 137 (+ organizations.update_unload_tolerance).
-    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(139);
+    // 139 desde la spec 019 (+ conciliations.*); 142 desde la spec 020 (+ weight_distributions.read/.manage/.annul).
+    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(142);
 
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(35)
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(31);
+    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(38)
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(34);
 });
 
 /**
@@ -474,12 +484,13 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     }
 
     // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`; 31 desde la 015: + `unload_receptions.weigh`.
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(33);
+    // 36 desde la spec 020: + `weight_distributions.read`/`.manage`/`.annul`.
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(36);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
 
-    expect($administradorCodes)->toHaveCount(139)
+    expect($administradorCodes)->toHaveCount(142)
         ->and($administradorCodes)->toContain('generator_subgestor_relationships.create')
         ->and($administradorCodes)->toContain('generator_gestor_relationships.create');
 
@@ -487,8 +498,9 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     $this->seed(RolePermissionSeeder::class);
 
     // 32 filas / 30 activas desde la spec 009 (2026-11-07): + `branch_locations.read`; 33 / 31 desde la 015.
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(35)
-        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(33);
+    // 38 / 36 desde la spec 020.
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(38)
+        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(36);
 });
 
 test('ADMINISTRADOR queda con los permisos de auditoría (audit.read/audit.export) -- confirmado explícitamente por el usuario 2026-07-14', function () {
@@ -512,7 +524,7 @@ test('marca is_critical=true solo en los 5 permisos confirmados por el usuario (
     expect(Permission::query()->where('is_critical', true)->pluck('code')->sort()->values()->all())
         ->toBe(collect($expectedCritical)->sort()->values()->all());
 
-    expect(Permission::query()->where('is_critical', false)->count())->toBe(140 - count($expectedCritical));
+    expect(Permission::query()->where('is_critical', false)->count())->toBe(143 - count($expectedCritical));
 });
 
 test('los seeders son idempotentes (correr dos veces no duplica filas)', function () {
@@ -520,15 +532,15 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
     $this->seed(RoleSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    expect(Permission::query()->count())->toBe(140)
+    expect(Permission::query()->count())->toBe(143)
         ->and(Role::query()->count())->toBe(5)
-        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(139)
+        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(142)
         // 27 desde 2026-11-09: + `service_requests.read`/`branches.read`/`geography.read` (Calendario viejo).
-        // 29 desde la spec 014: + `transport_routes.execute`/`.void_checkpoint`; 31 desde la 019: + `conciliations.*`.
-        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(31)
+        // 29 desde la spec 014: + `transport_routes.execute`/`.void_checkpoint`; 31 desde la 019: + `conciliations.*`; 34 desde la 020: + `weight_distributions.*`.
+        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(34)
         ->and(Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail()->permissions()->count())->toBe(4)
-        // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`; 31 desde la 015: + `unload_receptions.weigh`; 33 desde la 019: + `conciliations.*`.
-        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(33)
+        // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`; 31 desde la 015: + `unload_receptions.weigh`; 33 desde la 019: + `conciliations.*`; 36 desde la 020: + `weight_distributions.*`.
+        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(36)
         ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(8);
 });
 

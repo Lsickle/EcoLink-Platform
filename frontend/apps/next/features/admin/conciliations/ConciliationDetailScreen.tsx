@@ -29,6 +29,7 @@ import type { ConciliationActor, ConciliationDetail, ConciliationTimelineEvent }
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { formatKg, groupTitle } from '../unload-receptions/receptionFormat'
+import { WeightDistributionBadge } from '../unload-receptions/WeightDistributionBadge'
 import { ConciliationComparisonTable, InfoField } from './ConciliationComparison'
 import { ConciliationProposalForm } from './ConciliationProposalForm'
 import {
@@ -182,6 +183,12 @@ export function ConciliationDetailScreen({ uuid }: { uuid: string }) {
             <InfoField label="Transportadora">{current.carrier_organization.name ?? '—'}</InfoField>
             <InfoField label="Receptora">{current.receiving_organization.name ?? '—'}</InfoField>
             <InfoField label="Pesado">{formatDateTime(current.group.weighed_at)}</InfoField>
+            {/* Spec 020 (T045, FR-023, FR-024, contracts §7): distribución del descargue. */}
+            {current.weight_distribution && (
+              <InfoField label="Distribución de pesos">
+                <WeightDistributionBadge distribution={current.weight_distribution} receptionUuid={current.reception.uuid} />
+              </InfoField>
+            )}
             {current.manifest_unload && (
               <InfoField label="Manifiesto de descargue">
                 <Link

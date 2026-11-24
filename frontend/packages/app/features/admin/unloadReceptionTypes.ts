@@ -2,6 +2,7 @@
 // totales (grupos tratamiento · gestor), su manifiesto de descargue (MDE) de
 // recorrido con firmas y PDF, la tolerancia y los pendientes de Logística.
 // Pesos en kg como string con 3 decimales (así los serializa el backend).
+import type { WeightDistributionSummary } from './weightDistributionTypes'
 
 export type UnloadReceptionStatus = 'OPEN' | 'DECLARED' | 'WEIGHED' | 'CLOSED'
 
@@ -106,6 +107,11 @@ export type UnloadReceptionCarrierPermissions = {
 
 type UnloadReceptionCommon = {
   id: number
+  /**
+   * Spec 020 (contracts §1b): uuid público de la recepción, para "Solicitar
+   * distribución" (`POST unload-receptions/{uuid}/weight-distribution`).
+   */
+  uuid: string
   status: UnloadReceptionStatus
   mode: UnloadReceptionMode
   version: number
@@ -117,6 +123,11 @@ type UnloadReceptionCommon = {
   weighed_at: string | null
   closed_at: string | null
   manifest_unload: UnloadReceptionManifestRef | null
+  /**
+   * Spec 020 (T043, contracts §7, FR-023): estado de la distribución de pesos
+   * del descargue. Opcional: ausente en respuestas anteriores a la 020.
+   */
+  weight_distribution?: WeightDistributionSummary | null
 }
 
 /** GET/POST `…/stops/{stop}/reception…` (contracts §1). */

@@ -5,6 +5,8 @@ import { UnloadReceptionDetailScreen } from './UnloadReceptionDetailScreen'
 import { plantReception } from './receptionTestFixtures'
 
 const fetchMock = vi.fn()
+const requestDistributionMock = vi.fn()
+const pushMock = vi.fn()
 const weighMock = vi.fn()
 const reweighMock = vi.fn()
 let permissions: string[] = []
@@ -18,6 +20,15 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
     reweighUnloadReception: (...args: unknown[]) => reweighMock(...args),
   }
 })
+
+vi.mock('app/features/admin/weightDistributionApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/weightDistributionApi')>()
+  return { ...actual, requestWeightDistribution: (...args: unknown[]) => requestDistributionMock(...args) }
+})
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: pushMock, replace: vi.fn(), refresh: vi.fn(), back: vi.fn() }),
+}))
 
 vi.mock('app/provider/auth', () => ({
   useRequireAuth: () => ({ isAuthorized: true, user: { id: 1, is_platform_staff: false, permissions }, isLoading: false }),
@@ -48,6 +59,8 @@ describe('UnloadReceptionDetailScreen (spec 015, T032)', () => {
     fetchMock.mockReset()
     weighMock.mockReset()
     reweighMock.mockReset()
+    requestDistributionMock.mockReset()
+    pushMock.mockReset()
   })
 
   test('muestra el recorrido, el vehículo, el conductor y la llegada en Bogotá', async () => {
@@ -207,5 +220,49 @@ describe('UnloadReceptionDetailScreen: kg con coma y corrección precargada (T03
     await waitFor(() =>
       expect(reweighMock).toHaveBeenCalledWith('5', { expectedVersion: 3, reason: 'Báscula descalibrada', groups: [{ id: 11, received_weight_kg: 350.25 }] })
     )
+  })
+
+  // Spec 020 (T045, FR-023, contracts §7): estado de la distribución del descargue.
+  test('spec 020: muestra la distribución de pesos con enlace si viene el uuid', async () => {
+    fetchMock.mockResolvedValue({
+      reception: { ...weighed, status: 'CLOSED', weight_distribution: { status: 'DRAFT', mode: 'SUBGESTOR', uuid: 'wd-1', can_request: false } },
+    })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText('Distribución de pesos')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Borrador' })).toHaveAttribute('href', '/admin/weight-distributions/wd-1')
+  })
+
+  test('spec 020: sin el campo no se muestra la distribución', async () => {
+    fetchMock.mockResolvedValue({ reception: weighed })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    await screen.findByText('REC-2026-0007')
+    expect(screen.queryByText('Distribución de pesos')).not.toBeInTheDocument()
+  })
+
+  test('spec 020 (§1b): con can_request ofrece "Solicitar distribución" con el uuid de la recepción y abre la matriz', async () => {
+    fetchMock.mockResolvedValue({
+      reception: { ...weighed, uuid: 'rec-uuid-5', status: 'CLOSED', weight_distribution: { status: 'NOT_PREPARED', mode: null, uuid: null, can_request: true } },
+    })
+    requestDistributionMock.mockResolvedValue({ uuid: 'wd-9' })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Solicitar distribución' }))
+    await waitFor(() => expect(requestDistributionMock).toHaveBeenCalledWith('rec-uuid-5'))
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/weight-distributions/wd-9'))
+  })
+
+  test('spec 020: sin can_request (la receptora) no ofrece "Solicitar distribución"', async () => {
+    fetchMock.mockResolvedValue({
+      reception: { ...weighed, uuid: 'rec-uuid-5', status: 'CLOSED', weight_distribution: { status: 'NOT_PREPARED', mode: null, uuid: null, can_request: false } },
+    })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText('Distribución de pesos')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Solicitar distribución' })).not.toBeInTheDocument()
+  })
+
+  test('spec 020: weight_distribution null (descargue sin cerrar) no rompe la pantalla', async () => {
+    fetchMock.mockResolvedValue({ reception: { ...weighed, weight_distribution: null } })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
+    expect(screen.queryByText('Distribución de pesos')).not.toBeInTheDocument()
   })
 })

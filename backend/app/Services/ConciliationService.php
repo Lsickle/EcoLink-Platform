@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\CodedConflict;
 use App\Exceptions\CodedUnprocessable;
+use App\Jobs\PrepareWeightDistribution;
 use App\Models\Conciliation;
 use App\Models\ConciliationProposal;
 use App\Models\ConciliationStatus;
@@ -165,6 +166,8 @@ class ConciliationService
         ]);
 
         self::audit($context, 'CONCILIATION_SINGLE_PARTY_AGREED', "Conciliación {$agreed->reference_number} registrada por una sola parte.", $actor, $agreed, $proposal, $fileIds);
+        // Spec 020 (T025, FR-024): la distribución se prepara después del commit.
+        PrepareWeightDistribution::dispatchAfterCommit($agreed->unload_reception_id, $actor->id);
 
         return [$agreed, $proposal];
     }
@@ -198,6 +201,8 @@ class ConciliationService
             ]);
 
             self::audit($context, 'CONCILIATION_AGREED', "Conciliación {$agreed->reference_number} acordada.", $actor, $agreed, $pending, []);
+            // Spec 020 (T025, FR-024): la distribución se prepara después del commit.
+            PrepareWeightDistribution::dispatchAfterCommit($agreed->unload_reception_id, $actor->id);
 
             return [$agreed, $pending];
         });

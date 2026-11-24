@@ -3,12 +3,16 @@
 namespace App\Services;
 
 use App\Exceptions\CodedUnprocessable;
+use App\Jobs\PrepareWeightDistribution;
+use App\Models\ManifestUnload;
 use App\Models\Organization;
 use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
+use App\Models\UnloadReceptionGroupItem;
 use App\Models\User;
+use App\Services\WeightDistribution\LargestRemainder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -36,7 +40,8 @@ use Illuminate\Validation\ValidationException;
  *   - `completeStop()`: el último paso común del cierre (US2 tras las firmas
  *     del MDE, US3 tras `external-close`): la recepción queda CLOSED, la UR
  *     toma lo recogido (`applyActualsForUnload`, como hacía "Descargado") y
- *     la parada pasa a UNLOADED.
+ *     la parada pasa a UNLOADED. Spec 020 (FR-024): despacha, después del
+ *     commit, el job `PrepareWeightDistribution` (la distribución de pesos).
  */
 final class UnloadReceptionService
 {
@@ -241,7 +246,7 @@ final class UnloadReceptionService
     {
         return DB::transaction(function () use ($reception, $expectedVersion, $reason, $groups, $actor) {
             $manifestId = UnloadReception::query()->whereKey($reception->id)->value('manifest_unload_id');
-            $manifest = $manifestId === null ? null : \App\Models\ManifestUnload::query()->whereKey($manifestId)->lockForUpdate()->first();
+            $manifest = $manifestId === null ? null : ManifestUnload::query()->whereKey($manifestId)->lockForUpdate()->first();
             $reception = UnloadReception::query()->whereKey($reception->id)->lockForUpdate()->firstOrFail();
 
             if ($reception->isClosed()) {
@@ -380,33 +385,18 @@ final class UnloadReceptionService
     private static function splitDeclared(UnloadReceptionGroup $group, string $declared): void
     {
         $items = $group->items()->orderBy('id')->get();
-        $total = bcmul((string) $group->loaded_weight_kg, '1000', 0);
         // Revisión spec 015 (hallazgo 3): lo declarado de más (residuos sin
         // peso) no se reparte entre los ítems con peso: bajan completos.
-        $target = bcmul(bccomp($declared, (string) $group->loaded_weight_kg, 3) === 1 ? (string) $group->loaded_weight_kg : $declared, '1000', 0);
-        $shares = [];
-        $assigned = '0';
-
-        foreach ($items->whereNotNull('loaded_weight_kg') as $item) {
-            $grams = bcmul((string) $item->loaded_weight_kg, '1000', 0);
-            $numerator = bcmul($target, $grams, 0);
-            $floor = bccomp($total, '0', 0) === 0 ? '0' : bcdiv($numerator, $total, 0);
-            $remainder = bccomp($total, '0', 0) === 0 ? '0' : bcmod($numerator, $total, 0);
-            $shares[$item->id] = ['grams' => $floor, 'remainder' => $remainder];
-            $assigned = bcadd($assigned, $floor, 0);
-        }
-
-        $left = (int) bcsub($target, $assigned, 0);
-        $order = array_keys($shares);
-        usort($order, fn (int $a, int $b) => bccomp($shares[$b]['remainder'], $shares[$a]['remainder'], 0) ?: $a <=> $b);
-
-        foreach (array_slice($order, 0, max(0, $left)) as $id) {
-            $shares[$id]['grams'] = bcadd($shares[$id]['grams'], '1', 0);
-        }
+        $target = bccomp($declared, (string) $group->loaded_weight_kg, 3) === 1 ? (string) $group->loaded_weight_kg : $declared;
+        // Spec 020 (research R5, T006): el mayor resto en gramos vive en
+        // `LargestRemainder`; los ítems sin peso no entran al reparto.
+        $shares = LargestRemainder::split($target, $items->whereNotNull('loaded_weight_kg')
+            ->mapWithKeys(fn (UnloadReceptionGroupItem $item) => [$item->id => (string) $item->loaded_weight_kg])
+            ->all());
 
         foreach ($items as $item) {
             $item->forceFill([
-                'unloaded_weight_kg' => isset($shares[$item->id]) ? bcdiv($shares[$item->id]['grams'], '1000', 3) : null,
+                'unloaded_weight_kg' => $shares[$item->id] ?? null,
             ])->save();
         }
     }
@@ -513,6 +503,11 @@ final class UnloadReceptionService
                 'version' => $reception->version + 1,
             ])->save();
             CollectionRouteEditor::refreshTotals($route, $actor, bumpVersion: true);
+
+            // Spec 020 (T025, FR-024, Clarification 20): solo se despacha la
+            // preparación de la distribución, después del commit; nunca corre
+            // dentro del cierre ni lo revierte.
+            PrepareWeightDistribution::dispatchAfterCommit($reception->id, $actor->id);
 
             return $reception->fresh();
         });

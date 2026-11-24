@@ -23,6 +23,7 @@ import {
   CalendarClockIcon,
   CalendarDaysIcon,
   CarFrontIcon,
+  ChartPieIcon,
   ClipboardCheckIcon,
   ClipboardListIcon,
   DropletsIcon,
@@ -423,6 +424,14 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/conciliations",
         icon: <HandshakeIcon />,
         permission: "conciliations.read",
+      },
+      // Spec 020 (T044, US4, FR-020): segundo paso de la cadena. Transportadora,
+      // receptora PLATFORM y staff (los dos últimos solo consultan).
+      {
+        title: "Distribución de pesos",
+        url: "/admin/weight-distributions",
+        icon: <ChartPieIcon />,
+        permission: "weight_distributions.read",
       },
     ],
   },

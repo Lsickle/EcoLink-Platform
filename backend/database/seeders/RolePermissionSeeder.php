@@ -76,6 +76,10 @@ class RolePermissionSeeder extends Seeder
         // Spec 019 (research R4, Clarification 8): conciliación de pesos de
         // descargue. `ConciliationPolicy` exige además ser parte del grupo.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (research R8): distribución de pesos de descargue.
+        // `WeightDistributionPolicy` exige además ser la transportadora.
+        // `.annul`: anular una confirmada (Clarification 21, FR-025).
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
     ];
@@ -202,6 +206,10 @@ class RolePermissionSeeder extends Seeder
         // Spec 019 (research R4, Clarification 8): conciliación de pesos de
         // descargue. `ConciliationPolicy` exige además ser parte del grupo.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (research R8): distribución de pesos de descargue.
+        // `WeightDistributionPolicy` exige además ser la transportadora.
+        // `.annul`: anular una confirmada (Clarification 21, FR-025).
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ];
 
     /**
@@ -314,6 +322,10 @@ class RolePermissionSeeder extends Seeder
         // Spec 019 (research R4, Clarification 8): conciliación de pesos de
         // descargue. `ConciliationPolicy` exige además ser parte del grupo.
         'conciliations.read', 'conciliations.manage',
+        // Spec 020 (research R8): distribución de pesos de descargue.
+        // `WeightDistributionPolicy` exige además ser la transportadora.
+        // `.annul`: anular una confirmada (Clarification 21, FR-025).
+        'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
     ];
 
     /**

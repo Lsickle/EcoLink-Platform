@@ -1,6 +1,7 @@
 // Spec 019 (T017, contracts/api.md §1–§6): conciliación de pesos de
 // descargue. Pesos en kg como string con 3 decimales y porcentajes con 2
 // (así los serializa el backend, igual que la spec 015).
+import type { WeightDistributionSummary } from './weightDistributionTypes'
 
 export type ConciliationStatus = 'OPEN' | 'AGREED'
 
@@ -150,6 +151,11 @@ export type ConciliationDetail = {
   agreed_by: ConciliationActor | null
   timeline: ConciliationTimelineEvent[]
   permissions: { can_accept: boolean; can_counter: boolean }
+  /**
+   * Spec 020 (T043, contracts §7, FR-023): distribución de pesos del descargue
+   * de esta conciliación. Opcional: ausente en respuestas anteriores a la 020.
+   */
+  weight_distribution?: WeightDistributionSummary | null
 }
 
 /** Respuesta de abrir (§3) y contraproponer (§6). */

@@ -21,6 +21,7 @@ import {
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { ConciliationBadge } from './ConciliationBadge'
+import { WeightDistributionBadge } from './WeightDistributionBadge'
 import {
   DECLARED_BY_CARRIER_LABEL,
   RECEPTION_STATUS_BADGE,
@@ -171,6 +172,14 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
           <InfoField label="Declarado">{formatDateTime(current.declared_at)}</InfoField>
           {current.weighed_at && <InfoField label="Pesado">{formatDateTime(current.weighed_at)}</InfoField>}
           {current.closed_at && <InfoField label="Cerrado">{formatDateTime(current.closed_at)}</InfoField>}
+          {/* Spec 020 (T045, FR-023, FR-024, contracts §1b/§7): "Solicitar distribución"
+              solo si el backend manda `can_request` (la receptora recibe false); al
+              solicitar, el botón abre la matriz. `null` = descargue sin cerrar. */}
+          {current.weight_distribution && (
+            <InfoField label="Distribución de pesos">
+              <WeightDistributionBadge distribution={current.weight_distribution} receptionUuid={current.uuid ?? null} />
+            </InfoField>
+          )}
           {manifest && (
             <InfoField label="Manifiesto de descargue">
               <span className="flex flex-wrap items-center gap-2">

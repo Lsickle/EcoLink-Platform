@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
  * Spec 015 (data-model §1, research R1 y R4): recepción de un punto de
@@ -132,6 +133,17 @@ class UnloadReception extends Model
     public function groups(): HasMany
     {
         return $this->hasMany(UnloadReceptionGroup::class);
+    }
+
+    /**
+     * Spec 020 (data-model §1 y §6, FR-004, FR-025): la distribución de pesos
+     * VIGENTE del descargue (a lo sumo una); las anuladas no cuentan, así que
+     * un descargue cuya única distribución está anulada queda "sin
+     * distribución" para Readiness, la bandeja, el resumen y el backfill.
+     */
+    public function weightDistribution(): HasOne
+    {
+        return $this->hasOne(WeightDistribution::class)->whereNull('annulled_at');
     }
 
     /** Spec 015 (US3, R7): comprobantes vigentes del gestor externo (`files`, polimórfico manual). */

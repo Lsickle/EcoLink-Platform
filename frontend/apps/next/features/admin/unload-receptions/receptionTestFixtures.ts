@@ -36,6 +36,7 @@ export function carrierGroup(overrides: Partial<UnloadReceptionGroup> = {}): Unl
 export function carrierReception(overrides: Partial<UnloadReception> = {}): UnloadReception {
   return {
     id: 5,
+    uuid: 'rec-uuid-5',
     status: 'OPEN',
     mode: 'PLATFORM',
     version: 1,
@@ -58,6 +59,7 @@ export function carrierReception(overrides: Partial<UnloadReception> = {}): Unlo
 export function plantReception(overrides: Partial<PlantUnloadReception> = {}): PlantUnloadReception {
   return {
     id: 5,
+    uuid: 'rec-uuid-5',
     status: 'DECLARED',
     mode: 'PLATFORM',
     version: 2,

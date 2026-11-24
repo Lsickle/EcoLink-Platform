@@ -44,6 +44,8 @@ class Workflow extends Model
         'WASTE', 'SERVICE', 'TRANSPORT', 'MANIFEST', 'CERTIFICATE',
         'CONCILIATION', 'TREATMENT', 'ORGANIZATION', 'BRANCH', 'CONTACT',
         'SCHEDULING', 'DOCUMENT',
+        // Spec 020 (research R2): distribución de pesos de descargue, flujo único.
+        'WEIGHT_DISTRIBUTION',
     ];
 
     protected function casts(): array

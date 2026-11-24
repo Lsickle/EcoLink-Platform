@@ -208,5 +208,11 @@ class DatabaseSeeder extends Seeder
         // RoleSeeder (roles de la transición). Se corre al desplegar.
         $this->call(ConciliationStatusSeeder::class);
         $this->call(ConciliationWorkflowSeeder::class);
+
+        // Spec 020 (research R2, D-WF-06): catálogo `weight_distribution_statuses`
+        // (DRAFT/CONFIRMED/ANNULLED) y workflow de sistema WEIGHT_DISTRIBUTION. Después
+        // de RoleSeeder (roles de la transición). Se corre al desplegar.
+        $this->call(WeightDistributionStatusSeeder::class);
+        $this->call(WeightDistributionWorkflowSeeder::class);
     }
 }

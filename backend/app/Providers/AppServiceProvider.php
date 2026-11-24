@@ -113,7 +113,7 @@ class AppServiceProvider extends ServiceProvider
         // Revisión de seguridad H9 (R10.8): sin prefijo propio, la limpieza de
         // `bulk-imports:purge-files` recorrería la raíz del bucket y podría ver
         // (y borrar) archivos de otros módulos si el bucket se comparte.
-        if (trim((string) config("{$disk}.root"), " /") === '') {
+        if (trim((string) config("{$disk}.root"), ' /') === '') {
             throw new RuntimeException('En producción BULK_IMPORT_PREFIX no puede estar vacío: el disco de la carga masiva necesita un prefijo propio en el bucket.');
         }
     }
@@ -360,6 +360,38 @@ class AppServiceProvider extends ServiceProvider
         // vigentes. Mismo criterio que `generator-bulk-import-template`.
         RateLimiter::for('waste-bulk-import-template', function (Request $request) {
             return Limit::perMinute(10)->by($request->user()?->id ?? $request->ip());
+        });
+
+        // Spec 020 H1 (revisión de seguridad T047, research R13): límites
+        // propios de la distribución de pesos, además de los 300/min de toda
+        // la API. La carga de la plantilla lee un .xlsx de hasta 2 MB: 10/min
+        // por usuario y 30/min por organización (todos sus usuarios); el 429
+        // sale antes del controlador, así que no deja fila en
+        // `weight_distribution_imports`. La plantilla se arma en cada descarga
+        // (10/min), "Solicitar distribución" prepara de forma síncrona (10/min)
+        // y anular despacha la preparación de una nueva (10/min). Criterio
+        // propio, no confirmado con negocio.
+        RateLimiter::for('weight-distribution-import', function (Request $request) {
+            $user = $request->user();
+
+            return [
+                Limit::perMinute(10)->by('user:'.($user?->id ?? $request->ip())),
+                Limit::perMinute(30)->by('organization:'.($user?->tenant_organization_id ?? 'user:'.($user?->id ?? $request->ip()))),
+            ];
+        });
+
+        foreach (['weight-distribution-template', 'weight-distribution-request'] as $limiter) {
+            RateLimiter::for($limiter, fn (Request $request) => Limit::perMinute(10)->by($request->user()?->id ?? $request->ip()));
+        }
+
+        // T058 A4: anular, además, 30/min por organización (como la importación).
+        RateLimiter::for('weight-distribution-annul', function (Request $request) {
+            $user = $request->user();
+
+            return [
+                Limit::perMinute(10)->by('user:'.($user?->id ?? $request->ip())),
+                Limit::perMinute(30)->by('organization:'.($user?->tenant_organization_id ?? 'user:'.($user?->id ?? $request->ip()))),
+            ];
         });
 
         // Spec 012b (contracts "Nuevos rate limiters"): protegen el endpoint

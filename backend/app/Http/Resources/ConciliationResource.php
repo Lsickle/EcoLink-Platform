@@ -8,6 +8,7 @@ use App\Models\File;
 use App\Models\Organization;
 use App\Models\User;
 use App\Policies\ConciliationPolicy;
+use App\Services\WeightDistribution\WeightDistributionSummary;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -23,6 +24,8 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *   - `timeline` (FR-018) se arma con las propuestas y el acuerdo: OPENED
  *     (propuesta #1), COUNTERED (las siguientes) y AGREED. En una sola parte
  *     es un único SINGLE_PARTY_AGREED (reservado para T027).
+ *   - `weight_distribution` (spec 020, contracts §7): estado de la
+ *     distribución del descargue (`WeightDistributionSummary`).
  *   - `permissions` (`can_accept`, `can_counter`): solo si la conciliación
  *     sigue abierta y `ConciliationPolicy::act()` (con el turno) lo permite.
  *
@@ -38,7 +41,7 @@ class ConciliationResource extends JsonResource
         'group:id,treatment_id,gestor_organization_id',
         'group.treatment:id,name',
         'group.gestorOrganization:id,legal_name',
-        'reception:id,uuid,receiving_branch_id,mode,weighed_at',
+        'reception:id,uuid,receiving_branch_id,mode,weighed_at,status,tenant_organization_id,receiving_organization_id',
         'reception.receivingBranch:id,name',
         'route:id,route_code',
         'manifestUnload:id,manifest_number',
@@ -60,7 +63,8 @@ class ConciliationResource extends JsonResource
 
     public static function loadFor(Conciliation $conciliation): Conciliation
     {
-        return $conciliation->load(self::RELATIONS);
+        // Spec 020 (T042, contracts §7): estado de la distribución del descargue.
+        return $conciliation->load([...self::RELATIONS, ...WeightDistributionSummary::receptionRelationsUnder('reception')]);
     }
 
     /**
@@ -126,6 +130,10 @@ class ConciliationResource extends JsonResource
             'agreed_by' => self::party($conciliation->agreedByUser, $conciliation->agreedByOrganization),
             'timeline' => self::timeline($conciliation),
             'permissions' => self::permissions($conciliation, $request->user()),
+            // Spec 020 (US4, T042, contracts §7, FR-023).
+            'weight_distribution' => $conciliation->reception === null || $request->user() === null
+                ? null
+                : WeightDistributionSummary::for($conciliation->reception, $request->user()),
         ];
     }
 

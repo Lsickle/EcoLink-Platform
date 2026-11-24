@@ -1,6 +1,7 @@
 <?php
 
 use App\Services\Spreadsheets\SafeXlsxReader;
+use App\Services\Spreadsheets\UncachedFormula;
 use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\RichText\RichText;
@@ -176,3 +177,65 @@ test('spec 001 FR-001 assertReadable rechaza lo mismo que read() y con el mismo 
     expect(sxrValidationMessage(fn () => SafeXlsxReader::assertReadable($path, 'Captura')))
         ->toBe(sxrValidationMessage(fn () => SafeXlsxReader::read($path, 'Captura', 1, 10)));
 })->with(['no es xlsx', 'sin la hoja', 'zip bomb']);
+
+// ---- Spec 020 (T028, research R7, Clarification 18): valores guardados de las fórmulas ----
+
+/** Un .xlsx con una fórmula; `$withCachedValues` = el escritor guarda el valor calculado (como Excel). */
+function sxrFormulaFile(bool $withCachedValues): string
+{
+    $spreadsheet = new Spreadsheet;
+    $sheet = $spreadsheet->getActiveSheet()->setTitle('Captura');
+    $sheet->setCellValue('A1', 'cantidad');
+    $sheet->setCellValue('A2', 12.5);
+    $sheet->setCellValue('A3', '=A2*2');
+    $sheet->setCellValueExplicit('A4', 'texto', DataType::TYPE_STRING);
+
+    $path = tempnam(sys_get_temp_dir(), 'sxr').'.xlsx';
+    $writer = new Xlsx($spreadsheet);
+    $writer->setPreCalculateFormulas($withCachedValues);
+    $writer->save($path);
+
+    return $path;
+}
+
+test('spec 020 R7: con cachedFormulaValues, una fórmula llega con el valor que guardó la hoja de cálculo', function () {
+    $rows = SafeXlsxReader::read(sxrFormulaFile(true), 'Captura', 1, 10, cachedFormulaValues: true);
+
+    expect($rows[3][0])->toEqual(25)
+        ->and($rows[2][0])->toEqual(12.5)
+        ->and($rows[4][0])->toBe('texto');
+});
+
+test('spec 020 R7: con cachedFormulaValues nunca se calcula; sin valor guardado llega el marcador', function () {
+    $rows = SafeXlsxReader::read(sxrFormulaFile(false), 'Captura', 1, 10, cachedFormulaValues: true);
+
+    expect($rows[3][0])->toBeInstanceOf(UncachedFormula::class);
+});
+
+test('spec 020 R7: sin la opción, la fórmula sigue llegando como su texto (specs 001/018)', function () {
+    expect(SafeXlsxReader::read(sxrFormulaFile(true), 'Captura', 1, 10)[3][0])->toBe('=A2*2');
+});
+
+test('spec 020 R7: dimensions() da las filas y columnas de la hoja sin cargar celdas, con los mismos controles', function () {
+    $path = sxrFile(['Captura' => [1 => [1 => 'a'], 7 => [4 => 'x']]]);
+
+    expect(SafeXlsxReader::dimensions($path, 'Captura'))->toBe(['rows' => 7, 'columns' => 4])
+        ->and(sxrValidationMessage(fn () => SafeXlsxReader::dimensions($path, 'Otra')))
+        ->toBe('El archivo no tiene la hoja "Otra". Descarga la plantilla y llénala ahí.');
+});
+
+// ---- Spec 020 (T048, FR-007): número de celda como decimal de 15 cifras ----
+
+test('spec 020 T048: numberToDecimal da 15 cifras significativas sin notación científica', function () {
+    expect(SafeXlsxReader::numberToDecimal(123456789012.345))->toBe('123456789012.345')
+        ->and(SafeXlsxReader::numberToDecimal(123456789.123))->toBe('123456789.123')
+        ->and(SafeXlsxReader::numberToDecimal(0.1 + 0.2))->toBe('0.3')
+        ->and(SafeXlsxReader::numberToDecimal(1e15))->toBe('1000000000000000')
+        ->and(SafeXlsxReader::numberToDecimal(1.5e-5))->toBe('0.000015')
+        ->and(SafeXlsxReader::numberToDecimal(-12.3456))->toBe('-12.3456')
+        ->and(SafeXlsxReader::numberToDecimal(25.0))->toBe('25')
+        ->and(SafeXlsxReader::numberToDecimal(0.0))->toBe('0')
+        ->and(SafeXlsxReader::numberToDecimal(42))->toBe('42')
+        ->and(SafeXlsxReader::numberToDecimal(INF))->toBeNull()
+        ->and(SafeXlsxReader::numberToDecimal(NAN))->toBeNull();
+});

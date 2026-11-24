@@ -113,4 +113,16 @@ describe('sidebar-nav', () => {
       businessRoles: ['GESTOR', 'SUBGESTOR'],
     })
   })
+
+  // Spec 020 (T044, US4, FR-020): la bandeja de distribución va en Certificados,
+  // después de "Conciliación de pesos" (cadena conciliación -> distribución -> certificado).
+  test('"Distribución de pesos" está en Certificados con weight_distributions.read, después de la conciliación', () => {
+    const certificates = sidebarModuleGroups.find((group) => group.code === 'CERTIFICADOS')
+    const urls = certificates?.items.map((item) => item.url) ?? []
+    expect(certificates?.items.find((item) => item.url === '/admin/weight-distributions')).toMatchObject({
+      title: 'Distribución de pesos',
+      permission: 'weight_distributions.read',
+    })
+    expect(urls.indexOf('/admin/weight-distributions')).toBe(urls.indexOf('/admin/conciliations') + 1)
+  })
 })

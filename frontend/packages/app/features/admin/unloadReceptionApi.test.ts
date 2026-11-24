@@ -4,6 +4,7 @@ import {
   externalCloseUnloadReception,
   fetchPendingUnloadGroups,
   fetchMyUnloadTolerances,
+  fetchPlantUnloadReception,
   fetchStopUnloadReception,
   fetchUnloadReceptions,
   receptionRejectionOf,
@@ -13,6 +14,7 @@ import {
   weighUnloadReception,
 } from './api'
 import { ApiValidationError } from '../../lib/api-client'
+import type { PlantUnloadReception } from './unloadReceptionTypes'
 
 function fakeResponse(status: number, body: unknown = {}) {
   return { ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) }
@@ -37,6 +39,19 @@ describe('cliente de la recepción por totales (spec 015)', () => {
     const parsed = new URL(String(url))
     return { path: parsed.pathname, search: parsed.searchParams, init: init as RequestInit }
   }
+
+  // Spec 020 (T043, contracts §7): la recepción trae el estado de su distribución.
+  test('spec 020: weight_distribution de la recepción llega tal cual', async () => {
+    const weightDistribution: NonNullable<PlantUnloadReception['weight_distribution']> = {
+      status: 'NOT_PREPARED',
+      mode: 'SUBGESTOR',
+      uuid: null,
+      can_request: true,
+    }
+    fetchMock.mockResolvedValue(fakeResponse(200, { reception: { id: 5, weight_distribution: weightDistribution } }))
+    const { reception } = await fetchPlantUnloadReception(5)
+    expect(reception.weight_distribution).toEqual(weightDistribution)
+  })
 
   test('GET de la recepción del punto', async () => {
     await fetchStopUnloadReception(9, 31)

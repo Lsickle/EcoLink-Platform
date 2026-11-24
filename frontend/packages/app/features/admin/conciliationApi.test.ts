@@ -10,6 +10,7 @@ import {
   openConciliation,
 } from './conciliationApi'
 import { ApiValidationError, ConflictError } from '../../lib/api-client'
+import type { ConciliationDetail } from './conciliationTypes'
 
 function fakeResponse(status: number, body: unknown = {}) {
   return { ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body), headers: new Headers() }
@@ -134,6 +135,18 @@ describe('cliente de la conciliación de pesos (spec 019)', () => {
   test('§4 detalle: GET por uuid y desempaqueta data', async () => {
     await expect(getConciliation('c-1')).resolves.toEqual(detail)
     expect(lastCall().path).toBe('/api/admin/conciliations/c-1')
+  })
+
+  // Spec 020 (T043, contracts §7): el descargue de la conciliación trae su distribución.
+  test('spec 020: weight_distribution del detalle llega tal cual', async () => {
+    const weightDistribution: NonNullable<ConciliationDetail['weight_distribution']> = {
+      status: 'CONFIRMED',
+      mode: 'AUTOMATIC',
+      uuid: 'wd-9',
+      can_request: false,
+    }
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: { ...detail, weight_distribution: weightDistribution } }))
+    expect((await getConciliation('c-1')).weight_distribution).toEqual(weightDistribution)
   })
 
   test('§5 aceptar: POST con proposal_uuid', async () => {
