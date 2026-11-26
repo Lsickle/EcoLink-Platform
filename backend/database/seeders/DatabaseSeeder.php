@@ -214,5 +214,11 @@ class DatabaseSeeder extends Seeder
         // de RoleSeeder (roles de la transición). Se corre al desplegar.
         $this->call(WeightDistributionStatusSeeder::class);
         $this->call(WeightDistributionWorkflowSeeder::class);
+
+        // Spec 021 (research R6, D-WF-06): catálogo `certificate_statuses`
+        // (DRAFT/ISSUED/REVOKED) y workflow de sistema CERTIFICATE. Después
+        // de RoleSeeder (roles de la transición). Se corre al desplegar.
+        $this->call(CertificateStatusSeeder::class);
+        $this->call(CertificateWorkflowSeeder::class);
     }
 }

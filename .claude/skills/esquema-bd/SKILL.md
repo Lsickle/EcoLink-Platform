@@ -323,10 +323,23 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Desvío aprobado: `conciliation_items` no se crea** (research R1): su DDL es por residuo y exige `conciliation_id`, pero los grupos dentro de tolerancia no tienen conciliación. Las líneas (`weight_distribution_lines`) cuelgan de `unload_reception_group_items` y las bases (`weight_distribution_groups`) de `unload_reception_groups`. `unload_reception_group_items.unloaded_weight_kg` (estimado de la 015) no se toca. Generador, sede y residuo de cada línea se denormalizan al crear por la cadena `unload_reception_group_items.transport_schedule_item_id` -> `transport_schedule_items.waste_service_request_item_id` -> `waste_service_request_items.service_request_id` -> `waste_service_requests.organization_id`/`branch_id`; `waste_id = transport_schedule_items.waste_id` (el servicio que solicitó el generador, Clarification 15). Cantidades en kg `DECIMAL(18,3)`, calculadas en gramos enteros (bcmath); la sugerencia es por mayor resto (R5).
     - **Estado (R2, R13, D-WF-06)**: motor de Workflow genérico, `entity_type = WEIGHT_DISTRIBUTION` (nuevo en `Workflow::ENTITY_TYPES`; la BD no tiene CHECK). Tres estados en `weight_distribution_statuses`: `DRAFT` "Borrador" (inicial), `CONFIRMED` "Confirmada" (**no final** desde la anulación) y `ANNULLED` "Anulada" (final). "Por distribuir" / "En borrador" no son estados: son DRAFT con `draft_saved_at` NULL o fijado. Workflow de sistema `WEIGHT_DISTRIBUTION` v1 PUBLISHED (`WeightDistributionStatusSeeder` + `WeightDistributionWorkflowSeeder`, en `DatabaseSeeder`): transiciones `DRAFT -> CONFIRMED` y `CONFIRMED -> ANNULLED`, ambas humanas con ADMINISTRADOR, LOGÍSTICA y OPERACIONES, y el `workflow_entity_bindings` (`weight_distributions`, `weight_distribution_status_id`, `weight_distribution_statuses`). Guardar borradores no es transición. **Flujo único**: `WEIGHT_DISTRIBUTION` está en `CLONE_UNSUPPORTED_ENTITY_TYPES` (igual que CONCILIATION) y el servicio resuelve siempre el workflow de sistema. Un CHECK no puede leer el código del catálogo, así que "`confirmed_at` va con CONFIRMED" lo verifica el servicio.
     - **Modo (R3, Clarification 19)**, en `weight_distributions.mode`, deducido al crear: `SUBGESTOR` si la transportadora (`unload_receptions.tenant_organization_id`) tiene el rol de negocio SUBGESTOR activo, es distinta de la receptora y alguna línea tiene un generador distinto de ella; `AUTOMATIC` en los demás casos (autotransporte, gestor que recoge, transportador sin rol Subgestor). La AUTOMATIC se inserta DRAFT y se confirma en la misma transacción por `transitionAsSystem()` (sin revisión de rol, sin `confirmed_by_user_id`; `workflow_logs.source = 'system'` con `user_id` = quien disparó el cierre/acuerdo); en BD, CHECK `confirmed_by_user_id IS NULL OR mode = 'SUBGESTOR'`.
-    - **Anulación (R13, Clarification 21, FR-025; migración `2026_11_24_000001`)**: transición `CONFIRMED -> ANNULLED` con motivo obligatorio (`annulment_reason`, 1–2000) y `expected_version`. La fila conserva sus valores. El UNIQUE de `unload_reception_id` pasa a **UNIQUE parcial sobre la vigente** (`weight_distributions_current_reception_unique ... WHERE annulled_at IS NULL`) y los UNIQUE de grupos y líneas pasan a ser por distribución (`(weight_distribution_id, unload_reception_group_id)` y `(weight_distribution_id, unload_reception_group_item_id)`), porque la nueva reutiliza los mismos grupos y líneas de la 015. Tras el commit se despacha `PrepareWeightDistribution`: Readiness crea la nueva con el **modo vigente** y fija una sola vez `replaced_by_distribution_id` en la anulada. El trigger `weight_distributions_frozen` (reescrito) solo permite: un borrador sin anular/enlazar/ANNULLED; sobre una confirmada, (a) el UPDATE que la anula una vez cambiando solo estado, `annulled_*`, `annulment_reason`, `version`, `updated_at`; (b) después, fijar una vez `replaced_by_distribution_id` con una del mismo descargue. Líneas y grupos siguen congelados (`weight_distribution_lines_frozen` mira `confirmed_at`, que la anulada conserva). Rollback falla si ya hay anuladas. La spec de certificados bloqueará la anulación si hay certificado.
+    - **Anulación (R13, Clarification 21, FR-025; migración `2026_11_24_000001`)**: transición `CONFIRMED -> ANNULLED` con motivo obligatorio (`annulment_reason`, 1–2000) y `expected_version`. La fila conserva sus valores. El UNIQUE de `unload_reception_id` pasa a **UNIQUE parcial sobre la vigente** (`weight_distributions_current_reception_unique ... WHERE annulled_at IS NULL`) y los UNIQUE de grupos y líneas pasan a ser por distribución (`(weight_distribution_id, unload_reception_group_id)` y `(weight_distribution_id, unload_reception_group_item_id)`), porque la nueva reutiliza los mismos grupos y líneas de la 015. Tras el commit se despacha `PrepareWeightDistribution`: Readiness crea la nueva con el **modo vigente** y fija una sola vez `replaced_by_distribution_id` en la anulada. El trigger `weight_distributions_frozen` (reescrito) solo permite: un borrador sin anular/enlazar/ANNULLED; sobre una confirmada, (a) el UPDATE que la anula una vez cambiando solo estado, `annulled_*`, `annulment_reason`, `version`, `updated_at`; (b) después, fijar una vez `replaced_by_distribution_id` con una del mismo descargue. Líneas y grupos siguen congelados (`weight_distribution_lines_frozen` mira `confirmed_at`, que la anulada conserva). Rollback falla si ya hay anuladas. Desde la spec 021 (ECO-441), la anulación se rechaza con 422 `CERTIFIED` si la distribución respalda un certificado emitido vigente (servicio + trigger `weight_distributions_not_certified`); ver punto 27.
     - **Permisos** (`PermissionSeeder`, `RolePermissionSeeder`): `weight_distributions.read` (prioridad 1), `weight_distributions.manage` (prioridad 2) y `weight_distributions.annul` (prioridad 3), para ADMINISTRADOR, LOGÍSTICA y OPERACIONES. `WeightDistributionPolicy` exige además ser la transportadora (la receptora solo consulta si la recepción es PLATFORM; staff con `read`) y, para gestionar, modo SUBGESTOR, estado DRAFT y un rol de la transición.
     - **Base certificable (FR-022)**: las líneas (`weight_distribution_lines.quantity_kg`) de la distribución **CONFIRMED no anulada** del descargue. Al confirmar (servicio): ninguna `quantity_kg` NULL y, por grupo, Σ `quantity_kg` = `weight_distribution_groups.base_kg` (base `AGREED` = cantidad acordada de la conciliación de la 019, o `SCALE` = peso de báscula de la 015).
     - **Correr al desplegar**: `WeightDistributionStatusSeeder` y `WeightDistributionWorkflowSeeder` (el primero corrige con `updateOrCreate` el `is_final` de CONFIRMED en bases ya sembradas), los permisos (`PermissionSeeder`, `RolePermissionSeeder`) y, después de los seeders, `php artisan weight-distributions:backfill --actor=<user id>` (obligatorio el actor; idempotente; prepara las distribuciones de las recepciones CLOSED sin distribución, R12).
+27. **Spec 021 — Certificados de tratamiento y disposición** (2026-11-25, `specs/021-certificados/data-model.md`, research R1–R14, D-WF-06, D-CER-04, D-CER-05, ECO-441). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_25_000001` a `000007` (tablas nuevas), `000008` (`document_sequences` y trigger en `weight_distributions`) y `000009` (trigger de emisión, revisión de seguridad T042 H1), todas aditivas. `certificate_statuses` y `certificates` (reemplazan el DDL documentado) y `certificate_items`, `certificate_item_sources`, `certificate_delivery_events`, `certificate_downloads`, `certificate_verifications` y `third_party_certificates` (nuevas) ya están en sus bloques `CREATE TABLE`, con el estado final tras todas las migraciones. Ninguna columna nueva en tablas existentes. Aquí lo que solo vive en prosa:
+    - **Desvío aprobado del DDL documentado de `certificates`** (research R1, Clarifications 1 y 5): **sin `waste_treatment_execution_id`** (el módulo Tratamientos no existe). Un certificado **por solicitud de servicio y gestor emisor**: ancla `service_request_id` + `gestor_organization_id` (`tenant_organization_id` = gestor emisor), con UNIQUE parcial `certificates_current_unique ... WHERE is_current` (FR-003). Sus residuos van en `certificate_items` (uno por `waste_id`) y cada residuo se enlaza a las `weight_distribution_lines` confirmadas que suma (`certificate_item_sources`, con el `waste_service_request_item_id`). Se eliminan `file_id` (-> `pdf_file_id` + `signature_file_id`), `certificate_type`, `title`, `description`, `parent_certificate_id`, `is_current_version` (-> `is_current`), `is_signed`/`signed_at`/`digital_signature_hash` (-> `signed_by_user_id`, `signer_*`, `signature_sha256`, `signed_content_hash`, `pdf_sha256`, `signed_ip`, `signed_user_agent`), `delivered_*`/`acknowledged_at` (-> `delivery_status` + `made_available_*` + `certificate_delivery_events`), `is_revoked` (-> `revoked_at`/`revoked_by_user_id`), `observations`, `is_active`, `metadata` y `deleted_at` (no se desactiva; solo se borra un borrador). `issued_at NOT NULL DEFAULT now()` -> NULL hasta emitir; `certificate_code VARCHAR(100) NOT NULL` -> `VARCHAR(20) NULL`. CER-30 queda resuelto con "revoke" (`certificates.revoke`).
+    - **Desvío aprobado de `certificate_statuses`** (data-model §0, R6): no usa la variante documentada `system_code/display_name/sequence_order/is_*_status/...` (CER-20) sino la forma de `weight_distribution_statuses` (`code/name/sort_order/is_initial/is_final`, catálogo BASE bajo la organización plataforma, UNIQUE (`tenant_organization_id`, `code`)). El hallazgo D-S15 (punto de Solicitudes) que la cita como ejemplo de la variante (b) queda desactualizado para esta tabla.
+    - **Estado (R6, D-WF-06)**: motor de Workflow genérico, `entity_type = CERTIFICATE` (ya estaba en `Workflow::ENTITY_TYPES`). Tres estados: `DRAFT` "Borrador" (inicial), `ISSUED` "Emitido" y `REVOKED` "Revocado" (final). "Vencido" no es estado (`expires_at < now()`). Workflow de sistema `CERTIFICATE` v1 PUBLISHED (`CertificateStatusSeeder` + `CertificateWorkflowSeeder`, en `DatabaseSeeder`): transiciones humanas `DRAFT -> ISSUED` (firmar y emitir: ADMINISTRADOR, OPERACIONES y TECNICO_AMBIENTAL; Clarification 9, FR-007) e `ISSUED -> REVOKED` (ADMINISTRADOR; Clarification 18, FR-020, D-CER-04), y el `workflow_entity_bindings` (`certificates`, `certificate_status_id`, `certificate_statuses`). El ADMINISTRADOR de EcoLink pasa la misma transición; `CertificatePolicy` decide el alcance (el del gestor emisor revoca lo suyo, el de EcoLink cualquiera), sin la columna `requires_platform_tenant` del DDL documentado. **Flujo único**: `CERTIFICATE` está en `CLONE_UNSUPPORTED_ENTITY_TYPES` (como CONCILIATION y WEIGHT_DISTRIBUTION) y el servicio resuelve siempre el workflow de sistema. Guardar el borrador y la entrega no son transiciones.
+    - **Versiones (R6)**: al revocar, `is_current` pasa a false y se prepara un nuevo DRAFT con `replaces_certificate_id` y `version_number + 1`. Al anular una distribución, el borrador ligado (sin número ni PDF) se **borra** en la misma transacción (auditoría `CERTIFICATE_DRAFT_DISCARDED`) y se regenera con la nueva.
+    - **Entrega fuera del motor (Clarification 7)**: `certificates.delivery_status` ∈ `AVAILABLE`, `PENDING_ENABLEMENT`, `RETAINED`, `CORRECTION_REQUESTED` (NULL en borrador). Sin Subgestor, al emitir pasa a AVAILABLE; con Subgestor, a PENDING_ENABLEMENT, y sus acciones (habilitar, retener, pedir corrección) y la respuesta del gestor quedan en `certificate_delivery_events` (FR-014, FR-015).
+    - **Numeración global (R7, FR-008, Clarification 11)**: `CER-{año}-{000001}` con `DocumentSequence::next(<organización plataforma>, 'CERTIFICATE', <año America/Bogota>)` dentro de la transacción de emisión; una sola serie para todos los gestores. El CHECK de `document_sequences.sequence_code` admite `CERTIFICATE` (migración `000008`). Un fallo al renderizar revierte la emisión y no consume número.
+    - **Token de verificación (R9)**: 32 bytes aleatorios en base64url, impreso en el QR con la URL `{FRONTEND_URL}/verificar/{token}`. En la base, `verification_token_hash = sha256(token)` (UNIQUE, para buscar) y `verification_token_encrypted` (cifrado con la clave de la aplicación, solo para el enlace "Ver la versión vigente" de un certificado reemplazado). Ruta pública `GET /api/public/certificates/verify/{token}` fuera de `auth:sanctum`, limitador `certificate-verify` por IP (30/min y 300/h, solo en caché); cada consulta queda en `certificate_verifications` **sin IP ni user agent** (Clarification 17, RN-CER-028).
+    - **Triggers**: inmutabilidad de lo emitido (`certificates_immutable`, `certificates_no_delete_issued`, `certificate_items_frozen`, `certificate_item_sources_frozen`; FR-009, D-CER-05); solo inserción en `certificate_delivery_events`, `certificate_downloads` y `certificate_verifications`; `third_party_certificates_guard`. **ECO-441** (R13, FR-022, migración `000008`): `weight_distributions_not_certified` (BEFORE UPDATE en `weight_distributions`) impide anular una distribución cuyas líneas están en `certificate_item_sources` de un certificado con `issued_at` y sin `revoked_at`; con solo un borrador, la anulación sigue. Defensa en profundidad de `WeightDistributionService::assertNotCertified()` (422 `CERTIFIED`). **`certificates_issue_requires_confirmed_sources`** (migración `000009`): al emitir, rechaza si alguna fuente pertenece a una distribución sin confirmar, anulada o fuera de CONFIRMED (defensa de `CertificateService::issue()`, `SOURCES_NOT_CONFIRMED`). Ambos leen `annulled_at` por `to_jsonb` porque el rollback de `2026_11_24_000001` quita la columna.
+    - **`files`**: `entity_type` nuevo `CERTIFICATE` (disco `manifests`) con categorías `CERTIFICATE_PDF` y `SIGNATURE`; `entity_type` y categoría `THIRD_PARTY_CERTIFICATE` para el PDF del gestor externo (≤ 10 MB), que `FileController` no sirve: se descarga por `ThirdPartyCertificateController`. Cada descarga del PDF propio queda en `certificate_downloads` (FR-019, RN-136).
+    - **Retención 5 años (FR-030)**: `expires_at = retain_until = issued_at + 5 años` (servicio); `certificates_no_delete_issued` impide borrar un emitido. RTX-003 sigue pendiente para manifiestos; no aplica aquí.
+    - **Permisos** (`PermissionSeeder`, `RolePermissionSeeder`; research R10, Clarification 20, FR-028; cierra CER-28): `certificates.read` (prioridad 1), `certificates.manage` (prioridad 2) y `certificates.revoke` (prioridad 3). ADMINISTRADOR los tres; LOGÍSTICA, OPERACIONES y TECNICO_AMBIENTAL `read` y `manage` (sin `revoke`). `CertificatePolicy` exige además la perspectiva (gestor emisor, Subgestor, generador o su matriz solo lectura, staff); firmar lo restringe el motor (DRAFT -> ISSUED) y revocar, ISSUED -> REVOKED.
+    - **Correr al desplegar**: las migraciones `2026_11_25_000001` a `000009`; `CertificateStatusSeeder` y `CertificateWorkflowSeeder`; los permisos (`PermissionSeeder`, `RolePermissionSeeder`); después de los seeders, `php artisan certificates:backfill --actor=<user id>` (obligatorio el actor; idempotente; prepara los borradores de los pares solicitud + gestor con distribuciones confirmadas, R14). En producción `FRONTEND_URL` debe ser una URL **https** pública (la app no arranca si no: es el enlace del QR de los certificados firmados).
 
 ## Convención de este documento
 
@@ -337,7 +350,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`; desde la spec 020, `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`; desde la spec 020, `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports`; desde la spec 021, `certificate_items`, `certificate_item_sources`, `certificate_delivery_events`, `certificate_downloads`, `certificate_verifications` y `third_party_certificates`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -583,81 +596,178 @@ CREATE TABLE business_roles (
   -- FK created_by -> users.id  ON DELETE RESTRICT  ON UPDATE CASCADE
   -- FK updated_by -> users.id  ON DELETE SET NULL  ON UPDATE CASCADE
 
--- certificate_statuses: Catálogo workflow certificados
+-- certificate_delivery_events: Entrega por el Subgestor (habilitar, retener, pedir corrección) y respuesta del gestor (NUEVO spec 021, migración 2026_11_25_000005; FR-014, FR-015, research R6 y R11)
+CREATE TABLE certificate_delivery_events (
+  id BIGINT PK AUTOINCREMENT,
+  certificate_id BIGINT NOT NULL,
+  event_type VARCHAR(24) NOT NULL,                -- ENABLED | RETAINED | CORRECTION_REQUESTED | CORRECTION_ANSWERED
+  note TEXT NULL,                                 -- obligatoria (1–2000) salvo en ENABLED; puede tener datos personales: no va a la metadata de la auditoría
+  user_id BIGINT NOT NULL,
+  organization_id BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at: solo inserción
+);
+  -- INDEX (certificate_id)
+  -- CHECK certificate_delivery_events_event_type_check: event_type IN ('ENABLED','RETAINED','CORRECTION_REQUESTED','CORRECTION_ANSWERED')
+  -- CHECK certificate_delivery_events_note_check: (note IS NULL AND event_type = 'ENABLED') OR (note IS NOT NULL AND char_length(btrim(note)) > 0 AND char_length(note) <= 2000)
+  -- TRIGGER certificate_delivery_events_append_only: BEFORE UPDATE OR DELETE -> excepción (FR-029)
+  -- FK certificate_id -> certificates.id  ON DELETE RESTRICT
+  -- FK user_id -> users.id  ON DELETE RESTRICT;  FK organization_id -> organizations.id  ON DELETE RESTRICT
+
+-- certificate_downloads: Cada descarga del PDF del certificado (NUEVO spec 021, migración 2026_11_25_000006; FR-019, RN-136, RN-CER-016, research R11)
+CREATE TABLE certificate_downloads (
+  id BIGINT PK AUTOINCREMENT,
+  certificate_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  organization_id BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at: solo inserción
+);
+  -- INDEX (certificate_id)
+  -- TRIGGER certificate_downloads_append_only: BEFORE UPDATE OR DELETE -> excepción (función compartida certificate_logs_append_only())
+  -- FK certificate_id -> certificates.id  ON DELETE RESTRICT
+  -- FK user_id -> users.id  ON DELETE RESTRICT;  FK organization_id -> organizations.id  ON DELETE RESTRICT
+
+-- certificate_item_sources: Líneas de distribución confirmadas (spec 020) que suma cada residuo del certificado (NUEVO spec 021, migración 2026_11_25_000004; research R1 y R13, ECO-441)
+CREATE TABLE certificate_item_sources (
+  certificate_item_id BIGINT NOT NULL,
+  weight_distribution_line_id BIGINT NOT NULL,    -- base de ECO-441: weight_distributions_not_certified la consulta por aquí
+  waste_service_request_item_id BIGINT NOT NULL,  -- trazabilidad al servicio solicitado
+  quantity_kg DECIMAL(18,3) NOT NULL              -- copia de weight_distribution_lines.quantity_kg
+);
+  -- PK (certificate_item_id, weight_distribution_line_id)
+  -- INDEX (weight_distribution_line_id); INDEX (waste_service_request_item_id)
+  -- CHECK certificate_item_sources_quantity_kg_check: quantity_kg >= 0
+  -- TRIGGER certificate_item_sources_frozen: BEFORE INSERT OR UPDATE OR DELETE -> excepción si el certificado (vía certificate_items) tiene issued_at (FR-009)
+  -- FK certificate_item_id -> certificate_items.id  ON DELETE CASCADE
+  -- FK weight_distribution_line_id -> weight_distribution_lines.id  ON DELETE RESTRICT
+  -- FK waste_service_request_item_id -> waste_service_request_items.id  ON DELETE RESTRICT
+
+-- certificate_items: Un residuo por fila del certificado (NUEVO spec 021, migración 2026_11_25_000003; FR-002, FR-005, FR-006, research R2 y R5, Clarifications 10 y 25)
+CREATE TABLE certificate_items (
+  id BIGINT PK AUTOINCREMENT,
+  certificate_id BIGINT NOT NULL,
+  waste_id BIGINT NOT NULL,
+  quantity_kg DECIMAL(18,3) NOT NULL,             -- Σ de las líneas confirmadas (FR-002); los residuos en 0 kg no entran (Clarification 25)
+  treatment_id BIGINT NOT NULL,                   -- del ítem de la solicitud
+  treatment_name_snapshot VARCHAR(255) NOT NULL,
+  disposal_method VARCHAR(500) NOT NULL,          -- precargado del tratamiento, editable en borrador (Clarification 10, FR-005)
+  first_received_on DATE NULL,                    -- R5: fecha (America/Bogota) del primer pesaje
+  treated_from DATE NULL,                         -- obligatorias para emitir; treated_from >= first_received_on y <= hoy los valida el servicio (FR-006)
+  treated_until DATE NULL,
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE (certificate_id, waste_id)
+  -- CHECK certificate_items_quantity_kg_check: quantity_kg > 0
+  -- CHECK certificate_items_treated_range_check: treated_from IS NULL OR treated_until IS NULL OR treated_from <= treated_until
+  -- TRIGGER certificate_items_frozen: BEFORE INSERT OR UPDATE OR DELETE -> excepción si el certificado tiene issued_at (FR-009); en borrador se editan y se borran en cascada al descartarlo (R6)
+  -- FK certificate_id -> certificates.id  ON DELETE CASCADE
+  -- FK waste_id -> wastes.id  ON DELETE RESTRICT
+  -- FK treatment_id -> treatments.id  ON DELETE RESTRICT
+
+-- certificate_statuses: Estados del certificado (spec 021, migración 2026_11_25_000001; D-WF-06, research R6)
+-- Reemplaza el DDL de diseño anterior (variante system_code/display_name/sequence_order/is_*_status, CER-20): sigue la forma de los catálogos del motor de las specs 019 y 020; desvío aprobado en el punto 27.
 CREATE TABLE certificate_statuses (
   id BIGINT PK AUTOINCREMENT,
   uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-  tenant_organization_id BIGINT NULL,
-  system_code VARCHAR(60) NOT NULL,  -- UNIQUE(tenant_organization_id, system_code) — CER-20, requerido para resolución determinística de transiciones por el motor de Workflow genérico (entity_type=CERTIFICATE)
-  display_name VARCHAR(120) NOT NULL,
+  tenant_organization_id BIGINT NOT NULL,         -- catálogo BASE bajo la organización plataforma
+  code VARCHAR(50) NOT NULL,                      -- DRAFT | ISSUED | REVOKED (catálogo del Workflow, entity_type CERTIFICATE)
+  name VARCHAR(100) NOT NULL,
   description TEXT NULL,
-  sequence_order INTEGER NOT NULL DEFAULT 0,
-  is_initial_status BOOLEAN NOT NULL DEFAULT false,
-  is_terminal_status BOOLEAN NOT NULL DEFAULT false,
-  is_approved_status BOOLEAN NOT NULL DEFAULT false,
-  is_rejected_status BOOLEAN NOT NULL DEFAULT false,
-  is_revoked_status BOOLEAN NOT NULL DEFAULT false,
-  requires_signature BOOLEAN NOT NULL DEFAULT false,
-  blocks_editing BOOLEAN NOT NULL DEFAULT false,
-  allows_versioning BOOLEAN NOT NULL DEFAULT true,
-  auto_send_to_client BOOLEAN NOT NULL DEFAULT false,
-  triggers_notification BOOLEAN NOT NULL DEFAULT false,
-  is_regulatory_status BOOLEAN NOT NULL DEFAULT false,
-  is_system_status BOOLEAN NOT NULL DEFAULT false,
-  sla_hours INTEGER NULL,
-  color_hex VARCHAR(10) NULL,
-  icon_name VARCHAR(100) NULL,
-  observations TEXT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT true,
+  sort_order INTEGER NOT NULL DEFAULT 1,
+  is_initial BOOLEAN NOT NULL DEFAULT FALSE,
+  is_final BOOLEAN NOT NULL DEFAULT FALSE,
+  color_hex VARCHAR(7) NULL,
+  icon VARCHAR(100) NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
   metadata JSONB NULL DEFAULT {},
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ NULL
 );
-  -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- UNIQUE (tenant_organization_id, code)
+  -- FK tenant_organization_id -> organizations.id  ON DELETE CASCADE
+  -- Mismas columnas que weight_distribution_statuses. certificates.certificate_status_id -> certificate_statuses.id
+  -- Seed (CertificateStatusSeeder) — code/sort_order/is_initial/is_final:
+  --   DRAFT "Borrador" (1, initial) · ISSUED "Emitido" (2) · REVOKED "Revocado" (3, final). "Vencido" no es estado (se calcula con expires_at) ni la entrega (delivery_status). Ver punto 27.
 
--- certificates: Certificados regulatorios y ambientales
+-- certificate_verifications: Cada verificación pública del certificado, sin IP ni user agent (NUEVO spec 021, migración 2026_11_25_000006; FR-025, RN-CER-027/028, research R9, Clarification 17)
+CREATE TABLE certificate_verifications (
+  id BIGINT PK AUTOINCREMENT,
+  certificate_id BIGINT NULL,                     -- NULL en NOT_FOUND
+  result VARCHAR(12) NOT NULL,                    -- VALID | REVOKED | REPLACED | EXPIRED | NOT_FOUND
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()   -- sin updated_at: solo inserción
+);
+  -- INDEX (certificate_id)
+  -- CHECK certificate_verifications_result_check: result IN ('VALID','REVOKED','REPLACED','EXPIRED','NOT_FOUND')
+  -- TRIGGER certificate_verifications_append_only: BEFORE UPDATE OR DELETE -> excepción (función compartida certificate_logs_append_only())
+  -- FK certificate_id -> certificates.id  ON DELETE RESTRICT
+
+-- certificates: Certificado de tratamiento y disposición, uno por solicitud de servicio y gestor emisor (spec 021, migraciones 2026_11_25_000002 y 2026_11_25_000009; research R1, R4, R6, R7, R8 y R9, Clarifications 1 y 5)
+-- Reemplaza el DDL de diseño anterior (waste_treatment_execution_id, file_id, certificate_type, is_revoked, delivered_at, acknowledged_at, parent_certificate_id...); desvíos aprobados en el punto 27.
 CREATE TABLE certificates (
   id BIGINT PK AUTOINCREMENT,
-  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-  tenant_organization_id BIGINT NULL,
-  waste_treatment_execution_id BIGINT NOT NULL,
-  certificate_status_id BIGINT NOT NULL,
-  file_id BIGINT NULL,
-  certificate_code VARCHAR(100) NOT NULL UNIQUE,
-  certificate_type VARCHAR(50) NOT NULL DEFAULT DISPOSAL,
-  title VARCHAR(255) NOT NULL,
-  description TEXT NULL,
-  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),  -- CER-26: se fija al ejecutar la transición PublishCertificate (REGISTERED→PUBLISHED), no al generar el documento (CU-042.9) — es cuando el certificado adquiere validez frente a terceros (coherente con CU-045, que solo verifica certificados PUBLISHED)
-  expires_at TIMESTAMPTZ NULL,
-  version_number INTEGER NOT NULL DEFAULT 1,
-  parent_certificate_id BIGINT NULL,
-  replaces_certificate_id BIGINT NULL,
-  is_current_version BOOLEAN NOT NULL DEFAULT true,
-  is_signed BOOLEAN NOT NULL DEFAULT false,
-  signed_at TIMESTAMPTZ NULL,
-  signed_by_user_id BIGINT NULL,
-  digital_signature_hash VARCHAR(255) NULL UNIQUE,
-  delivered_at TIMESTAMPTZ NULL,
-  delivered_by_user_id BIGINT NULL,
-  acknowledged_at TIMESTAMPTZ NULL,
-  is_revoked BOOLEAN NOT NULL DEFAULT false,  -- CER-30: "revoke" es el término consistente del esquema; Catálogo de Permisos.md usa certificates.cancel para la misma acción — unificar a "revoke" al reconciliar permisos (CER-28)
-  revocation_reason TEXT NULL,
-  observations TEXT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT true,
-  metadata JSONB NULL DEFAULT {},
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at TIMESTAMPTZ NULL
+  uuid UUID NOT NULL UNIQUE,
+  tenant_organization_id BIGINT NOT NULL,         -- = gestor emisor
+  gestor_organization_id BIGINT NOT NULL,         -- igual al tenant; explícito para consultas (R1)
+  service_request_id BIGINT NOT NULL,             -- ancla (R1), sin waste_treatment_execution_id
+  generator_organization_id BIGINT NOT NULL,      -- = waste_service_requests.organization_id
+  generator_branch_id BIGINT NOT NULL,            -- = waste_service_requests.branch_id
+  subgestor_organization_id BIGINT NULL,          -- Subgestor que intermedió (R4)
+  certificate_status_id BIGINT NOT NULL,          -- D-WF-06: gobernado por el motor de Workflow (entity_type CERTIFICATE)
+  is_current BOOLEAN NOT NULL DEFAULT true,       -- false al revocar (R6)
+  version_number INTEGER NOT NULL DEFAULT 1,      -- +1 en la nueva versión tras revocar
+  replaces_certificate_id BIGINT NULL,            -- versión anterior revocada
+  certificate_code VARCHAR(20) NULL UNIQUE,       -- CER-{año}-{000001}, serie GLOBAL (document_sequences, CERTIFICATE, organización plataforma; R7); al emitir
+  issued_at TIMESTAMPTZ NULL,                     -- manda el CHECK de emitido
+  expires_at TIMESTAMPTZ NULL,                    -- issued_at + 5 años (servicio)
+  retain_until TIMESTAMPTZ NULL,                  -- issued_at + 5 años (FR-030, servicio)
+  signed_by_user_id BIGINT NULL,                  -- responsable técnico que firma
+  signer_name VARCHAR(200) NULL,
+  signer_document_type VARCHAR(20) NULL,
+  signer_document_number VARCHAR(50) NULL,
+  signature_file_id BIGINT NULL,                  -- files (entity_type CERTIFICATE, file_category SIGNATURE)
+  signature_sha256 CHAR(64) NULL,
+  signed_content_hash CHAR(64) NULL,              -- sha256 del JSON canónico de la instantánea (pie del PDF)
+  pdf_sha256 CHAR(64) NULL,                       -- sha256 de los bytes del PDF
+  pdf_file_id BIGINT NULL,                        -- files (entity_type CERTIFICATE, file_category CERTIFICATE_PDF); inmutable
+  signed_ip VARCHAR(45) NULL,
+  signed_user_agent VARCHAR(500) NULL,
+  verification_token_hash CHAR(64) NULL UNIQUE,   -- sha256 del token del QR (R9); para buscar
+  verification_token_encrypted TEXT NULL,         -- token cifrado con la clave de la app; solo para el enlace "Ver la versión vigente" (R9)
+  delivery_status VARCHAR(24) NULL,               -- entrega, NO estado del motor (Clarification 7): AVAILABLE | PENDING_ENABLEMENT | RETAINED | CORRECTION_REQUESTED; NULL en borrador
+  made_available_at TIMESTAMPTZ NULL,             -- habilitación por el Subgestor (o emisión sin Subgestor)
+  made_available_by BIGINT NULL,
+  revoked_at TIMESTAMPTZ NULL,
+  revoked_by_user_id BIGINT NULL,
+  revocation_reason TEXT NULL,                    -- 1–2000 (RN-133)
+  version INTEGER NOT NULL DEFAULT 1,             -- concurrencia optimista (expected_version)
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
 );
-  -- FK tenant_organization_id -> organizations.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK waste_treatment_execution_id -> waste_treatment_executions.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK certificate_status_id -> certificate_statuses.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK file_id -> files.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK parent_certificate_id -> certificates.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK replaces_certificate_id -> certificates.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK signed_by_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
-  -- FK delivered_by_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
+  -- UNIQUE INDEX certificates_current_unique (service_request_id, gestor_organization_id) WHERE is_current -- FR-003: uno vigente por solicitud y gestor
+  -- INDEX (gestor_organization_id, certificate_status_id); INDEX (subgestor_organization_id, delivery_status); INDEX (generator_organization_id, delivery_status); INDEX (service_request_id); INDEX (replaces_certificate_id)
+  -- CHECK certificates_issued_check: issued_at, certificate_code, expires_at, retain_until, pdf_file_id y verification_token_hash van todos NULL o todos NOT NULL
+  -- CHECK certificates_delivery_issued_check: (delivery_status IS NULL) = (issued_at IS NULL)
+  -- CHECK certificates_delivery_status_check: delivery_status IS NULL OR IN ('AVAILABLE','PENDING_ENABLEMENT','RETAINED','CORRECTION_REQUESTED')
+  -- CHECK certificates_made_available_check: (made_available_at IS NULL) = (made_available_by IS NULL) AND (made_available_at IS NULL OR issued_at IS NOT NULL)
+  -- CHECK certificates_revocation_check: revoked_at, revoked_by_user_id y revocation_reason van todos o ninguno
+  -- CHECK certificates_revocation_reason_check: revocation_reason IS NULL OR (char_length(btrim(revocation_reason)) > 0 AND char_length(revocation_reason) <= 2000)
+  -- CHECK certificates_revoked_issued_check: revoked_at IS NULL OR issued_at IS NOT NULL
+  -- CHECK certificates_current_check: is_current OR revoked_at IS NOT NULL
+  -- CHECK certificates_version_number_check: version_number >= 1 AND version >= 1
+  -- CHECK certificates_replaces_check: replaces_certificate_id IS NULL OR replaces_certificate_id <> id
+  -- (servicio, no CHECK: estado DRAFT/ISSUED/REVOKED coherente con issued_at/revoked_at; el CHECK no lee el código del catálogo)
+  -- TRIGGER certificates_immutable: BEFORE UPDATE, función certificates_guard_update(): con OLD.issued_at NULL (borrador) todo se permite;
+  --   emitido -> solo cambian delivery_status, made_available_at, made_available_by, is_current, revoked_at, revoked_by_user_id, revocation_reason, certificate_status_id, version, updated_at;
+  --   la revocación es una sola vez (ya revocado, revoked_*, is_current y el estado no cambian); is_current no vuelve a true; el estado solo pasa a REVOKED (FR-009, FR-020, D-CER-05)
+  -- TRIGGER certificates_no_delete_issued: BEFORE DELETE -> excepción si issued_at IS NOT NULL; solo se borra un borrador, al anular su distribución (R6, RN-130)
+  -- TRIGGER certificates_issue_requires_confirmed_sources: BEFORE UPDATE (migración 2026_11_25_000009, T042 H1): cuando issued_at pasa de NULL a NOT NULL, excepción si alguna
+  --   certificate_item_sources -> weight_distribution_lines pertenece a una distribución sin confirmed_at, con annulled_at o con estado distinto de CONFIRMED (FR-022, ECO-441)
+  -- FK tenant_organization_id, gestor_organization_id, generator_organization_id, subgestor_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK service_request_id -> waste_service_requests.id  ON DELETE RESTRICT
+  -- FK generator_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK certificate_status_id -> certificate_statuses.id  ON DELETE RESTRICT
+  -- FK replaces_certificate_id -> certificates.id  ON DELETE RESTRICT
+  -- FK signed_by_user_id, made_available_by, revoked_by_user_id -> users.id  ON DELETE RESTRICT
+  -- FK signature_file_id, pdf_file_id -> files.id  ON DELETE RESTRICT
 
 -- conciliation_items: Detalle de residuos conciliados
 -- NO CREADA — pertenece a la distribución de pesos (spec siguiente). La spec 019 (research R1) no la construye: es por residuo y no aplica a la conciliación por grupo. DDL de diseño, sin migración.
@@ -1237,14 +1347,14 @@ CREATE TABLE manifest_load_delivery_recipients (
 -- seguro con concurrencia y un rollback no consume número. Sin backfill.
 CREATE TABLE document_sequences (
   organization_id BIGINT NOT NULL,                -- para manifiestos: la transportadora
-  sequence_code VARCHAR(30) NOT NULL,             -- 'MANIFEST_LOAD' | 'MANIFEST_UNLOAD' (spec 015) | 'CONCILIATION' (spec 019, CNC-)
+  sequence_code VARCHAR(30) NOT NULL,             -- 'MANIFEST_LOAD' | 'MANIFEST_UNLOAD' (spec 015) | 'CONCILIATION' (spec 019, CNC-) | 'CERTIFICATE' (spec 021, CER-, serie global con la organización plataforma)
   year SMALLINT NOT NULL,                         -- año en organizations.timezone de la transportadora; reinicio anual
   last_value INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
   -- PK (organization_id, sequence_code, year)
-  -- CHECK last_value >= 0; CHECK year BETWEEN 2000 AND 9999; CHECK sequence_code IN ('MANIFEST_LOAD','MANIFEST_UNLOAD','CONCILIATION') (spec 019, migración 2026_11_22_000002)
+  -- CHECK last_value >= 0; CHECK year BETWEEN 2000 AND 9999; CHECK sequence_code IN ('MANIFEST_LOAD','MANIFEST_UNLOAD','CONCILIATION','CERTIFICATE') (spec 019, migración 2026_11_22_000002; CERTIFICATE desde la spec 021, migración 2026_11_25_000008)
   -- FK organization_id -> organizations.id  ON DELETE RESTRICT
 
 -- manifest_unload_items: Detalle de residuos descargados
@@ -1900,6 +2010,37 @@ CREATE TABLE service_statuses (
   -- UNIQUE (organization_id, code) WHERE organization_id IS NOT NULL AND deleted_at IS NULL
   -- FK organization_id -> organizations.id  ON DELETE CASCADE
   -- Referenciada por waste_service_requests.service_status_id (ON DELETE RESTRICT) y organization_service_statuses.service_status_id (ON DELETE CASCADE)
+
+-- third_party_certificates: Certificado que entregó un gestor externo (recepción EXTERNAL, spec 015), subido por la transportadora (NUEVO spec 021, migración 2026_11_25_000007; FR-026, FR-027, research R3, Clarification 4)
+CREATE TABLE third_party_certificates (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE,
+  tenant_organization_id BIGINT NOT NULL,         -- transportadora que sube
+  service_request_id BIGINT NOT NULL,
+  external_gestor_organization_id BIGINT NOT NULL, -- gestor de referencia de la recepción EXTERNAL
+  generator_organization_id BIGINT NOT NULL,      -- visibilidad
+  generator_branch_id BIGINT NOT NULL,
+  file_id BIGINT NOT NULL,                        -- files (entity_type y file_category THIRD_PARTY_CERTIFICATE); PDF <= 10 MB (servicio)
+  external_certificate_number VARCHAR(100) NOT NULL,
+  external_issued_on DATE NOT NULL,               -- <= hoy (servicio)
+  external_gestor_name VARCHAR(255) NOT NULL,
+  is_current BOOLEAN NOT NULL DEFAULT true,
+  replaces_id BIGINT NULL,                        -- el que reemplaza
+  replacement_reason TEXT NULL,                   -- obligatorio (1–2000) si replaces_id
+  uploaded_by BIGINT NOT NULL,
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- UNIQUE INDEX third_party_certificates_current_unique (service_request_id, external_gestor_organization_id) WHERE is_current
+  -- INDEX (tenant_organization_id); INDEX (generator_organization_id, is_current); INDEX (service_request_id)
+  -- CHECK third_party_certificates_replacement_check: (replaces_id IS NULL AND replacement_reason IS NULL)
+  --   OR (replaces_id IS NOT NULL AND replaces_id <> id AND replacement_reason IS NOT NULL AND char_length(btrim(replacement_reason)) > 0 AND char_length(replacement_reason) <= 2000)
+  -- TRIGGER third_party_certificates_guard: BEFORE UPDATE OR DELETE -> sin DELETE; el único UPDATE permitido es is_current true -> false (con updated_at) al reemplazarse (FR-027)
+  -- FK tenant_organization_id, external_gestor_organization_id, generator_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK service_request_id -> waste_service_requests.id  ON DELETE RESTRICT
+  -- FK generator_branch_id -> branches.id  ON DELETE RESTRICT
+  -- FK file_id -> files.id  ON DELETE RESTRICT
+  -- FK replaces_id -> third_party_certificates.id  ON DELETE RESTRICT
+  -- FK uploaded_by -> users.id  ON DELETE RESTRICT
 
 -- transport_route_stops: Paradas de una agrupación (GROUP) o de un recorrido (TRIP)
 -- Migraciones 2026_07_20_000017 (base), 2026_11_10_000002 (spec 012, R1/R6/R9/R12/R15) y 2026_11_11_000003 (spec 012b, tramos).
@@ -3164,6 +3305,8 @@ CREATE TABLE weight_distributions (
   --   confirmada -> solo (a) anularla una vez cambiando únicamente weight_distribution_status_id (a ANNULLED), annulled_*, annulment_reason, version, updated_at;
   --   (b) ya anulada, fijar una vez replaced_by_distribution_id (desde NULL) con una del mismo unload_reception_id, cambiando solo eso y updated_at; lo demás -> excepción (FR-010, FR-025)
   -- TRIGGER weight_distributions_no_delete: BEFORE DELETE -> excepción (FR-010)
+  -- TRIGGER weight_distributions_not_certified (spec 021, migración 2026_11_25_000008; ECO-441): BEFORE UPDATE -> excepción si pasa a anulada (annulled_at NULL -> NOT NULL)
+  --   y alguna de sus líneas está en certificate_item_sources de un certificado con issued_at y sin revoked_at. Ver punto 27.
   -- FK tenant_organization_id, carrier_organization_id, receiving_organization_id -> organizations.id  ON DELETE RESTRICT
   -- FK unload_reception_id -> unload_receptions.id  ON DELETE RESTRICT
   -- FK weight_distribution_status_id -> weight_distribution_statuses.id  ON DELETE RESTRICT

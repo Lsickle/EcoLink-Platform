@@ -21,7 +21,8 @@ use Illuminate\Support\Facades\Gate;
  *     `WeightDistributionMatrix` (dos consultas con JOIN, sin N+1). Las celdas
  *     que no aparecen en `cells` están bloqueadas.
  *   - `permissions.manage` = `WeightDistributionPolicy::manage()` y
- *     `permissions.annul` = `WeightDistributionPolicy::annul()`.
+ *     `permissions.annul` = `WeightDistributionPolicy::annul()` y que no
+ *     respalde un certificado emitido vigente (spec 021, ECO-441).
  *   - Anulación (T055, contracts §4b, FR-025): `annulled_at`, `annulled_by`
  *     (`{name}`), `annulment_reason`, `replaced_by_uuid` y
  *     `annulled_predecessors` (las anuladas anteriores del mismo descargue,
@@ -116,7 +117,8 @@ class WeightDistributionResource extends JsonResource
             'timeline' => self::timeline($distribution),
             'permissions' => [
                 'manage' => $actor !== null && Gate::forUser($actor)->allows('manage', $distribution),
-                'annul' => $actor !== null && Gate::forUser($actor)->allows('annul', $distribution),
+                // Spec 021 (FR-022, ECO-441): no se anula si respalda un certificado emitido vigente.
+                'annul' => $actor !== null && Gate::forUser($actor)->allows('annul', $distribution) && ! WeightDistributionService::isCertified($distribution),
             ],
         ];
     }

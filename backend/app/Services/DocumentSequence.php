@@ -25,6 +25,9 @@ final class DocumentSequence
     /** Spec 019 (R6): conciliación de pesos `CNC-{año}-{000001}`, por organización transportadora. */
     public const CONCILIATION = 'CONCILIATION';
 
+    /** Spec 021 (R7): certificado `CER-{año}-{000001}`, serie GLOBAL con la organización plataforma. */
+    public const CERTIFICATE = 'CERTIFICATE';
+
     public static function next(int $organizationId, string $code, int $year, ?string $connection = null): int
     {
         $db = DB::connection($connection);

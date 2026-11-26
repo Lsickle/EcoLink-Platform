@@ -18,6 +18,8 @@ export interface SignaturePadProps {
   /** 422 de `signature_png`, mostrado junto al lienzo. */
   error?: string | null
   disabled?: boolean
+  /** Texto del botón (por defecto "Guardar firma"); spec 021 lo usa como "Firmar y emitir". */
+  saveLabel?: string
 }
 
 /**
@@ -29,7 +31,7 @@ export interface SignaturePadProps {
  * revalida la imagen (vacía, falsa o demasiado grande -> 422).
  */
 export const SignaturePad = forwardRef<SignaturePadHandle, SignaturePadProps>(function SignaturePad(
-  { roleLabel, onSave, isSaving = false, error = null, disabled = false },
+  { roleLabel, onSave, isSaving = false, error = null, disabled = false, saveLabel = 'Guardar firma' },
   ref
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -105,7 +107,7 @@ export const SignaturePad = forwardRef<SignaturePadHandle, SignaturePadProps>(fu
           Limpiar
         </Button>
         <Button type="button" onClick={save} disabled={!hasInk || isSaving || disabled}>
-          {isSaving ? 'Guardando…' : 'Guardar firma'}
+          {isSaving ? 'Guardando…' : saveLabel}
         </Button>
       </div>
     </div>

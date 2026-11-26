@@ -77,6 +77,7 @@ class AppServiceProvider extends ServiceProvider
     {
         self::assertManifestDiskIsSafe($this->app->isProduction());
         self::assertBulkImportDiskIsSafe($this->app->isProduction());
+        self::assertFrontendUrlIsSafe($this->app->isProduction());
         $this->configureRateLimiting();
     }
 
@@ -115,6 +116,35 @@ class AppServiceProvider extends ServiceProvider
         // (y borrar) archivos de otros módulos si el bucket se comparte.
         if (trim((string) config("{$disk}.root"), ' /') === '') {
             throw new RuntimeException('En producción BULK_IMPORT_PREFIX no puede estar vacío: el disco de la carga masiva necesita un prefijo propio en el bucket.');
+        }
+    }
+
+    /**
+     * Spec 021 (T042 H3, revisión de seguridad 2026-11-25; research R9): el
+     * QR impreso en el certificado firmado apunta a `app.frontend_url`
+     * (`CertificateService::verificationUrl()`) y no se puede corregir
+     * después de emitido. En producción esa URL debe ser https y no local
+     * (localhost, *.localhost, 127.x, ::1, 0.0.0.0); si no, la app no
+     * arranca.
+     */
+    public static function assertFrontendUrlIsSafe(bool $isProduction): void
+    {
+        if (! $isProduction) {
+            return;
+        }
+
+        $url = trim((string) config('app.frontend_url'));
+        $host = strtolower(trim((string) parse_url($url, PHP_URL_HOST), '[]'));
+
+        $isLocal = $host === ''
+            || $host === 'localhost'
+            || str_ends_with($host, '.localhost')
+            || str_starts_with($host, '127.')
+            || $host === '::1'
+            || $host === '0.0.0.0';
+
+        if (! str_starts_with(strtolower($url), 'https://') || $isLocal) {
+            throw new RuntimeException('En producción FRONTEND_URL debe ser una URL https pública: es el enlace del QR de los certificados firmados.');
         }
     }
 
@@ -172,6 +202,24 @@ class AppServiceProvider extends ServiceProvider
         // intentos/minuto como defensa en profundidad, mismo espíritu que
         // password-recovery). 5/min es un criterio propio de este lote, no
         // confirmado con negocio.
+        // Spec 021 (T036; FR-025; research R9; Clarification 17): verificación
+        // pública del certificado, sin CAPTCHA. 30/min y 300/h por IP; claves
+        // distintas por ventana para que los dos baldes no compartan contador.
+        // La IP vive solo en la caché del limitador, nunca en la base.
+        // T042 H11: el 429 también lleva `no-store` y `noindex`, como el 200 y el 404.
+        RateLimiter::for('certificate-verify', function (Request $request) {
+            $tooMany = fn (Request $request, array $headers) => response()->json(
+                ['message' => 'Demasiadas consultas de verificación. Espere un momento e intente de nuevo.'],
+                429,
+                [...$headers, 'Cache-Control' => 'no-store, private', 'X-Robots-Tag' => 'noindex'],
+            );
+
+            return [
+                Limit::perMinute(30)->by('minute|'.$request->ip())->response($tooMany),
+                Limit::perHour(300)->by('hour|'.$request->ip())->response($tooMany),
+            ];
+        });
+
         RateLimiter::for('invitation-accept', function (Request $request) {
             return Limit::perMinute(5)->by($request->ip());
         });

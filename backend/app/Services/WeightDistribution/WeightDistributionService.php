@@ -4,11 +4,14 @@ namespace App\Services\WeightDistribution;
 
 use App\Exceptions\CodedConflict;
 use App\Exceptions\CodedUnprocessable;
+use App\Jobs\PrepareCertificates;
 use App\Jobs\PrepareWeightDistribution;
+use App\Models\Certificate;
 use App\Models\User;
 use App\Models\WeightDistribution;
 use App\Models\WeightDistributionStatus;
 use App\Services\SecurityEventLogger;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -42,6 +45,9 @@ class WeightDistributionService
     public const NOT_CONFIRMED = 'NOT_CONFIRMED';
 
     public const ALREADY_ANNULLED = 'ALREADY_ANNULLED';
+
+    /** Spec 021 (FR-022, ECO-441): respalda un certificado emitido vigente. */
+    public const CERTIFIED = 'CERTIFIED';
 
     /** FR-007: kg no negativos con hasta 3 decimales (15 enteros: NUMERIC(18,3)). */
     private const CELL_PATTERN = '/^\d{1,15}(\.\d{1,3})?$/';
@@ -216,6 +222,9 @@ class WeightDistributionService
                 'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
+            // Spec 021 (R2): los borradores de certificado se preparan en cola, después del commit.
+            PrepareCertificates::dispatchAfterCommit($confirmed->id, $actor->id);
+
             return $confirmed;
         });
     }
@@ -225,7 +234,7 @@ class WeightDistributionService
      * confirmada (SUBGESTOR o AUTOMATIC), con la fila bloqueada. Orden:
      * anulada → 422 `ALREADY_ANNULLED`; sin confirmar → 422 `NOT_CONFIRMED`;
      * `expected_version` distinta → 409 `DISTRIBUTION_CHANGED`; certificada →
-     * (futura spec de certificados) {@see self::assertNotCertified()}. La
+     * 422 `CERTIFIED` ({@see self::assertNotCertified()}, spec 021). La
      * transición CONFIRMED → ANNULLED va por el motor con revisión de rol; la
      * fila conserva sus valores (el trigger solo deja cambiar estado,
      * `annulled_*`, `annulment_reason`, `version` y `updated_at`).
@@ -235,6 +244,11 @@ class WeightDistributionService
      * tiempo. Después del commit se despacha `PrepareWeightDistribution`, que
      * prepara la nueva con el modo vigente y la enlaza
      * (`replaced_by_distribution_id`).
+     *
+     * Spec 021 (FR-022, research R6/R13): los borradores de certificado que
+     * usan sus líneas se BORRAN en la misma transacción (no tienen número ni
+     * PDF), con auditoría `CERTIFICATE_DRAFT_DISCARDED`; `PrepareCertificates`
+     * los regenera cuando se confirme la nueva distribución.
      *
      * @param  array{ip?: string|null, user_agent?: string|null}  $context
      */
@@ -258,6 +272,11 @@ class WeightDistributionService
                 );
             }
 
+            // T042 H1 (ECO-441): distribución → certificados, como la emisión
+            // (que toma esta distribución FOR SHARE antes del certificado).
+            // Bloquea TODOS los que la usan y revalida después del bloqueo:
+            // una emisión que confirmó mientras se esperaba se ve aquí.
+            self::lockCertificatesUsing($locked);
             self::assertNotCertified($locked);
 
             $annulled = WeightDistributionWorkflowService::transition($locked, $actor, WeightDistributionStatus::ANNULLED, [
@@ -275,6 +294,8 @@ class WeightDistributionService
                 'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
+            self::discardCertificateDrafts($annulled, $actor, $context);
+
             PrepareWeightDistribution::dispatchAfterCommit($annulled->unload_reception_id, $actor->id);
 
             return $annulled;
@@ -282,14 +303,86 @@ class WeightDistributionService
     }
 
     /**
-     * Clarification 21 (FR-025, contracts §4b): se puede anular mientras no
-     * exista un certificado emitido con esta base. PUNTO DE EXTENSIÓN para la
-     * spec de certificados: allí se lanzará 422 `CERTIFIED` si la distribución
-     * ya tiene certificado. Hoy no hay certificados, así que no bloquea nada.
+     * Clarification 21 de la 020 (FR-025, contracts §4b) y spec 021 (FR-022,
+     * ECO-441, R13, Clarification 13): no se anula mientras alguna línea
+     * esté en las fuentes de un certificado emitido no revocado; primero se
+     * revoca. El trigger `weight_distributions_not_certified` es la defensa
+     * en profundidad con el mismo criterio.
      */
     private static function assertNotCertified(WeightDistribution $distribution): void
     {
-        // Sin certificados todavía (spec de certificados pendiente).
+        if (self::isCertified($distribution)) {
+            throw CodedUnprocessable::because(
+                self::CERTIFIED, 'weight_distribution',
+                'La distribución respalda un certificado emitido vigente. Primero revoque el certificado.',
+            );
+        }
+    }
+
+    /** Spec 021 (FR-022): si respalda un certificado emitido vigente (`permissions.annul`). */
+    public static function isCertified(WeightDistribution $distribution): bool
+    {
+        return self::certificatesUsing($distribution)
+            ->whereNotNull('c.issued_at')
+            ->whereNull('c.revoked_at')
+            ->exists();
+    }
+
+    /**
+     * Spec 021 (FR-022, R6): borra los borradores de certificado que usan
+     * líneas de la distribución anulada (ítems y fuentes caen en cascada).
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    private static function discardCertificateDrafts(WeightDistribution $distribution, User $actor, array $context): void
+    {
+        // Ya bloqueados por `lockCertificatesUsing()` (T042 H1).
+        $drafts = Certificate::query()
+            ->whereNull('issued_at')
+            ->whereIn('id', self::certificatesUsing($distribution)->whereNull('c.issued_at')->select('c.id'))
+            ->orderBy('id')
+            ->get(['id', 'service_request_id', 'gestor_organization_id', 'replaces_certificate_id']);
+
+        foreach ($drafts as $draft) {
+            $draft->delete();
+
+            SecurityEventLogger::log($context, 'CERTIFICATE_DRAFT_DISCARDED', 'SUCCESS', 'Borrador de certificado descartado por la anulación de su distribución.', $actor, [
+                'certificate_id' => $draft->id,
+                'weight_distribution_id' => $distribution->id,
+                'service_request_id' => $draft->service_request_id,
+                'gestor_organization_id' => $draft->gestor_organization_id,
+                'replaces_certificate_id' => $draft->replaces_certificate_id,
+                'acting_organization_id' => $actor->tenant_organization_id,
+            ]);
+        }
+    }
+
+    /**
+     * T042 H1 (ECO-441): `FOR UPDATE`, en orden de id, de TODOS los
+     * certificados que usan la distribución (borradores, emitidos y
+     * revocados; sin filtrar por `issued_at`, para que una emisión en curso
+     * no se cuele entre la verificación y la anulación).
+     */
+    private static function lockCertificatesUsing(WeightDistribution $distribution): void
+    {
+        Certificate::query()
+            ->whereIn('id', self::certificatesUsing($distribution)->select('c.id'))
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->pluck('id');
+    }
+
+    /** Certificados (alias `c`) que usan alguna línea de la distribución. */
+    private static function certificatesUsing(WeightDistribution $distribution): QueryBuilder
+    {
+        return DB::table('certificates as c')
+            ->whereExists(fn (QueryBuilder $sources) => $sources
+                ->select(DB::raw(1))
+                ->from('certificate_items as i')
+                ->join('certificate_item_sources as s', 's.certificate_item_id', '=', 'i.id')
+                ->join('weight_distribution_lines as l', 'l.id', '=', 's.weight_distribution_line_id')
+                ->whereColumn('i.certificate_id', 'c.id')
+                ->where('l.weight_distribution_id', $distribution->id));
     }
 
     /**

@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\Admin\BranchTypeController;
 use App\Http\Controllers\Api\Admin\BranchWasteController;
 use App\Http\Controllers\Api\Admin\BusinessRoleController;
 use App\Http\Controllers\Api\Admin\CancellationReasonController;
+use App\Http\Controllers\Api\Admin\CertificateController;
 use App\Http\Controllers\Api\Admin\CollectionRouteController;
 use App\Http\Controllers\Api\Admin\ConciliationController;
 use App\Http\Controllers\Api\Admin\ContactController;
@@ -44,6 +45,7 @@ use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
 use App\Http\Controllers\Api\Admin\SidebarModuleController;
 use App\Http\Controllers\Api\Admin\SubgestorGestorRelationshipController;
+use App\Http\Controllers\Api\Admin\ThirdPartyCertificateController;
 use App\Http\Controllers\Api\Admin\TransportPersonnelController;
 use App\Http\Controllers\Api\Admin\TransportRouteController;
 use App\Http\Controllers\Api\Admin\TransportScheduleController;
@@ -69,7 +71,9 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\InvitationController;
 use App\Http\Controllers\Api\InvitationRequestController;
 use App\Http\Controllers\Api\PasswordRecoveryController;
+use App\Http\Controllers\Api\Public\CertificateVerificationController;
 use Illuminate\Support\Facades\Route;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
 // RN-181: login y aceptación de invitación son públicos; el resto exige
 // sesión Sanctum (cookie web o token Bearer móvil, según cómo se autenticó
@@ -101,6 +105,19 @@ Route::post('/invitation-requests', [InvitationRequestController::class, 'store'
 Route::post('/password/forgot', [PasswordRecoveryController::class, 'forgot'])->middleware('throttle:password-recovery');
 Route::post('/password/verify-code', [PasswordRecoveryController::class, 'verifyCode'])->middleware('throttle:password-recovery');
 Route::post('/password/reset', [PasswordRecoveryController::class, 'reset'])->middleware('throttle:password-recovery');
+
+// Spec 021 (T036; contracts §9; FR-023 a FR-025; research R9): verificación
+// pública del certificado por el token del QR. Primer endpoint de lectura
+// público: fuera de `auth:sanctum` y de `throttle:api-authenticated`, con su
+// propio limitador por IP (`certificate-verify`) y sin el middleware
+// stateful de Sanctum (no abre sesión ni deja cookies XSRF/sesión).
+// T042 H11: acepta cualquier token (con barras o puntos) para que todo
+// token inválido dé el mismo 404 del controlador.
+Route::get('/public/certificates/verify/{token}', [CertificateVerificationController::class, 'show'])
+    ->where('token', '.*')
+    ->middleware('throttle:certificate-verify')
+    ->withoutMiddleware([EnsureFrontendRequestsAreStateful::class])
+    ->name('public.certificates.verify');
 
 // Hallazgo Alto (especialista-seguridad, 2026-07-13): `active` corta con
 // 403 si la sesión pertenece a una cuenta bloqueada/inactiva -- ver
@@ -866,6 +883,24 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::post('weight-distributions/{distribution}/import', [WeightDistributionController::class, 'import'])->name('weight-distributions.import')->middleware('throttle:weight-distribution-import');
         // Spec 020 (US3, contracts §1b, FR-024): "Solicitar distribución" (reintento manual).
         Route::post('unload-receptions/{reception}/weight-distribution', [WeightDistributionController::class, 'request'])->name('unload-receptions.weight-distribution.request')->middleware('throttle:weight-distribution-request');
+
+        // Spec 021 (US1 y US2, contracts §1 a §6): certificados de tratamiento y disposición.
+        // `filters` antes de `{certificate}`.
+        Route::get('certificates', [CertificateController::class, 'index'])->name('certificates.index');
+        Route::get('certificates/filters', [CertificateController::class, 'filters'])->name('certificates.filters');
+        Route::get('certificates/{certificate}', [CertificateController::class, 'show'])->name('certificates.show');
+        Route::put('certificates/{certificate}', [CertificateController::class, 'update'])->name('certificates.update');
+        Route::post('certificates/{certificate}/issue', [CertificateController::class, 'issue'])->name('certificates.issue')->middleware('throttle:manifest-signatures');
+        Route::get('certificates/{certificate}/pdf', [CertificateController::class, 'pdf'])->name('certificates.pdf');
+        Route::post('certificates/{certificate}/enable', [CertificateController::class, 'enable'])->name('certificates.enable');
+        Route::post('certificates/{certificate}/retain', [CertificateController::class, 'retain'])->name('certificates.retain');
+        Route::post('certificates/{certificate}/request-correction', [CertificateController::class, 'requestCorrection'])->name('certificates.request-correction');
+        Route::post('certificates/{certificate}/answer-correction', [CertificateController::class, 'answerCorrection'])->name('certificates.answer-correction');
+        Route::post('certificates/{certificate}/revoke', [CertificateController::class, 'revoke'])->name('certificates.revoke');
+        // Spec 021 (T039; contracts §8; FR-026, FR-027): certificado del tercero (gestor externo).
+        Route::get('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'index'])->name('service-requests.third-party-certificates.index');
+        Route::post('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'store'])->name('service-requests.third-party-certificates.store')->middleware('throttle:files-upload');
+        Route::get('third-party-certificates/{certificate}/file', [ThirdPartyCertificateController::class, 'file'])->name('third-party-certificates.file');
 
         // Subsistema TRANSVERSAL de archivos (esquema-bd: `files`). La
         // autorización real vive SIEMPRE en la entidad dueña (Policy

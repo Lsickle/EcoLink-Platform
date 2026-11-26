@@ -100,6 +100,41 @@ describe('AuthProvider / useAuth', () => {
     expect(screen.getByTestId('user').textContent).toBe('none')
   })
 
+  // Spec 021 (privacidad, verificación pública del QR): en `/verificar/*` el
+  // visitante es anónimo -- no se consulta GET /api/user (evita el 401 y que
+  // el backend le asigne cookies de sesión).
+  test.each(['/verificar/tok-123', '/verificar'])('en la ruta pública %s no llama a me() y queda sin sesión', async (path) => {
+    currentPathname = path
+    try {
+      render(
+        <AuthProvider>
+          <Consumer />
+        </AuthProvider>
+      )
+      await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'))
+      expect(screen.getByTestId('user').textContent).toBe('none')
+      expect(meMock).not.toHaveBeenCalled()
+    } finally {
+      currentPathname = '/'
+    }
+  })
+
+  test('una ruta que solo empieza parecido (/verificarx) sí consulta la sesión', async () => {
+    currentPathname = '/verificarx'
+    meMock.mockResolvedValueOnce({ user: testUser })
+    try {
+      render(
+        <AuthProvider>
+          <Consumer />
+        </AuthProvider>
+      )
+      await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('ana'))
+      expect(meMock).toHaveBeenCalledTimes(1)
+    } finally {
+      currentPathname = '/'
+    }
+  })
+
   test('useAuth throws when used outside of an AuthProvider', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(() => render(<Consumer />)).toThrow(/AuthProvider/)

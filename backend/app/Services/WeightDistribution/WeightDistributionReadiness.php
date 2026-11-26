@@ -3,6 +3,7 @@
 namespace App\Services\WeightDistribution;
 
 use App\Events\WeightDistributionPending;
+use App\Jobs\PrepareCertificates;
 use App\Models\Organization;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
@@ -296,6 +297,9 @@ class WeightDistributionReadiness
             'unload_reception_id' => $confirmed->unload_reception_id,
             'carrier_organization_id' => $confirmed->carrier_organization_id,
         ]);
+
+        // Spec 021 (R2): los borradores de certificado se preparan en cola, después del commit.
+        PrepareCertificates::dispatchAfterCommit($confirmed->id, $trigger?->id);
 
         return $confirmed;
     }

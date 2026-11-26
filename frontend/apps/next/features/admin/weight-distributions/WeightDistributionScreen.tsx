@@ -54,6 +54,8 @@ const RATE_LIMIT_MESSAGE = 'Demasiados intentos, espere un momento.'
 const ANNULLED_NOTICE = 'Distribución anulada. Se preparará una nueva para este descargue.'
 // §4b: 422 con código al anular; se muestra el mensaje del servidor y se recarga.
 const ANNUL_REJECTION_CODES = ['NOT_CONFIRMED', 'ALREADY_ANNULLED', 'CERTIFIED']
+// Spec 021 (T034, ECO-441, contracts §10): respalda un certificado emitido vigente.
+const CERTIFIED_MESSAGE = 'Esta distribución respalda un certificado emitido. Primero hay que revocar el certificado.'
 
 function distributionHref(uuid: string): string {
   return `${BASE_PATH}/${encodeURIComponent(uuid)}`
@@ -258,7 +260,13 @@ export function WeightDistributionScreen({ uuid }: { uuid: string }) {
         setAnnulError(RATE_LIMIT_MESSAGE)
       } else if (rejection?.code === 'DISTRIBUTION_CHANGED' || (rejection && ANNUL_REJECTION_CODES.includes(rejection.code))) {
         setAnnulling(false)
-        setNotice(rejection.code === 'DISTRIBUTION_CHANGED' ? CHANGED_MESSAGE : rejection.message)
+        setNotice(
+          rejection.code === 'DISTRIBUTION_CHANGED'
+            ? CHANGED_MESSAGE
+            : rejection.code === 'CERTIFIED'
+              ? CERTIFIED_MESSAGE
+              : rejection.message
+        )
         void load()
       } else {
         // Validación del motivo (422 sin código) u otro error: dentro del diálogo.

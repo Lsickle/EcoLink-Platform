@@ -1,0 +1,314 @@
+// Spec 021 (T019, T028; contracts/api.md §1–§8): certificados de tratamiento
+// y disposición final. Pesos en kg como string con 3 decimales (así los
+// serializa el backend, igual que las specs 015, 019 y 020). Fechas de
+// tratamiento como `YYYY-MM-DD`.
+
+/** Clarification 7: solo tres estados en el motor de workflow (`CERTIFICATE`). */
+export type CertificateStatusCode = 'DRAFT' | 'ISSUED' | 'REVOKED'
+
+/**
+ * Entrega al generador (research: fuera del motor). NULL en borrador. Sin
+ * Subgestor, al emitir pasa a AVAILABLE; con Subgestor, a PENDING_ENABLEMENT.
+ */
+export type CertificateDeliveryStatus = 'AVAILABLE' | 'PENDING_ENABLEMENT' | 'RETAINED' | 'CORRECTION_REQUESTED'
+
+export type CertificatePerspective = 'GESTOR' | 'SUBGESTOR' | 'GENERATOR' | 'PARENT' | 'STAFF'
+
+/** §1 `meta.perspective`: la principal del actor (incluye el transportador con descargues externos). */
+export type CertificateInboxPerspective = CertificatePerspective | 'TRANSPORTER'
+
+/**
+ * §1: pestañas por perspectiva. Una organización con varias perspectivas ve
+ * la UNIÓN (las llaves de `meta.counts`, en su orden).
+ */
+export type GestorCertificateTab = 'drafts' | 'issued' | 'correction' | 'revoked'
+export type SubgestorCertificateTab = 'to_enable' | 'retained' | 'enabled' | 'correction' | 'revoked'
+/** `third_party` en solo lectura para el generador y la matriz. */
+export type GeneratorCertificateTab = 'available' | 'revoked' | 'third_party'
+export type TransporterCertificateTab = 'third_party'
+export type StaffCertificateTab = 'drafts' | 'issued' | 'revoked'
+
+export type CertificateTab =
+  | GestorCertificateTab
+  | SubgestorCertificateTab
+  | GeneratorCertificateTab
+  | TransporterCertificateTab
+  | StaffCertificateTab
+
+/**
+ * Pestañas por perspectiva (§1, espejo de `CertificateInboxQuery::TABS_BY_PERSPECTIVE`).
+ * Referencia y respaldo: la bandeja toma las pestañas visibles de las llaves
+ * de `meta.counts` (la unión de las perspectivas del actor), no de aquí.
+ */
+export const CERTIFICATE_TABS_BY_PERSPECTIVE = {
+  GESTOR: ['drafts', 'issued', 'correction', 'revoked'],
+  SUBGESTOR: ['to_enable', 'retained', 'enabled', 'correction', 'revoked'],
+  GENERATOR: ['available', 'revoked', 'third_party'],
+  PARENT: ['available', 'revoked', 'third_party'],
+  STAFF: ['drafts', 'issued', 'revoked'],
+  TRANSPORTER: ['third_party'],
+} as const satisfies Record<CertificatePerspective | 'TRANSPORTER', readonly CertificateTab[]>
+
+/** Códigos de rechazo (409/422 con `code`) de §3–§7. */
+export type CertificateRejectionCode =
+  | 'CERTIFICATE_CHANGED'
+  | 'NOT_DRAFT'
+  | 'UNKNOWN_ITEM'
+  | 'INCOMPLETE_DATES'
+  | 'INVALID_SIGNATURE'
+  | 'INVALID_DELIVERY_STATE'
+  | 'NOT_ISSUED'
+  | 'EXPIRED'
+
+/** §8: códigos de la carga del certificado del tercero. */
+export type ThirdPartyCertificateRejectionCode = 'NOT_EXTERNAL' | 'NOT_READY' | 'REASON_REQUIRED'
+
+export type CertificateRef = { id: number; name: string | null }
+
+export type CertificateServiceRequestRef = { uuid: string; code: string | null }
+
+export type CertificateItemSource = {
+  reception_uuid: string
+  route_code: string | null
+  quantity_kg: string
+}
+
+export type CertificateItem = {
+  id: number
+  waste: { id: number; name: string | null; streams: string | null; hazard: string | null }
+  quantity_kg: string
+  treatment: CertificateRef
+  disposal_method: string | null
+  /** Mínimo para `treated_from` (no antes de la primera recepción). */
+  first_received_on: string | null
+  treated_from: string | null
+  treated_until: string | null
+  sources: CertificateItemSource[]
+}
+
+export type CertificateTimelineEventType =
+  | 'DRAFT_CREATED'
+  | 'DRAFT_SAVED'
+  | 'ISSUED'
+  | 'ENABLED'
+  | 'RETAINED'
+  | 'CORRECTION_REQUESTED'
+  | 'CORRECTION_ANSWERED'
+  | 'REVOKED'
+  | 'NEW_VERSION'
+  | 'DOWNLOADED'
+
+export type CertificateTimelineEvent = {
+  type: CertificateTimelineEventType
+  at: string
+  user: { name: string | null } | null
+  organization: { name: string | null } | null
+  /** Las notas de retención/corrección solo llegan al gestor, Subgestor y staff. */
+  detail: { note?: string | null } & Record<string, unknown>
+}
+
+export type CertificatePermissions = {
+  edit: boolean
+  sign: boolean
+  enable: boolean
+  retain: boolean
+  request_correction: boolean
+  answer_correction: boolean
+  revoke: boolean
+  download: boolean
+}
+
+/**
+ * §2: el contrato deja `signer` como `null` en borrador sin fijar su forma
+ * emitida; se tipan los campos que §4 envía (ver flag del T019).
+ */
+export type CertificateSigner = {
+  name: string | null
+  document_type?: string | null
+  document_number?: string | null
+  signed_at?: string | null
+}
+
+/** §2: detalle. */
+export type CertificateDetail = {
+  uuid: string
+  certificate_code: string | null
+  status: { code: CertificateStatusCode; name: string }
+  delivery_status: CertificateDeliveryStatus | null
+  is_expired: boolean
+  /** Bloqueo optimista (`expected_version`). */
+  version: number
+  /** Versión del certificado (1, 2… tras revocar). */
+  version_number: number
+  service_request: CertificateServiceRequestRef
+  generator: CertificateRef
+  branch: CertificateRef
+  gestor: CertificateRef
+  subgestor: CertificateRef | null
+  items: CertificateItem[]
+  issued_at: string | null
+  expires_at: string | null
+  signer: CertificateSigner | null
+  replaces: { uuid: string; certificate_code: string | null } | null
+  /**
+   * §7: el borrador nuevo tras revocar. Null si la solicitud aún no está
+   * lista (el borrador se genera cuando vuelva a estarlo).
+   */
+  replaced_by: { uuid: string } | null
+  timeline: CertificateTimelineEvent[]
+  permissions: CertificatePermissions
+}
+
+/** §1: fila de la bandeja (`service_request.id` para el filtro por solicitud). */
+export type CertificateRow = {
+  uuid: string
+  certificate_code: string | null
+  status: { code: CertificateStatusCode; name: string }
+  delivery_status: CertificateDeliveryStatus | null
+  is_expired: boolean
+  version_number: number
+  service_request: CertificateServiceRequestRef & { id: number }
+  generator: CertificateRef
+  branch: CertificateRef
+  gestor: CertificateRef
+  subgestor: CertificateRef | null
+  waste_count: number
+  total_kg: string
+  issued_at: string | null
+  expires_at: string | null
+  perspective: CertificatePerspective
+}
+
+export type CertificateInboxPage = {
+  data: CertificateRow[]
+  meta: {
+    current_page: number
+    last_page: number
+    per_page: number
+    total: number
+    /**
+     * Una llave por pestaña visible (la unión de las perspectivas del actor),
+     * en el orden en que se muestran.
+     */
+    counts: Partial<Record<CertificateTab, number>>
+    /** La principal del actor (la primera de `perspectives`). */
+    perspective?: CertificateInboxPerspective
+    /** Todas las perspectivas del actor, la principal primero. */
+    perspectives?: CertificateInboxPerspective[]
+  }
+}
+
+/**
+ * §1 fila de la pestaña `third_party` (T040; `ThirdPartyInboxQuery::present`):
+ * una por solicitud. Transportador: por certificado del tercero y ya
+ * subidos; generador/matriz: solo con certificado del tercero vigente y
+ * `can_upload` false.
+ */
+export type ThirdPartyInboxRow = {
+  service_request: { id: number; uuid: string; code: string | null }
+  generator: CertificateRef
+  branch: CertificateRef
+  /** Gestores externos de los descargues de la solicitud; con certificado vigente o no. */
+  external_gestors: Array<CertificateRef & { has_current_certificate: boolean }>
+  /** Última carga de un certificado del tercero (ISO), o null si ninguno. */
+  last_uploaded_at: string | null
+  /** El actor puede subir (y reemplazar) certificados del tercero en esta solicitud. */
+  can_upload: boolean
+}
+
+export type ThirdPartyInboxPage = Omit<CertificateInboxPage, 'data'> & { data: ThirdPartyInboxRow[] }
+
+/** §1b: opciones de los filtros, solo de lo visible para el actor. */
+export type CertificateFilterOptions = {
+  generators: CertificateRef[]
+  branches: Array<CertificateRef & { generator_id: number | null }>
+  wastes: CertificateRef[]
+}
+
+/** §1. En `third_party` solo aplican `generator_id`, `branch_id` y los de solicitud. */
+export type CertificateInboxFilters = {
+  generator_id?: number
+  branch_id?: number
+  service_request_id?: number
+  /** Código exacto de la solicitud (alternativa a `service_request_id`). */
+  service_request_code?: string
+  waste_id?: number
+  /** `YYYY-MM-DD`. */
+  from?: string
+  to?: string
+}
+
+/** §1: sin `tab`, el backend usa la primera pestaña de la perspectiva del actor. */
+export type ListCertificatesParams = { tab?: CertificateTab; page?: number } & CertificateInboxFilters
+
+/** §3: ítem editable del borrador. */
+export type CertificateDraftItemInput = {
+  id: number
+  disposal_method: string | null
+  treated_from: string | null
+  treated_until: string | null
+}
+
+export type SaveCertificateDraftParams = {
+  expected_version: number
+  items: CertificateDraftItemInput[]
+}
+
+/** §4: firma en pantalla como data URL PNG. */
+export type IssueCertificateParams = {
+  expected_version: number
+  signature: string
+  signer_name: string
+  signer_document_type: string
+  signer_document_number: string
+}
+
+/** §6. */
+export type EnableCertificateParams = { expected_version: number }
+/** §6: `note` obligatoria (retener, pedir y responder corrección). */
+export type CertificateNoteParams = { expected_version: number; note: string }
+/** §7: `reason` 1–2000. */
+export type RevokeCertificateParams = { expected_version: number; reason: string }
+
+/** Errores por ítem: `errors["items.N.campo"]` -> `{ N: { campo: primer mensaje } }`, N = índice en `items` enviados. */
+export type CertificateItemErrors = Record<number, Record<string, string>>
+
+export type CertificateRejection = {
+  status: 409 | 422
+  code: CertificateRejectionCode | ThirdPartyCertificateRejectionCode | (string & {})
+  message: string
+  /** Solo en 422 `INCOMPLETE_DATES`: ids de los ítems sin fechas completas. */
+  incomplete_items?: number[]
+  /** Errores por ítem que vengan junto al código. */
+  item_errors?: CertificateItemErrors
+}
+
+/** §5 y §8: binario y su nombre (Content-Disposition). */
+export type CertificateFile = { blob: Blob; filename: string }
+
+// ---- §8: certificado del tercero (US5) --------------------------------------
+
+/** §8 GET: una versión del certificado del tercero (la vigente primero, por gestor externo). */
+export type ThirdPartyCertificate = {
+  uuid: string
+  external_gestor: CertificateRef
+  external_certificate_number: string
+  external_issued_on: string
+  external_gestor_name: string
+  is_current: boolean
+  replacement_reason: string | null
+  uploaded_by: { name: string | null } | null
+  created_at: string | null
+  permissions: { replace: boolean; download: boolean }
+}
+
+export type UploadThirdPartyCertificateParams = {
+  external_gestor_organization_id: number
+  file: File
+  external_certificate_number: string
+  /** `YYYY-MM-DD`, ≤ hoy. */
+  external_issued_on: string
+  external_gestor_name: string
+  /** Obligatorio al reemplazar uno vigente (`REASON_REQUIRED`). */
+  replacement_reason?: string
+}

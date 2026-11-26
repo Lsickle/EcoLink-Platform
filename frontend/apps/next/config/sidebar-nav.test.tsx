@@ -125,4 +125,16 @@ describe('sidebar-nav', () => {
     })
     expect(urls.indexOf('/admin/weight-distributions')).toBe(urls.indexOf('/admin/conciliations') + 1)
   })
+
+  // Spec 021 (T030, US2, FR-017): la bandeja de certificados cierra la cadena,
+  // después de "Distribución de pesos".
+  test('"Certificados" está en Certificados con certificates.read, después de la distribución de pesos', () => {
+    const certificates = sidebarModuleGroups.find((group) => group.code === 'CERTIFICADOS')
+    const urls = certificates?.items.map((item) => item.url) ?? []
+    expect(certificates?.items.find((item) => item.url === '/admin/certificates')).toMatchObject({
+      title: 'Certificados',
+      permission: 'certificates.read',
+    })
+    expect(urls.indexOf('/admin/certificates')).toBe(urls.indexOf('/admin/weight-distributions') + 1)
+  })
 })

@@ -467,6 +467,22 @@ describe('WeightDistributionScreen (spec 020, T020/T027)', () => {
       expect(await screen.findByRole('region', { name: 'Distribución anulada' })).toBeInTheDocument()
     })
 
+    // Spec 021 (T034, ECO-441, contracts §10): la distribución respalda un certificado emitido.
+    test('422 CERTIFIED: explica que primero hay que revocar el certificado', async () => {
+      getMock.mockResolvedValue(confirmedWeightDistribution({ permissions: { manage: true, annul: true } }))
+      annulMock.mockRejectedValue(
+        new ApiValidationError('No se puede anular.', { distribution: ['No se puede anular.'] }, { code: 'CERTIFIED' })
+      )
+      render(<WeightDistributionScreen uuid="wd-1" />)
+      await screen.findByRole('button', { name: 'Anular distribución' })
+      const dialog = openDialog()
+      fireEvent.change(within(dialog).getByRole('textbox', { name: /Motivo/ }), { target: { value: REASON } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }))
+      expect(
+        await screen.findByText('Esta distribución respalda un certificado emitido. Primero hay que revocar el certificado.')
+      ).toBeInTheDocument()
+    })
+
     test('línea de tiempo: evento ANNULLED con el motivo', async () => {
       getMock.mockResolvedValue(
         annulledWeightDistribution({

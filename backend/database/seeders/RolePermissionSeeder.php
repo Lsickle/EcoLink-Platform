@@ -80,6 +80,10 @@ class RolePermissionSeeder extends Seeder
         // `WeightDistributionPolicy` exige además ser la transportadora.
         // `.annul`: anular una confirmada (Clarification 21, FR-025).
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
+        // Spec 021 (research R10): certificados. `CertificatePolicy` exige
+        // además la perspectiva (emisor, Subgestor, generador, matriz o
+        // staff); `.revoke` solo ADMINISTRADOR (Clarification 18).
+        'certificates.read', 'certificates.manage', 'certificates.revoke',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
     ];
@@ -210,6 +214,9 @@ class RolePermissionSeeder extends Seeder
         // `WeightDistributionPolicy` exige además ser la transportadora.
         // `.annul`: anular una confirmada (Clarification 21, FR-025).
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
+        // Spec 021 (research R10): certificados (sin `.revoke`,
+        // Clarification 18). Firmar lo restringe el motor (DRAFT -> ISSUED).
+        'certificates.read', 'certificates.manage',
     ];
 
     /**
@@ -326,6 +333,9 @@ class RolePermissionSeeder extends Seeder
         // `WeightDistributionPolicy` exige además ser la transportadora.
         // `.annul`: anular una confirmada (Clarification 21, FR-025).
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
+        // Spec 021 (research R10): certificados (sin `.revoke`,
+        // Clarification 18). Firmar lo restringe el motor (DRAFT -> ISSUED).
+        'certificates.read', 'certificates.manage',
     ];
 
     /**
@@ -375,6 +385,9 @@ class RolePermissionSeeder extends Seeder
         // es del lado evaluador. `WastePolicy::reject()` exige además ser el
         // Gestor vinculado (y, en REV, el que tiene la evaluación activa).
         'wastes.reject',
+        // Spec 021 (research R10, Clarification 9): el técnico del gestor
+        // revisa y firma el certificado (DRAFT -> ISSUED); sin `.revoke`.
+        'certificates.read', 'certificates.manage',
     ];
 
     /**

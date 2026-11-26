@@ -26,9 +26,24 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
+/**
+ * Spec 021 (privacidad de la verificación pública del QR, FR-023–FR-025):
+ * rutas para visitantes anónimos. En ellas el provider NO consulta la sesión
+ * (GET /api/user): evita el 401 en consola y que el backend le asigne
+ * cookies de sesión (`*-session`, `XSRF-TOKEN`) a quien solo escanea el QR.
+ * El provider sigue montado (layout raíz), con `user` null.
+ */
+export const PUBLIC_PATH_PREFIXES = ['/verificar']
+
+export function isPublicPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false
+  return PUBLIC_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const isPublic = isPublicPath(usePathname())
 
   const refresh = useCallback(async (): Promise<AuthUser | null> => {
     try {
@@ -46,8 +61,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   useEffect(() => {
+    if (isPublic) {
+      // Sin sesión que consultar; al salir de la ruta pública se re-ejecuta.
+      setIsLoading(false)
+      return
+    }
     refresh()
-  }, [refresh])
+  }, [refresh, isPublic])
 
   const logout = useCallback(async () => {
     try {

@@ -19,6 +19,7 @@ import type { SidebarAudience } from "@/config/sidebar-visibility"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
+  AwardIcon,
   BuildingIcon,
   CalendarClockIcon,
   CalendarDaysIcon,
@@ -432,6 +433,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/weight-distributions",
         icon: <ChartPieIcon />,
         permission: "weight_distributions.read",
+      },
+      // Spec 021 (T030, US2, FR-017): último paso de la cadena. Gestor emisor,
+      // Subgestor, generador (y su matriz, solo lectura) y staff; cada uno ve
+      // las pestañas de su perspectiva.
+      {
+        title: "Certificados",
+        url: "/admin/certificates",
+        icon: <AwardIcon />,
+        permission: "certificates.read",
       },
     ],
   },
