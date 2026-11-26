@@ -21,5 +21,7 @@ class CertificateCorrectionAnswered implements ShouldDispatchAfterCommit
         public readonly int $certificateId,
         public readonly int $organizationId,
         public readonly string $permission,
+        // Spec 022 (T023, FR-003): el `certificate_delivery_events` que originó el aviso; la clave de la bandeja se arma con él.
+        public readonly int $deliveryEventId,
     ) {}
 }

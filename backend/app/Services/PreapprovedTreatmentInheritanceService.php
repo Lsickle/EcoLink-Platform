@@ -179,6 +179,7 @@ class PreapprovedTreatmentInheritanceService
                     $waste,
                     $approval->organization()->value('legal_name') ?? 'El Gestor',
                     $approval->branchTreatment?->treatment?->name,
+                    $approval,
                 ),
             ));
         }

@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\Organization;
 use App\Models\User;
+use App\Notifications\Contracts\InboxNotification;
+use App\Services\Notifications\InboxNotifier;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Notification as NotificationFacade;
 
@@ -29,11 +31,23 @@ use Illuminate\Support\Facades\Notification as NotificationFacade;
  * el permiso. No se retrofitan esos dos controllers desde aquí para no
  * cambiarles el comportamiento de forma silenciosa; unificarlos es un cambio
  * aparte.
+ *
+ * Spec 022 (research R2, FR-007): si la notificación es también de bandeja
+ * (`InboxNotification`), la reciben TODOS los usuarios activos con el
+ * permiso, incluidos los de correo placeholder; el respaldo al correo de la
+ * organización no tiene equivalente en la bandeja. `$inbox = false` lo
+ * omite cuando el punto de envío ya entregó la bandeja a otros destinatarios
+ * (p. ej. `ConciliationAgreed` al proponente). Un fallo de la bandeja nunca
+ * afecta el correo (FR-004).
  */
 class OrganizationNotifier
 {
-    public static function notify(int $organizationId, string $permissionCode, Notification $notification): void
+    public static function notify(int $organizationId, string $permissionCode, Notification $notification, bool $inbox = true): void
     {
+        if ($inbox && $notification instanceof InboxNotification) {
+            InboxNotifier::deliverToOrganization($organizationId, $permissionCode, $notification);
+        }
+
         $recipients = User::activeUsersInOrganizationWithPermission($organizationId, $permissionCode)
             ->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
 

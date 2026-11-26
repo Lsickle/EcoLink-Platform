@@ -182,6 +182,7 @@ class WasteEvaluationRequestController extends Controller
                 $waste,
                 Organization::query()->find($waste->organization_id)?->legal_name ?? 'Un Generador',
                 isForward: false,
+                evaluationRequest: $evaluationRequest,
             ),
         );
 
@@ -381,6 +382,7 @@ class WasteEvaluationRequestController extends Controller
                     $waste,
                     $evaluationRequest->recipient?->legal_name ?? 'El Gestor',
                     $branchTreatment->treatment?->name,
+                    evaluationRequest: $evaluationRequest,
                 ),
             );
         }
@@ -435,7 +437,7 @@ class WasteEvaluationRequestController extends Controller
         $waste = $evaluationRequest->waste;
 
         try {
-            DB::transaction(function () use ($request, $actor, $evaluationRequest, $waste, $gestor) {
+            $child = DB::transaction(function () use ($request, $actor, $evaluationRequest, $waste, $gestor) {
                 // T029b A1/M5: residuo bloqueado y abierto antes que la solicitud.
                 $waste = $this->lockWaste($waste);
                 $this->assertWasteAttendable($waste);
@@ -472,6 +474,8 @@ class WasteEvaluationRequestController extends Controller
                         'hidden_from_generator' => true,
                     ],
                 );
+
+                return $child;
             });
         } catch (UniqueConstraintViolationException) {
             throw ValidationException::withMessages([
@@ -483,7 +487,7 @@ class WasteEvaluationRequestController extends Controller
         OrganizationNotifier::notify(
             $gestor->id,
             'treatment_approvals.evaluate',
-            new WasteEvaluationRequestedNotification($waste, $evaluationRequest->recipient?->legal_name ?? 'Un Subgestor', isForward: true),
+            new WasteEvaluationRequestedNotification($waste, $evaluationRequest->recipient?->legal_name ?? 'Un Subgestor', isForward: true, evaluationRequest: $child),
         );
 
         return response()->json(['evaluation_request' => $this->serialize($evaluationRequest->fresh())]);
@@ -568,6 +572,7 @@ class WasteEvaluationRequestController extends Controller
                 $isChild ? ($evaluationRequest->recipient?->legal_name ?? 'El Gestor') : $this->visibleRecipientName($evaluationRequest),
                 $data['reason'],
                 isForward: $isChild,
+                evaluationRequest: $evaluationRequest,
             ),
         );
 

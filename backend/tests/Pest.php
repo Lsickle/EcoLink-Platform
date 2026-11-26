@@ -7,7 +7,9 @@ use App\Models\GeneratorSubgestorRelationship;
 use App\Models\MeasurementUnit;
 use App\Models\Organization;
 use App\Models\OrganizationBusinessRole;
+use App\Models\Permission;
 use App\Models\Role;
+use App\Models\RolePermission;
 use App\Models\ServiceStatus;
 use App\Models\SubgestorGestorRelationship;
 use App\Models\TransportPersonnel;
@@ -18,6 +20,8 @@ use App\Models\Vehicle;
 use App\Models\Waste;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteTreatmentApproval;
+use App\Notifications\Contracts\InboxNotification as InboxNotificationContract;
+use App\Notifications\Inbox\InboxMessage;
 use App\Services\CollectionRouteCrew;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CancellationReasonSeeder;
@@ -407,4 +411,47 @@ function linkScheduleCrewAccounts(TransportSchedule $schedule): void
             CollectionRouteScenario::crewAccount($personnel);
         }
     }
+}
+
+/*
+|--------------------------------------------------------------------------
+| Spec 022 -- Bandeja de notificaciones
+|--------------------------------------------------------------------------
+*/
+
+/** Aviso de prueba: certificado disponible. */
+function inboxTestNotification(string $eventKey = 'certificate.available:abc:v1', ?Throwable $failure = null): InboxNotificationContract
+{
+    return new class($eventKey, $failure) implements InboxNotificationContract
+    {
+        public function __construct(private string $eventKey, private ?Throwable $failure) {}
+
+        public function toInbox(): InboxMessage
+        {
+            if ($this->failure !== null) {
+                throw $this->failure;
+            }
+
+            return new InboxMessage(
+                eventCode: 'certificate.available',
+                params: ['certificate_code' => 'CER-2026-000001', 'gestor' => 'Gestor Norte'],
+                entityType: 'CERTIFICATE',
+                entityUuid: '9b1c7c5e-6f0a-4b1e-9d1a-1c2b3d4e5f60',
+                href: '/admin/certificates/9b1c7c5e-6f0a-4b1e-9d1a-1c2b3d4e5f60',
+                eventKey: $this->eventKey,
+            );
+        }
+    };
+}
+
+/** Usuario activo de `$organization` con un rol que tiene `$permissionCode`. */
+function inboxUserWithPermission(Organization $organization, string $permissionCode, array $attributes = []): User
+{
+    $permission = Permission::query()->where('code', $permissionCode)->first() ?? Permission::factory()->create(['code' => $permissionCode]);
+    $role = Role::factory()->create();
+    RolePermission::query()->create(['role_id' => $role->id, 'permission_id' => $permission->id, 'is_active' => true]);
+    $user = User::factory()->create(['tenant_organization_id' => $organization->id, ...$attributes]);
+    UserRole::query()->create(['user_id' => $user->id, 'role_id' => $role->id, 'is_active' => true]);
+
+    return $user;
 }

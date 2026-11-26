@@ -8,6 +8,11 @@ namespace App\Notifications;
  */
 class CertificateAvailableNotification extends CertificateNotification
 {
+    protected function inboxCode(): string
+    {
+        return 'certificate.available';
+    }
+
     protected function subjectPrefix(): string
     {
         return 'Tienes un certificado disponible';

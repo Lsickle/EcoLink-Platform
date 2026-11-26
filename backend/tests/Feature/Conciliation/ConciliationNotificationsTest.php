@@ -127,6 +127,19 @@ test('spec 019 R8: si quien propuso está inactivo, el acuerdo se avisa a su org
     }
 });
 
+test('spec 022 T022 H1: si quien propuso cambió de organización, el correo del acuerdo va a la organización que propuso y no a él', function () {
+    $conciliation = cntConciliation(cntOpen($this, $this->c->carrierLogistics, $this->c->outOfToleranceGroup)->assertCreated());
+    $this->c->carrierLogistics->forceFill(['tenant_organization_id' => $this->c->stranger->id])->save();
+    Notification::fake();
+
+    cntAccept($this, $this->c->receiverOperations, $conciliation)->assertOk();
+
+    Notification::assertNotSentTo($this->c->carrierLogistics, ConciliationAgreedNotification::class);
+    foreach ([$this->c->carrierAdmin, $this->c->carrierOperations] as $user) {
+        Notification::assertSentTo($user, ConciliationAgreedNotification::class);
+    }
+});
+
 test('spec 019 R8: la conciliación de una sola parte no envía correo', function () {
     // T027: registro real (AGREED con evidencia), no un intento rechazado.
     $this->actingAs($this->c->carrierLogistics)->post('/api/admin/conciliations', [

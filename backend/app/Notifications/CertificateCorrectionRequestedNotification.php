@@ -8,6 +8,16 @@ namespace App\Notifications;
  */
 class CertificateCorrectionRequestedNotification extends CertificateNotification
 {
+    protected function inboxCode(): string
+    {
+        return 'certificate.correction_requested';
+    }
+
+    protected function inboxKeysByDeliveryEvent(): bool
+    {
+        return true;
+    }
+
     protected function subjectPrefix(): string
     {
         return 'Te pidieron corregir un certificado';

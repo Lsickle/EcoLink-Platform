@@ -4,6 +4,8 @@ namespace App\Notifications;
 
 use App\Models\Organization;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -21,7 +23,7 @@ use Illuminate\Support\Carbon;
  * escriben otros tenants: van en `MailBlock` (escapado HTML), y lo que va en
  * Markdown se escapa con `EscapesMarkdown`. En cola y después del commit.
  */
-class WeightDistributionPendingNotification extends Notification implements ShouldQueue
+class WeightDistributionPendingNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -61,5 +63,18 @@ class WeightDistributionPendingNotification extends Notification implements Shou
             ], 'Descargue'))
             ->line(MailBlock::note('Puede distribuirlo en pantalla o con la plantilla de Excel. Nada queda confirmado hasta que confirme la distribución.'))
             ->action('Distribuir el descargue', rtrim((string) config('app.frontend_url'), '/').'/admin/weight-distributions/'.$this->details['uuid']);
+    }
+
+    /** Spec 022 (data-model §3). */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'weight_distribution.pending',
+            params: ['route_code' => $this->details['route_code'] ?? ''],
+            entityType: 'WEIGHT_DISTRIBUTION',
+            entityUuid: $this->details['uuid'],
+            href: '/admin/weight-distributions/'.$this->details['uuid'],
+            eventKey: 'weight_distribution.pending:'.$this->details['uuid'],
+        );
     }
 }

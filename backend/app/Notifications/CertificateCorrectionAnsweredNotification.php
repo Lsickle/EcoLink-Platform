@@ -8,6 +8,16 @@ namespace App\Notifications;
  */
 class CertificateCorrectionAnsweredNotification extends CertificateNotification
 {
+    protected function inboxCode(): string
+    {
+        return 'certificate.correction_answered';
+    }
+
+    protected function inboxKeysByDeliveryEvent(): bool
+    {
+        return true;
+    }
+
     protected function subjectPrefix(): string
     {
         return 'El gestor respondió la corrección';

@@ -10,6 +10,18 @@ vi.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
 }))
 
+// Spec 022 (T015): la campana solo con sesión (el provider del shell decide `enabled`).
+let mockNotificationsEnabled = false
+vi.mock('@/features/notifications/useNotificationSummary', () => ({
+  useNotificationSummary: () => ({
+    enabled: mockNotificationsEnabled,
+    unreadCount: 2,
+    latest: [],
+    summary: null,
+    refresh: vi.fn(),
+  }),
+}))
+
 beforeAll(() => {
   window.matchMedia =
     window.matchMedia ??
@@ -25,8 +37,9 @@ beforeAll(() => {
     }))
 })
 
-function renderHeader(pathname: string, title = 'Planificador de recorridos') {
+function renderHeader(pathname: string, title = 'Planificador de recorridos', { notifications = false } = {}) {
   mockPathname = pathname
+  mockNotificationsEnabled = notifications
   return render(
     <PageTitleProvider>
       <SidebarProvider>
@@ -53,5 +66,15 @@ describe('SiteHeader', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Inicio')
     expect(screen.queryByTestId('page-module')).toBeNull()
     expect(screen.queryByTestId('page-module-accent')).toBeNull()
+  })
+
+  test('sin sesión no muestra la campana', () => {
+    renderHeader('/', 'Inicio')
+    expect(screen.queryByRole('button', { name: /^Notificaciones/ })).toBeNull()
+  })
+
+  test('con sesión muestra la campana con el contador (spec 022 T015)', () => {
+    renderHeader('/', 'Inicio', { notifications: true })
+    expect(screen.getByRole('button', { name: 'Notificaciones, 2 sin leer' })).toHaveTextContent('2')
   })
 })

@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Notifications\ConciliationAgreedNotification;
 use App\Notifications\ConciliationAwaitingResponseNotification;
 use App\Policies\ConciliationPolicy;
+use App\Services\Notifications\InboxNotifier;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -462,20 +463,37 @@ class ConciliationService
                 return;
             }
 
-            $notification = new ConciliationAwaitingResponseNotification(self::mailDetails($conciliation, $proposal->quantity_kg, $proposal->proposed_by_organization_id));
+            // Spec 022 (data-model §3): `proposal_id` es la clave de la bandeja; el correo no lo usa.
+            $notification = new ConciliationAwaitingResponseNotification([
+                ...self::mailDetails($conciliation, $proposal->quantity_kg, $proposal->proposed_by_organization_id),
+                'proposal_id' => $proposal->id,
+            ]);
             OrganizationNotifier::notify($conciliation->awaiting_organization_id, ConciliationPolicy::MANAGE_PERMISSION, $notification);
         });
     }
 
-    /** R8 (FR-024): a quien hizo la propuesta aceptada; si ya no está activo, a su organización. */
+    /** R8 (FR-024): a quien hizo la propuesta aceptada; si ya no está activo o cambió de organización, a la organización que propuso. */
     private static function notifyAgreed(Conciliation $conciliation, ConciliationProposal $accepted): void
     {
         self::safely(function () use ($conciliation, $accepted) {
             $notification = new ConciliationAgreedNotification(self::mailDetails($conciliation, $conciliation->agreed_quantity_kg, $conciliation->agreed_by_organization_id));
             $proposer = User::query()->whereKey($accepted->proposed_by_user_id)->where('is_active', true)->first();
 
-            if ($proposer !== null && ! UserProvisioningService::hasPlaceholderEmail($proposer)) {
-                $proposer->notify($notification);
+            // Spec 022 (FR-007; T022 H1 y H2a, decisión del usuario 2026-11-26):
+            // bandeja y correo siguen la misma regla. Al proponente solo si
+            // sigue activo Y en la organización que propuso (la bandeja aunque
+            // su correo sea placeholder, con `conciliations.manage`); si no, a
+            // esa organización por permiso.
+            if ($proposer !== null && (int) $proposer->tenant_organization_id === (int) $accepted->proposed_by_organization_id) {
+                InboxNotifier::deliver($notification, [$proposer], ConciliationPolicy::MANAGE_PERMISSION, expectedOrganizationIds: [(int) $accepted->proposed_by_organization_id]);
+
+                if (! UserProvisioningService::hasPlaceholderEmail($proposer)) {
+                    $proposer->notify($notification);
+
+                    return;
+                }
+
+                OrganizationNotifier::notify($accepted->proposed_by_organization_id, ConciliationPolicy::MANAGE_PERMISSION, $notification, inbox: false);
 
                 return;
             }

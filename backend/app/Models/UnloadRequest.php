@@ -433,6 +433,28 @@ class UnloadRequest extends Model
     }
 
     /**
+     * Spec 022 (T022 H1, Clarification 19): organizaciones que participan en
+     * la solicitud y pueden recibir en la bandeja un aviso enviado por
+     * dirección de correo: transportador, destinatario (Subgestor), planta
+     * receptora y Generadores (en una UR de recorrido, todos los que tuvieron
+     * línea, como el correo de la cancelación; si no, el dueño de la sede de
+     * origen). Mismas partes que `isAccessibleBy()`.
+     *
+     * @return list<int>
+     */
+    public function participatingOrganizationIds(): array
+    {
+        $generatorIds = $this->transport_route_id === null ? [$this->generatorOrganizationId()] : $this->allGeneratorOrganizationIds();
+
+        return collect([$this->carrier_organization_id, $this->target_organization_id, $this->receivingOrganizationId(), ...$generatorIds])
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
      * Spec 012 (D4, research R16): la organización del actor si mira la UR
      * agrupada SOLO como Generador incluido (no transportador, receptora,
      * destinatario ni personal de EcoLink). Esa vista va con

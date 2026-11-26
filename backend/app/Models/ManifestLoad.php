@@ -464,6 +464,33 @@ class ManifestLoad extends Model
     }
 
     /**
+     * Spec 022 (T022 H1, Clarification 19): organizaciones que participan en
+     * el manifiesto y pueden recibir en la bandeja el aviso enviado por
+     * dirección de correo. Mismas partes que `scopeAccessibleBy()`:
+     * transportador, Generador de la sede de cargue, dueño de la sede de
+     * destino y, en la cadena, el Gestor de la solicitud.
+     *
+     * @return list<int>
+     */
+    public function participatingOrganizationIds(): array
+    {
+        $this->loadMissing(['transportSchedule.destinationBranch:id,organization_id', 'transportSchedule.wasteServiceRequest:id,flow_type,gestor_organization_id']);
+        $serviceRequest = $this->transportSchedule?->wasteServiceRequest;
+
+        return collect([
+            $this->carrier_organization_id,
+            $this->generatorOrganizationId(),
+            $this->transportSchedule?->destinationBranch?->organization_id,
+            $serviceRequest?->flow_type === WasteServiceRequest::FLOW_CHAIN ? $serviceRequest->gestor_organization_id : null,
+        ])
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
      * Organización Generadora dueña de la sede de cargue -- se deriva de
      * `generator_branch_id.organization_id` (columna directa, sin necesidad
      * de atravesar `transport_schedule.waste_service_request`).

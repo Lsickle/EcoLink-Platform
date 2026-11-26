@@ -3,6 +3,9 @@
 namespace App\Notifications;
 
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -25,7 +28,7 @@ use Illuminate\Notifications\Notification;
  * momento del evento. Plantilla EcoLink 360: lo escrito por otra
  * organización lo escapa `MailBlock` como HTML.
  */
-class CollectionScheduleNotification extends Notification implements ShouldQueue
+class CollectionScheduleNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -53,6 +56,19 @@ class CollectionScheduleNotification extends Notification implements ShouldQueue
      */
     public const EVENT_REASSIGNED = 'REASSIGNED';
 
+    /** Spec 022: código del tipo de aviso por evento (data-model §3). */
+    public const INBOX_CODES = [
+        self::EVENT_CONFIRMED => 'collection.scheduled',
+        self::EVENT_UPDATED => 'collection.rescheduled',
+        self::EVENT_REMOVED => 'collection.removed',
+        self::EVENT_CANCELLED => 'collection.cancelled',
+        self::EVENT_NOT_COLLECTED => 'collection.not_collected',
+        self::EVENT_REASSIGNED => 'collection.reassigned',
+    ];
+
+    /** Spec 022: segundo del aviso, para la clave de la bandeja (data-model §3, †). */
+    public readonly int $occurredAt;
+
     /**
      * @param  array{
      *     service_request_id: int, request_code: string, carrier_name: string, date: string|null, window: string|null,
@@ -66,6 +82,7 @@ class CollectionScheduleNotification extends Notification implements ShouldQueue
     ) {
         // Spec 016 (R8): en cola, solo si la transacción que lo origina se confirma.
         $this->afterCommit();
+        $this->occurredAt = now()->getTimestamp();
     }
 
     /**
@@ -168,5 +185,31 @@ class CollectionScheduleNotification extends Notification implements ShouldQueue
         return $mail
             ->action($single ? 'Ver la solicitud' : 'Ver mis solicitudes', $single ? $frontend.'/admin/service-requests/'.$services[0]['service_request_id'] : $frontend.'/admin/service-requests')
             ->line('Entre a '.config('app.name').' para ver el detalle.');
+    }
+
+    /**
+     * Spec 022 (data-model §3, FR-002): sin conductor, auxiliar, placa,
+     * residuos ni motivo; solo los códigos de las solicitudes y el
+     * transportador.
+     */
+    public function toInbox(): InboxMessage
+    {
+        $code = self::INBOX_CODES[$this->event] ?? 'collection.scheduled';
+        $services = $this->event === self::EVENT_REASSIGNED ? ($this->details['services'] ?? []) : [$this->details];
+        $requestIds = array_values(array_unique(array_map(fn (array $service) => (int) $service['service_request_id'], $services)));
+        $single = count($requestIds) === 1;
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: [
+                'request_code' => $services[0]['request_code'] ?? '',
+                'request_codes' => implode(', ', array_map(fn (array $service) => (string) $service['request_code'], $services)),
+                'carrier' => $this->details['carrier_name'] ?? '',
+            ],
+            entityType: 'SERVICE_REQUEST',
+            entityUuid: null,
+            href: $single ? '/admin/service-requests/'.$requestIds[0] : '/admin/service-requests',
+            eventKey: InboxKeys::content($code, $single ? $requestIds[0] : 'multi', $this->details, $this->occurredAt),
+        );
     }
 }

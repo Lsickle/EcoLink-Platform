@@ -3,6 +3,8 @@
 namespace App\Notifications;
 
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -20,7 +22,7 @@ use Illuminate\Notifications\Notification;
  * la organización que propone y el enlace al detalle. Nunca el motivo ni las
  * evidencias. Viaja con datos ya resueltos; en cola y después del commit.
  */
-class ConciliationAwaitingResponseNotification extends Notification implements ShouldQueue
+class ConciliationAwaitingResponseNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -51,5 +53,18 @@ class ConciliationAwaitingResponseNotification extends Notification implements S
             ->line(MailBlock::details(ConciliationMail::rows($this->details, 'Cantidad propuesta', 'Propone'), 'Conciliación de peso'))
             ->line(MailBlock::note('Puede aceptar la propuesta o responder con otra cantidad. El motivo y las evidencias se ven en el detalle.'))
             ->action('Ver la conciliación', ConciliationMail::url($this->details['uuid']));
+    }
+
+    /** Spec 022 (data-model §3): una por propuesta (`details.proposal_id`). */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'conciliation.awaiting_response',
+            params: ['reference_number' => $this->details['reference_number']],
+            entityType: 'CONCILIATION',
+            entityUuid: $this->details['uuid'],
+            href: '/admin/conciliations/'.$this->details['uuid'],
+            eventKey: 'conciliation.awaiting_response:'.$this->details['uuid'].':proposal:'.($this->details['proposal_id'] ?? 0),
+        );
     }
 }

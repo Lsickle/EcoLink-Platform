@@ -465,6 +465,7 @@ class WasteTreatmentApprovalController extends Controller
                 $treatmentApproval->waste,
                 $treatmentApproval->organization?->legal_name ?? 'El Gestor',
                 $treatmentApproval->branchTreatment?->treatment?->name,
+                $treatmentApproval,
             ),
         );
     }

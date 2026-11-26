@@ -5,6 +5,8 @@ namespace App\Notifications;
 use App\Models\ManifestLoadDeliveryRecipient as Recipient;
 use App\Models\Organization;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use App\Services\ManifestLoadIssuer;
 use App\Services\ManifestLoadPdfRenderer;
@@ -33,7 +35,7 @@ use Throwable;
  * flujo directo no lleva la planta (P1, D9/D10). Lo que escribe otra
  * organización pasa por `MailBlock` (HTML escapado) o `escapeMarkdown`.
  */
-class ManifestLoadSignedNotification extends Notification implements ShouldQueue
+class ManifestLoadSignedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -141,5 +143,24 @@ class ManifestLoadSignedNotification extends Notification implements ShouldQueue
     private function safeFilename(string $number): string
     {
         return (preg_replace('/[^A-Za-z0-9._-]/', '_', $number) ?: 'manifiesto').'.pdf';
+    }
+
+    /**
+     * Spec 022 (data-model §3, Clarification 14): una por manifiesto y
+     * usuario; el reenvío no la repite.
+     */
+    public function toInbox(): InboxMessage
+    {
+        $this->recipient->loadMissing('delivery.manifestLoad.carrierOrganization:id,legal_name');
+        $manifest = $this->recipient->delivery?->manifestLoad;
+
+        return new InboxMessage(
+            eventCode: 'manifest_load.signed',
+            params: ['manifest_number' => $manifest?->manifest_number ?? '', 'carrier' => $manifest?->carrierOrganization?->legal_name ?? ''],
+            entityType: 'MANIFEST_LOAD',
+            entityUuid: $manifest?->uuid,
+            href: $manifest === null ? null : '/admin/manifest-loads/'.$manifest->id,
+            eventKey: 'manifest_load.signed:'.($manifest?->id ?? 'recipient-'.$this->recipient->id),
+        );
     }
 }

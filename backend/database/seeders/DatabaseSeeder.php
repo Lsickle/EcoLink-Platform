@@ -220,5 +220,9 @@ class DatabaseSeeder extends Seeder
         // de RoleSeeder (roles de la transición). Se corre al desplegar.
         $this->call(CertificateStatusSeeder::class);
         $this->call(CertificateWorkflowSeeder::class);
+
+        // Spec 022 (T004, data-model §3): catálogo de tipos de aviso de la
+        // bandeja de notificaciones. Se corre al desplegar.
+        $this->call(NotificationEventSeeder::class);
     }
 }

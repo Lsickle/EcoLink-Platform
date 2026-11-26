@@ -3,7 +3,11 @@
 namespace App\Notifications;
 
 use App\Models\Waste;
+use App\Models\WasteEvaluationRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,7 +20,7 @@ use Illuminate\Notifications\Notification;
  * (raíz) o un Subgestor se la reenvió. Al Gestor de un reenvío se le nombra al
  * Subgestor como solicitante, nunca al Generador (R8).
  */
-class WasteEvaluationRequestedNotification extends Notification implements ShouldQueue
+class WasteEvaluationRequestedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -24,6 +28,7 @@ class WasteEvaluationRequestedNotification extends Notification implements Shoul
         private readonly Waste $waste,
         private readonly string $requesterName,
         private readonly bool $isForward,
+        private readonly ?WasteEvaluationRequest $evaluationRequest = null,
     ) {}
 
     /**
@@ -52,5 +57,23 @@ class WasteEvaluationRequestedNotification extends Notification implements Shoul
                 'Revise el residuo y asigne el tratamiento viable.',
                 'O decline la solicitud indicando el motivo.',
             ]));
+    }
+
+    /**
+     * Spec 022 (data-model §3, FR-002, Clarification 16): el residuo por su nombre y código. En un
+     * reenvío, `$evaluationRequest` es la solicitud hija del Gestor.
+     */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'waste_evaluation.requested',
+            params: ['requester' => $this->requesterName, 'waste' => InboxKeys::waste($this->waste)],
+            entityType: 'WASTE_EVALUATION_REQUEST',
+            entityUuid: $this->evaluationRequest?->uuid,
+            href: $this->evaluationRequest === null ? null : '/admin/evaluation-requests/'.$this->evaluationRequest->id,
+            eventKey: $this->evaluationRequest === null
+                ? 'waste_evaluation.requested:waste:'.$this->waste->id.':'.now()->getTimestamp()
+                : 'waste_evaluation.requested:'.$this->evaluationRequest->id,
+        );
     }
 }

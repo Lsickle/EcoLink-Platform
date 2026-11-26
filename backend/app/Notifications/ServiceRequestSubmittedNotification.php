@@ -4,6 +4,9 @@ namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -32,7 +35,7 @@ use Illuminate\Notifications\Notification;
  * Mismo criterio `ShouldQueue` + un solo canal `mail` que el resto de
  * notificaciones del proyecto.
  */
-class ServiceRequestSubmittedNotification extends Notification implements ShouldQueue
+class ServiceRequestSubmittedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     // Revisión de seguridad T031 (B3): nombres escritos por otra organización.
     use EscapesMarkdown, Queueable;
@@ -68,5 +71,18 @@ class ServiceRequestSubmittedNotification extends Notification implements Should
             ->line('Queda a la espera de su decisión: la solicitud se aprueba o se rechaza completa.')
             ->when($this->serviceRequest->id !== null, fn (MailMessage $mail) => $mail->action('Revisar la solicitud', rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id))
             ->line('Entre a '.config('app.name').' para revisarla.');
+    }
+
+    /** Spec 022 (data-model §3): sin datos de los residuos. */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'service_request.submitted',
+            params: ['generator' => $this->generatorName, 'request_code' => $this->serviceRequest->request_code],
+            entityType: 'SERVICE_REQUEST',
+            entityUuid: $this->serviceRequest->uuid,
+            href: '/admin/service-requests/'.$this->serviceRequest->id,
+            eventKey: 'service_request.submitted:'.$this->serviceRequest->id.':'.InboxKeys::timestamp($this->serviceRequest->updated_at),
+        );
     }
 }

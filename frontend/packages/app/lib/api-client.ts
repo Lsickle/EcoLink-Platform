@@ -94,6 +94,16 @@ export class GeoServiceError extends Error {
   }
 }
 
+// Spec 022 (T014/T020, contracts §5, FR-014): 401 = sesión expirada. La
+// campana deja de consultar al recibirlo. Extiende `Error` con el mismo
+// mensaje que antes, así que los `catch` genéricos no cambian.
+export class UnauthenticatedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnauthenticatedError'
+  }
+}
+
 const DEFAULT_RETRY_AFTER_SECONDS = 60
 
 export class RateLimitError extends Error {
@@ -165,6 +175,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (response.status === 409) {
     throw new ConflictError(body?.message ?? 'El recurso cambió mientras tanto. Recarga e inténtalo de nuevo.', body ?? null)
+  }
+
+  if (response.status === 401) {
+    throw new UnauthenticatedError(body?.message ?? `Error inesperado (${response.status}).`)
   }
 
   if (response.status === 403) {

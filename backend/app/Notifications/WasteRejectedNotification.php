@@ -4,6 +4,9 @@ namespace App\Notifications;
 
 use App\Models\Waste;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -20,7 +23,7 @@ use Illuminate\Notifications\Notification;
  * `ServiceRequestDecidedNotification`: un "no" no cierra el caso, así que el
  * correo dice qué puede hacer.
  */
-class WasteRejectedNotification extends Notification implements ShouldQueue
+class WasteRejectedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -61,5 +64,18 @@ class WasteRejectedNotification extends Notification implements ShouldQueue
                 'O inactivarlo, si ya no aplica.',
             ]))
             ->action('Ver el residuo', rtrim((string) config('app.frontend_url'), '/').'/admin/wastes/'.$this->waste->id);
+    }
+
+    /** Spec 022 (data-model §3, FR-002): sin el motivo. */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'waste.rejected',
+            params: ['requester' => $this->requestedBy, 'waste' => InboxKeys::waste($this->waste)],
+            entityType: 'WASTE',
+            entityUuid: $this->waste->uuid,
+            href: '/admin/wastes/'.$this->waste->id,
+            eventKey: 'waste.rejected:'.$this->waste->id.':'.InboxKeys::timestamp($this->waste->updated_at),
+        );
     }
 }

@@ -7,6 +7,8 @@ use App\Models\PlantReceptionScheduleNotification;
 use App\Models\PlantReceptionScheduleNotificationRecipient;
 use App\Models\User;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Carbon\CarbonInterface;
 use Illuminate\Bus\Queueable;
@@ -32,7 +34,7 @@ use Throwable;
  * `escapeMarkdown`. No incluye datos del conductor (FR-015). Mismo criterio
  * `ShouldQueue` + canal `mail` que `ServiceRequestSubmittedNotification`.
  */
-class ReceptionScheduleNotification extends Notification implements ShouldQueue
+class ReceptionScheduleNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -215,5 +217,31 @@ class ReceptionScheduleNotification extends Notification implements ShouldQueue
         $localEnd = $end->copy()->setTimezone($timezone)->locale('es');
 
         return $label.' a '.($localEnd->isSameDay($localStart) ? $localEnd->format('H:i') : $localEnd->isoFormat('dddd D [de] MMMM, HH:mm'));
+    }
+
+    /**
+     * Spec 022 (data-model §3, Clarification 14): una por destinatario del
+     * envío. Sin planta, horario ni Generador: en la cadena la planta no se
+     * revela (spec 012, D9) y el horario se ve en la solicitud.
+     */
+    public function toInbox(): InboxMessage
+    {
+        $this->recipient->loadMissing('notification.schedule.unloadRequest:id,uuid,request_number');
+        $notification = $this->recipient->notification;
+        $unloadRequest = $notification?->schedule?->unloadRequest;
+        $code = match ($notification?->kind) {
+            PlantReceptionScheduleNotification::KIND_CHANGED => 'reception.changed',
+            PlantReceptionScheduleNotification::KIND_CANCELLED => 'reception.cancelled',
+            default => 'reception.scheduled',
+        };
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: ['request_number' => $unloadRequest?->request_number ?? ''],
+            entityType: 'UNLOAD_REQUEST',
+            entityUuid: $unloadRequest?->uuid,
+            href: $unloadRequest === null ? null : '/admin/unload-requests/'.$unloadRequest->id,
+            eventKey: $code.':'.$this->recipient->id,
+        );
     }
 }

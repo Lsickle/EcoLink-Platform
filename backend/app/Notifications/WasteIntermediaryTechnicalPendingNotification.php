@@ -3,7 +3,11 @@
 namespace App\Notifications;
 
 use App\Models\Waste;
+use App\Models\WasteTreatmentApproval;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,7 +20,7 @@ use Illuminate\Notifications\Notification;
  * quede Aprobado. Mismo patrón que los correos de la spec 006; los nombres
  * van escapados (`EscapesMarkdown`).
  */
-class WasteIntermediaryTechnicalPendingNotification extends Notification implements ShouldQueue
+class WasteIntermediaryTechnicalPendingNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -24,6 +28,7 @@ class WasteIntermediaryTechnicalPendingNotification extends Notification impleme
         private readonly Waste $waste,
         private readonly string $gestorName,
         private readonly ?string $treatmentName,
+        private readonly ?WasteTreatmentApproval $treatmentApproval = null,
     ) {}
 
     /**
@@ -49,5 +54,22 @@ class WasteIntermediaryTechnicalPendingNotification extends Notification impleme
             ], 'Aprobación técnica pendiente'));
 
         return $message->line('Falta su aprobación técnica para que el residuo quede Aprobado y pueda usarse en Solicitudes de Servicio.');
+    }
+
+    /** Spec 022 (data-model §3, FR-002, Clarification 16). */
+    public function toInbox(): InboxMessage
+    {
+        $approval = $this->treatmentApproval;
+
+        return new InboxMessage(
+            eventCode: 'waste.intermediary_technical_pending',
+            params: ['gestor' => $this->gestorName, 'waste' => InboxKeys::waste($this->waste), 'treatment' => InboxKeys::treatment($this->treatmentName)],
+            entityType: 'WASTE_TREATMENT_APPROVAL',
+            entityUuid: $approval?->uuid,
+            href: $approval === null ? '/admin/wastes/'.$this->waste->id : '/admin/treatment-approvals/'.$approval->id,
+            eventKey: $approval === null
+                ? 'waste.intermediary_technical_pending:waste:'.$this->waste->id.':'.now()->getTimestamp()
+                : 'waste.intermediary_technical_pending:'.$approval->id.':'.InboxKeys::timestamp($approval->technical_approved_at),
+        );
     }
 }

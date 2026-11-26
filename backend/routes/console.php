@@ -29,3 +29,7 @@ Schedule::command('queue:prune-failed --hours=168')->daily();
 // las cargas masivas a los 30 días, los huérfanos del disco y los temporales
 // -- ver PurgeBulkImportFilesCommand.
 Schedule::command('bulk-imports:purge-files')->daily();
+
+// Spec 022 (FR-015, research R7): borra las notificaciones de la bandeja
+// leídas o archivadas hace más de 30 días -- ver PruneInboxNotifications.
+Schedule::command('notifications:prune-inbox')->daily();

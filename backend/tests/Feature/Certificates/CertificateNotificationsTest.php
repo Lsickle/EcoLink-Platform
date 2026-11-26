@@ -4,7 +4,10 @@ use App\Events\CertificateAvailable;
 use App\Events\CertificateCorrectionAnswered;
 use App\Events\CertificateCorrectionRequested;
 use App\Events\CertificatePendingEnablement;
+use App\Listeners\NotifyCertificateCorrectionRequested;
 use App\Models\Certificate;
+use App\Models\CertificateDeliveryEvent;
+use App\Models\InboxNotification;
 use App\Notifications\CertificateAvailableNotification;
 use App\Notifications\CertificateCorrectionAnsweredNotification;
 use App\Notifications\CertificateCorrectionRequestedNotification;
@@ -12,6 +15,7 @@ use App\Notifications\CertificatePendingEnablementNotification;
 use App\Services\Certificates\CertificateDeliveryService;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
+use Database\Seeders\NotificationEventSeeder;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Carbon;
@@ -86,6 +90,27 @@ test('spec 021 FR-016: pedir corrección avisa al gestor; responderla, al Subges
 
     CertificateDeliveryService::answerCorrection($pending, $this->s->gestorAdmin, $pending->fresh()->version, 'Es correcta');
     Notification::assertSentTo($this->s->subgestorLogistics, CertificateCorrectionAnsweredNotification::class);
+});
+
+test('spec 022 T023 FR-003: dos correcciones antes de procesar la cola dejan una notificación de bandeja por evento de entrega', function () {
+    $this->seed(NotificationEventSeeder::class);
+    Event::fake([CertificateCorrectionRequested::class, CertificateCorrectionAnswered::class]);
+    $pending = $this->s->certificate($this->s->chain, ['pendingEnablement']);
+
+    // Pedir, responder y volver a pedir antes de que el worker procese nada.
+    CertificateDeliveryService::requestCorrection($pending, $this->s->subgestorAdmin, $pending->version, 'Fecha errada');
+    CertificateDeliveryService::answerCorrection($pending, $this->s->gestorAdmin, $pending->fresh()->version, 'Es correcta');
+    CertificateDeliveryService::requestCorrection($pending, $this->s->subgestorAdmin, $pending->fresh()->version, 'Sigue errada');
+
+    $requestedIds = $pending->deliveryEvents()->where('event_type', CertificateDeliveryEvent::CORRECTION_REQUESTED)->orderBy('id')->pluck('id')->all();
+    $requested = Event::dispatched(CertificateCorrectionRequested::class)->map(fn (array $args) => $args[0]);
+    expect($requested->pluck('deliveryEventId')->all())->toBe($requestedIds);
+
+    // Ahora el worker procesa los listeners en orden.
+    $requested->each(fn (CertificateCorrectionRequested $event) => app(NotifyCertificateCorrectionRequested::class)->handle($event));
+
+    $keys = InboxNotification::query()->where('user_id', $this->s->gestorAdmin->id)->orderBy('id')->pluck('event_key')->all();
+    expect($keys)->toBe(array_map(fn (int $id) => "certificate.correction_requested:{$pending->uuid}:{$id}", $requestedIds));
 });
 
 test('spec 021 R11: los eventos llevan organización y permiso, y salen después del commit', function () {

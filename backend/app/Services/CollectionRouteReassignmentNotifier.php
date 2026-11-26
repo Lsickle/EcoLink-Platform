@@ -11,6 +11,8 @@ use App\Notifications\CollectionScheduleNotification;
 use App\Notifications\CrewAssignmentChangedNotification;
 use App\Notifications\UnloadRequestResourcesChangedNotification;
 use App\Policies\CollectionRoutePolicy;
+use App\Policies\UnloadRequestPolicy;
+use App\Services\Notifications\InboxNotifier;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
@@ -170,14 +172,8 @@ final class CollectionRouteReassignmentNotifier
             return;
         }
 
-        $recipients = User::activeUsersInOrganizationWithRoles((int) $plantOrganizationId, self::PLANT_ROLES)
-            ->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
-
-        if ($recipients->isEmpty()) {
-            return;
-        }
-
-        Notification::send($recipients, new UnloadRequestResourcesChangedNotification($event, [
+        $plantUsers = User::activeUsersInOrganizationWithRoles((int) $plantOrganizationId, self::PLANT_ROLES);
+        $notification = new UnloadRequestResourcesChangedNotification($event, [
             'unload_request_id' => (int) $unloadRequest->id,
             'request_number' => (string) $unloadRequest->request_number,
             'plate' => $unloadRequest->vehicle?->plate_number,
@@ -185,7 +181,18 @@ final class CollectionRouteReassignmentNotifier
             'assistant' => $unloadRequest->assistantPersonnel?->person?->full_name,
             'approval' => UnloadRequestResourcesChangedNotification::approvalState($unloadRequest->unloadRequestStatus?->code),
             'has_appointment' => $hadAppointment ?? (bool) $unloadRequest->active_reception_schedule_exists,
-        ]));
+        ]);
+
+        // Spec 022 (FR-007; T022 H2b): la bandeja, a los mismos usuarios por rol,
+        // sin el filtro de correo placeholder, con el permiso que exige ver la
+        // solicitud (`UnloadRequestPolicy::view`), revisado al leer.
+        InboxNotifier::deliver($notification, $plantUsers, UnloadRequestPolicy::READ_PERMISSION);
+
+        $recipients = $plantUsers->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
+
+        if ($recipients->isNotEmpty()) {
+            Notification::send($recipients, $notification);
+        }
     }
 
     /**
@@ -271,8 +278,16 @@ final class CollectionRouteReassignmentNotifier
 
         $user = User::query()->find($personnel->user_id);
 
-        if ($user !== null && ! UserProvisioningService::hasPlaceholderEmail($user)) {
-            $user->notify($notification($user));
+        if ($user === null) {
+            return;
+        }
+
+        $built = $notification($user);
+        // Spec 022 (FR-007): la bandeja, a la cuenta ligada si sigue activa.
+        InboxNotifier::deliver($built, [$user]);
+
+        if (! UserProvisioningService::hasPlaceholderEmail($user)) {
+            $user->notify($built);
         }
     }
 }

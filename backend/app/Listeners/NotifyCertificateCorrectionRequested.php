@@ -31,6 +31,6 @@ class NotifyCertificateCorrectionRequested implements ShouldQueue
             return;
         }
 
-        OrganizationNotifier::notify($event->organizationId, $event->permission, new CertificateCorrectionRequestedNotification(CertificateNotification::detailsFor($certificate)));
+        OrganizationNotifier::notify($event->organizationId, $event->permission, new CertificateCorrectionRequestedNotification(CertificateNotification::detailsFor($certificate, $event->deliveryEventId)));
     }
 }

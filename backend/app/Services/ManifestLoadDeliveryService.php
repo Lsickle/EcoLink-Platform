@@ -8,6 +8,7 @@ use App\Models\ManifestLoadDeliveryRecipient as Recipient;
 use App\Models\ManifestLoadSignature;
 use App\Models\User;
 use App\Notifications\ManifestLoadSignedNotification;
+use App\Services\Notifications\InboxNotifier;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -128,8 +129,25 @@ final class ManifestLoadDeliveryService
     /** Un correo en cola por destinatario con correo (R5.3). */
     public static function dispatch(ManifestLoadDelivery $delivery): void
     {
+        // Spec 022 (T022 H1, Clarification 19): la bandeja solo para usuarios de
+        // las organizaciones que participan en el manifiesto.
+        // Se resuelve una sola vez para todos los destinatarios del envío.
+        $participantIds = null;
+        $participants = function () use (&$participantIds, $delivery): array {
+            return $participantIds ??= ManifestLoad::query()->find($delivery->manifest_load_id)?->participatingOrganizationIds() ?? [];
+        };
+
         foreach ($delivery->recipients()->where('status', Recipient::STATUS_QUEUED)->get() as $recipient) {
             $mail = new ManifestLoadSignedNotification($recipient);
+
+            // Spec 022 (Clarifications 14 y 19): a la cuenta del destinatario si
+            // ya es usuario; si solo hay dirección, a los usuarios activos con
+            // ella de las organizaciones participantes.
+            if ($recipient->user_id !== null) {
+                InboxNotifier::deliver($mail, [(int) $recipient->user_id], expectedOrganizationIds: $participants);
+            } else {
+                InboxNotifier::deliverToEmails([$recipient->email], $mail, expectedOrganizationIds: $participants);
+            }
 
             try {
                 Notification::send((new AnonymousNotifiable)->route('mail', $recipient->email), $mail);

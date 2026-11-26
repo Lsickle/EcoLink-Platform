@@ -3,6 +3,9 @@
 namespace App\Notifications;
 
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -27,7 +30,7 @@ use Illuminate\Notifications\Notification;
  * motivo de la reasignación (aclaración 10). Viaja con datos ya resueltos;
  * en cola y después del commit.
  */
-class UnloadRequestResourcesChangedNotification extends Notification implements ShouldQueue
+class UnloadRequestResourcesChangedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -38,6 +41,9 @@ class UnloadRequestResourcesChangedNotification extends Notification implements 
     public const EVENT_LINES_REMOVED = 'LINES_REMOVED';
 
     public const EVENT_CANCELLED = 'CANCELLED';
+
+    /** Spec 022: segundo del aviso, para la clave de la bandeja (data-model §3, †). */
+    public readonly int $occurredAt;
 
     /** Estado de la aprobación en el correo: aprobada, pendiente o sin aprobación en EcoLink (externa). */
     public const APPROVAL_APPROVED = 'APPROVED';
@@ -60,6 +66,7 @@ class UnloadRequestResourcesChangedNotification extends Notification implements 
         public readonly array $details,
     ) {
         $this->afterCommit();
+        $this->occurredAt = now()->getTimestamp();
     }
 
     /**
@@ -128,5 +135,25 @@ class UnloadRequestResourcesChangedNotification extends Notification implements 
                 : 'La solicitud sigue pendiente de aprobación.',
             default => $hasAppointment ? 'La cita de recepción sigue vigente.' : null,
         };
+    }
+
+    /** Spec 022 (data-model §3, FR-002): sin placa ni tripulación. */
+    public function toInbox(): InboxMessage
+    {
+        $code = match ($this->event) {
+            self::EVENT_LINES_ADDED => 'unload_request.lines_added',
+            self::EVENT_LINES_REMOVED => 'unload_request.lines_removed',
+            self::EVENT_CANCELLED => 'unload_request.cancelled',
+            default => 'unload_request.resources_changed',
+        };
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: ['request_number' => $this->details['request_number']],
+            entityType: 'UNLOAD_REQUEST',
+            entityUuid: null,
+            href: '/admin/unload-requests/'.$this->details['unload_request_id'],
+            eventKey: InboxKeys::content($code, (int) $this->details['unload_request_id'], $this->details, $this->occurredAt),
+        );
     }
 }

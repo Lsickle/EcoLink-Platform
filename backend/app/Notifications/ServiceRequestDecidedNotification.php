@@ -4,6 +4,9 @@ namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -28,7 +31,7 @@ use Illuminate\Notifications\Notification;
  * el correo lo dice en vez de dejar al Generador creyendo que perdió el
  * trabajo.
  */
-class ServiceRequestDecidedNotification extends Notification implements ShouldQueue
+class ServiceRequestDecidedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     // Revisión de seguridad T031 (B3): nombres escritos por otra organización.
     use EscapesMarkdown, Queueable;
@@ -87,5 +90,20 @@ class ServiceRequestDecidedNotification extends Notification implements ShouldQu
         }
 
         return $message->line(MailBlock::note('Un rechazo no cierra el caso: la solicitud se puede corregir y volver a enviar.'));
+    }
+
+    /** Spec 022 (data-model §3, FR-002): sin el motivo del rechazo. */
+    public function toInbox(): InboxMessage
+    {
+        $code = $this->approved ? 'service_request.approved' : 'service_request.rejected';
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: ['counterparty' => $this->counterpartyName, 'request_code' => $this->serviceRequest->request_code],
+            entityType: 'SERVICE_REQUEST',
+            entityUuid: $this->serviceRequest->uuid,
+            href: '/admin/service-requests/'.$this->serviceRequest->id,
+            eventKey: $code.':'.$this->serviceRequest->id.':'.InboxKeys::timestamp($this->serviceRequest->decided_at),
+        );
     }
 }

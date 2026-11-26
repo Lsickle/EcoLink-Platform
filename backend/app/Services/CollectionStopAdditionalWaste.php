@@ -15,6 +15,8 @@ use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
 use App\Notifications\AdditionalWasteAddedNotification;
+use App\Policies\UnloadRequestPolicy;
+use App\Services\Notifications\InboxNotifier;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -457,11 +459,18 @@ class CollectionStopAdditionalWaste
             return;
         }
 
-        $recipients = User::activeUsersInOrganizationWithRoles((int) $plantOrganizationId, ['LOGÍSTICA', 'ADMINISTRADOR'])
-            ->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
+        $plantUsers = User::activeUsersInOrganizationWithRoles((int) $plantOrganizationId, ['LOGÍSTICA', 'ADMINISTRADOR']);
+        $notification = new AdditionalWasteAddedNotification($unloadRequest, $item);
+
+        // Spec 022 (FR-007; T022 H2b): la bandeja, a los mismos usuarios por rol,
+        // sin el filtro de correo placeholder, con el permiso que exige ver la
+        // solicitud (`UnloadRequestPolicy::view`), revisado al leer.
+        InboxNotifier::deliver($notification, $plantUsers, UnloadRequestPolicy::READ_PERMISSION);
+
+        $recipients = $plantUsers->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
 
         if ($recipients->isNotEmpty()) {
-            Notification::send($recipients, new AdditionalWasteAddedNotification($unloadRequest, $item));
+            Notification::send($recipients, $notification);
         }
     }
 

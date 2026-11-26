@@ -3,6 +3,9 @@
 namespace App\Notifications;
 
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -21,7 +24,7 @@ use Illuminate\Notifications\Notification;
  * solo lo ven Logística/Administrador del transportador y la auditoría. En
  * cola y después del commit.
  */
-class CrewAssignmentChangedNotification extends Notification implements ShouldQueue
+class CrewAssignmentChangedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -36,6 +39,9 @@ class CrewAssignmentChangedNotification extends Notification implements ShouldQu
      */
     public const CHANGED = 'CHANGED';
 
+    /** Spec 022: segundo del aviso, para la clave de la bandeja (data-model §3, †). */
+    public readonly int $occurredAt;
+
     /**
      * `keeps_read_only` (LEFT, aclaración 27): si conserva la solo lectura
      * (`CollectionRoutePolicy::isPastCrewOf()`); solo entonces el correo lo dice.
@@ -47,6 +53,7 @@ class CrewAssignmentChangedNotification extends Notification implements ShouldQu
         public readonly array $details,
     ) {
         $this->afterCommit();
+        $this->occurredAt = now()->getTimestamp();
     }
 
     /**
@@ -109,5 +116,24 @@ class CrewAssignmentChangedNotification extends Notification implements ShouldQu
             ->line('Qué cambió:')
             ->line(MailBlock::bullets($this->details['changes'] ?? []))
             ->action('Ver el recorrido', "{$frontend}/admin/collection-routes/{$this->details['route_id']}");
+    }
+
+    /** Spec 022 (data-model §3, FR-002): sin el compañero ni la placa. */
+    public function toInbox(): InboxMessage
+    {
+        $code = match ($this->direction) {
+            self::ENTERED => 'crew.assigned',
+            self::LEFT => 'crew.unassigned',
+            default => 'crew.changed',
+        };
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: ['capacity' => $this->details['capacity'] === 'AUXILIAR' ? 'auxiliar' : 'conductor', 'route_code' => $this->details['route_code']],
+            entityType: 'TRANSPORT_ROUTE',
+            entityUuid: null,
+            href: $this->direction === self::LEFT ? '/admin/my-routes' : '/admin/collection-routes/'.$this->details['route_id'],
+            eventKey: InboxKeys::content($code, (int) $this->details['route_id'], $this->details, $this->occurredAt),
+        );
     }
 }

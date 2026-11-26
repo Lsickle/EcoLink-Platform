@@ -114,7 +114,7 @@ class CertificateDeliveryService
 
             $locked->forceFill($attributes)->save();
 
-            CertificateDeliveryEvent::query()->create([
+            $deliveryEvent = CertificateDeliveryEvent::query()->create([
                 'certificate_id' => $locked->id,
                 'event_type' => $eventType,
                 'note' => $note === null ? null : trim($note),
@@ -129,7 +129,7 @@ class CertificateDeliveryService
                 'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
-            self::announce($locked, $eventType);
+            self::announce($locked, $eventType, $deliveryEvent->id);
 
             return $locked->fresh();
         });
@@ -146,13 +146,13 @@ class CertificateDeliveryService
     }
 
     /** R11: evento por permiso después del commit; un fallo se reporta sin revertir. */
-    private static function announce(Certificate $certificate, string $eventType): void
+    private static function announce(Certificate $certificate, string $eventType, int $deliveryEventId): void
     {
         try {
             match ($eventType) {
                 CertificateDeliveryEvent::ENABLED => CertificateAvailable::dispatch($certificate->id, $certificate->generator_organization_id, CertificatePolicy::READ_PERMISSION),
-                CertificateDeliveryEvent::CORRECTION_REQUESTED => CertificateCorrectionRequested::dispatch($certificate->id, $certificate->gestor_organization_id, CertificatePolicy::MANAGE_PERMISSION),
-                CertificateDeliveryEvent::CORRECTION_ANSWERED => CertificateCorrectionAnswered::dispatch($certificate->id, (int) $certificate->subgestor_organization_id, CertificatePolicy::MANAGE_PERMISSION),
+                CertificateDeliveryEvent::CORRECTION_REQUESTED => CertificateCorrectionRequested::dispatch($certificate->id, $certificate->gestor_organization_id, CertificatePolicy::MANAGE_PERMISSION, $deliveryEventId),
+                CertificateDeliveryEvent::CORRECTION_ANSWERED => CertificateCorrectionAnswered::dispatch($certificate->id, (int) $certificate->subgestor_organization_id, CertificatePolicy::MANAGE_PERMISSION, $deliveryEventId),
                 default => null,
             };
         } catch (Throwable $exception) {

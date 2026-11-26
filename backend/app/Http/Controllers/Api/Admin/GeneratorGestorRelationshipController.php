@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\Admin;
 
+use App\Services\Notifications\InboxNotifier;
 use App\Http\Controllers\Concerns\LogsSecurityEvents;
 use App\Http\Controllers\Controller;
 use App\Models\GeneratorGestorRelationship;
@@ -169,6 +170,11 @@ class GeneratorGestorRelationshipController extends Controller
         $gestorOrganization = Organization::query()->find($gestorOrganizationId);
         $recipients = \App\Models\User::activeUsersInOrganizationWithPermission($generatorOrganizationId, 'generator_gestor_relationships.read');
         $reachableRecipients = $recipients->reject(fn ($user) => UserProvisioningService::hasPlaceholderEmail($user));
+
+        // Spec 022 (FR-007): la bandeja, a todos los usuarios activos con el permiso, también con correo placeholder.
+        if ($gestorOrganization !== null) {
+            InboxNotifier::deliver(new GeneratorRelationshipCreatedNotification($gestorOrganization, 'Gestor', $relationship), $recipients, 'generator_gestor_relationships.read');
+        }
 
         if ($gestorOrganization !== null && $reachableRecipients->isNotEmpty()) {
             Notification::send($reachableRecipients, new GeneratorRelationshipCreatedNotification($gestorOrganization, 'Gestor'));

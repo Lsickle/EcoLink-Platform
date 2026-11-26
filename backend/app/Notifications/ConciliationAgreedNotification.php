@@ -3,6 +3,8 @@
 namespace App\Notifications;
 
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -18,7 +20,7 @@ use Illuminate\Notifications\Notification;
  * Nunca el motivo ni las evidencias. Viaja con datos ya resueltos; en cola y
  * después del commit.
  */
-class ConciliationAgreedNotification extends Notification implements ShouldQueue
+class ConciliationAgreedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -48,5 +50,18 @@ class ConciliationAgreedNotification extends Notification implements ShouldQueue
             ->line("Se aceptó la propuesta y la conciliación de peso {$number} quedó acordada.")
             ->line(MailBlock::details(ConciliationMail::rows($this->details, 'Cantidad acordada', 'Aceptó'), 'Conciliación de peso'))
             ->action('Ver la conciliación', ConciliationMail::url($this->details['uuid']));
+    }
+
+    /** Spec 022 (data-model §3): se acuerda una sola vez. */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'conciliation.agreed',
+            params: ['reference_number' => $this->details['reference_number']],
+            entityType: 'CONCILIATION',
+            entityUuid: $this->details['uuid'],
+            href: '/admin/conciliations/'.$this->details['uuid'],
+            eventKey: 'conciliation.agreed:'.$this->details['uuid'],
+        );
     }
 }

@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\Admin\ManifestLoadController;
 use App\Http\Controllers\Api\Admin\ManifestUnloadController;
 use App\Http\Controllers\Api\Admin\MeasurementUnitController;
 use App\Http\Controllers\Api\Admin\MunicipalityController;
+use App\Http\Controllers\Api\Admin\MyNotificationsController;
 use App\Http\Controllers\Api\Admin\OrganizationalAreaController;
 use App\Http\Controllers\Api\Admin\OrganizationController;
 use App\Http\Controllers\Api\Admin\OrganizationStatusController;
@@ -141,6 +142,16 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
     Route::prefix('admin')->name('admin.')->group(function () {
         // Spec 017 (T003, contracts/api.md): resumen de pendientes de Inicio.
         Route::get('home-summary', HomeSummaryController::class)->name('home-summary')->middleware('throttle:home-summary-refresh');
+
+        // Spec 022 (contracts/api.md, research R6): bandeja del usuario
+        // autenticado. Limitador propio `inbox` (60/min por usuario), dentro
+        // del general de 300/min (FR-017).
+        Route::middleware('throttle:inbox')->prefix('me/notifications')->name('me.notifications.')->group(function () {
+            Route::get('summary', [MyNotificationsController::class, 'summary'])->name('summary');
+            Route::get('/', [MyNotificationsController::class, 'index'])->name('index');
+            Route::post('read-all', [MyNotificationsController::class, 'readAll'])->name('read-all');
+            Route::patch('{uuid}', [MyNotificationsController::class, 'update'])->name('update');
+        });
 
         Route::get('users', [UserManagementController::class, 'index'])->name('users.index');
         Route::post('users', [UserManagementController::class, 'store'])->name('users.store');

@@ -5,6 +5,9 @@ namespace App\Notifications;
 use App\Models\UnloadRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -27,7 +30,7 @@ use Illuminate\Notifications\Notification;
  * `mail`; lo escrito por otra organización lo escapa `MailBlock` (tabla) o
  * `escapeMarkdown` (líneas de texto).
  */
-class AdditionalWasteAddedNotification extends Notification implements ShouldQueue
+class AdditionalWasteAddedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -65,5 +68,24 @@ class AdditionalWasteAddedNotification extends Notification implements ShouldQue
             ], 'Residuo adicional'))
             ->line(MailBlock::note('La aprobación y la cita de recepción siguen vigentes. El peso real se registra al marcar Recogido.'))
             ->action('Ver la solicitud', rtrim((string) config('app.frontend_url'), '/')."/admin/unload-requests/{$this->unloadRequest->id}");
+    }
+
+    /** Spec 022 (data-model §3, FR-002, Clarification 16): con el residuo; sin la sede. */
+    public function toInbox(): InboxMessage
+    {
+        $this->item->loadMissing('serviceRequest.organization:id,legal_name');
+
+        return new InboxMessage(
+            eventCode: 'collection.additional_waste',
+            params: [
+                'waste' => InboxKeys::wasteLabel($this->item->waste_name_snapshot, $this->item->waste_code_snapshot),
+                'generator' => $this->item->serviceRequest?->organization?->legal_name ?? '',
+                'request_number' => $this->unloadRequest->request_number,
+            ],
+            entityType: 'UNLOAD_REQUEST',
+            entityUuid: $this->unloadRequest->uuid,
+            href: '/admin/unload-requests/'.$this->unloadRequest->id,
+            eventKey: 'collection.additional_waste:'.$this->unloadRequest->id.':'.$this->item->id,
+        );
     }
 }

@@ -5,6 +5,8 @@ namespace App\Notifications;
 use App\Models\Certificate;
 use App\Models\Organization;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -20,9 +22,9 @@ use Illuminate\Support\Carbon;
  * nombres los escriben otras organizaciones: van en `MailBlock` (escapado
  * HTML) y lo que va en Markdown (el asunto) se escapa con `EscapesMarkdown`.
  *
- * @phpstan-type CertificateMailDetails array{uuid: string, certificate_code: ?string, service_request_code: ?string, generator: ?string, branch: ?string, gestor: ?string, issued_at: ?string}
+ * @phpstan-type CertificateMailDetails array{uuid: string, certificate_code: ?string, service_request_code: ?string, generator: ?string, branch: ?string, gestor: ?string, issued_at: ?string, version_number?: int, delivery_event_id?: int|null}
  */
-abstract class CertificateNotification extends Notification implements ShouldQueue
+abstract class CertificateNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -34,8 +36,12 @@ abstract class CertificateNotification extends Notification implements ShouldQue
         $this->afterCommit();
     }
 
-    /** @return CertificateMailDetails */
-    public static function detailsFor(Certificate $certificate): array
+    /**
+     * @param  int|null  $deliveryEventId  Spec 022 (T023, FR-003): el evento de entrega que originó el aviso
+     *                                     (correcciones); no el último al correr el listener en cola.
+     * @return CertificateMailDetails
+     */
+    public static function detailsFor(Certificate $certificate, ?int $deliveryEventId = null): array
     {
         $certificate->loadMissing(['serviceRequest:id,request_code', 'generatorOrganization:id,legal_name', 'generatorBranch:id,name', 'gestorOrganization:id,legal_name']);
 
@@ -47,7 +53,19 @@ abstract class CertificateNotification extends Notification implements ShouldQue
             'branch' => $certificate->generatorBranch?->name,
             'gestor' => $certificate->gestorOrganization?->legal_name,
             'issued_at' => $certificate->issued_at?->toIso8601ZuluString(),
+            // Spec 022 (data-model §3): para la clave de la bandeja; el correo no los usa.
+            'version_number' => (int) $certificate->version_number,
+            'delivery_event_id' => $deliveryEventId,
         ];
+    }
+
+    /** Spec 022: código del tipo de aviso (data-model §3). */
+    abstract protected function inboxCode(): string;
+
+    /** Spec 022: las correcciones son por evento de entrega; las demás, por versión. */
+    protected function inboxKeysByDeliveryEvent(): bool
+    {
+        return false;
     }
 
     abstract protected function subjectPrefix(): string;
@@ -94,5 +112,23 @@ abstract class CertificateNotification extends Notification implements ShouldQue
         }
 
         return $mail->action($this->actionLabel(), rtrim((string) config('app.frontend_url'), '/').'/admin/certificates/'.$this->details['uuid']);
+    }
+
+    /** Spec 022 (data-model §3, FR-002): número y gestor emisor; sin notas. */
+    public function toInbox(): InboxMessage
+    {
+        $code = $this->inboxCode();
+        $occurrence = $this->inboxKeysByDeliveryEvent()
+            ? ':'.($this->details['delivery_event_id'] ?? 0)
+            : ':v'.($this->details['version_number'] ?? 1);
+
+        return new InboxMessage(
+            eventCode: $code,
+            params: ['certificate_code' => $this->details['certificate_code'] ?? '', 'gestor' => $this->details['gestor'] ?? ''],
+            entityType: 'CERTIFICATE',
+            entityUuid: $this->details['uuid'],
+            href: '/admin/certificates/'.$this->details['uuid'],
+            eventKey: $code.':'.$this->details['uuid'].$occurrence,
+        );
     }
 }

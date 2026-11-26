@@ -7,6 +7,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { usePageTitle } from "@/components/page-title"
 import { findPageModule } from "@/components/page-module"
+import { NotificationBell } from "@/features/notifications/NotificationBell"
 
 export function SiteHeader() {
   const title = usePageTitle()
@@ -50,7 +51,11 @@ export function SiteHeader() {
           </span>
         )}
         <h1 className="truncate text-base font-medium">{title}</h1>
-        <ThemeToggle className="ml-auto" />
+        {/* Spec 022 (T015, FR-009): campana de notificaciones, solo con sesión. */}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <NotificationBell />
+          <ThemeToggle />
+        </div>
       </div>
       {pageModule && (
         <span

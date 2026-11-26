@@ -4,6 +4,9 @@ namespace App\Notifications;
 
 use App\Models\WasteServiceRequest;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\InboxNotification;
+use App\Notifications\Inbox\InboxKeys;
+use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -24,7 +27,7 @@ use Illuminate\Notifications\Notification;
  * y dónde verla. Los nombres que escribe otra organización van en
  * `MailBlock` (escape HTML) o escapados como Markdown en las líneas.
  */
-class ServiceRequestIntermediaryApprovedNotification extends Notification implements ShouldQueue
+class ServiceRequestIntermediaryApprovedNotification extends Notification implements InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -61,5 +64,18 @@ class ServiceRequestIntermediaryApprovedNotification extends Notification implem
                 'Revisar la solicitud',
                 rtrim((string) config('app.frontend_url'), '/').'/admin/service-requests/'.$this->serviceRequest->id,
             ));
+    }
+
+    /** Spec 022 (data-model §3). */
+    public function toInbox(): InboxMessage
+    {
+        return new InboxMessage(
+            eventCode: 'service_request.intermediary_approved',
+            params: ['subgestor' => $this->subgestorName, 'request_code' => $this->serviceRequest->request_code],
+            entityType: 'SERVICE_REQUEST',
+            entityUuid: $this->serviceRequest->uuid,
+            href: '/admin/service-requests/'.$this->serviceRequest->id,
+            eventKey: 'service_request.intermediary_approved:'.$this->serviceRequest->id.':'.InboxKeys::timestamp($this->serviceRequest->intermediary_decided_at),
+        );
     }
 }

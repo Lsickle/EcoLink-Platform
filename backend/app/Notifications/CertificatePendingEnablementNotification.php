@@ -8,6 +8,11 @@ namespace App\Notifications;
  */
 class CertificatePendingEnablementNotification extends CertificateNotification
 {
+    protected function inboxCode(): string
+    {
+        return 'certificate.pending_enablement';
+    }
+
     protected function subjectPrefix(): string
     {
         return 'Tienes un certificado por habilitar';

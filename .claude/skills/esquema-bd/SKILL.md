@@ -78,10 +78,11 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **`notification_templates`**: `id, uuid, tenant_organization_id NULL FK organizations ON DELETE RESTRICT, is_system, code UNIQUE(tenant_organization_id, code), name, description, subject, body, is_active DEFAULT false, notification_event_id NULL FK notification_events ON DELETE RESTRICT, additional_recipients JSONB, variable_defaults JSONB, metadata JSONB, deleted_at, auditoría`.
     - **`notification_template_channels`**: `id, notification_template_id FK ON DELETE CASCADE, channel VARCHAR (EMAIL habilitado en MVP; SMS/WHATSAPP/PUSH/IN_APP post-MVP), subject_override, body_override, priority, is_enabled`. `UNIQUE(notification_template_id, channel)`.
     - **`notification_template_recipients`**: `id, notification_template_id FK ON DELETE CASCADE, role_id FK roles.id ON DELETE RESTRICT`. `UNIQUE(notification_template_id, role_id)`.
-    - **`notification_events`**: `id, uuid, tenant_organization_id NULL FK organizations ON DELETE RESTRICT, is_system, code UNIQUE, name, description, category, criticality DEFAULT NORMAL, exposed_variables JSONB, conditions JSONB, is_active`. Correlaciona por convención (no FK) con `workflow_logs.event_code` para eventos de cambio de estado.
+    - **`notification_events`**: `id, uuid, tenant_organization_id NULL FK organizations ON DELETE RESTRICT, is_system, code UNIQUE, name, description, category, criticality DEFAULT NORMAL, exposed_variables JSONB, conditions JSONB, is_active`. Correlaciona por convención (no FK) con `workflow_logs.event_code` para eventos de cambio de estado. **Implementada en la spec 022** (2026-11-26, migración `2026_11_26_000001`; diseño reemplazado): toma `uuid`, `code` UNIQUE, `name`, `category`, `criticality` e `is_active` y agrega `permission_code`, `entity_type`, `default_title` y `default_body`; **no** lleva `tenant_organization_id`, `is_system`, `description`, `exposed_variables` ni `conditions` (catálogo de sistema escrito solo por seeder). Ver punto 28 y su bloque `CREATE TABLE`.
     - **`notifications`**: `id, uuid, tenant_organization_id FK organizations ON DELETE RESTRICT, notification_template_id FK ON DELETE RESTRICT, notification_event_id NULL FK ON DELETE SET NULL, channel, recipient_user_id NULL FK users ON DELETE SET NULL, recipient_email, rendered_subject, rendered_body, status DEFAULT QUEUED, is_test DEFAULT false, sent_at, failed_reason, parent_notification_id NULL FK notifications.id (self-ref) ON DELETE RESTRICT (reenvíos, CU-058.7), triggered_by_user_id NULL FK users ON DELETE SET NULL`. Sin `deleted_at` (RN-NOT-130 inmutabilidad vs. RN-NOT-156 retención — mismo hueco abierto que RTX-003, no resuelto).
     - **`notification_deliveries`**: `id, notification_id FK ON DELETE CASCADE, event_type (QUEUED/ACCEPTED/SENT/OPENED/BOUNCED/FAILED), occurred_at, external_message_id, error_message, raw_provider_payload JSONB`. Fuente de verdad de la línea de tiempo; `notifications.status` es cache del último evento.
     - **`notification_preferences`**: `id, user_id FK users ON DELETE CASCADE, scope_type CHECK(CHANNEL/EVENT), channel NULL, notification_event_id NULL FK ON DELETE CASCADE, is_enabled`. `UNIQUE(user_id, scope_type, channel, notification_event_id)`.
+    - **Estado tras la spec 022** (2026-11-26): de este diseño solo existe `notification_events`. `notification_templates`, `notification_template_channels` y `notification_template_recipients` siguen **sin construir** (spec 023, plantillas/eventos); `notifications`, `notification_deliveries` y `notification_preferences` también (spec 024, preferencias/historial). La bandeja de la 022 **no** usa `notifications`: tiene su propia tabla `inbox_notifications` (punto 28).
     - **`notification_event_automations` DESCARTADA (D-NOT-01)**: en vez de tabla separada, `workflow_automatic_actions` se generalizó (ver item 17 arriba) para anclarse también a `notification_event_id` — es el único mecanismo "cuando ocurre X, haz Y" del sistema.
     - **Preguntas abiertas, no resueltas**: ¿plantillas/eventos globales o por organización? (aplicado patrón D-R05 por precedente, sin evidencia directa en las specs); mapeo "tipo de notificación" (CU-057.3) ↔ `notification_events` (inferencia sin confirmación literal); redundancia CU-055.5/.6 (canal/destinatarios en plantilla) vs. CU-021.9 (otra vez en la transición) — para el Paso 3; retención de `notifications`/`notification_deliveries` (RN-NOT-156).
     - **Colisión de namespace resuelta (D-NOT-02)**: `CU-014.10` (Solicitudes, ya migrado) reutilizaba `RN-NOT-001..007` con contenido distinto (idempotencia, opt-out, reintentos, escalamiento) — namespace local de `CU-014.10` retirado a favor del canon `RN-NOT-001..172`; esas 4 capacidades quedan como backlog post-MVP real, no descartadas.
@@ -341,6 +342,16 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
     - **Permisos** (`PermissionSeeder`, `RolePermissionSeeder`; research R10, Clarification 20, FR-028; cierra CER-28): `certificates.read` (prioridad 1), `certificates.manage` (prioridad 2) y `certificates.revoke` (prioridad 3). ADMINISTRADOR los tres; LOGÍSTICA, OPERACIONES y TECNICO_AMBIENTAL `read` y `manage` (sin `revoke`). `CertificatePolicy` exige además la perspectiva (gestor emisor, Subgestor, generador o su matriz solo lectura, staff); firmar lo restringe el motor (DRAFT -> ISSUED) y revocar, ISSUED -> REVOKED.
     - **Correr al desplegar**: las migraciones `2026_11_25_000001` a `000009`; `CertificateStatusSeeder` y `CertificateWorkflowSeeder`; los permisos (`PermissionSeeder`, `RolePermissionSeeder`); después de los seeders, `php artisan certificates:backfill --actor=<user id>` (obligatorio el actor; idempotente; prepara los borradores de los pares solicitud + gestor con distribuciones confirmadas, R14). En producción `FRONTEND_URL` debe ser una URL **https** pública (la app no arranca si no: es el enlace del QR de los certificados firmados).
 
+28. **Spec 022 — Bandeja de notificaciones** (2026-11-26, `specs/022-bandeja-notificaciones/data-model.md`, research R1–R7, CU-055–058, RN-NOT-004/029/037/041/047, Clarifications 3 y 20, FR-001 a FR-017). **Aplicado en migraciones reales** `backend/database/migrations/2026_11_26_000001` (`notification_events`), `000002` (`inbox_notifications`) y `000003` (endurece el CHECK de `href`, revisión de seguridad T022 H5), todas aditivas. `notification_events` (reemplaza el diseño del punto 10) e `inbox_notifications` (nueva) ya están en sus bloques `CREATE TABLE`, con el estado final tras todas las migraciones. Ninguna columna nueva en tablas existentes. Aquí lo que solo vive en prosa:
+    - **Extensión declarada del canon** (decisión del usuario, Trazabilidad de la spec): RN-NOT-004/029 y CU-055.5 ("Notificación Interna (próximamente)") dejaban el canal interno fuera del MVP, solo correo. La spec 022 lo agrega como bandeja por usuario. El correo no cambia; la bandeja se escribe además, y un fallo de la bandeja no afecta la acción ni el correo (FR-004).
+    - **`notification_events` (R1)**: catálogo de **tipos de aviso** con la forma canónica del punto 10 (`code` UNIQUE, `name`, `category` = módulo, `criticality`, `is_active`) más `permission_code` (permiso sugerido del tipo), `entity_type` (para el enlace) y `default_title`/`default_body` con variables `{…}`. Desvío: sin `tenant_organization_id`, `is_system`, `description`, `exposed_variables` ni `conditions`. Es la base de la spec 023, que le colgará `notification_templates.notification_event_id` sin migrar datos. **36 tipos** en `NotificationEventSeeder` (en `DatabaseSeeder`; idempotente, `updateOrCreate` por `code`), todos `criticality = NORMAL` hasta que la spec 024 decida cuáles son críticos; categorías `service_requests`, `logistics`, `wastes`, `relationships`, `conciliation`, `weight_distribution`, `certificates` y `reception`. Los textos solo llevan códigos o números del elemento, nombres de organizaciones, de residuos y de tratamientos (FR-002, RN-NOT-047, Clarification 16): nunca nombres de personas, notas, motivos, sedes ni placas. Desde la 023 los textos serán administrables y el seeder deberá dejar de sobrescribirlos. Origen, destinatarios, permiso, `event_key` y `href` de cada tipo: `data-model.md` §3.
+    - **`inbox_notifications` (R1)**: una fila por **usuario y evento**, con `title`/`body` ya renderizados. **No es** la tabla `notifications` del canon (registro de envíos QUEUED/SENT con plantilla obligatoria, punto 10), que queda para la spec 024, ni la del canal `database` de Laravel. Sin `updated_at`: solo cambian `read_at` y `archived_at`; archivada implica leída (CHECK, FR-011).
+    - **Idempotencia (R3, FR-003)**: UNIQUE (`event_key`, `user_id`). `InboxNotifier` resuelve los usuarios y despacha `WriteInboxNotifications` (cola `default`, `afterCommit`, 3 intentos), que inserta en lote con `INSERT … ON CONFLICT (event_key, user_id) DO NOTHING`. La clave es determinista por elemento y versión (p. ej. `certificate.available:{uuid}:v{version_number}`); donde el elemento no tiene versión natural, `{código}:{elemento}:{sha1 del contenido}:{segundo del envío}`, armada antes de encolar.
+    - **Revisión de permiso al leer (R4, FR-008, FR-016, Clarification 3)**: `inbox_notifications.permission_code` guarda el permiso que pasó el punto de disparo (no necesariamente el `permission_code` sugerido del tipo). Toda consulta filtra por `user_id` = actor, `tenant_organization_id` = organización actual del actor y (`permission_code IS NULL` o el permiso está entre los vigentes del actor, por `user_roles -> role_permissions -> permissions`). Una ajena o invisible responde 404 idéntico; retirar el permiso oculta la notificación y devolverlo la vuelve a mostrar.
+    - **Enlace (R5)**: `href` relativo de la web (p. ej. `/admin/certificates/{uuid}`). CHECK en BD: empieza por `/`, no por `//` y, desde la migración `000003`, sin `\` ni caracteres de control (mismo criterio que `InboxMessage::isSafeHref()`).
+    - **Depuración diaria (R7, FR-015, Clarification 20)**: `php artisan notifications:prune-inbox` (`Schedule::command(...)->daily()` en `routes/console.php`) borra por lotes las **leídas o archivadas** con `GREATEST(read_at, archived_at)` de más de **30 días**, las **no leídas** creadas hace más de **180 días** y todas las de usuarios **desactivados** (`users.is_active = false`) o **borrados** (`users.deleted_at`). El research R7 dejaba intactas las no leídas; lo cambió la Clarification 20 (T022 H4). El borrado físico de un usuario ya las elimina por `ON DELETE CASCADE`.
+    - **Correr al desplegar**: las migraciones `2026_11_26_000001` a `000003`; `NotificationEventSeeder`; el **scheduler** activo en producción (sin él no corre `notifications:prune-inbox`); reiniciar los workers (`queue:restart`) y drenar o vaciar antes la cola, porque cambió la firma de eventos que se procesan en cola (p. ej. `CertificateCorrectionRequested`/`CertificateCorrectionAnswered` llevan ahora `deliveryEventId`).
+
 ## Convención de este documento
 
 - `PK` = llave primaria. `FK` = llave foránea (detallada en comentario debajo de cada tabla, con la regla ON DELETE/ON UPDATE cuando está definida).
@@ -350,7 +361,7 @@ Estas reglas se agregaron el 2026-07-03 (ver `REGLAS DE NEGOCIO – ECOLINK.md`)
 
 ---
 
-## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`; desde la spec 020, `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports`; desde la spec 021, `certificate_items`, `certificate_item_sources`, `certificate_delivery_events`, `certificate_downloads`, `certificate_verifications` y `third_party_certificates`)
+## Esquema (48 tablas; desde la spec 012b, `branch_location_batches` además; desde la spec 013, `manifest_load_signatures`, `manifest_load_deliveries`, `manifest_load_delivery_recipients` y `document_sequences`; desde la spec 014, `transport_route_checkpoints`; desde la spec 015, `unload_receptions`, `unload_reception_groups`, `unload_reception_group_items` y `manifest_unload_signatures`; desde la spec 016, `transport_route_segments`; desde la spec 001, `user_invitations` (existía, gap del documento), `generator_bulk_imports` y `generator_bulk_import_items`; desde la spec 018, `waste_bulk_imports` y `waste_bulk_import_items`; desde la spec 019, `conciliation_statuses` y `conciliation_proposals`; desde la spec 020, `weight_distribution_statuses`, `weight_distributions`, `weight_distribution_groups`, `weight_distribution_lines` y `weight_distribution_imports`; desde la spec 021, `certificate_items`, `certificate_item_sources`, `certificate_delivery_events`, `certificate_downloads`, `certificate_verifications` y `third_party_certificates`; desde la spec 022, `notification_events` (implementada) e `inbox_notifications`)
 
 -- audit_logs: Auditoría de cambios de datos
 CREATE TABLE audit_logs (
@@ -1042,6 +1053,35 @@ CREATE TABLE files (
   -- FK parent_file_id -> files.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
   -- FK uploaded_by_user_id -> users.id  ON DELETE ??SIN DEFINIR??  ON UPDATE ??SIN DEFINIR??
 
+-- inbox_notifications: Bandeja de notificaciones, una fila por usuario y evento (NUEVO spec 022, migraciones 2026_11_26_000002 y 2026_11_26_000003; FR-001, FR-003, FR-011, research R1, R3, R4, R5 y R7). No es la tabla `notifications` del canon (spec 024)
+CREATE TABLE inbox_notifications (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  user_id BIGINT NOT NULL,                        -- destinatario
+  tenant_organization_id BIGINT NOT NULL,         -- organización en que la recibió; se filtra por la organización actual al leer (R4)
+  notification_event_id BIGINT NOT NULL,
+  permission_code VARCHAR(100) NULL,              -- el que pasó el punto de disparo; se revisa al leer (R4). NULL = sin revisión de permiso
+  event_key VARCHAR(200) NOT NULL,                -- idempotencia (FR-003)
+  title VARCHAR(200) NOT NULL,                    -- renderizado al crear, sin datos personales (FR-002)
+  body VARCHAR(500) NOT NULL,
+  entity_type VARCHAR(60) NULL,
+  entity_uuid UUID NULL,
+  href VARCHAR(300) NULL,                         -- ruta relativa de la web (R5)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),  -- sin updated_at: solo cambian read_at y archived_at
+  read_at TIMESTAMPTZ NULL,
+  archived_at TIMESTAMPTZ NULL
+);
+  -- UNIQUE (event_key, user_id)  (inbox_notifications_event_key_user_id_unique; INSERT ... ON CONFLICT DO NOTHING en WriteInboxNotifications)
+  -- INDEX inbox_notifications_user_created_index (user_id, created_at DESC)
+  -- INDEX PARCIAL inbox_notifications_unread_index (user_id) WHERE read_at IS NULL AND archived_at IS NULL  (contador de no leídas)
+  -- INDEX (read_at); INDEX (archived_at)  (depuración)
+  -- CHECK inbox_notifications_href_check: href IS NULL OR (href LIKE '/%' AND href NOT LIKE '//%' AND href !~ '[\\\x01-\x1f\x7f]')  (sin \ ni caracteres de control desde la migración 000003)
+  -- CHECK inbox_notifications_archived_read_check: archived_at IS NULL OR read_at IS NOT NULL  (archivada => leída, FR-011)
+  -- FK user_id -> users.id  ON DELETE CASCADE
+  -- FK tenant_organization_id -> organizations.id  ON DELETE RESTRICT
+  -- FK notification_event_id -> notification_events.id  ON DELETE RESTRICT
+  -- Depuración diaria notifications:prune-inbox: leídas/archivadas > 30 días, no leídas > 180 días, usuarios inactivos o borrados (punto 28)
+
 -- integration_logs: Auditoría de integraciones
 CREATE TABLE integration_logs (
   id BIGINT PK AUTOINCREMENT,
@@ -1542,6 +1582,25 @@ CREATE TABLE manifest_statuses (
   -- Seed confirmado (8 valores, D-MAN-01, issue MAN-17, 2026-07-10) — code/sort_order/is_initial/is_final:
   --   Draft(1,initial) · Generated(2) · PartiallySigned(3) · Signed(4) · InTransit(5) · Received(6) · Closed(7,final) · Cancelled(8,final, alcanzable desde Generated/PartiallySigned vía WF-MAN-009/010)
   -- Spec 013 (P2, RN-195): + VOIDED "Anulado" (9, final), ver punto 24.
+
+-- notification_events: Catálogo de tipos de aviso (spec 022, migración 2026_11_26_000001; research R1, data-model §1). Reemplaza el diseño del punto 10: forma canónica sin tenant_organization_id, is_system, description, exposed_variables ni conditions; base de las plantillas de la spec 023
+CREATE TABLE notification_events (
+  id BIGINT PK AUTOINCREMENT,
+  uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  code VARCHAR(80) NOT NULL UNIQUE,               -- p. ej. 'certificate.available'
+  name VARCHAR(150) NOT NULL,
+  category VARCHAR(40) NOT NULL,                  -- módulo: service_requests | logistics | wastes | relationships | conciliation | weight_distribution | certificates | reception (sin CHECK)
+  criticality VARCHAR(10) NOT NULL DEFAULT 'NORMAL', -- todos NORMAL hasta la spec 024
+  permission_code VARCHAR(100) NULL,              -- permiso sugerido del tipo; el que se revisa al leer es inbox_notifications.permission_code
+  entity_type VARCHAR(60) NOT NULL,               -- para el enlace (SERVICE_REQUEST, TRANSPORT_ROUTE, UNLOAD_REQUEST, CERTIFICATE, ...)
+  default_title VARCHAR(160) NOT NULL,            -- con {variables}
+  default_body VARCHAR(400) NOT NULL,             -- con {variables}
+  is_active BOOLEAN NOT NULL DEFAULT true,        -- inactivo = no se crea en la bandeja
+  created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+);
+  -- CHECK notification_events_criticality_check: criticality IN ('LOW','NORMAL','HIGH','CRITICAL')
+  -- Sin FK. Catálogo de sistema: lo escribe solo NotificationEventSeeder (36 tipos, updateOrCreate por code); la administración es de la spec 023
+  -- Referenciada por inbox_notifications.notification_event_id (ON DELETE RESTRICT) y, desde la spec 023, por notification_templates.notification_event_id
 
 -- organization_business_roles: Relación organización y roles negocio
 CREATE TABLE organization_business_roles (

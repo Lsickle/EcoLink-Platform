@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Collection;
@@ -202,11 +203,26 @@ class User extends Authenticatable
 
     private function queryPermission(string $code): bool
     {
+        return self::grantedPermissionsQuery($this->id)
+            ->where('permissions.code', $code)
+            ->exists();
+    }
+
+    /**
+     * Cadena de permisos VIGENTES de un usuario (RN-028): vínculo
+     * `user_roles` activo, sin borrar y no vencido; rol activo y sin borrar;
+     * `role_permissions` activo, sin borrar y no vencido; permiso activo y
+     * sin borrar. Sin SELECT: `hasPermission()` le agrega el código y
+     * `exists()`; la bandeja (spec 022, `InboxQuery`) la usa como subconsulta
+     * de `permissions.code` (T022 H6: una sola definición para ambos).
+     */
+    public static function grantedPermissionsQuery(?int $userId): QueryBuilder
+    {
         return DB::table('user_roles')
             ->join('roles', 'roles.id', '=', 'user_roles.role_id')
             ->join('role_permissions', 'role_permissions.role_id', '=', 'roles.id')
             ->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')
-            ->where('user_roles.user_id', $this->id)
+            ->where('user_roles.user_id', $userId)
             ->where('user_roles.is_active', true)
             ->whereNull('user_roles.deleted_at')
             ->where(fn ($q) => $q->whereNull('user_roles.expires_at')->orWhere('user_roles.expires_at', '>', now()))
@@ -215,10 +231,8 @@ class User extends Authenticatable
             ->where('role_permissions.is_active', true)
             ->whereNull('role_permissions.deleted_at')
             ->where(fn ($q) => $q->whereNull('role_permissions.expires_at')->orWhere('role_permissions.expires_at', '>', now()))
-            ->where('permissions.code', $code)
             ->where('permissions.is_active', true)
-            ->whereNull('permissions.deleted_at')
-            ->exists();
+            ->whereNull('permissions.deleted_at');
     }
 
     /**

@@ -17,6 +17,9 @@ use App\Models\User;
  */
 class UnloadRequestPolicy
 {
+    /** Ver la solicitud; también lo guardan sus avisos de la bandeja (spec 022, T022 H2b). */
+    public const READ_PERMISSION = 'unload_requests.read';
+
     public function viewAny(User $actor): bool
     {
         return $actor->hasPermission('unload_requests.read');
@@ -24,7 +27,7 @@ class UnloadRequestPolicy
 
     public function view(User $actor, UnloadRequest $unloadRequest): bool
     {
-        return $actor->hasPermission('unload_requests.read') && $unloadRequest->isAccessibleBy($actor);
+        return $actor->hasPermission(self::READ_PERMISSION) && $unloadRequest->isAccessibleBy($actor);
     }
 
     /**

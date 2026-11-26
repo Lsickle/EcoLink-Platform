@@ -488,5 +488,10 @@ class AppServiceProvider extends ServiceProvider
         // general de la API autenticada, por usuario (IP si no hay sesión).
         RateLimiter::for('api-authenticated', fn (Request $request) => Limit::perMinute(300)
             ->by('api-authenticated:'.($request->user()?->id ?? $request->ip())));
+        // Spec 022 (FR-017, research R6): la campana consulta cada 60 s por
+        // pestaña visible; 60/min por usuario deja margen a varias pestañas y
+        // a las acciones del panel sin afectar el resto de la API.
+        RateLimiter::for('inbox', fn (Request $request) => Limit::perMinute(60)
+            ->by('inbox:'.($request->user()?->id ?? $request->ip())));
     }
 }
