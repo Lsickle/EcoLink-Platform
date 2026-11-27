@@ -63,11 +63,22 @@ final readonly class InboxMessage
         return self::clamp($this->render($template), self::BODY_MAX);
     }
 
-    /** Cada `{variable}` del texto por su parámetro, en una sola línea; sin valor, vacía. */
     private function render(string $template): string
     {
-        $rendered = preg_replace_callback('/\{([a-z_]+)\}/', function (array $match): string {
-            $value = $this->params[$match[1]] ?? '';
+        return self::substitute($template, $this->params);
+    }
+
+    /**
+     * Cada `{variable}` del texto por su parámetro, en una sola línea; sin
+     * valor, vacía. Una sola pasada: un valor con llaves no se reinterpreta.
+     * Spec 023: también la usa `TemplateRenderer` (mismo resultado que la 022).
+     *
+     * @param  array<string, string|int|float|null>  $params
+     */
+    public static function substitute(string $template, array $params): string
+    {
+        $rendered = preg_replace_callback('/\{([a-z_]+)\}/', function (array $match) use ($params): string {
+            $value = $params[$match[1]] ?? '';
 
             return trim((string) preg_replace('/\s+/u', ' ', (string) $value));
         }, $template);

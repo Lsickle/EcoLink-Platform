@@ -27,6 +27,8 @@ class InboxNotificationResource extends JsonResource
             'title' => $this->title,
             'body' => $this->body,
             'href' => $this->href,
+            // Spec 023 (contracts §8, R7): notificación de prueba del administrador.
+            'is_test' => (bool) $this->is_test,
             'created_at' => $this->created_at?->toIso8601ZuluString(),
             'read_at' => $this->read_at?->toIso8601ZuluString(),
             'archived_at' => $this->archived_at?->toIso8601ZuluString(),

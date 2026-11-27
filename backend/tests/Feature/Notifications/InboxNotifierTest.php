@@ -106,7 +106,8 @@ test('spec 022 Clarification 14: deliverToEmails entrega a los usuarios activos 
 test('spec 022 FR-005: un tipo de aviso inactivo no crea notificaciones', function () {
     $organization = Organization::factory()->create();
     inboxUserWithPermission($organization, 'certificates.read');
-    NotificationEvent::query()->where('code', 'certificate.available')->update(['is_active' => false]);
+    // Spec 023: certificate.available nace crítico y un crítico no puede estar inactivo (CHECK).
+    NotificationEvent::query()->where('code', 'certificate.available')->update(['is_active' => false, 'criticality' => 'NORMAL']);
 
     InboxNotifier::deliverToOrganization($organization->id, 'certificates.read', inboxTestNotification());
 

@@ -7,10 +7,23 @@ import { BellOffIcon } from 'lucide-react'
 import { markAllNotificationsRead, updateNotification } from 'app/features/notifications/notificationsApi'
 import { notificationCategoryLabel, type InboxNotification } from 'app/features/notifications/notificationsTypes'
 import { NotFoundError } from 'app/lib/api-client'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { NOTIFICATIONS_PATH, formatAbsoluteDateTime, formatRelativeTime, safeNotificationHref } from './notificationFormat'
 import { useNotificationSummary } from './useNotificationSummary'
+
+/**
+ * Spec 023 (T012, FR-007, contracts §8): marca de la notificación de prueba
+ * que el administrador se envía desde la configuración de un aviso.
+ */
+export function TestNotificationBadge() {
+  return (
+    <Badge variant="outline" className="border-amber-500 text-amber-800 dark:border-amber-600 dark:text-amber-200">
+      Prueba
+    </Badge>
+  )
+}
 
 export const NOTIFICATION_UNAVAILABLE_MESSAGE = 'Esta notificación ya no está disponible.'
 
@@ -136,6 +149,7 @@ export function NotificationsPanel({ notifications, unreadCount, onNavigate }: N
                     {unread && <span className="sr-only">Sin leer</span>}
                     <span className="text-xs break-words text-muted-foreground">{notification.body}</span>
                     <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                      {notification.is_test && <TestNotificationBadge />}
                       <span>{notificationCategoryLabel(notification.category)}</span>
                       <span aria-hidden="true">·</span>
                       <time dateTime={notification.created_at} title={formatAbsoluteDateTime(notification.created_at)}>

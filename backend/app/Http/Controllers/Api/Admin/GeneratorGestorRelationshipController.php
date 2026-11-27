@@ -173,7 +173,10 @@ class GeneratorGestorRelationshipController extends Controller
 
         // Spec 022 (FR-007): la bandeja, a todos los usuarios activos con el permiso, también con correo placeholder.
         if ($gestorOrganization !== null) {
-            InboxNotifier::deliver(new GeneratorRelationshipCreatedNotification($gestorOrganization, 'Gestor', $relationship), $recipients, 'generator_gestor_relationships.read');
+            // Spec 023 (decisión del usuario 2026-11-26): por la organización y el
+            // permiso, para que admita los roles elegidos para la bandeja. Mismos
+            // destinatarios que `$recipients`; el correo no cambia.
+            InboxNotifier::deliverToOrganization($generatorOrganizationId, 'generator_gestor_relationships.read', new GeneratorRelationshipCreatedNotification($gestorOrganization, 'Gestor', $relationship));
         }
 
         if ($gestorOrganization !== null && $reachableRecipients->isNotEmpty()) {

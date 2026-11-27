@@ -455,3 +455,41 @@ function inboxUserWithPermission(Organization $organization, string $permissionC
 
     return $user;
 }
+
+/*
+|--------------------------------------------------------------------------
+| Spec 023 -- Administración de la bandeja de notificaciones
+|--------------------------------------------------------------------------
+*/
+
+/** Siembra RBAC real y el catálogo de avisos (con sus plantillas v1). */
+function nt23Seed(): void
+{
+    test()->seed(PermissionSeeder::class);
+    test()->seed(RoleSeeder::class);
+    test()->seed(RolePermissionSeeder::class);
+    test()->seed(\Database\Seeders\NotificationEventSeeder::class);
+}
+
+/** La organización de la plataforma del seeder real (compatible con `scrSeedCatalogs()`). */
+function nt23PlatformOrganization(): Organization
+{
+    if (! Organization::query()->where('is_platform_tenant', true)->exists()) {
+        test()->seed(OrganizationStatusSeeder::class);
+        test()->seed(PlatformOrganizationSeeder::class);
+    }
+
+    return Organization::query()->where('is_platform_tenant', true)->firstOrFail();
+}
+
+/** Staff ADMINISTRADOR de EcoLink (único con acceso, FR-016). */
+function nt23Staff(array $roleCodes = ['ADMINISTRADOR']): User
+{
+    return actorWithSeededRoles($roleCodes, nt23PlatformOrganization()->id);
+}
+
+/** ADMINISTRADOR de una organización cliente: tiene el permiso por rol pero no es staff. */
+function nt23ClientAdmin(): User
+{
+    return actorWithSeededRoles(['ADMINISTRADOR'], Organization::factory()->create()->id);
+}

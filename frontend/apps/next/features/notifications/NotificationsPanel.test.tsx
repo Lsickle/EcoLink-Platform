@@ -123,4 +123,13 @@ describe('NotificationsPanel', () => {
     expect(screen.getByRole('button', { name: 'Marcar todas como leídas' })).toBeDisabled()
     expect(screen.getByRole('link', { name: 'Ver todas' })).toBeInTheDocument()
   })
+  // Spec 023 (T012, FR-007, contracts §8): la notificación de prueba del administrador.
+  test('spec 023 FR-007 una notificación de prueba lleva la etiqueta "Prueba"; las demás no', () => {
+    const TEST = inboxNotification({ uuid: 'u-3', title: 'Texto en prueba', is_test: true, href: null })
+    render(<NotificationsPanel notifications={[TEST, READ]} unreadCount={1} />)
+
+    const items = screen.getAllByRole('listitem')
+    expect(within(items[0]!).getByText('Prueba')).toBeInTheDocument()
+    expect(within(items[1]!).queryByText('Prueba')).toBeNull()
+  })
 })

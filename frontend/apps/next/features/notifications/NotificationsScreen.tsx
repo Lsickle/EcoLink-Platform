@@ -24,7 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { NOTIFICATIONS_PATH, formatAbsoluteDateTime, formatRelativeTime, safeNotificationHref } from './notificationFormat'
-import { NOTIFICATION_UNAVAILABLE_MESSAGE, useOpenNotification } from './NotificationsPanel'
+import { NOTIFICATION_UNAVAILABLE_MESSAGE, TestNotificationBadge, useOpenNotification } from './NotificationsPanel'
 import { useNotificationSummary } from './useNotificationSummary'
 
 const STATUS_LABEL: Record<NotificationStatusFilter, string> = {
@@ -308,6 +308,7 @@ export function NotificationsScreen({ initialStatus }: { initialStatus?: Notific
                     <span className="text-sm break-words text-muted-foreground">{notification.body}</span>
                     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
                       {statusBadge(notification)}
+                      {notification.is_test && <TestNotificationBadge />}
                       <span>{notificationCategoryLabel(notification.category)}</span>
                       <span aria-hidden="true">·</span>
                       <time dateTime={notification.created_at} title={formatAbsoluteDateTime(notification.created_at)}>

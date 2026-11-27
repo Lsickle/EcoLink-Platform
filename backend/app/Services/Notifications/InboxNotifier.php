@@ -34,6 +34,18 @@ use Throwable;
  * closure para que la consulta de las organizaciones corra también dentro
  * del savepoint.
  *
+ * Spec 023 (research R3, R4; FR-002, FR-004, FR-008): el texto sale de la
+ * plantilla vigente del aviso (`notification_templates`), con respaldo al
+ * texto por defecto si falla al armarse (`TemplateRenderer`). Un aviso
+ * inactivo no deja nada en la bandeja; el correo no pasa por aquí y no
+ * cambia (Clarification 15).
+ *
+ * Spec 023 (research R5; FR-010, FR-011): en `deliverToOrganization()`, si
+ * el aviso admite roles y tiene roles elegidos, la bandeja va solo a los
+ * usuarios del permiso que además tienen alguno de esos roles; si nadie
+ * cumple, a todos los del permiso. `deliver()` y `deliverToEmails()`
+ * (destinatarios fijos) no cambian.
+ *
  * La organización de cada fila es la ACTUAL de cada usuario
  * (`users.tenant_organization_id`). Un tipo inactivo o no sembrado no deja
  * nada. Cualquier fallo se reporta y no se propaga: nunca afecta la acción
@@ -48,6 +60,10 @@ final class InboxNotifier
             $notification,
             User::activeUsersInOrganizationWithPermission($organizationId, $permissionCode)->pluck('id')->all(),
             $permissionCode,
+            // Revisión de seguridad I3: aunque la consulta ya filtra por la
+            // organización, la entrega lo vuelve a exigir con la actual.
+            expectedOrganizationIds: [$organizationId],
+            narrowByRoles: true,
         ));
     }
 
@@ -90,7 +106,7 @@ final class InboxNotifier
     /**
      * @param  list<int>  $userIds
      */
-    private static function queue(InboxNotification $notification, array $userIds, ?string $permissionCode, array|Closure|null $expectedOrganizationIds = null): void
+    private static function queue(InboxNotification $notification, array $userIds, ?string $permissionCode, array|Closure|null $expectedOrganizationIds = null, bool $narrowByRoles = false): void
     {
         if ($userIds === []) {
             return;
@@ -109,18 +125,28 @@ final class InboxNotifier
             return;
         }
 
+        $template = $event->template()->with('roles:id')->first();
+
+        if ($narrowByRoles && $event->acceptsRoles() && $template !== null && $template->roles->isNotEmpty()) {
+            $userIds = self::narrowByRoles($userIds, $template->roles->pluck('id')->all());
+        }
+
         $recipients = self::activeRecipients($userIds, $expectedOrganizationIds instanceof Closure ? $expectedOrganizationIds() : $expectedOrganizationIds);
 
         if ($recipients->isEmpty()) {
             return;
         }
 
+        // Spec 023 (R3, FR-004, FR-008): el texto vigente de la plantilla, con
+        // respaldo al texto por defecto. Una carga por evento, no por destinatario.
+        $text = TemplateRenderer::renderWithFallback($template, $event, $message);
+
         $job = new WriteInboxNotifications(
             notificationEventId: $event->id,
             eventCode: $event->code,
             eventKey: $message->eventKey,
-            title: $message->renderTitle($event->default_title),
-            body: $message->renderBody($event->default_body),
+            title: $text['title'],
+            body: $text['body'],
             entityType: $message->entityType,
             entityUuid: $message->entityUuid,
             href: $message->href,
@@ -137,6 +163,36 @@ final class InboxNotifier
                 dispatch($job);
             });
         });
+    }
+
+    /**
+     * Spec 023 (research R5; FR-010, Clarification 13): de los usuarios que
+     * ya tienen el permiso, los que además tienen alguno de los roles
+     * elegidos con una asignación vigente (activa, sin borrar, sin vencer) a
+     * un rol activo. Nunca agrega a nadie: si el filtro deja vacío, siguen
+     * todos los del permiso. Solo la bandeja; el correo no pasa por aquí.
+     *
+     * @param  list<int>  $userIds
+     * @param  list<int>  $roleIds
+     * @return list<int>
+     */
+    private static function narrowByRoles(array $userIds, array $roleIds): array
+    {
+        $narrowed = DB::table('user_roles')
+            ->join('roles', 'roles.id', '=', 'user_roles.role_id')
+            ->whereIn('user_roles.user_id', $userIds)
+            ->whereIn('user_roles.role_id', $roleIds)
+            ->where('user_roles.is_active', true)
+            ->whereNull('user_roles.deleted_at')
+            ->where(fn ($q) => $q->whereNull('user_roles.expires_at')->orWhere('user_roles.expires_at', '>', now()))
+            ->where('roles.is_active', true)
+            ->whereNull('roles.deleted_at')
+            ->distinct()
+            ->pluck('user_roles.user_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return $narrowed === [] ? $userIds : $narrowed;
     }
 
     /**

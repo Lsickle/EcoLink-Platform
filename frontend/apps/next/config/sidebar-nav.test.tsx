@@ -137,4 +137,14 @@ describe('sidebar-nav', () => {
     })
     expect(urls.indexOf('/admin/certificates')).toBe(urls.indexOf('/admin/weight-distributions') + 1)
   })
+  // Spec 023 (T021, FR-017, Clarification 10, research R8): la administración
+  // de la bandeja va en Administración, solo para el personal de EcoLink.
+  test('spec 023 FR-017 "Notificaciones" está en Administración con notifications.templates.read, solo staff', () => {
+    const administration = sidebarModuleGroups.find((group) => group.code === 'ADMINISTRACION')
+    expect(administration?.items.find((item) => item.url === '/admin/notification-events')).toMatchObject({
+      title: 'Notificaciones',
+      permission: 'notifications.templates.read',
+      audience: 'staff',
+    })
+  })
 })

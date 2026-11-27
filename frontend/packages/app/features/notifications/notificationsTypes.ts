@@ -42,6 +42,11 @@ export type InboxNotification = {
   created_at: string
   read_at: string | null
   archived_at: string | null
+  /**
+   * Spec 023 (contracts §8, FR-007): notificación de prueba del administrador
+   * ("Probar en mi bandeja"); sin enlace. Opcional mientras el backend no la mande.
+   */
+  is_test?: boolean
 }
 
 /** contracts §1: consulta periódica de la campana. */

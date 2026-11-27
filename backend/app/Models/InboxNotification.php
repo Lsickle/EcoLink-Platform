@@ -16,6 +16,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * (usuario + organización actual + permiso vigente, R4).
  *
  * Sin `updated_at` de negocio.
+ *
+ * Spec 023 (R7, FR-007): `is_test` marca la notificación de prueba que el
+ * administrador se envía a sí mismo (sin enlace ni permiso).
  */
 class InboxNotification extends Model
 {
@@ -33,6 +36,7 @@ class InboxNotification extends Model
             'created_at' => 'datetime',
             'read_at' => 'datetime',
             'archived_at' => 'datetime',
+            'is_test' => 'boolean',
         ];
     }
 

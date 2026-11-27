@@ -3,7 +3,10 @@
 namespace Database\Seeders;
 
 use App\Models\NotificationEvent;
+use App\Models\NotificationTemplate;
+use App\Models\NotificationTemplateVersion;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Spec 022 (T004, data-model §1 y §3, FR-005): catálogo de tipos de aviso
@@ -14,10 +17,16 @@ use Illuminate\Database\Seeder;
  * (Clarification 16) y etiquetas cerradas (FR-002): nunca nombres de
  * personas, notas, motivos, sedes ni placas.
  *
- * Criticidad: todos NORMAL hasta que la spec 024 decida cuáles son críticos.
- * Idempotente (`updateOrCreate` por `code`); se corre al desplegar. Desde la
- * spec 023 los textos serán administrables y este seeder deberá dejar de
- * sobrescribirlos.
+ * Spec 023 (T002, T004; research R1, R2, R5; FR-006, FR-009): además
+ * siembra las VARIABLES expuestas de cada aviso (nombre, descripción y
+ * ejemplo; los parámetros reales de su `toInbox()`) y su `recipient_mode`
+ * (ORGANIZATION_PERMISSION si el punto de envío pasa por
+ * `InboxNotifier::deliverToOrganization()`; FIXED si va a un usuario
+ * concreto, por dirección o por rol de planta). Lo administrado por el staff
+ * NO se pisa: en un aviso existente no escribe `is_active` ni `criticality`
+ * y nunca toca su plantilla; solo al crear un aviso fija activo, la
+ * criticidad inicial (Clarification 6) y su plantilla v1 con el texto por
+ * defecto. Idempotente; se corre al desplegar.
  */
 class NotificationEventSeeder extends Seeder
 {
@@ -101,19 +110,160 @@ class NotificationEventSeeder extends Seeder
             'Corrección de certificado respondida', '{gestor} respondió la corrección del certificado {certificate_code}.'],
     ];
 
+    /**
+     * Spec 023 (T002): catálogo de variables, name => [descripción, ejemplo].
+     * Solo códigos o números del elemento, nombres de organizaciones, de
+     * residuos y de tratamientos y etiquetas cerradas (FR-006, RN-NOT-047):
+     * ninguna es un nombre de persona, nota, motivo, sede ni placa.
+     *
+     * @var array<string, array{0: string, 1: string}>
+     */
+    public const VARIABLES = [
+        'request_code' => ['Código de la Solicitud de Cargue', 'SR-23-ITIEVR9E'],
+        'request_codes' => ['Códigos de las Solicitudes de Cargue afectadas, separados por comas', 'SR-23-ITIEVR9E, SR-23-K4P2QX7M'],
+        'request_number' => ['Número de la solicitud de descargue', 'SOL-12-K4P2QX7M'],
+        'route_code' => ['Código del recorrido', 'RUTA-12-H7D3LQ2A'],
+        'reference_number' => ['Número de la conciliación de peso', 'CNC-2026-000005'],
+        'manifest_number' => ['Número del manifiesto de cargue', 'MAN-2026-000003'],
+        'certificate_code' => ['Código del certificado', 'CER-2026-000001'],
+        'waste' => ['Residuo: su nombre y, si lo tiene, su código', 'Aceite usado (RES-0001)'],
+        'treatment' => ['Nombre del tratamiento', 'Incineración'],
+        'generator' => ['Razón social del Generador', 'Industrias Andinas S.A.S.'],
+        'subgestor' => ['Razón social del Subgestor', 'Recolecciones del Norte S.A.S.'],
+        'counterparty' => ['Razón social de la organización que decidió la solicitud', 'Gestión Ambiental S.A.S.'],
+        'carrier' => ['Razón social de la transportadora', 'Transportes Verdes S.A.S.'],
+        'requester' => ['Razón social de la organización que hizo la solicitud (o "EcoLink" si fue la plataforma)', 'Industrias Andinas S.A.S.'],
+        'gestor' => ['Razón social del Gestor', 'Gestión Ambiental S.A.S.'],
+        'recipient' => ['Razón social de la organización que declinó la evaluación', 'Gestión Ambiental S.A.S.'],
+        'organization' => ['Razón social de la organización que se vinculó', 'Gestión Ambiental S.A.S.'],
+        'capacity' => ['Papel en el recorrido: "conductor" o "auxiliar"', 'conductor'],
+        'role' => ['Papel de la organización vinculada: "Gestor" o "Subgestor"', 'Gestor'],
+    ];
+
+    /**
+     * Spec 023 (T002): parámetros reales de cada `toInbox()` y modo de
+     * destinatarios. code => [variables, recipient_mode].
+     *
+     * @var array<string, array{0: list<string>, 1: string}>
+     */
+    public const ADMINISTRATION = [
+        'service_request.submitted' => [['generator', 'request_code'], self::ORG],
+        'service_request.intermediary_approved' => [['subgestor', 'request_code'], self::ORG],
+        'service_request.approved' => [['counterparty', 'request_code'], self::ORG],
+        'service_request.rejected' => [['counterparty', 'request_code'], self::ORG],
+        'collection.removed_by_generator' => [['generator', 'request_code', 'route_code'], self::ORG],
+        'collection.scheduled' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        'collection.rescheduled' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        'collection.removed' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        'collection.cancelled' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        'collection.not_collected' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        'collection.reassigned' => [['request_code', 'request_codes', 'carrier'], self::ORG],
+        // Al usuario del conductor o auxiliar (CollectionRouteReassignmentNotifier::notifyPersonnel).
+        'crew.assigned' => [['capacity', 'route_code'], self::FIXED],
+        'crew.unassigned' => [['capacity', 'route_code'], self::FIXED],
+        'crew.changed' => [['capacity', 'route_code'], self::FIXED],
+        // A los usuarios de la planta receptora por rol (CollectionRouteReassignmentNotifier).
+        'unload_request.resources_changed' => [['request_number'], self::FIXED],
+        'unload_request.lines_added' => [['request_number'], self::FIXED],
+        'unload_request.lines_removed' => [['request_number'], self::FIXED],
+        'unload_request.cancelled' => [['request_number'], self::FIXED],
+        'collection.additional_waste' => [['waste', 'generator', 'request_number'], self::FIXED],
+        'waste_evaluation.requested' => [['requester', 'waste'], self::ORG],
+        'waste_evaluation.assigned' => [['gestor', 'waste', 'treatment'], self::ORG],
+        'waste_evaluation.declined' => [['recipient', 'waste'], self::ORG],
+        'waste.intermediary_technical_pending' => [['gestor', 'waste', 'treatment'], self::ORG],
+        'waste.rejected' => [['requester', 'waste'], self::ORG],
+        // Decisión del usuario 2026-11-26: los controladores de vínculos
+        // entregan la bandeja con `deliverToOrganization()` (admite roles).
+        'relationship.created' => [['organization', 'role'], self::ORG],
+        'conciliation.awaiting_response' => [['reference_number'], self::ORG],
+        // Al usuario que propuso; solo si ya no está, a su organización.
+        'conciliation.agreed' => [['reference_number'], self::FIXED],
+        // Por usuario o dirección de los destinatarios de la cita / del manifiesto.
+        'reception.scheduled' => [['request_number'], self::FIXED],
+        'reception.changed' => [['request_number'], self::FIXED],
+        'reception.cancelled' => [['request_number'], self::FIXED],
+        'manifest_load.signed' => [['manifest_number', 'carrier'], self::FIXED],
+        'weight_distribution.pending' => [['route_code'], self::ORG],
+        'certificate.pending_enablement' => [['certificate_code', 'gestor'], self::ORG],
+        'certificate.available' => [['certificate_code', 'gestor'], self::ORG],
+        'certificate.correction_requested' => [['certificate_code', 'gestor'], self::ORG],
+        'certificate.correction_answered' => [['certificate_code', 'gestor'], self::ORG],
+    ];
+
+    /** Spec 023 (Clarification 6; decisión del usuario 2026-11-26: de recepción solo `reception.scheduled`): críticos al crear el aviso. */
+    public const INITIAL_CRITICAL = [
+        'certificate.available', 'certificate.pending_enablement', 'conciliation.awaiting_response',
+        'weight_distribution.pending', 'manifest_load.signed', 'reception.scheduled',
+        // Revisión de seguridad M1 (decisión del usuario 2026-11-26): un vínculo nuevo debe verse siempre.
+        'relationship.created',
+    ];
+
+    private const ORG = NotificationEvent::RECIPIENTS_ORGANIZATION_PERMISSION;
+
+    private const FIXED = NotificationEvent::RECIPIENTS_FIXED;
+
     public function run(): void
     {
-        foreach (self::EVENTS as $code => [$name, $category, $permissionCode, $entityType, $title, $body]) {
-            NotificationEvent::query()->updateOrCreate(['code' => $code], [
-                'name' => $name,
-                'category' => $category,
-                'criticality' => 'NORMAL',
-                'permission_code' => $permissionCode,
-                'entity_type' => $entityType,
-                'default_title' => $title,
-                'default_body' => $body,
-                'is_active' => true,
-            ]);
+        DB::transaction(function () {
+            foreach (self::EVENTS as $code => [$name, $category, $permissionCode, $entityType, $title, $body]) {
+                [$variables, $recipientMode] = self::ADMINISTRATION[$code];
+                $event = NotificationEvent::query()->firstOrNew(['code' => $code]);
+
+                if (! $event->exists) {
+                    $event->is_active = true;
+                    $event->criticality = in_array($code, self::INITIAL_CRITICAL, true) ? NotificationEvent::CRITICAL : NotificationEvent::NORMAL;
+                }
+
+                $event->fill([
+                    'name' => $name,
+                    'category' => $category,
+                    'permission_code' => $permissionCode,
+                    'entity_type' => $entityType,
+                    'default_title' => $title,
+                    'default_body' => $body,
+                    'exposed_variables' => self::exposedVariables($variables),
+                    'recipient_mode' => $recipientMode,
+                ])->save();
+
+                self::ensureTemplate($event);
+            }
+        });
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @return list<array{name: string, description: string, example: string}>
+     */
+    public static function exposedVariables(array $names): array
+    {
+        return array_map(fn (string $name) => ['name' => $name, 'description' => self::VARIABLES[$name][0], 'example' => self::VARIABLES[$name][1]], $names);
+    }
+
+    /** R2: solo si el aviso no tiene plantilla; nunca toca una existente. */
+    private static function ensureTemplate(NotificationEvent $event): void
+    {
+        if ($event->template()->exists()) {
+            return;
         }
+
+        $template = NotificationTemplate::query()->forceCreate([
+            'notification_event_id' => $event->id,
+            'channel' => NotificationTemplate::CHANNEL_IN_APP,
+            'title' => $event->default_title,
+            'body' => $event->default_body,
+            'version' => 1,
+        ]);
+
+        NotificationTemplateVersion::query()->forceCreate([
+            'notification_template_id' => $template->id,
+            'version' => 1,
+            'title' => $template->title,
+            'body' => $template->body,
+            'is_active' => $event->is_active,
+            'criticality' => $event->criticality,
+            'role_ids' => [],
+            'reason' => NotificationTemplateVersion::REASON_MIGRATION,
+        ]);
     }
 }

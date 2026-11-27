@@ -252,4 +252,13 @@ describe('NotificationsScreen', () => {
     expect(notificationUrlStatus('todo')).toBeUndefined()
     expect(notificationUrlStatus(undefined)).toBeUndefined()
   })
+  // Spec 023 (T012, FR-007, contracts §8).
+  test('spec 023 FR-007 una notificación de prueba lleva la etiqueta "Prueba"', async () => {
+    const TEST = inboxNotification({ uuid: 'n-9', title: 'Texto en prueba', is_test: true, href: null })
+    listMock.mockResolvedValue(notificationPage([TEST, READ]))
+    await renderScreen()
+
+    expect(within(rowOf('Texto en prueba')).getByText('Prueba')).toBeInTheDocument()
+    expect(within(rowOf('Recorrido reasignado')).queryByText('Prueba')).toBeNull()
+  })
 })

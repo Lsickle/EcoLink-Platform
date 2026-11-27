@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\Admin\ManifestUnloadController;
 use App\Http\Controllers\Api\Admin\MeasurementUnitController;
 use App\Http\Controllers\Api\Admin\MunicipalityController;
 use App\Http\Controllers\Api\Admin\MyNotificationsController;
+use App\Http\Controllers\Api\Admin\NotificationEventController;
 use App\Http\Controllers\Api\Admin\OrganizationalAreaController;
 use App\Http\Controllers\Api\Admin\OrganizationController;
 use App\Http\Controllers\Api\Admin\OrganizationStatusController;
@@ -151,6 +152,19 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
             Route::get('/', [MyNotificationsController::class, 'index'])->name('index');
             Route::post('read-all', [MyNotificationsController::class, 'readAll'])->name('read-all');
             Route::patch('{uuid}', [MyNotificationsController::class, 'update'])->name('update');
+        });
+
+        // Spec 023 (contracts/api.md, research R6–R8): administración de la
+        // bandeja de los avisos, solo staff ADMINISTRADOR (404 para el resto).
+        Route::prefix('notification-events')->name('notification-events.')->group(function () {
+            Route::get('/', [NotificationEventController::class, 'index'])->name('index');
+            Route::get('{code}', [NotificationEventController::class, 'show'])->name('show');
+            Route::put('{code}', [NotificationEventController::class, 'update'])->name('update');
+            Route::post('{code}/preview', [NotificationEventController::class, 'preview'])->name('preview');
+            // Limitador de la prueba dentro del controlador, después de autorizar (404 primero).
+            Route::post('{code}/test', [NotificationEventController::class, 'test'])->name('test');
+            Route::get('{code}/versions', [NotificationEventController::class, 'versions'])->name('versions');
+            Route::post('{code}/versions/{version}/restore', [NotificationEventController::class, 'restore'])->name('restore');
         });
 
         Route::get('users', [UserManagementController::class, 'index'])->name('users.index');

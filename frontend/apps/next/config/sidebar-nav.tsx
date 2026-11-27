@@ -20,6 +20,7 @@ import {
   AlertTriangleIcon,
   ArchiveIcon,
   AwardIcon,
+  BellRingIcon,
   BuildingIcon,
   CalendarClockIcon,
   CalendarDaysIcon,
@@ -472,6 +473,17 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
       },
       // CU-021 "Configurar Workflow" (D-WF-01).
       { title: "Workflows", url: "/admin/workflows", icon: <WorkflowIcon />, permission: "workflows.manage" },
+      // Spec 023 (T021, FR-017, Clarification 10, research R8): administración
+      // de la bandeja de notificaciones (textos globales). Solo personal de
+      // EcoLink: el ADMINISTRADOR de un cliente tiene el permiso por rol pero
+      // el backend le responde 404.
+      {
+        title: "Notificaciones",
+        url: "/admin/notification-events",
+        icon: <BellRingIcon />,
+        permission: "notifications.templates.read",
+        audience: "staff",
+      },
     ],
   },
 ]

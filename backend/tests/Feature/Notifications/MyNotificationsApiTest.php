@@ -40,7 +40,7 @@ test('spec 022 FR-009: summary devuelve el contador de no leídas y las 10 últi
         ->assertJsonPath('data.latest.0.body', 'CER-2026-000004 de Gestor Norte')
         ->assertJsonPath('data.latest.0.href', '/admin/certificates/x')
         ->assertJsonPath('data.latest.0.archived_at', null);
-    expect(array_keys($response->json('data.latest.0')))->toEqualCanonicalizing(['uuid', 'event', 'category', 'title', 'body', 'href', 'created_at', 'read_at', 'archived_at']);
+    expect(array_keys($response->json('data.latest.0')))->toEqualCanonicalizing(['uuid', 'event', 'category', 'title', 'body', 'href', 'is_test', 'created_at', 'read_at', 'archived_at']);
 });
 
 test('spec 022 FR-008: summary no cuenta las de permiso retirado ni las de otra organización', function () {
