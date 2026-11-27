@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Contracts\MasksMailHistory;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
@@ -24,7 +25,7 @@ use Illuminate\Support\Carbon;
  * emitió la invitación se revierte (p. ej. un grupo de la carga masiva), el
  * correo nunca sale.
  */
-class UserInvitationNotification extends Notification implements ShouldBeEncrypted, ShouldQueue
+class UserInvitationNotification extends Notification implements MasksMailHistory, ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;
 
@@ -84,5 +85,11 @@ class UserInvitationNotification extends Notification implements ShouldBeEncrypt
             ->action('Activar mi cuenta', $url)
             ->line(MailBlock::note('Este enlace vence el '.$this->expiresAt->copy()->timezone(self::DISPLAY_TIMEZONE)->format('d/m/Y H:i').'.'))
             ->line('Si no esperabas esta invitación, puedes ignorar este mensaje.');
+    }
+
+    /** Spec 024 (FR-003): el token del enlace de activación nunca queda en el historial. */
+    public function mailSecrets(): array
+    {
+        return [$this->token];
     }
 }

@@ -97,14 +97,15 @@ beforeEach(function () {
     $this->seed(RolePermissionSeeder::class);
 });
 
-test('siembra exactamente 148 permisos con los códigos exactos del catálogo', function () {
+test('siembra exactamente 151 permisos con los códigos exactos del catálogo', function () {
     // 136 desde la spec 014: + transport_routes.execute/.read_assigned/.void_checkpoint.
     // 137 desde la spec 015: + unload_receptions.weigh; 138: + organizations.update_unload_tolerance (US5; T029 lo renombró desde organizations.update).
     // 140 desde la spec 019: + conciliations.read/.manage.
     // 142 desde la spec 020: + weight_distributions.read/.manage; 143 con la anulación (T055): + weight_distributions.annul.
     // 146 desde la spec 021 (T005): + certificates.read/.manage/.revoke.
     // 148 desde la spec 023 (T005, R8): + notifications.templates.read/.manage.
-    expect(Permission::query()->count())->toBe(148);
+    // 151 desde la spec 024 (T005, R7): + notifications.history.read/.resend/.export.
+    expect(Permission::query()->count())->toBe(151);
 
     $expectedCodes = [
         'users.create', 'users.read', 'users.update', 'users.delete', 'users.activate', 'users.deactivate', 'users.reset-password',
@@ -165,6 +166,8 @@ test('siembra exactamente 148 permisos con los códigos exactos del catálogo', 
         'certificates.read', 'certificates.manage', 'certificates.revoke',
         // Spec 023 (R8): administración de la bandeja de notificaciones.
         'notifications.templates.read', 'notifications.templates.manage',
+        // Spec 024 (R7): historial de correos.
+        'notifications.history.read', 'notifications.history.resend', 'notifications.history.export',
     ];
 
     expect(Permission::query()->pluck('code')->sort()->values()->all())
@@ -344,6 +347,8 @@ test('ADMINISTRADOR queda con todos los permisos de Usuarios, Roles, Permisos, A
         'certificates.read', 'certificates.manage', 'certificates.revoke',
         // Spec 023 (R8): administración de la bandeja de notificaciones.
         'notifications.templates.read', 'notifications.templates.manage',
+        // Spec 024 (R7): historial de correos.
+        'notifications.history.read', 'notifications.history.resend', 'notifications.history.export',
     ])->sort()->values()->all();
 
     expect($codes)->toBe($expected);
@@ -443,8 +448,8 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
 
     // 135 desde la spec 014: todo el catálogo menos transport_routes.read_assigned; 136 desde la 015 (+ unload_receptions.weigh); 137 (+ organizations.update_unload_tolerance).
-    // 139 desde la spec 019 (+ conciliations.*); 142 desde la spec 020 (+ weight_distributions.read/.manage/.annul); 145 desde la 021 (+ certificates.*); 147 desde la 023 (+ notifications.templates.*).
-    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(147);
+    // 139 desde la spec 019 (+ conciliations.*); 142 desde la spec 020 (+ weight_distributions.read/.manage/.annul); 145 desde la 021 (+ certificates.*); 147 desde la 023 (+ notifications.templates.*); 150 desde la 024 (+ notifications.history.*).
+    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(150);
 
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
@@ -506,7 +511,7 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
 
-    expect($administradorCodes)->toHaveCount(147)
+    expect($administradorCodes)->toHaveCount(150)
         ->and($administradorCodes)->toContain('generator_subgestor_relationships.create')
         ->and($administradorCodes)->toContain('generator_gestor_relationships.create');
 
@@ -540,7 +545,7 @@ test('marca is_critical=true solo en los 5 permisos confirmados por el usuario (
     expect(Permission::query()->where('is_critical', true)->pluck('code')->sort()->values()->all())
         ->toBe(collect($expectedCritical)->sort()->values()->all());
 
-    expect(Permission::query()->where('is_critical', false)->count())->toBe(148 - count($expectedCritical));
+    expect(Permission::query()->where('is_critical', false)->count())->toBe(151 - count($expectedCritical));
 });
 
 test('los seeders son idempotentes (correr dos veces no duplica filas)', function () {
@@ -548,9 +553,9 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
     $this->seed(RoleSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    expect(Permission::query()->count())->toBe(148)
+    expect(Permission::query()->count())->toBe(151)
         ->and(Role::query()->count())->toBe(5)
-        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(147)
+        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(150)
         // 27 desde 2026-11-09: + `service_requests.read`/`branches.read`/`geography.read` (Calendario viejo).
         // 29 desde la spec 014: + `transport_routes.execute`/`.void_checkpoint`; 31 desde la 019: + `conciliations.*`; 34 desde la 020: + `weight_distributions.*`; 36 desde la 021: + `certificates.read`/`.manage`.
         ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(36)

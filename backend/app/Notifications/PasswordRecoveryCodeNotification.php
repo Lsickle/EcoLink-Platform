@@ -2,8 +2,10 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Contracts\MasksMailHistory;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
@@ -19,8 +21,12 @@ use Illuminate\Notifications\Notification;
  * mitigación del canal lateral por tiempo entre la rama "correo existe" y
  * "correo no existe" de forgot() (ver aviso en el controller sobre por qué
  * esto NO cierra el hallazgo por completo con QUEUE_CONNECTION=database).
+ *
+ * Spec 024 (decisión del usuario, revisión de seguridad 2026-11-26):
+ * `ShouldBeEncrypted` -- el código viaja cifrado en la tabla `jobs`, igual
+ * que el token de `UserInvitationNotification`.
  */
-class PasswordRecoveryCodeNotification extends Notification implements ShouldQueue
+class PasswordRecoveryCodeNotification extends Notification implements MasksMailHistory, ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;
 
@@ -47,5 +53,11 @@ class PasswordRecoveryCodeNotification extends Notification implements ShouldQue
             ->line(MailBlock::code($this->code, 'Código de verificación'))
             ->line(MailBlock::note("Este código vence en {$this->expirationMinutes} minutos. No lo compartas con nadie."))
             ->line('Si no solicitaste este cambio, puedes ignorar este mensaje -- tu contraseña seguirá siendo la misma.');
+    }
+
+    /** Spec 024 (FR-003): el código de verificación nunca queda en el historial. */
+    public function mailSecrets(): array
+    {
+        return [$this->code];
     }
 }

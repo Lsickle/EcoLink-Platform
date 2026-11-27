@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\Admin\HazardCharacteristicController;
 use App\Http\Controllers\Api\Admin\HomeSummaryController;
 use App\Http\Controllers\Api\Admin\LinkedOrganizationController;
 use App\Http\Controllers\Api\Admin\LocalityController;
+use App\Http\Controllers\Api\Admin\MailHistoryController;
 use App\Http\Controllers\Api\Admin\ManifestLoadController;
 use App\Http\Controllers\Api\Admin\ManifestUnloadController;
 use App\Http\Controllers\Api\Admin\MeasurementUnitController;
@@ -165,6 +166,18 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
             Route::post('{code}/test', [NotificationEventController::class, 'test'])->name('test');
             Route::get('{code}/versions', [NotificationEventController::class, 'versions'])->name('versions');
             Route::post('{code}/versions/{version}/restore', [NotificationEventController::class, 'restore'])->name('restore');
+        });
+
+        // Spec 024 (contracts/api.md, research R4, R5, R7): historial de
+        // correos con evidencia de envío, solo staff ADMINISTRADOR (404 para
+        // el resto). Limitadores de reenvío y exportación dentro del
+        // controlador, después de autorizar (404 primero).
+        Route::prefix('mail-history')->name('mail-history.')->group(function () {
+            Route::get('/', [MailHistoryController::class, 'index'])->name('index');
+            Route::get('export', [MailHistoryController::class, 'export'])->name('export');
+            Route::get('{uuid}', [MailHistoryController::class, 'show'])->name('show');
+            Route::get('{uuid}/html', [MailHistoryController::class, 'html'])->name('html');
+            Route::post('{uuid}/resend', [MailHistoryController::class, 'resend'])->name('resend');
         });
 
         Route::get('users', [UserManagementController::class, 'index'])->name('users.index');

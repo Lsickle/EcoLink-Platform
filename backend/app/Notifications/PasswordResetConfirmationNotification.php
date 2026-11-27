@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Contracts\MasksMailHistory;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -17,7 +18,7 @@ use Illuminate\Notifications\Notification;
  * `ShouldQueue`: mismo motivo que PasswordRecoveryCodeNotification -- no
  * bloquear la respuesta HTTP de reset() con el envío del correo.
  */
-class PasswordResetConfirmationNotification extends Notification implements ShouldQueue
+class PasswordResetConfirmationNotification extends Notification implements MasksMailHistory, ShouldQueue
 {
     use Queueable;
 
@@ -36,5 +37,11 @@ class PasswordResetConfirmationNotification extends Notification implements Shou
             ->greeting('Hola,')
             ->line('La contraseña de tu cuenta en '.config('app.name').' fue restablecida correctamente.')
             ->line(MailBlock::note('Si no realizaste este cambio, contacta a soporte de inmediato.'));
+    }
+
+    /** Spec 024 (FR-003): no lleva token, enlace ni código. */
+    public function mailSecrets(): array
+    {
+        return [];
     }
 }

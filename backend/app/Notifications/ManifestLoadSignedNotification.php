@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\ManifestLoadDeliveryRecipient as Recipient;
 use App\Models\Organization;
 use App\Notifications\Concerns\EscapesMarkdown;
+use App\Notifications\Contracts\DescribesMailHistory;
 use App\Notifications\Contracts\InboxNotification;
 use App\Notifications\Inbox\InboxMessage;
 use App\Notifications\Support\MailBlock;
@@ -35,7 +36,7 @@ use Throwable;
  * flujo directo no lleva la planta (P1, D9/D10). Lo que escribe otra
  * organización pasa por `MailBlock` (HTML escapado) o `escapeMarkdown`.
  */
-class ManifestLoadSignedNotification extends Notification implements InboxNotification, ShouldQueue
+class ManifestLoadSignedNotification extends Notification implements DescribesMailHistory, InboxNotification, ShouldQueue
 {
     use EscapesMarkdown, Queueable;
 
@@ -162,5 +163,29 @@ class ManifestLoadSignedNotification extends Notification implements InboxNotifi
             href: $manifest === null ? null : '/admin/manifest-loads/'.$manifest->id,
             eventKey: 'manifest_load.signed:'.($manifest?->id ?? 'recipient-'.$this->recipient->id),
         );
+    }
+
+    /**
+     * Spec 024 (FR-001): el encargado que firmó y los usuarios del Generador
+     * son del Generador del manifiesto; un destinatario manual, desconocido.
+     */
+    public function mailHistoryOrganizationId(string $address): ?int
+    {
+        if (! in_array($this->recipient->source, [Recipient::SOURCE_SIGNER, Recipient::SOURCE_GENERATOR_LOGISTICA, Recipient::SOURCE_GENERATOR_ADMIN], true)) {
+            return null;
+        }
+
+        $this->recipient->loadMissing('delivery.manifestLoad');
+
+        return $this->recipient->delivery?->manifestLoad?->generatorOrganizationId();
+    }
+
+    /** Spec 024 (research R4): el PDF firmado, para re-adjuntarlo en un reenvío. */
+    public function mailHistoryFileIds(): array
+    {
+        $this->recipient->loadMissing('delivery.manifestLoad');
+        $fileId = $this->recipient->delivery?->manifestLoad?->pdf_file_id;
+
+        return $fileId === null ? [] : [(int) $fileId];
     }
 }

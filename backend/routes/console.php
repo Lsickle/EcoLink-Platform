@@ -33,3 +33,11 @@ Schedule::command('bulk-imports:purge-files')->daily();
 // Spec 022 (FR-015, research R7): borra las notificaciones de la bandeja
 // leídas o archivadas hace más de 30 días -- ver PruneInboxNotifications.
 Schedule::command('notifications:prune-inbox')->daily();
+
+// Spec 024 (research R1, FR-002): cierra como fallidos los intentos de correo
+// sin confirmación de más de 15 minutos -- ver CloseStaleMailAttempts.
+Schedule::command('notifications:close-stale-mail')->everyFifteenMinutes();
+
+// Spec 024 (research R6, FR-006): borra el historial de correos de más de 12
+// meses con su evidencia -- ver PruneMailHistory.
+Schedule::command('notifications:prune-mail-history')->daily();

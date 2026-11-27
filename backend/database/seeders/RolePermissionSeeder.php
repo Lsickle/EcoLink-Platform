@@ -87,6 +87,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 023 (research R8): administración de la bandeja de
         // notificaciones. `NotificationEventPolicy` exige además ser staff.
         'notifications.templates.read', 'notifications.templates.manage',
+        // Spec 024 (research R7): historial de correos. `MailHistoryPolicy`
+        // exige además ser staff.
+        'notifications.history.read', 'notifications.history.resend', 'notifications.history.export',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
     ];

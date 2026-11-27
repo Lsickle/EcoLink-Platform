@@ -82,7 +82,7 @@
 - [X] T024 `/code-review` y correcciones.
 - [X] T025 Prueba en navegador de los escenarios 1–6 de `quickstart.md`.
 - [X] T026 Documentación: `esquema-bd` (tablas y columnas nuevas) y, con permiso, OneDrive y Notion; memoria; pasos de despliegue (migraciones, seeders de permisos, `NotificationEventSeeder`, reinicio de la cola).
-- [ ] T027 Commit solo cuando el usuario lo pida: `feat(notificaciones): administración de la bandeja de notificaciones (spec 023, CU-055–056)`, sin `.specify/feature.json`.
+- [X] T027 Commit 9c6bf41 (2026-11-26). Commit solo cuando el usuario lo pida: `feat(notificaciones): administración de la bandeja de notificaciones (spec 023, CU-055–056)`, sin `.specify/feature.json`.
 
 ---
 

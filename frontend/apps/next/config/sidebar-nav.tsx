@@ -41,6 +41,7 @@ import {
   LayoutDashboardIcon,
   LayoutGridIcon,
   MailPlusIcon,
+  MailSearchIcon,
   MapIcon,
   MapPinIcon,
   MapPinnedIcon,
@@ -482,6 +483,16 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/notification-events",
         icon: <BellRingIcon />,
         permission: "notifications.templates.read",
+        audience: "staff",
+      },
+      // Spec 024 (T012, FR-014, research R7): historial de correos con
+      // evidencia de envío. Solo personal de EcoLink (la API responde 404 al
+      // resto, incluido el ADMINISTRADOR de un cliente).
+      {
+        title: "Historial de correos",
+        url: "/admin/mail-history",
+        icon: <MailSearchIcon />,
+        permission: "notifications.history.read",
         audience: "staff",
       },
     ],

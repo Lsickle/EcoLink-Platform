@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Contracts\MasksMailHistory;
 use App\Notifications\Support\MailBlock;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
@@ -21,7 +22,7 @@ use Illuminate\Notifications\Notification;
  * archivo de otra organización: van escapados (`MailBlock`), nunca como
  * Markdown.
  */
-class InvitationRevokedNotification extends Notification implements ShouldBeEncrypted, ShouldQueue
+class InvitationRevokedNotification extends Notification implements MasksMailHistory, ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;
 
@@ -53,5 +54,11 @@ class InvitationRevokedNotification extends Notification implements ShouldBeEncr
                 $this->generatorTaxId,
                 $this->revokedBy,
             )));
+    }
+
+    /** Spec 024 (FR-003): no lleva token, enlace ni código. */
+    public function mailSecrets(): array
+    {
+        return [];
     }
 }

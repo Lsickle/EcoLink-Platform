@@ -147,4 +147,13 @@ describe('sidebar-nav', () => {
       audience: 'staff',
     })
   })
+  // Spec 024 (T012, FR-014, research R7): historial de correos, solo staff.
+  test('spec 024 FR-014 "Historial de correos" está en Administración con notifications.history.read, solo staff', () => {
+    const administration = sidebarModuleGroups.find((group) => group.code === 'ADMINISTRACION')
+    expect(administration?.items.find((item) => item.url === '/admin/mail-history')).toMatchObject({
+      title: 'Historial de correos',
+      permission: 'notifications.history.read',
+      audience: 'staff',
+    })
+  })
 })
