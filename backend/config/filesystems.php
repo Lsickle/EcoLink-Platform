@@ -55,6 +55,10 @@ return [
             'secret' => env('AWS_SECRET_ACCESS_KEY'),
             'region' => env('AWS_DEFAULT_REGION'),
             'bucket' => env('MANIFEST_BUCKET', env('AWS_BUCKET')),
+            // Proveedores compatibles con S3 (p. ej. Cloudflare R2) necesitan
+            // endpoint propio; en AWS se deja vacío.
+            'endpoint' => env('AWS_ENDPOINT'),
+            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
             'visibility' => 'private',
             'throw' => true,
             'report' => true,
@@ -79,6 +83,10 @@ return [
             'secret' => env('AWS_SECRET_ACCESS_KEY'),
             'region' => env('AWS_DEFAULT_REGION'),
             'bucket' => env('BULK_IMPORT_BUCKET', env('AWS_BUCKET')),
+            // Proveedores compatibles con S3 (p. ej. Cloudflare R2) necesitan
+            // endpoint propio; en AWS se deja vacío.
+            'endpoint' => env('AWS_ENDPOINT'),
+            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
             // Spec 001 R10.8: prefijo propio, para que la limpieza nunca vea
             // archivos de otros módulos si el bucket se comparte.
             'root' => env('BULK_IMPORT_PREFIX', 'bulk-imports'),

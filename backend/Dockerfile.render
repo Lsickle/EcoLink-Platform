@@ -32,9 +32,12 @@ COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
 WORKDIR /var/www/html
 COPY . .
 
-# Instalar dependencias de Composer ignorando la verificación estricta de versión si es necesario
-RUN composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist --ignore-platform-req=php+
+# Instalar dependencias de Composer ignorando la verificación estricta de versión si es necesario.
+# --no-scripts: el `package:discover` de Composer arranca la app, y en
+# producción AppServiceProvider exige S3 y FRONTEND_URL https (spec 013/001/021),
+# variables que solo existen al ejecutar, no al construir. Se corre en el CMD.
+RUN composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist --no-scripts --ignore-platform-req=php+
 
 EXPOSE 8080
 
-CMD php artisan migrate --force --seed && php artisan config:clear && php artisan cache:clear && php artisan route:clear && php artisan config:publish cors && php artisan serve --host=0.0.0.0 --port=${PORT:-8080}
+CMD php artisan package:discover --ansi && php artisan migrate --force --seed && php artisan config:clear && php artisan cache:clear && php artisan route:clear && php artisan config:publish cors && php artisan serve --host=0.0.0.0 --port=${PORT:-8080}
