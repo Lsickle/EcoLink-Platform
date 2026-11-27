@@ -9,6 +9,7 @@ use App\Models\SecurityLog;
 use App\Models\User;
 use App\Policies\CertificatePolicy;
 use App\Services\Certificates\CertificateService;
+use App\Services\Certificates\CertificateTreatmentSummary;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -92,6 +93,10 @@ class CertificateResource extends JsonResource
         $actor = $request->user();
         $perspective = $actor === null ? null : CertificatePolicy::perspectiveOf($actor, $certificate);
         $sources = self::sources($certificate);
+        // Spec 025 (contracts §10, FR-012, FR-016): lo tratado por residuo; los
+        // tratamientos solo para el gestor emisor y el staff (decisión 1, 2026-11-27).
+        $treatments = CertificateTreatmentSummary::forCertificate($certificate);
+        $showsExecutions = in_array($perspective, [CertificatePolicy::PERSPECTIVE_GESTOR, CertificatePolicy::PERSPECTIVE_STAFF], true);
 
         return [
             'uuid' => $certificate->uuid,
@@ -121,6 +126,7 @@ class CertificateResource extends JsonResource
                 'treated_from' => $item->treated_from?->toDateString(),
                 'treated_until' => $item->treated_until?->toDateString(),
                 'sources' => $sources[$item->id] ?? [],
+                'treatment_summary' => self::treatmentSummary($treatments[$item->id] ?? null, $showsExecutions),
             ])->values()->all(),
             'issued_at' => $certificate->issued_at?->toIso8601ZuluString(),
             'expires_at' => $certificate->expires_at?->toIso8601ZuluString(),
@@ -135,6 +141,21 @@ class CertificateResource extends JsonResource
             'timeline' => self::timeline($certificate, $actor, $perspective),
             'permissions' => self::permissions($certificate, $actor),
         ];
+    }
+
+    /**
+     * Spec 025 (contracts §10): `{treated_from, treated_until, methods,
+     * executions, balance_kg, is_treated}`; `executions` solo para el gestor
+     * emisor y el staff; vacío para generador, Subgestor y matriz.
+     *
+     * @param  array<string, mixed>|null  $summary
+     * @return array<string, mixed>
+     */
+    private static function treatmentSummary(?array $summary, bool $showsExecutions): array
+    {
+        $summary ??= ['treated_from' => null, 'treated_until' => null, 'methods' => [], 'executions' => [], 'balance_kg' => '0.000', 'is_treated' => false];
+
+        return [...$summary, 'executions' => $showsExecutions ? $summary['executions'] : []];
     }
 
     /**

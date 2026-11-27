@@ -52,7 +52,7 @@
 - [X] T023 `/code-review` y correcciones.
 - [X] T024 Navegador (Playwright, ver memoria "Playwright en WSL") con los escenarios de `quickstart.md`.
 - [X] T025 `esquema-bd`, memoria, despliegue (migraciones, seeders de permisos, scheduler, `queue:restart`).
-- [ ] T026 Commit cuando el usuario lo pida: `feat(notificaciones): historial de correos con evidencia de envío (spec 024, CU-058)`, sin `.specify/feature.json`.
+- [X] T026 (27f8cbc, push 2026-11-27) Commit cuando el usuario lo pida: `feat(notificaciones): historial de correos con evidencia de envío (spec 024, CU-058)`, sin `.specify/feature.json`.
 
 ## Dependencies
 

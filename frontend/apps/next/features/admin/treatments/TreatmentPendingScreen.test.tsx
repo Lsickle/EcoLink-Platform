@@ -1,0 +1,351 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { ApiValidationError, NotFoundError } from 'app/lib/api-client'
+import { TreatmentPendingScreen } from './TreatmentPendingScreen'
+import { treatmentPendingUrl, treatmentPendingUrlState } from './treatmentFormat'
+import { FILTER_OPTIONS, GESTOR_OPTIONS, page, pendingLine } from './treatmentTestFixtures'
+
+const listMock = vi.fn()
+const createMock = vi.fn()
+const closeMock = vi.fn()
+vi.mock('app/features/admin/treatmentExecutionsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/treatmentExecutionsApi')>()
+  return {
+    ...actual,
+    listTreatmentPending: (...args: unknown[]) => listMock(...args),
+    createTreatmentExecution: (...args: unknown[]) => createMock(...args),
+    closeTreatmentBalance: (...args: unknown[]) => closeMock(...args),
+  }
+})
+
+const replaceMock = vi.fn()
+const pushMock = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock, replace: replaceMock }) }))
+
+const useRequireAuthMock = vi.fn()
+vi.mock('app/provider/auth', () => ({ useRequireAuth: (...args: unknown[]) => useRequireAuthMock(...args) }))
+
+const LINES = [
+  pendingLine(),
+  pendingLine({
+    line_id: 12,
+    generator: { id: 12, name: 'Generador Caribe' },
+    service_request: { id: 43, code: 'SOL-2026-0043' },
+    waste: { id: 6, name: 'Trapos contaminados', code: 'RES-0006' },
+    // Clarification 11: recibido en otra sede; solo Funza es elegible.
+    branch: { id: 5, name: 'Planta Funza' },
+    receiving_branch: { id: 5, name: 'Planta Funza' },
+    eligible_branches: [{ id: 5, name: 'Planta Funza' }],
+    distributed_kg: '30.000',
+    treated_kg: '10.000',
+    committed_kg: '5.000',
+    balance_kg: '20.000',
+  }),
+  pendingLine({
+    line_id: 13,
+    waste: { id: 7, name: 'Lodos', code: 'RES-0007' },
+    treatment: { id: 8, name: 'Coprocesamiento' },
+    distributed_kg: '1234.500',
+    treated_kg: '0.000',
+    balance_kg: '1234.500',
+  }),
+]
+
+const PERMISSIONS = { manage: true, close_balance: true }
+
+async function renderScreen(props: Parameters<typeof TreatmentPendingScreen>[0] = {}) {
+  render(<TreatmentPendingScreen {...props} />)
+  await waitFor(() => expect(listMock).toHaveBeenCalled())
+  await act(async () => {})
+}
+
+async function chooseOption(comboboxName: string, optionName: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: comboboxName }))
+  const listbox = await screen.findByRole('listbox')
+  const option = within(listbox).getByRole('option', { name: optionName })
+  await act(async () => {
+    fireEvent.pointerDown(option)
+    fireEvent.click(option)
+  })
+}
+
+function rowOf(waste: string): HTMLElement {
+  const row = screen.getByText(waste).closest('tr')
+  if (!row) throw new Error(`Sin fila para ${waste}`)
+  return row
+}
+
+function checkboxOf(waste: string): HTMLElement {
+  return within(rowOf(waste)).getByRole('checkbox')
+}
+
+// Spec 025 (T012, US1, FR-001–FR-003, FR-010, contracts §1, §3, §9).
+describe('TreatmentPendingScreen', () => {
+  beforeEach(() => {
+    listMock.mockReset().mockResolvedValue(page(LINES, { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    createMock.mockReset()
+    closeMock.mockReset()
+    replaceMock.mockReset()
+    pushMock.mockReset()
+    useRequireAuthMock.mockReset().mockReturnValue({ isAuthorized: true, user: { id: 1 }, isLoading: false })
+  })
+
+  test('spec 025 FR-017 exige treatments.executions.read', async () => {
+    await renderScreen()
+    expect(useRequireAuthMock).toHaveBeenCalledWith('treatments.executions.read')
+  })
+
+  test('spec 025 FR-001 tabla con generador, solicitud, residuo, tratamiento, sede, recepción y kg', async () => {
+    await renderScreen()
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent)
+    expect(headers).toEqual([
+      'Seleccionar',
+      'Generador',
+      'Solicitud',
+      'Residuo',
+      'Tratamiento',
+      'Sede de recepción',
+      'Recibido el',
+      'Distribuido',
+      'Tratado',
+      'En proceso',
+      'Cerrado',
+      'Saldo',
+      'Acciones',
+    ])
+    const row = rowOf('Trapos contaminados')
+    expect(within(row).getByText('Generador Caribe')).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'SOL-2026-0043' })).toHaveAttribute('href', '/admin/service-requests/43')
+    expect(within(row).getByText('Planta Funza')).toBeInTheDocument()
+    expect(within(row).getByText('20/11/2026')).toBeInTheDocument()
+    expect(within(row).getByText('30 kg')).toBeInTheDocument()
+    expect(within(row).getByText('10 kg')).toBeInTheDocument()
+    expect(within(row).getByText('5 kg')).toBeInTheDocument()
+    expect(within(row).getByText('20 kg')).toBeInTheDocument()
+    expect(within(rowOf('Lodos')).getAllByText('1.234,5 kg')).toHaveLength(2)
+    expect(screen.queryByRole('columnheader', { name: 'Gestor' })).not.toBeInTheDocument()
+  })
+
+  test('spec 025 FR-002 pide la página y los filtros de la URL', async () => {
+    await renderScreen({ initialFilters: { branch_id: 4, received_from: '2026-11-01' }, initialPage: 2 })
+    expect(listMock).toHaveBeenCalledWith({ branch_id: 4, received_from: '2026-11-01', page: 2 })
+  })
+
+  test('spec 025 FR-002 los Select cargan las opciones de meta.filters y filtran (URL y página 1)', async () => {
+    await renderScreen({ initialPage: 3 })
+
+    await chooseOption('Sede de recepción', 'Planta Funza')
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ branch_id: 5, page: 1 }))
+    expect(replaceMock).toHaveBeenLastCalledWith('/admin/treatments/pending?branch_id=5', { scroll: false })
+
+    await chooseOption('Tratamiento', 'Coprocesamiento')
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ branch_id: 5, treatment_id: 8, page: 1 }))
+
+    await chooseOption('Generador', 'Generador Caribe')
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ branch_id: 5, treatment_id: 8, generator_organization_id: 12, page: 1 }))
+
+    fireEvent.change(screen.getByLabelText('Recibido desde'), { target: { value: '2026-11-01' } })
+    await waitFor(() => expect(listMock.mock.calls.at(-1)?.[0]).toMatchObject({ received_from: '2026-11-01' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }))
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ page: 1 }))
+  })
+
+  // Clarification 11: ya no exige la misma sede de recepción, solo el mismo tratamiento.
+  test('spec 025 FR-003 selección múltiple solo del mismo tratamiento (sedes de recepción distintas sí); si mezcla, avisa', async () => {
+    await renderScreen()
+    fireEvent.click(checkboxOf('Aceite usado'))
+    fireEvent.click(checkboxOf('Trapos contaminados'))
+    expect(screen.getByText('2 residuos seleccionados')).toBeInTheDocument()
+
+    fireEvent.click(checkboxOf('Lodos'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Un tratamiento solo agrupa residuos del mismo tratamiento.')
+    expect(checkboxOf('Lodos')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText('2 residuos seleccionados')).toBeInTheDocument()
+
+    fireEvent.click(checkboxOf('Aceite usado'))
+    fireEvent.click(checkboxOf('Trapos contaminados'))
+    fireEvent.click(checkboxOf('Lodos'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('1 residuo seleccionado')).toBeInTheDocument()
+  })
+
+  // Clarification 11: la sede del tratamiento sale de las sedes elegibles
+  // comunes a las líneas marcadas; con una sola, queda preseleccionada.
+  test('spec 025 FR-003 §3 "Crear tratamiento" con la sede común preseleccionada, la fecha de inicio y abre el detalle', async () => {
+    createMock.mockResolvedValue({ uuid: 'trt-9' })
+    await renderScreen()
+    expect(screen.getByRole('button', { name: 'Crear tratamiento' })).toBeDisabled()
+    fireEvent.click(checkboxOf('Aceite usado'))
+    fireEvent.click(checkboxOf('Trapos contaminados'))
+    expect(screen.getByRole('combobox', { name: 'Sede del tratamiento' })).toHaveTextContent('Planta Funza')
+    fireEvent.change(screen.getByLabelText('Fecha de inicio (opcional)'), { target: { value: '2026-11-26' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 5, treatment_id: 7, line_ids: [11, 12], started_on: '2026-11-26' }))
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/treatments/executions/trt-9'))
+  })
+
+  test('spec 025 FR-003 con varias sedes elegibles comunes hay que elegir una; el Select carga solo la intersección', async () => {
+    createMock.mockResolvedValue({ uuid: 'trt-9' })
+    await renderScreen()
+    fireEvent.click(checkboxOf('Aceite usado'))
+    expect(screen.getByRole('button', { name: 'Crear tratamiento' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Sede del tratamiento' }))
+    const listbox = await screen.findByRole('listbox')
+    expect(within(listbox).getAllByRole('option').map((option) => option.textContent)).toEqual(['Planta Mosquera', 'Planta Funza'])
+    await act(async () => {
+      const option = within(listbox).getByRole('option', { name: 'Planta Mosquera' })
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 4, treatment_id: 7, line_ids: [11] }))
+  })
+
+  test('spec 025 FR-003 sin sede elegible común: se avisa y no se puede crear', async () => {
+    listMock.mockResolvedValue(
+      page([pendingLine(), pendingLine({ line_id: 14, waste: { id: 8, name: 'Filtros', code: null }, eligible_branches: [{ id: 6, name: 'Planta Cota' }] })], {
+        filters: FILTER_OPTIONS,
+        permissions: PERMISSIONS,
+      })
+    )
+    await renderScreen()
+    fireEvent.click(checkboxOf('Aceite usado'))
+    fireEvent.click(checkboxOf('Filtros'))
+    expect(screen.getByText('Los residuos marcados no tienen una sede en común con este tratamiento habilitado.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Crear tratamiento' })).toBeDisabled()
+  })
+
+  test('spec 025 §3 422 TREATMENT_NOT_ENABLED al crear se muestra con su mensaje', async () => {
+    createMock.mockRejectedValue(
+      new ApiValidationError('No habilitado.', { branch_id: ['La sede no tiene el tratamiento habilitado y vigente.'] }, { code: 'TREATMENT_NOT_ENABLED' })
+    )
+    await renderScreen()
+    fireEvent.click(checkboxOf('Trapos contaminados'))
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('La sede no tiene el tratamiento habilitado y vigente.')
+  })
+
+  test('spec 025 §3 un 422 con código al crear se muestra con su mensaje', async () => {
+    createMock.mockRejectedValue(
+      new ApiValidationError('No se permite mezclar.', { line_ids: ['La sede no permite mezclar residuos distintos en este tratamiento.'] }, { code: 'MIXING_NOT_ALLOWED' })
+    )
+    await renderScreen()
+    fireEvent.click(checkboxOf('Aceite usado'))
+    fireEvent.click(checkboxOf('Trapos contaminados'))
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('La sede no permite mezclar residuos distintos en este tratamiento.')
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  test('spec 025 FR-017 sin permissions.manage no hay selección ni "Crear tratamiento"; sin close_balance no hay "Cerrar saldo"', async () => {
+    listMock.mockResolvedValue(page(LINES, { filters: FILTER_OPTIONS, permissions: { manage: false, close_balance: false } }))
+    await renderScreen()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Crear tratamiento' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Cerrar saldo/ })).not.toBeInTheDocument()
+  })
+
+  test('spec 025 FR-010 §9 "Cerrar saldo" pide la justificación, advierte que no se deshace y recarga', async () => {
+    closeMock.mockResolvedValue(undefined)
+    await renderScreen()
+    fireEvent.click(within(rowOf('Aceite usado')).getByRole('button', { name: 'Cerrar saldo de Aceite usado' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('1.000 kg')
+    expect(dialog).toHaveTextContent('no se puede deshacer')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    expect(within(dialog).getByText('Escriba la justificación del cierre.')).toBeInTheDocument()
+    expect(closeMock).not.toHaveBeenCalled()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: '  Merma por humedad ' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    await waitFor(() => expect(closeMock).toHaveBeenCalledWith(11, { justification: 'Merma por humedad' }))
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('Saldo cerrado: Aceite usado de Generador Andes.')).toBeInTheDocument()
+  })
+
+  test('spec 025 §9 con cantidad en proceso el cierre se bloquea con el aviso; el 422 LINE_IN_PROGRESS se muestra en el diálogo', async () => {
+    closeMock.mockRejectedValue(
+      new ApiValidationError('En proceso.', { line: ['El residuo tiene cantidad en un tratamiento en proceso.'] }, { code: 'LINE_IN_PROGRESS' })
+    )
+    await renderScreen()
+    fireEvent.click(within(rowOf('Trapos contaminados')).getByRole('button', { name: 'Cerrar saldo de Trapos contaminados' }))
+    const blocked = await screen.findByRole('alertdialog')
+    expect(blocked).toHaveTextContent('5 kg en un tratamiento en proceso')
+    expect(within(blocked).getByRole('button', { name: 'Cerrar saldo' })).toBeDisabled()
+    fireEvent.click(within(blocked).getByRole('button', { name: 'Cancelar' }))
+
+    fireEvent.click(within(rowOf('Aceite usado')).getByRole('button', { name: 'Cerrar saldo de Aceite usado' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('El residuo tiene cantidad en un tratamiento en proceso.')
+  })
+
+  // Clarification 12: sin ningún kg tratado no se puede cerrar el saldo.
+  test('spec 025 FR-010 "Cerrar saldo" deshabilitado sin kg tratado, con el motivo', async () => {
+    await renderScreen()
+    const button = within(rowOf('Lodos')).getByRole('button', { name: 'Cerrar saldo de Lodos' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.')
+    expect(within(rowOf('Aceite usado')).getByRole('button', { name: 'Cerrar saldo de Aceite usado' })).toBeEnabled()
+  })
+
+  test('spec 025 §9 el 422 NO_TREATMENT_YET se muestra en el diálogo', async () => {
+    closeMock.mockRejectedValue(
+      new ApiValidationError(
+        'Sin tratamiento.',
+        { line: ['Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.'] },
+        { code: 'NO_TREATMENT_YET' }
+      )
+    )
+    await renderScreen()
+    fireEvent.click(within(rowOf('Aceite usado')).getByRole('button', { name: 'Cerrar saldo de Aceite usado' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.')
+  })
+
+  // Clarification 10: el staff de EcoLink consulta en solo lectura.
+  test('spec 025 staff: filtro y columna Gestor, sin selección, "Crear tratamiento" ni "Cerrar saldo"', async () => {
+    useRequireAuthMock.mockReturnValue({ isAuthorized: true, user: { id: 1, is_platform_staff: true }, isLoading: false })
+    listMock.mockResolvedValue(
+      page(LINES, { filters: { ...FILTER_OPTIONS, gestors: GESTOR_OPTIONS }, permissions: { manage: false, close_balance: false } })
+    )
+    await renderScreen()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Crear tratamiento' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Cerrar saldo/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Gestor' })).toBeInTheDocument()
+    expect(within(rowOf('Aceite usado')).getByText('Veolia')).toBeInTheDocument()
+
+    await chooseOption('Gestor', 'Ecoeficiencia')
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ gestor_organization_id: 21, page: 1 }))
+    expect(replaceMock).toHaveBeenLastCalledWith('/admin/treatments/pending?gestor_organization_id=21', { scroll: false })
+  })
+
+  test('sin pendientes: mensaje vacío; 404: no encontrado', async () => {
+    listMock.mockResolvedValue(page([], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    expect(screen.getByText('No hay residuos pendientes de tratar.')).toBeInTheDocument()
+  })
+
+  test('404 de la API', async () => {
+    listMock.mockRejectedValue(new NotFoundError('No encontrado'))
+    await renderScreen()
+    expect(screen.getByRole('alert')).toHaveTextContent('No se encontraron los pendientes o no tiene acceso a ellos.')
+  })
+})
+
+describe('filtros de URL de Pendientes (T012)', () => {
+  test('lee y escribe los filtros válidos; ignora los mal formados', () => {
+    expect(treatmentPendingUrlState({ branch_id: '4', treatment_id: 'x', received_from: '2026-11-01', received_to: '30/11', page: '2' })).toEqual({
+      filters: { branch_id: 4, received_from: '2026-11-01' },
+      page: 2,
+    })
+    expect(treatmentPendingUrl({ branch_id: 4, generator_organization_id: 9 }, 3)).toBe('/admin/treatments/pending?branch_id=4&generator_organization_id=9&page=3')
+    expect(treatmentPendingUrlState({ gestor_organization_id: '21' }).filters).toEqual({ gestor_organization_id: 21 })
+    expect(treatmentPendingUrl({})).toBe('/admin/treatments/pending')
+  })
+})

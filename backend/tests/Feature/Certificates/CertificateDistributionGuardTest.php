@@ -9,13 +9,13 @@ use App\Models\WeightDistributionStatus;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T032; FR-022, ECO-441, research R13, Clarification 13): una
 // distribución que respalda un certificado emitido vigente no se anula; con
@@ -32,11 +32,10 @@ beforeEach(function () {
 
 function cer21GuardIssue(Certificate $draft, $actor): Certificate
 {
-    $today = Carbon::now('America/Bogota')->toDateString();
 
-    foreach ($draft->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => $today])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($draft);
 
     return CertificateService::issue($draft->fresh(), $actor, [
         'expected_version' => $draft->fresh()->version,
@@ -94,24 +93,25 @@ test('spec 021 FR-022 R6: con solo un borrador, la anulación pasa, el borrador 
         ->and(CertificateItemSource::query()->whereIn('certificate_item_id', $regenerated->items()->select('id'))->pluck('weight_distribution_line_id')->all())->toEqualCanonicalizing($lineIds);
 });
 
-test('spec 021 FR-022: después de revocar, anular pasa y descarta el borrador de la nueva versión', function () {
+// Spec 025 (T014, FR-013): antes, revocar dejaba anular la distribución (y se
+// descartaba el borrador de la nueva versión). Desde la 025 un certificado solo
+// se emite con sus residuos tratados, y una distribución con tratamientos no se
+// anula: tras revocar, la anulación responde TREATMENT_EXISTS y el borrador de
+// la nueva versión se conserva (corregir tratamientos queda fuera de alcance).
+test('spec 021 FR-022 spec 025 FR-013: después de revocar, la distribución tratada ya no se anula y el borrador nuevo se conserva', function () {
     $issued = cer21GuardIssue($this->draft, $this->s->gestorTechnician);
     CertificateService::revoke($issued, $this->s->gestorAdmin, $issued->version, 'Fecha errada.');
     $newVersion = Certificate::query()->where('replaces_certificate_id', $issued->id)->sole();
 
     $this->actingAs($this->s->subgestorOperations)->getJson("/api/admin/weight-distributions/{$this->distribution->uuid}")
-        ->assertOk()->assertJsonPath('data.permissions.annul', true);
-    cer21GuardAnnul($this, $this->s->subgestorOperations, $this->distribution)->assertOk();
+        ->assertOk()->assertJsonPath('data.permissions.annul', false);
+    cer21GuardAnnul($this, $this->s->subgestorOperations, $this->distribution)
+        ->assertUnprocessable()->assertJsonPath('code', 'TREATMENT_EXISTS');
 
-    expect(Certificate::query()->whereKey($newVersion->id)->exists())->toBeFalse()
-        ->and($issued->fresh()->isRevoked())->toBeTrue();
-
-    // Regenerado con la nueva distribución, vuelve a enlazar al revocado.
-    $replacement = $this->s->distribute($this->s->chain['reception']->fresh());
-    (new PrepareCertificates($replacement->id, null))->handle(app(CertificateReadiness::class));
-
-    $regenerated = Certificate::query()->current()->where('service_request_id', $this->s->chain['request']->id)->sole();
-    expect($regenerated->replaces_certificate_id)->toBe($issued->id)->and($regenerated->version_number)->toBe(2);
+    expect(Certificate::query()->whereKey($newVersion->id)->exists())->toBeTrue()
+        ->and($newVersion->version_number)->toBe(2)
+        ->and($issued->fresh()->isRevoked())->toBeTrue()
+        ->and($this->distribution->fresh()->annulled_at)->toBeNull();
 });
 
 test('spec 021 R13: el trigger impide anular por SQL directo con un emitido vigente', function () {

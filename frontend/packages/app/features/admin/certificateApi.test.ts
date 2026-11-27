@@ -148,6 +148,19 @@ describe('cliente de certificados (spec 021)', () => {
     expect(certificateRejectionOf(withObjects)?.incomplete_items).toEqual([7, 9])
   })
 
+  // Spec 025 (T016, FR-011, contracts §10): emitir con residuos sin tratar.
+  test('spec 025 FR-011 422 TREATMENT_PENDING trae la lista de residuos pendientes con su saldo', () => {
+    const pending = [
+      { waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '200.000' },
+      { waste: 'Trapos', generator: 'Generador Caribe', balance_kg: 30 },
+    ]
+    const error = new ApiValidationError('Faltan tratamientos.', { items: ['Hay residuos sin tratar.'] }, { code: 'TREATMENT_PENDING', pending })
+    expect(certificateRejectionOf(error)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending })
+
+    const withoutList = new ApiValidationError('x', { items: ['Hay residuos sin tratar.'] }, { code: 'TREATMENT_PENDING' })
+    expect(certificateRejectionOf(withoutList)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending: [] })
+  })
+
   test('422 NOT_DRAFT, UNKNOWN_ITEM e INVALID_SIGNATURE conservan su código', async () => {
     for (const code of ['NOT_DRAFT', 'UNKNOWN_ITEM', 'INVALID_SIGNATURE']) {
       const error = new ApiValidationError('x', { certificate: [`Mensaje ${code}`] }, { code })

@@ -9,6 +9,7 @@
 //
 // Errores (api-client.ts): 422 con `code` -> `ApiValidationError`
 // (`NOT_DRAFT`, `UNKNOWN_ITEM`, `INCOMPLETE_DATES` con `items`,
+// `TREATMENT_PENDING` con `pending` (spec 025),
 // `INVALID_SIGNATURE`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`, `EXPIRED`);
 // 422 sin código con `errors["items.N.campo"]`; 409 -> `ConflictError`
 // (`CERTIFICATE_CHANGED`); 403 -> `ForbiddenError`; 404 -> `NotFoundError`;
@@ -29,6 +30,7 @@ import type {
   CertificateInboxPage,
   CertificateItemErrors,
   CertificateNoteParams,
+  CertificatePendingTreatment,
   CertificateRejection,
   EnableCertificateParams,
   IssueCertificateParams,
@@ -121,11 +123,14 @@ export function certificateRejectionOf(error: unknown): CertificateRejection | n
     if (typeof code !== 'string' || code === '') return null
     const incompleteItems = code === 'INCOMPLETE_DATES' ? incompleteItemsOf(error.body?.items) : null
     const itemErrors = certificateItemErrorsOf(error)
+    // Spec 025 (FR-011, contracts §10): residuos sin tratar con su saldo.
+    const pending = code === 'TREATMENT_PENDING' ? (Array.isArray(error.body?.pending) ? (error.body.pending as CertificatePendingTreatment[]) : []) : null
     return {
       status: 422,
       code,
       message: Object.values(error.errors)[0]?.[0] ?? error.message,
       ...(incompleteItems ? { incomplete_items: incompleteItems } : {}),
+      ...(pending ? { pending } : {}),
       ...(Object.keys(itemErrors).length > 0 ? { item_errors: itemErrors } : {}),
     }
   }

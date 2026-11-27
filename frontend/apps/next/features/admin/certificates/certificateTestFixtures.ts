@@ -6,6 +6,7 @@ import type {
   CertificateItem,
   CertificatePermissions,
   CertificateRow,
+  CertificateTreatmentSummary,
   ThirdPartyCertificate,
   ThirdPartyInboxRow,
 } from 'app/features/admin/certificateTypes'
@@ -19,6 +20,22 @@ export const NO_PERMISSIONS: CertificatePermissions = {
   answer_correction: false,
   revoke: false,
   download: false,
+}
+
+// Spec 025 (T016, contracts §10): resumen de los tratamientos finalizados de un ítem.
+export function treatmentSummary(overrides: Partial<CertificateTreatmentSummary> = {}): CertificateTreatmentSummary {
+  return {
+    treated_from: '2026-11-21',
+    treated_until: '2026-11-24',
+    methods: ['Incineración controlada'],
+    executions: [
+      { uuid: 'trt-1', code: 'TRT-2026-000001' },
+      { uuid: 'trt-2', code: 'TRT-2026-000002' },
+    ],
+    balance_kg: '0.000',
+    is_treated: true,
+    ...overrides,
+  }
 }
 
 export function certificateItem(overrides: Partial<CertificateItem> = {}): CertificateItem {

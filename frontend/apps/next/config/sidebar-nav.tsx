@@ -97,8 +97,14 @@ export type SidebarNavItem = {
   businessRoles?: string[]
 }
 
+// Spec 025 (FR-018): grupos del menú que no son un módulo de `sidebar_modules`
+// (no existe en el backend). Se habilitan con `moduleCode`.
+export type SidebarGroupCode = SidebarModuleCode | "TRATAMIENTOS"
+
 export type SidebarNavGroup = {
-  code: SidebarModuleCode
+  code: SidebarGroupCode
+  // Módulo de `sidebar_modules` que habilita el grupo; sin valor, `code`.
+  moduleCode?: SidebarModuleCode
   label: string
   colorVar: string
   items: SidebarNavItem[]
@@ -411,6 +417,33 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         url: "/admin/catalogs/treatments",
         icon: <FlaskConicalIcon />,
         permission: "treatments.read",
+      },
+    ],
+  },
+  // Spec 025 (T012, FR-017, FR-018): registro de tratamientos del gestor
+  // (CU-039, CU-040). Organizaciones gestoras y, en solo lectura, el staff de
+  // EcoLink (Clarification 10; el staff no pasa por el rol de negocio). No hay un módulo "Tratamientos" en
+  // `sidebar_modules`: el grupo se habilita con OPERACIONES (mismo color),
+  // donde vive la recepción en planta que lo alimenta.
+  {
+    code: "TRATAMIENTOS",
+    moduleCode: "OPERACIONES",
+    label: "Tratamientos",
+    colorVar: "--sidebar-group-operaciones",
+    items: [
+      {
+        title: "Pendientes de tratar",
+        url: "/admin/treatments/pending",
+        icon: <ClipboardCheckIcon />,
+        permission: "treatments.executions.read",
+        businessRoles: ["GESTOR"],
+      },
+      {
+        title: "Tratamientos",
+        url: "/admin/treatments/executions",
+        icon: <FlaskConicalIcon />,
+        permission: "treatments.executions.read",
+        businessRoles: ["GESTOR"],
       },
     ],
   },

@@ -71,7 +71,7 @@ final class StoredFileWriter
                 'entity_type' => $entityType,
                 'entity_id' => $entityId,
                 'file_category' => $fileCategory,
-                'original_filename' => $uploadedFile->getClientOriginalName(),
+                'original_filename' => self::safeOriginalName($uploadedFile->getClientOriginalName()),
                 'stored_filename' => $storedFilename,
                 'file_extension' => $extension,
                 'mime_type' => $mimeType,
@@ -91,5 +91,18 @@ final class StoredFileWriter
 
             throw $exception;
         }
+    }
+
+    /**
+     * Spec 025, revisión de seguridad B5: el nombre que envía el cliente es
+     * solo metadato, pero se muestra y se usa como nombre de descarga. Sin
+     * caracteres de control ni de formato (p. ej. U+202E, que invierte el
+     * texto) y con 255 caracteres como máximo.
+     */
+    public static function safeOriginalName(string $name): string
+    {
+        $clean = trim((string) preg_replace('/[\p{Cc}\p{Cf}]/u', '', mb_convert_encoding($name, 'UTF-8', 'UTF-8')));
+
+        return mb_substr($clean === '' ? 'archivo' : $clean, 0, 255);
     }
 }

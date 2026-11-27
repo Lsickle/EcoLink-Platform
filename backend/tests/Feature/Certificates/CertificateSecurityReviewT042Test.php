@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T042): correcciones de la revisión de seguridad del 2026-11-25
 // (H1, H2, H4, H9, H10, H11 y la matriz que también es generadora).
@@ -41,14 +42,10 @@ beforeEach(function () {
 
 function t042Draft(CertificateScenario $s, array $case): Certificate
 {
-    $draft = app(CertificateReadiness::class)->evaluate($case['request']->id, $s->gestor->id)['certificate'];
-    $today = Carbon::now('America/Bogota')->toDateString();
-
-    foreach ($draft->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => $today])->save();
-    }
-
-    return $draft->fresh();
+    // Spec 025 (T014): ya no se le escriben fechas a mano. Se trata en
+    // `t042Sign()`, al emitir: con tratamientos la distribución ya no se puede
+    // anular (FR-013), y los tests de H1 anulan sobre un borrador sin tratar.
+    return app(CertificateReadiness::class)->evaluate($case['request']->id, $s->gestor->id)['certificate'];
 }
 
 function t042IssueBody(Certificate $certificate): array
@@ -64,11 +61,9 @@ function t042IssueBody(Certificate $certificate): array
 
 function t042Sign(CertificateScenario $s, Certificate $draft): Certificate
 {
-    $today = Carbon::now('America/Bogota')->toDateString();
-
-    foreach ($draft->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => $today])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($draft);
 
     return CertificateService::issue($draft->fresh(), $s->gestorTechnician, t042IssueBody($draft));
 }

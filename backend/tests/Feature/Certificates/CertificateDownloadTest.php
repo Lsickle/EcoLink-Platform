@@ -5,11 +5,11 @@ use App\Models\CertificateDownload;
 use App\Models\SecurityLog;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T025; contracts §5; FR-019, RN-136, RN-CER-016): descarga del
 // PDF emitido, registrada por usuario y organización.
@@ -24,9 +24,9 @@ function cer21Emit($test, array $case): Certificate
 {
     $certificate = app(CertificateReadiness::class)->evaluate($case['request']->id, $test->s->gestor->id)['certificate'];
 
-    foreach ($certificate->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => Carbon::now('America/Bogota')->toDateString()])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($certificate);
 
     return CertificateService::issue($certificate->fresh(), $test->s->gestorAdmin, [
         'expected_version' => $certificate->fresh()->version,

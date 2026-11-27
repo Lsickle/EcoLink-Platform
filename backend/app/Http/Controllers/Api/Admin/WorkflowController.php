@@ -98,11 +98,12 @@ class WorkflowController extends Controller
      * roles de la otra aceptan una conciliación. Spec 020 (research R2):
      * `WEIGHT_DISTRIBUTION`, por la misma razón (flujo único del sistema).
      * Spec 021 (research R6): `CERTIFICATE`, igual (quién firma y revoca no
-     * lo redefine cada gestor).
+     * lo redefine cada gestor). Spec 025 (research R3): `TREATMENT_EXECUTION`,
+     * igual (quién registra y finaliza tratamientos lo fija el sistema).
      *
      * @var list<string>
      */
-    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST', 'CONCILIATION', 'WEIGHT_DISTRIBUTION', 'CERTIFICATE'];
+    private const CLONE_UNSUPPORTED_ENTITY_TYPES = ['MANIFEST', 'CONCILIATION', 'WEIGHT_DISTRIBUTION', 'CERTIFICATE', 'TREATMENT_EXECUTION'];
 
     /**
      * `organization_id`: filtro OPCIONAL para platform staff (sin filtro ve

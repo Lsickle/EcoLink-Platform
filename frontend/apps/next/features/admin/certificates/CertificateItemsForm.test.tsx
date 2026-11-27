@@ -1,104 +1,84 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
-import { useState } from 'react'
-import { describe, expect, test, vi } from 'vitest'
-import type { CertificateItem } from 'app/features/admin/certificateTypes'
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, test } from 'vitest'
 import { CertificateItemsForm } from './CertificateItemsForm'
-import { initialItemValues, localItemErrors, incompleteItemIds, type ItemDraftValues } from './certificateFormat'
-import { certificateDetail, certificateItem } from './certificateTestFixtures'
+import { itemDisposalMethod, itemTreatmentRange } from './certificateFormat'
+import { certificateDetail, certificateItem, treatmentSummary } from './certificateTestFixtures'
 
-const TODAY = '2026-11-25'
+// Spec 021 (T020, US1 escenarios 3 y 4, FR-005) ajustado por la spec 025
+// (T016, FR-012, US3 escenarios 2 y 4): las fechas de tratamiento y el método
+// de disposición ya no se escriben a mano en el borrador; salen de los
+// tratamientos finalizados (`treatment_summary`), en solo lectura.
+describe('fechas y método del certificado (spec 025 FR-012, antes validación local de la spec 021 FR-006)', () => {
+  test('borrador: el rango sale de la primera fecha de inicio y la última de fin de los tratamientos', () => {
+    const item = certificateItem({ treated_from: '2026-11-01', treated_until: '2026-11-02', treatment_summary: treatmentSummary() })
+    expect(itemTreatmentRange(item, true)).toBe('21/11/2026 – 24/11/2026')
+    // Emitido: lo que quedó guardado al emitir (FR-014, los emitidos no cambian).
+    expect(itemTreatmentRange(item, false)).toBe('01/11/2026 – 02/11/2026')
+  })
 
-function Harness({ items, onChangeSpy = vi.fn(), ...rest }: { items: CertificateItem[]; onChangeSpy?: (id: number, patch: object) => void } & Partial<React.ComponentProps<typeof CertificateItemsForm>>) {
-  const [values, setValues] = useState<ItemDraftValues>(initialItemValues(items))
-  return (
-    <CertificateItemsForm
-      items={items}
-      values={values}
-      today={TODAY}
-      onChange={(id, patch) => {
-        onChangeSpy(id, patch)
-        setValues((previous) => ({ ...previous, [id]: { ...previous[id]!, ...patch } }))
-      }}
-      {...rest}
-    />
-  )
-}
+  test('borrador sin tratamientos finalizados: no hay fechas ni método todavía', () => {
+    const item = certificateItem({ treatment_summary: null })
+    expect(itemTreatmentRange(item, true)).toBeNull()
+    expect(itemDisposalMethod(item, true)).toBeNull()
+  })
 
-// Spec 021 (T020, US1 escenarios 3 y 4, FR-005, FR-006).
-describe('validación local de fechas de tratamiento (FR-006)', () => {
-  const item = certificateItem({ first_received_on: '2026-11-20' })
-
-  test('desde antes de la primera recepción, futura, y hasta antes de desde', () => {
-    expect(localItemErrors([item], { 1: { disposal_method: 'x', treated_from: '2026-11-19', treated_until: '' } }, TODAY)[1]).toEqual({
-      treated_from: 'No puede ser anterior a la primera recepción en planta (20/11/2026).',
+  // Contrato final §10: un residuo tratado solo por cierre de saldo no tiene fechas y conserva el método precargado.
+  test('spec 025 FR-010 residuo cerrado solo por saldo: sin fechas y con el método precargado', () => {
+    const item = certificateItem({
+      disposal_method: 'Incineración (Térmico)',
+      treatment_summary: treatmentSummary({ treated_from: null, treated_until: null, methods: [], executions: [], is_treated: true }),
     })
-    expect(
-      localItemErrors([item], { 1: { disposal_method: 'x', treated_from: '2026-11-26', treated_until: '2026-11-27' } }, TODAY)[1]
-    ).toEqual({ treated_from: 'No puede ser una fecha futura.', treated_until: 'No puede ser una fecha futura.' })
-    expect(
-      localItemErrors([item], { 1: { disposal_method: 'x', treated_from: '2026-11-22', treated_until: '2026-11-21' } }, TODAY)[1]
-    ).toEqual({ treated_until: 'No puede ser anterior a la fecha «desde».' })
+    expect(itemTreatmentRange(item, true)).toBe('Saldo cerrado sin tratamiento')
+    expect(itemDisposalMethod(item, true)).toBe('Incineración (Térmico)')
   })
 
-  test('fechas válidas o vacías no dan error; las vacías cuentan como incompletas', () => {
-    const values = { 1: { disposal_method: 'x', treated_from: '2026-11-20', treated_until: TODAY } }
-    expect(localItemErrors([item], values, TODAY)).toEqual({})
-    expect(incompleteItemIds([item], values)).toEqual([])
-    expect(incompleteItemIds([item], { 1: { disposal_method: 'x', treated_from: '2026-11-20', treated_until: '' } })).toEqual([1])
-  })
-
-  test('sin método de disposición también cuenta como incompleto (el backend responde INCOMPLETE_DATES)', () => {
-    expect(incompleteItemIds([item], { 1: { disposal_method: '  ', treated_from: '2026-11-20', treated_until: TODAY } })).toEqual([1])
+  test('spec 025 US3 escenario 4 dos tratamientos con métodos distintos: se muestran ambos, sin repetir', () => {
+    const item = certificateItem({ treatment_summary: treatmentSummary({ methods: ['Incineración', 'Coprocesamiento', 'Incineración'] }) })
+    expect(itemDisposalMethod(item, true)).toBe('Incineración · Coprocesamiento')
+    expect(itemDisposalMethod(certificateItem({ disposal_method: 'Guardado' }), false)).toBe('Guardado')
   })
 })
 
-describe('CertificateItemsForm (T020)', () => {
-  test('tabla por residuo: nombre, corriente y peligrosidad, cantidad, tratamiento, método y fechas', () => {
-    render(<Harness items={certificateDetail().items} />)
+describe('CertificateItemsForm (T020, ajustado por la spec 025 T016)', () => {
+  test('tabla por residuo: nombre, corriente y peligrosidad, cantidad, tratamiento, método, fechas y tratamientos', () => {
+    const items = certificateDetail().items.map((item) => ({ ...item, treatment_summary: treatmentSummary() }))
+    render(<CertificateItemsForm items={items} isDraft />)
     const table = screen.getByRole('table', { name: 'Residuos del certificado' })
     const headers = within(table).getAllByRole('columnheader').map((cell) => cell.textContent)
-    expect(headers).toEqual(['Residuo', 'Corriente y peligrosidad', 'Cantidad', 'Tratamiento', 'Método de disposición final', 'Fecha de tratamiento'])
+    expect(headers).toEqual(['Residuo', 'Corriente y peligrosidad', 'Cantidad', 'Tratamiento', 'Método de disposición final', 'Fecha de tratamiento', 'Tratamientos'])
     const row = within(table).getByRole('row', { name: /Aceite usado/ })
     expect(within(row).getByText('Y8')).toBeInTheDocument()
     expect(within(row).getByText('Tóxico')).toBeInTheDocument()
     expect(within(row).getByText('120,5 kg')).toBeInTheDocument()
     expect(within(row).getByText('Incineración')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Método de disposición final — Aceite usado' })).toHaveValue('Incineración controlada')
-    const from = screen.getByLabelText('Tratado desde — Aceite usado')
-    expect(from).toHaveAttribute('type', 'date')
-    expect(from).toHaveAttribute('min', '2026-11-20')
-    expect(from).toHaveAttribute('max', TODAY)
+    expect(within(row).getByText('Incineración controlada')).toBeInTheDocument()
+    expect(within(row).getByText('21/11/2026 – 24/11/2026')).toBeInTheDocument()
   })
 
-  test('editar método y fechas avisa al padre; el error local aparece junto al campo', () => {
-    const spy = vi.fn()
-    render(<Harness items={certificateDetail().items} onChangeSpy={spy} />)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Método de disposición final — Aceite usado' }), { target: { value: 'Coprocesamiento' } })
-    expect(spy).toHaveBeenCalledWith(1, { disposal_method: 'Coprocesamiento' })
-    fireEvent.change(screen.getByLabelText('Tratado desde — Aceite usado'), { target: { value: '2026-11-19' } })
-    expect(spy).toHaveBeenCalledWith(1, { treated_from: '2026-11-19' })
-    expect(screen.getByLabelText('Tratado desde — Aceite usado')).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByText('No puede ser anterior a la primera recepción en planta (20/11/2026).')).toBeInTheDocument()
+  test('spec 025 US3 escenario 2 el borrador no tiene campos: el método y las fechas son de solo lectura, con enlace a cada tratamiento', () => {
+    render(<CertificateItemsForm items={[certificateItem({ treatment_summary: treatmentSummary() })]} isDraft />)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Tratado desde/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'TRT-2026-000001' })).toHaveAttribute('href', '/admin/treatments/executions/trt-1')
+    expect(screen.getByRole('link', { name: 'TRT-2026-000002' })).toHaveAttribute('href', '/admin/treatments/executions/trt-2')
   })
 
-  test('errores del servidor por ítem y resaltado de ítems sin fechas completas', () => {
-    render(
-      <Harness
-        items={certificateDetail().items}
-        serverErrors={{ 2: { treated_until: 'La fecha final no puede ser futura.' } }}
-        highlightedIds={[1]}
-      />
-    )
-    expect(screen.getByText('La fecha final no puede ser futura.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Tratado hasta — Trapos contaminados')).toHaveAttribute('aria-invalid', 'true')
+  test('residuo resaltado (pendiente de tratar al emitir) y sin tratamiento finalizado', () => {
+    render(<CertificateItemsForm items={certificateDetail().items} isDraft highlightedIds={[1]} />)
     const row = screen.getByRole('row', { name: /Aceite usado/ })
     expect(row).toHaveAttribute('data-highlighted', 'true')
-    expect(within(row).getByText('Falta la fecha de tratamiento.')).toBeInTheDocument()
+    expect(within(row).getAllByText('Sin tratamiento finalizado')).toHaveLength(2)
+    expect(screen.getByRole('row', { name: /Trapos contaminados/ })).not.toHaveAttribute('data-highlighted')
   })
 
-  test('solo lectura: sin campos, con el método y el rango como texto', () => {
+  test('spec 025 FR-011 residuo tratado en parte: muestra el saldo por tratar', () => {
+    render(<CertificateItemsForm items={[certificateItem({ treatment_summary: treatmentSummary({ balance_kg: '200.000', is_treated: false }) })]} isDraft />)
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveTextContent('Saldo por tratar: 200 kg')
+  })
+
+  test('emitido: el método y el rango guardados como texto', () => {
     const items = [certificateItem({ treated_from: '2026-11-21', treated_until: '2026-11-22' })]
-    render(<Harness items={items} readOnly />)
+    render(<CertificateItemsForm items={items} isDraft={false} />)
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.getByText('Incineración controlada')).toBeInTheDocument()
     expect(screen.getByText('21/11/2026 – 22/11/2026')).toBeInTheDocument()

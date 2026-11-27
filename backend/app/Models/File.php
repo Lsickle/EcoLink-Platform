@@ -67,6 +67,11 @@ class File extends Model
         // no las sube (`ENTITY_FILE_CATEGORIES` vacío). La descarga la autoriza
         // `ConciliationProposalPolicy::view()`.
         'CONCILIATION_PROPOSAL' => ConciliationProposal::class,
+        // Spec 025 (FR-007, data-model §5): evidencias de un tratamiento
+        // (TREATMENT_EVIDENCE). Las sube y borra solo
+        // `TreatmentExecutionService` (endpoints propios); la descarga la
+        // autoriza `WasteTreatmentExecutionPolicy::view()`.
+        'TREATMENT_EXECUTION' => WasteTreatmentExecution::class,
     ];
 
     protected function casts(): array

@@ -200,3 +200,17 @@ test('store rechaza treatment_type y risk_level fuera de la lista cerrada', func
         'code' => 'BAD2', 'name' => 'Malo', 'risk_level' => 'INVALIDO',
     ])->assertUnprocessable()->assertJsonValidationErrors('risk_level');
 });
+
+test('spec 025 FR-007 Clarification 7: el staff marca y desmarca "exige evidencia"; por defecto false', function () {
+    $treatment = Treatment::factory()->create();
+    $actor = treatmentPlatformStaffActor(['treatments.read', 'treatments.update']);
+
+    expect($treatment->fresh()->requires_evidence)->toBeFalse();
+
+    $this->actingAs($actor)->putJson("/api/admin/treatments/{$treatment->id}", ['requires_evidence' => true])
+        ->assertOk()->assertJsonPath('treatment.requires_evidence', true);
+    $this->actingAs($actor)->putJson("/api/admin/treatments/{$treatment->id}", ['requires_evidence' => 'no-bool'])
+        ->assertUnprocessable()->assertJsonValidationErrors('requires_evidence');
+
+    expect($treatment->fresh()->requires_evidence)->toBeTrue();
+});

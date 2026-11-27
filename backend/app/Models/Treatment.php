@@ -25,6 +25,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
     'requires_certificate', 'requires_weight_control', 'min_temperature', 'max_temperature',
     'temperature_unit', 'risk_level', 'estimated_processing_time_hours',
     'is_system', 'is_active', 'metadata', 'created_by', 'updated_by',
+    // Spec 025 (FR-007, Clarification 7): exige evidencia para finalizar un tratamiento.
+    'requires_evidence',
 ])]
 class Treatment extends Model
 {
@@ -39,6 +41,7 @@ class Treatment extends Model
             'allows_recovery' => 'boolean',
             'requires_certificate' => 'boolean',
             'requires_weight_control' => 'boolean',
+            'requires_evidence' => 'boolean',
             'min_temperature' => 'decimal:2',
             'max_temperature' => 'decimal:2',
             'estimated_processing_time_hours' => 'decimal:2',

@@ -104,6 +104,9 @@ class FileController extends Controller
         // Spec 019 (R7): nada se sube por aquí; las evidencias de una propuesta
         // van en la misma petición que la crea (servicio de conciliación).
         'CONCILIATION_PROPOSAL' => [],
+        // Spec 025 (FR-007): las evidencias de un tratamiento se suben y borran
+        // solo por `TreatmentExecutionController` (validan el estado).
+        'TREATMENT_EXECUTION' => [],
     ];
 
     /**
@@ -265,6 +268,14 @@ class FileController extends Controller
     {
         $entity = $file->resolveEntity();
         abort_if($entity === null, 404, 'La entidad dueña del archivo ya no existe.');
+
+        // Spec 025 (FR-007, FR-008): una evidencia de tratamiento se quita por
+        // su endpoint propio, que exige el tratamiento en proceso.
+        if ($file->entity_type === 'TREATMENT_EXECUTION') {
+            $this->authorizeEntity('view', $entity, $file);
+
+            throw ValidationException::withMessages(['file' => ['Las evidencias de un tratamiento se quitan desde el tratamiento.']]);
+        }
 
         // Hallazgo 4 de la spec 013 (RN-MAN-019, RN-MAN-022): el PDF firmado y
         // las firmas del manifiesto no se borran, ni siquiera de forma lógica.

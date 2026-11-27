@@ -55,6 +55,8 @@ export type CertificateRejectionCode =
   | 'NOT_DRAFT'
   | 'UNKNOWN_ITEM'
   | 'INCOMPLETE_DATES'
+  /** Spec 025 (FR-011, contracts §10): hay residuos sin tratar. */
+  | 'TREATMENT_PENDING'
   | 'INVALID_SIGNATURE'
   | 'INVALID_DELIVERY_STATE'
   | 'NOT_ISSUED'
@@ -84,6 +86,37 @@ export type CertificateItem = {
   treated_from: string | null
   treated_until: string | null
   sources: CertificateItemSource[]
+  /**
+   * Spec 025 (FR-012, contracts §10): fechas y métodos tomados de los
+   * tratamientos finalizados del residuo, en solo lectura.
+   */
+  treatment_summary?: CertificateTreatmentSummary | null
+}
+
+/** Spec 025 (contracts §10): resumen de tratamiento de un ítem. */
+export type CertificateTreatmentSummary = {
+  /** Primera fecha de inicio (`YYYY-MM-DD`). */
+  treated_from: string | null
+  /** Última fecha de fin (`YYYY-MM-DD`). */
+  treated_until: string | null
+  /** Métodos aplicados distintos (FR-012, US3 escenario 4). */
+  methods: string[]
+  /** Solo para el gestor emisor y el staff; vacío para generador, Subgestor y matriz. */
+  executions: Array<{ uuid: string; code: string | null }>
+  /** Lo que falta por tratar (distribuido − tratado − cerrado). */
+  balance_kg: string
+  /** Saldo en 0: tratado o cerrado por saldo. */
+  is_treated: boolean
+}
+
+/** Spec 025 (contracts §10): residuo con saldo en el 422 `TREATMENT_PENDING` al emitir. */
+export type CertificatePendingTreatment = {
+  /** Ítem del certificado (hallazgo del code review); si falta, se empareja por residuo. */
+  item_id?: number
+  /** Contrato final: `{id, name}`; el texto suelto se sigue aceptando. */
+  waste: string | { id?: number; name: string | null } | null
+  generator: string | { id?: number; name: string | null } | null
+  balance_kg: string | number
 }
 
 export type CertificateTimelineEventType =
@@ -281,6 +314,8 @@ export type CertificateRejection = {
   incomplete_items?: number[]
   /** Errores por ítem que vengan junto al código. */
   item_errors?: CertificateItemErrors
+  /** Spec 025: solo en 422 `TREATMENT_PENDING`, los residuos sin tratar con su saldo. */
+  pending?: CertificatePendingTreatment[]
 }
 
 /** §5 y §8: binario y su nombre (Content-Disposition). */

@@ -46,6 +46,8 @@ class Workflow extends Model
         'SCHEDULING', 'DOCUMENT',
         // Spec 020 (research R2): distribución de pesos de descargue, flujo único.
         'WEIGHT_DISTRIBUTION',
+        // Spec 025 (research R3): registro de tratamientos, flujo único (TREATMENT es la aprobación RESPEL).
+        'TREATMENT_EXECUTION',
     ];
 
     protected function casts(): array

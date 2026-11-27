@@ -156,4 +156,21 @@ describe('sidebar-nav', () => {
       audience: 'staff',
     })
   })
+
+  // Spec 025 (T012, FR-017, FR-018): menú "Tratamientos" con Pendientes y la
+  // lista, para organizaciones gestoras con `treatments.executions.read`. Se
+  // habilita con el módulo OPERACIONES (no hay módulo propio en `sidebar_modules`).
+  // Clarification 10: el staff de EcoLink también lo ve (solo lectura).
+  test('spec 025 FR-018 grupo "Tratamientos" con "Pendientes de tratar" y "Tratamientos", para gestores y staff', () => {
+    const treatments = sidebarModuleGroups.find((group) => group.code === 'TRATAMIENTOS')
+    expect(treatments).toMatchObject({ label: 'Tratamientos', moduleCode: 'OPERACIONES' })
+    expect(treatments?.items.map((item) => [item.title, item.url])).toEqual([
+      ['Pendientes de tratar', '/admin/treatments/pending'],
+      ['Tratamientos', '/admin/treatments/executions'],
+    ])
+    for (const item of treatments?.items ?? []) {
+      expect(item).toMatchObject({ permission: 'treatments.executions.read', businessRoles: ['GESTOR'] })
+      expect(item.audience).toBeUndefined()
+    }
+  })
 })

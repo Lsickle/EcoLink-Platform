@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
  * Spec 020 (data-model §3, research R1, R5 y R6, Clarification 15): una línea
@@ -60,5 +62,17 @@ class WeightDistributionLine extends Model
     public function waste(): BelongsTo
     {
         return $this->belongsTo(Waste::class);
+    }
+
+    /** Spec 025 (R1): entradas de tratamientos sobre esta línea. */
+    public function treatmentInputs(): HasMany
+    {
+        return $this->hasMany(WasteTreatmentExecutionInput::class);
+    }
+
+    /** Spec 025 (FR-010): cierre de saldo, a lo sumo uno. */
+    public function balanceClosure(): HasOne
+    {
+        return $this->hasOne(WasteTreatmentBalanceClosure::class);
     }
 }

@@ -118,7 +118,9 @@ class WeightDistributionResource extends JsonResource
             'permissions' => [
                 'manage' => $actor !== null && Gate::forUser($actor)->allows('manage', $distribution),
                 // Spec 021 (FR-022, ECO-441): no se anula si respalda un certificado emitido vigente.
-                'annul' => $actor !== null && Gate::forUser($actor)->allows('annul', $distribution) && ! WeightDistributionService::isCertified($distribution),
+                'annul' => $actor !== null && Gate::forUser($actor)->allows('annul', $distribution) && ! WeightDistributionService::isCertified($distribution)
+                    // Spec 025 (FR-013): tampoco con tratamientos registrados.
+                    && ! WeightDistributionService::hasTreatments($distribution),
             ],
         ];
     }

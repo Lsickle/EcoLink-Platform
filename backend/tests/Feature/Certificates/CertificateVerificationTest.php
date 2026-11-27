@@ -4,7 +4,6 @@ use App\Models\Certificate;
 use App\Models\CertificateVerification;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
@@ -12,6 +11,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T035; contracts §9; FR-023 a FR-025; research R9; RN-134,
 // RN-CER-027/028; Clarifications 17, 19): verificación pública por el token
@@ -34,11 +34,10 @@ function cer21VerifyIssue(CertificateScenario $s, array $case): Certificate
 
 function cer21VerifySign(CertificateScenario $s, Certificate $draft): Certificate
 {
-    $today = Carbon::now('America/Bogota')->toDateString();
 
-    foreach ($draft->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => $today])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($draft);
 
     return CertificateService::issue($draft->fresh(), $s->gestorTechnician, [
         'expected_version' => $draft->fresh()->version,

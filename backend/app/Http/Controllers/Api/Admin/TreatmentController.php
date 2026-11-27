@@ -174,6 +174,8 @@ class TreatmentController extends Controller
             'allows_recovery' => ['sometimes', 'boolean'],
             'requires_certificate' => ['sometimes', 'boolean'],
             'requires_weight_control' => ['sometimes', 'boolean'],
+            // Spec 025 (FR-007): exige al menos una evidencia para finalizar un tratamiento.
+            'requires_evidence' => ['sometimes', 'boolean'],
             'min_temperature' => ['sometimes', 'nullable', 'numeric'],
             'max_temperature' => ['sometimes', 'nullable', 'numeric', 'gte:min_temperature'],
             'temperature_unit' => ['sometimes', 'string', 'max:10'],

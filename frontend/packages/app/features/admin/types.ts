@@ -3105,6 +3105,13 @@ export type AdminServiceRequestItem = {
   // solicitud del Generador" y su retiro antes de Recogido.
   added_on_site?: { at: string; by: { name: string | null } } | null
   withdrawn?: { at: string; reason: string | null } | null
+  // Spec 025 (FR-016, contracts §12): estado de tratamiento del residuo para
+  // el generador y el Subgestor (sin evidencias ni observaciones del gestor).
+  // Null si aún no hay distribución confirmada o si lo trata otro gestor
+  // (Clarification 15); la pantalla muestra "—".
+  treatment_status?: 'PENDING' | 'IN_PROGRESS' | 'TREATED' | null
+  treated_from?: string | null
+  treated_until?: string | null
 }
 
 // Hallazgo Media (especialista-seguridad, revisión de

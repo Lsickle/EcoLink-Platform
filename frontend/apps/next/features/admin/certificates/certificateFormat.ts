@@ -5,10 +5,12 @@ import {
   CERTIFICATE_TABS_BY_PERSPECTIVE,
   type CertificateDeliveryStatus,
   type CertificateItem,
+  type CertificatePendingTreatment,
   type CertificatePerspective,
   type CertificateTab,
   type CertificateTimelineEventType,
 } from 'app/features/admin/certificateTypes'
+import { formatKg } from '../unload-receptions/receptionFormat'
 
 export const CERTIFICATES_BASE_PATH = '/admin/certificates'
 
@@ -158,69 +160,60 @@ export function formatDateRange(from: string | null | undefined, until: string |
   return `${formatDate(from)} – ${formatDate(until)}`
 }
 
-// ---- Ítems del borrador (FR-005, FR-006) -------------------------------------
-
-export type ItemDraftValue = { disposal_method: string; treated_from: string; treated_until: string }
-export type ItemDraftValues = Record<number, ItemDraftValue>
-export type ItemFieldErrors = Partial<Record<'disposal_method' | 'treated_from' | 'treated_until', string>>
-
-/** contracts §3 / data-model: `disposal_method` varchar(500). */
-export const DISPOSAL_METHOD_MAX = 500
-
-export function initialItemValues(items: CertificateItem[]): ItemDraftValues {
-  const values: ItemDraftValues = {}
-  for (const item of items) {
-    values[item.id] = {
-      disposal_method: item.disposal_method ?? '',
-      treated_from: item.treated_from ?? '',
-      treated_until: item.treated_until ?? '',
-    }
-  }
-  return values
-}
+// ---- Ítems del certificado -----------------------------------------------------
+// Spec 025 (T016, FR-012, FR-014): las fechas de tratamiento y el método de
+// disposición del borrador salen de los tratamientos finalizados
+// (`treatment_summary`) y ya no se escriben a mano (reemplaza la
+// Clarification 12 y el FR-006 de la spec 021). Un certificado emitido
+// muestra lo que quedó guardado al emitir (los emitidos no cambian).
 
 export const FUTURE_DATE_MESSAGE = 'No puede ser una fecha futura.'
-export const UNTIL_BEFORE_FROM_MESSAGE = 'No puede ser anterior a la fecha «desde».'
-export const MISSING_DATES_MESSAGE = 'Falta la fecha de tratamiento.'
+export const NO_TREATMENT_YET = 'Sin tratamiento finalizado'
+export const CLOSED_BY_BALANCE_ONLY = 'Saldo cerrado sin tratamiento'
 
-/**
- * FR-006: desde ≥ primera recepción en planta, hasta ≥ desde, ninguna futura.
- * Las fechas `YYYY-MM-DD` se comparan como texto. Las vacías no son error
- * aquí (se puede guardar un borrador incompleto); ver `incompleteItemIds`.
- */
-export function localItemErrors(items: CertificateItem[], values: ItemDraftValues, today: string): Record<number, ItemFieldErrors> {
-  const errors: Record<number, ItemFieldErrors> = {}
-  for (const item of items) {
-    const value = values[item.id]
-    if (!value) continue
-    const itemErrors: ItemFieldErrors = {}
-    const { treated_from: from, treated_until: until } = value
-    if (from) {
-      if (item.first_received_on && from < item.first_received_on) {
-        itemErrors.treated_from = `No puede ser anterior a la primera recepción en planta (${formatDate(item.first_received_on)}).`
-      } else if (from > today) {
-        itemErrors.treated_from = FUTURE_DATE_MESSAGE
-      }
-    }
-    if (until) {
-      if (until > today) itemErrors.treated_until = FUTURE_DATE_MESSAGE
-      else if (from && until < from) itemErrors.treated_until = UNTIL_BEFORE_FROM_MESSAGE
-    }
-    if (value.disposal_method.length > DISPOSAL_METHOD_MAX) {
-      itemErrors.disposal_method = `Admite como máximo ${DISPOSAL_METHOD_MAX} caracteres.`
-    }
-    if (Object.keys(itemErrors).length > 0) errors[item.id] = itemErrors
-  }
-  return errors
+/** Rango de tratamiento del ítem; `null` si el borrador aún no tiene tratamientos finalizados. */
+export function itemTreatmentRange(item: CertificateItem, isDraft: boolean): string | null {
+  if (!isDraft) return formatDateRange(item.treated_from, item.treated_until)
+  const summary = item.treatment_summary
+  if (!summary || (!summary.treated_from && !summary.treated_until)) return summary?.is_treated ? CLOSED_BY_BALANCE_ONLY : null
+  return formatDateRange(summary.treated_from, summary.treated_until)
 }
 
-/** FR-006: ítems sin las dos fechas o sin método de disposición (impiden firmar, como `INCOMPLETE_DATES`). */
-export function incompleteItemIds(items: CertificateItem[], values: ItemDraftValues): number[] {
+/** Métodos aplicados distintos, unidos con " · " (US3 escenario 4); `null` si no hay. */
+export function itemDisposalMethod(item: CertificateItem, isDraft: boolean): string | null {
+  if (!isDraft) return item.disposal_method || null
+  const methods = (item.treatment_summary?.methods ?? []).map((method) => method.trim()).filter(Boolean)
+  const unique = methods.filter((method, index) => methods.indexOf(method) === index)
+  if (unique.length > 0) return unique.join(' · ')
+  // §10: cerrado solo por saldo, el método queda el precargado.
+  return item.treatment_summary?.is_treated ? item.disposal_method || null : null
+}
+
+function refName(value: CertificatePendingTreatment['waste']): string | null {
+  if (!value) return null
+  return typeof value === 'string' ? value : value.name
+}
+
+/** Spec 025 (FR-011): "Aceite usado · Generador Andes · saldo 200 kg". */
+export function pendingTreatmentText(entry: CertificatePendingTreatment): string {
+  return [refName(entry.waste) ?? 'Residuo', refName(entry.generator), `saldo ${formatKg(entry.balance_kg)}`].filter(Boolean).join(' · ')
+}
+
+/**
+ * Ítems del certificado que corresponden a los pendientes del 422: por
+ * `item_id`; si no viene, por id o nombre del residuo.
+ */
+export function pendingItemIds(items: CertificateItem[], pending: CertificatePendingTreatment[]): number[] {
   return items
-    .filter((item) => {
-      const value = values[item.id]
-      return !value?.treated_from || !value?.treated_until || !value?.disposal_method.trim()
-    })
+    .filter((item) =>
+      pending.some((entry) => {
+        if (typeof entry.item_id === 'number') return entry.item_id === item.id
+        const waste = entry.waste
+        if (!waste) return false
+        if (typeof waste === 'string') return waste === item.waste.name
+        return waste.id !== undefined ? waste.id === item.waste.id : waste.name === item.waste.name
+      })
+    )
     .map((item) => item.id)
 }
 

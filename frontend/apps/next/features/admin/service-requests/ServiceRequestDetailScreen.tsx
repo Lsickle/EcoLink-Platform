@@ -31,6 +31,8 @@ import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { ServiceRequestCollectionsBlock, SCHEDULING_STATUS_LABEL } from './ServiceRequestCollectionsBlock'
+import { SERVICE_REQUEST_ITEM_TREATMENT_LABEL } from 'app/features/admin/treatmentExecutionsTypes'
+import { formatDate as formatPlainDate } from '../certificates/certificateFormat'
 
 function errorMessage(error: unknown, key: string): string {
   if (error instanceof ApiValidationError) {
@@ -84,6 +86,28 @@ const REJECTION_REASON_MAX = 2000
 const DECIDABLE_STATUS_CODES = ['SUBMITTED', 'UNDER_REVIEW', 'INTERMEDIARY_APPROVED']
 
 // Fecha y hora de una decisión, en la hora de Colombia.
+// Spec 025 (T019, FR-016, contracts §12): estado de tratamiento por residuo.
+const TREATMENT_STATUS_BADGE_CLASS: Record<string, string> = {
+  PENDING: '',
+  IN_PROGRESS: 'border-sky-600 text-sky-800 dark:text-sky-300',
+  TREATED: 'border-emerald-600 text-emerald-800 dark:text-emerald-300',
+}
+
+function TreatmentStatusCell({ item }: { item: AdminServiceRequestItem }) {
+  if (!item.treatment_status) return <span className="text-muted-foreground">—</span>
+  const from = item.treated_from ? formatPlainDate(item.treated_from) : null
+  const until = item.treated_until ? formatPlainDate(item.treated_until) : null
+  const dates = from && until ? `Del ${from} al ${until}` : from ? `Desde el ${from}` : until ? `Hasta el ${until}` : null
+  return (
+    <div className="flex flex-col items-start gap-0.5">
+      <Badge variant="outline" className={TREATMENT_STATUS_BADGE_CLASS[item.treatment_status]}>
+        {SERVICE_REQUEST_ITEM_TREATMENT_LABEL[item.treatment_status] ?? item.treatment_status}
+      </Badge>
+      {dates && <span className="text-xs text-muted-foreground">{dates}</span>}
+    </div>
+  )
+}
+
 function formatDecisionDateTime(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
@@ -384,6 +408,8 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
   // Para el Generador, en el paso del Gestor, `pending_decider_organization_id`
   // llega enmascarado con el id del Subgestor: nunca coincide con su tenant.
   const statusCode = detail.service_status?.code ?? ''
+  // Spec 025 (FR-016): la columna aparece si la API manda el estado de tratamiento.
+  const showsTreatmentStatus = detail.items.some((item) => isFullServiceRequestItem(item) && item.treatment_status != null)
   const canDecide =
     permissions.includes('service_requests.evaluate') &&
     DECIDABLE_STATUS_CODES.includes(statusCode) &&
@@ -631,6 +657,7 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                   <TableHead>Tratamiento</TableHead>
                   <TableHead>Cantidad</TableHead>
                   <TableHead>Estado</TableHead>
+                  {showsTreatmentStatus && <TableHead>Tratamiento del gestor</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -639,7 +666,7 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                     return (
                       <TableRow key={item.id}>
                         <TableCell>{item.item_sequence}</TableCell>
-                        <TableCell colSpan={4} className="text-muted-foreground">
+                        <TableCell colSpan={showsTreatmentStatus ? 5 : 4} className="text-muted-foreground">
                           Ítem de otro Gestor -- sin acceso al detalle.
                         </TableCell>
                       </TableRow>
@@ -682,6 +709,11 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
                       <TableCell>
                         <Badge variant="outline">{item.item_status?.name ?? '—'}</Badge>
                       </TableCell>
+                      {showsTreatmentStatus && (
+                        <TableCell>
+                          <TreatmentStatusCell item={item} />
+                        </TableCell>
+                      )}
                     </TableRow>
                   )
                 })}

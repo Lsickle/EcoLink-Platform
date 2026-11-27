@@ -771,6 +771,63 @@ describe('ServiceRequestDetailScreen', () => {
     expect(within(row).queryByText('EcoGestor SAS')).not.toBeInTheDocument()
   })
 
+  // Spec 025 (T019, US4 escenario 3, FR-016, contracts §12): estado de
+  // tratamiento por residuo para el generador y el Subgestor, sin evidencias
+  // ni observaciones del gestor.
+  test('spec 025 FR-016 cada residuo muestra su estado de tratamiento con fechas', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: [], tenant_organization_id: 1 }
+    const base = baseServiceRequest()
+    const item = (base.items as Array<Record<string, unknown>>)[0]!
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: baseServiceRequest({
+        items: [
+          { ...item, treatment_status: 'TREATED', treated_from: '2026-11-21', treated_until: '2026-11-22' },
+          { ...item, id: 41, item_sequence: 2, waste_name_snapshot: 'Baterías', treatment_status: 'IN_PROGRESS', treated_from: '2026-11-23', treated_until: null },
+          { ...item, id: 42, item_sequence: 3, waste_name_snapshot: 'Tóner', treatment_status: 'PENDING', treated_from: null, treated_until: null },
+        ],
+      }),
+    })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    await screen.findByText('Baterías')
+    expect(screen.getByRole('columnheader', { name: 'Tratamiento del gestor' })).toBeInTheDocument()
+    const treated = screen.getByText('Aceite Lubricante Usado').closest('tr') as HTMLElement
+    expect(within(treated).getByText('Tratado')).toBeInTheDocument()
+    expect(within(treated).getByText('Del 21/11/2026 al 22/11/2026')).toBeInTheDocument()
+    const inProgress = screen.getByText('Baterías').closest('tr') as HTMLElement
+    expect(within(inProgress).getByText('En tratamiento')).toBeInTheDocument()
+    expect(within(inProgress).getByText('Desde el 23/11/2026')).toBeInTheDocument()
+    const pending = screen.getByText('Tóner').closest('tr') as HTMLElement
+    expect(within(pending).getByText('Pendiente de tratar')).toBeInTheDocument()
+  })
+
+  // Revisión de seguridad (Clarification 15): `treatment_status` null en los ítems que trata otro gestor.
+  test('spec 025 FR-016 un ítem con treatment_status null muestra "—"', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: [], tenant_organization_id: 5 }
+    const base = baseServiceRequest()
+    const item = (base.items as Array<Record<string, unknown>>)[0]!
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: baseServiceRequest({
+        items: [
+          { ...item, treatment_status: 'TREATED', treated_from: '2026-11-21', treated_until: '2026-11-22' },
+          { ...item, id: 41, item_sequence: 2, waste_name_snapshot: 'Baterías', treatment_status: null, treated_from: null, treated_until: null },
+        ],
+      }),
+    })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    const other = (await screen.findByText('Baterías')).closest('tr') as HTMLElement
+    const cells = within(other).getAllByRole('cell')
+    expect(cells.at(-1)).toHaveTextContent(/^—$/)
+    expect(within(other).queryByText(/Pendiente de tratar|En tratamiento|Tratado/)).not.toBeInTheDocument()
+  })
+
+  test('spec 025 sin treatment_status en los ítems no aparece la columna', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: [], tenant_organization_id: 1 }
+    fetchServiceRequestMock.mockResolvedValue({ service_request: baseServiceRequest() })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    await screen.findByText('Aceite Lubricante Usado')
+    expect(screen.queryByRole('columnheader', { name: 'Tratamiento del gestor' })).not.toBeInTheDocument()
+  })
+
   // Spec 012 (FR-007, FR-018, D9): recolecciones del Generador y estado de programación.
   describe('recolecciones (spec 012)', () => {
     const APPROVED = { ...DRAFT_STATUS, id: 5, code: 'APPROVED', name: 'Aprobada', is_initial_status: false }

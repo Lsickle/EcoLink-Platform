@@ -10,6 +10,7 @@ import {
   navPlatformItems,
   navSystemCatalogItems,
   sidebarModuleGroups,
+  type SidebarGroupCode,
   type SidebarModuleCode,
   type SidebarNavItem,
 } from '@/config/sidebar-nav'
@@ -103,7 +104,7 @@ export function legacyLinkListRedirect(list: LegacyLinkList, businessRoles: stri
 // orden del menú.
 export type VisibleSidebarGroup = {
   /** Código del módulo, o `PLATAFORMA` / `CATALOGOS_SISTEMA` (secciones fuera del mecanismo de módulos). */
-  key: SidebarModuleCode | 'PLATAFORMA' | 'CATALOGOS_SISTEMA'
+  key: SidebarGroupCode | 'PLATAFORMA' | 'CATALOGOS_SISTEMA'
   label: string
   colorVar: string
   items: SidebarNavItem[]
@@ -158,7 +159,7 @@ export function getVisibleSidebarGroups(user: SidebarVisibilityUser | null | und
 
   const moduleGroups: VisibleSidebarGroup[] = sidebarModuleGroups
     .map((group) => {
-      const items = isModuleEnabledForUser(group.code)
+      const items = isModuleEnabledForUser(group.moduleCode ?? (group.code as SidebarModuleCode))
         ? group.items.filter(
             (item) => hasRequiredPermission(item.permission) && isItemVisibleForOrganization(item, organizationContext)
           )

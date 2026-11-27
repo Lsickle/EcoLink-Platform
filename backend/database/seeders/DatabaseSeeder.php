@@ -221,6 +221,12 @@ class DatabaseSeeder extends Seeder
         $this->call(CertificateStatusSeeder::class);
         $this->call(CertificateWorkflowSeeder::class);
 
+        // Spec 025 (research R3): catálogo `treatment_execution_statuses`
+        // (PENDING/IN_PROGRESS/FINALIZED/CANCELLED) y workflow de sistema
+        // TREATMENT_EXECUTION. Después de RoleSeeder. Se corre al desplegar.
+        $this->call(TreatmentExecutionStatusSeeder::class);
+        $this->call(TreatmentExecutionWorkflowSeeder::class);
+
         // Spec 022 (T004, data-model §3): catálogo de tipos de aviso de la
         // bandeja de notificaciones. Se corre al desplegar.
         $this->call(NotificationEventSeeder::class);

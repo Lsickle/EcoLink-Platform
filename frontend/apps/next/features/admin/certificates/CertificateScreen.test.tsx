@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError, NotFoundError } from 'app/lib/api-client'
 import { CertificateScreen } from './CertificateScreen'
-import { NO_PERMISSIONS, certificateDetail, certificateItem, issuedCertificate, thirdPartyCertificate } from './certificateTestFixtures'
+import { NO_PERMISSIONS, certificateDetail, certificateItem, issuedCertificate, thirdPartyCertificate, treatmentSummary } from './certificateTestFixtures'
 
 const getMock = vi.fn()
 const saveMock = vi.fn()
@@ -98,7 +98,8 @@ describe('CertificateScreen (T021)', () => {
     expect(within(header).getByText('SOL-2026-0042')).toBeInTheDocument()
     expect(within(header).getByText('Veolia')).toBeInTheDocument()
     expect(within(header).getByText('Subgestor Caribe')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Guardar' })).toBeInTheDocument()
+    // Spec 025 (T016, FR-012): el borrador ya no se guarda a mano; solo se firma.
+    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Firmar y emitir…' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Línea de tiempo' })).toHaveTextContent('Borrador generado')
   })
@@ -107,67 +108,96 @@ describe('CertificateScreen (T021)', () => {
     getMock.mockResolvedValue(certificateDetail({ permissions: NO_PERMISSIONS }))
     render(<CertificateScreen uuid="cer-1" />)
     await screen.findByRole('heading', { name: 'Borrador' })
-    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Firmar y emitir…' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Tratado desde — Aceite usado')).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
-  test('Guardar envía todos los ítems con expected_version (vacíos en null)', async () => {
-    getMock.mockResolvedValue(certificateDetail())
-    saveMock.mockResolvedValue(certificateDetail({ version: 3 }))
+  // Spec 025 (T016, FR-012, US3 escenario 2): reemplaza "Guardar envía todos
+  // los ítems" de la spec 021 — las fechas y el método salen de los
+  // tratamientos y ya no se editan ni se guardan desde el borrador.
+  test('spec 025 FR-012 borrador: fechas y método de los tratamientos en solo lectura, con enlace a cada uno', async () => {
+    getMock.mockResolvedValue(certificateDetail({ items: [certificateItem({ treatment_summary: treatmentSummary() })] }))
     render(<CertificateScreen uuid="cer-1" />)
-    fireEvent.change(await screen.findByLabelText('Tratado desde — Aceite usado'), { target: { value: '2026-11-21' } })
-    expect(screen.getByText('Hay cambios sin guardar.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Firmar y emitir…' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
-    await waitFor(() =>
-      expect(saveMock).toHaveBeenCalledWith('cer-1', {
-        expected_version: 2,
-        items: [
-          { id: 1, disposal_method: 'Incineración controlada', treated_from: '2026-11-21', treated_until: null },
-          { id: 2, disposal_method: 'Incineración controlada', treated_from: null, treated_until: null },
-        ],
-      })
+    const row = await screen.findByRole('row', { name: /Aceite usado/ })
+    expect(within(row).getByText('21/11/2026 – 24/11/2026')).toBeInTheDocument()
+    expect(within(row).getByText('Incineración controlada')).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'TRT-2026-000001' })).toHaveAttribute('href', '/admin/treatments/executions/trt-1')
+    expect(screen.queryByLabelText(/Tratado desde/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Las fechas de tratamiento y el método de disposición se toman de los tratamientos finalizados/)).toBeInTheDocument()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  // Antes: "Guardar está deshabilitado mientras no haya cambios".
+  test('spec 025 FR-012 el borrador no tiene "Guardar" ni "Hay cambios sin guardar"', async () => {
+    getMock.mockResolvedValue(certificateDetail())
+    render(<CertificateScreen uuid="cer-1" />)
+    await screen.findByRole('heading', { name: 'Borrador' })
+    expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Hay cambios sin guardar.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Firmar y emitir…' })).toBeEnabled()
+  })
+
+  // Antes: "un error local de fecha impide guardar".
+  test('spec 025 FR-011 un residuo sin tratamiento finalizado se marca "Sin tratamiento finalizado"', async () => {
+    getMock.mockResolvedValue(certificateDetail())
+    render(<CertificateScreen uuid="cer-1" />)
+    const row = await screen.findByRole('row', { name: /Aceite usado/ })
+    expect(within(row).getAllByText('Sin tratamiento finalizado')).toHaveLength(2)
+  })
+
+  // Antes: "422 por ítem al guardar". Spec 025 (FR-011, US3 escenario 1, contracts §10).
+  test('spec 025 FR-011 422 TREATMENT_PENDING al emitir: cierra la firma y lista los pendientes con su saldo y enlace', async () => {
+    getMock.mockResolvedValue(complete)
+    issueMock.mockRejectedValue(
+      new ApiValidationError(
+        'Hay residuos sin tratar.',
+        { items: ['Hay residuos sin tratar.'] },
+        {
+          code: 'TREATMENT_PENDING',
+          pending: [
+            { waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '200.000' },
+            { waste: 'Trapos contaminados', generator: 'Generador Andes', balance_kg: '30.000' },
+          ],
+        }
+      )
     )
-    expect(await screen.findByText('Borrador guardado.')).toBeInTheDocument()
-  })
-
-  // Hallazgo de la prueba en navegador: cada clic sin cambios agregaba
-  // "Borrador guardado" a la línea de tiempo.
-  test('Guardar está deshabilitado mientras no haya cambios', async () => {
-    getMock.mockResolvedValue(certificateDetail())
     render(<CertificateScreen uuid="cer-1" />)
-    const button = await screen.findByRole('button', { name: 'Guardar' })
-    expect(button).toBeDisabled()
-    fireEvent.change(screen.getByLabelText('Tratado desde — Aceite usado'), { target: { value: '2026-11-21' } })
-    expect(screen.getByRole('button', { name: 'Guardar' })).toBeEnabled()
+    await openSignDialogAndSign()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('No se puede emitir: hay residuos sin tratar.')
+    const list = within(alert).getByRole('list', { name: 'Residuos pendientes de tratar' })
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Aceite usado · Generador Andes · saldo 200 kg',
+      'Trapos contaminados · Generador Andes · saldo 30 kg',
+    ])
+    expect(within(alert).getByRole('link', { name: 'Ir a Pendientes de tratar' })).toHaveAttribute('href', '/admin/treatments/pending')
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveAttribute('data-highlighted', 'true')
   })
 
-  test('un error local de fecha impide guardar', async () => {
-    getMock.mockResolvedValue(certificateDetail())
+  // Hallazgo del code review: cada pendiente trae `item_id`; se empareja por él antes que por el residuo.
+  test('spec 025 FR-011 TREATMENT_PENDING con item_id resalta exactamente ese ítem', async () => {
+    getMock.mockResolvedValue(complete)
+    issueMock.mockRejectedValue(
+      new ApiValidationError(
+        'Hay residuos sin tratar.',
+        { items: ['Hay residuos sin tratar.'] },
+        { code: 'TREATMENT_PENDING', pending: [{ item_id: 2, waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '5.000' }] }
+      )
+    )
     render(<CertificateScreen uuid="cer-1" />)
-    fireEvent.change(await screen.findByLabelText('Tratado desde — Aceite usado'), { target: { value: '2026-11-30' } })
-    expect(screen.getByRole('button', { name: 'Guardar' })).toBeDisabled()
+    await openSignDialogAndSign()
+    await screen.findByRole('list', { name: 'Residuos pendientes de tratar' })
+    expect(screen.getByRole('row', { name: /Trapos contaminados/ })).toHaveAttribute('data-highlighted', 'true')
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).not.toHaveAttribute('data-highlighted')
   })
 
-  test('422 por ítem al guardar: el error queda en el ítem (índice -> id)', async () => {
-    getMock.mockResolvedValue(certificateDetail())
-    saveMock.mockRejectedValue(new ApiValidationError('Inválido', { 'items.1.treated_from': ['Es anterior a la recepción.'] }))
-    render(<CertificateScreen uuid="cer-1" />)
-    fireEvent.change(await screen.findByLabelText('Tratado desde — Trapos contaminados'), { target: { value: '2026-11-22' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
-    expect(await screen.findByText('Es anterior a la recepción.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Tratado desde — Trapos contaminados')).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByRole('alert')).toHaveTextContent('Hay residuos con datos no válidos.')
-  })
-
-  test('Firmar sin fechas completas resalta los ítems sin abrir el diálogo', async () => {
+  // Antes: "Firmar sin fechas completas resalta los ítems sin abrir el diálogo".
+  test('spec 025 FR-011 Firmar abre el diálogo aunque falten tratamientos: lo decide el servidor al emitir', async () => {
     getMock.mockResolvedValue(certificateDetail())
     render(<CertificateScreen uuid="cer-1" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Firmar y emitir…' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveAttribute('data-highlighted', 'true')
-    expect(screen.getByRole('alert')).toHaveTextContent('Falta la fecha de tratamiento o el método de disposición de: Aceite usado, Trapos contaminados.')
+    expect(await screen.findByRole('dialog', { name: 'Firmar y emitir el certificado' })).toBeInTheDocument()
   })
 
   test('firmar y emitir: payload completo, nombre precargado y pantalla en solo lectura con número', async () => {
@@ -213,12 +243,12 @@ describe('CertificateScreen (T021)', () => {
     expect(await within(within(dialog).getByTestId('signature-pad')).findByRole('alert')).toHaveTextContent('La firma no es válida.')
   })
 
+  // Spec 025 (T016): antes se probaba al guardar; el borrador ya no se guarda, se prueba al emitir.
   test('409 CERTIFICATE_CHANGED avisa y recarga', async () => {
-    getMock.mockResolvedValueOnce(certificateDetail()).mockResolvedValueOnce(certificateDetail({ version: 5 }))
-    saveMock.mockRejectedValue(new ConflictError('Cambió', { code: 'CERTIFICATE_CHANGED', message: 'Cambió' }))
+    getMock.mockResolvedValueOnce(complete).mockResolvedValueOnce(certificateDetail({ version: 5 }))
+    issueMock.mockRejectedValue(new ConflictError('Cambió', { code: 'CERTIFICATE_CHANGED', message: 'Cambió' }))
     render(<CertificateScreen uuid="cer-1" />)
-    fireEvent.change(await screen.findByLabelText('Tratado desde — Aceite usado'), { target: { value: '2026-11-21' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await openSignDialogAndSign()
     expect(await screen.findByText(/Otra persona cambió el certificado/)).toBeInTheDocument()
     await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
   })

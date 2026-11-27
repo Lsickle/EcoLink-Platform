@@ -41,7 +41,8 @@ use Throwable;
  * Emisión (R8), en este orden y en UNA transacción: distribuciones de las
  * fuentes `FOR SHARE` (T042 H1) → bloqueo → versión → fuentes confirmadas
  * (`SOURCES_NOT_CONFIRMED`) →
- * fechas y método completos (`INCOMPLETE_DATES`) y válidos → firma
+ * residuos tratados (spec 025, FR-011: `TREATMENT_PENDING`) y fechas y
+ * método tomados de los tratamientos (FR-012) → firma
  * (`SignatureImageValidator`, `INVALID_SIGNATURE`) → número
  * `DocumentSequence::next(plataforma, 'CERTIFICATE', año Bogotá)` (R7) →
  * token (32 bytes base64url; sha256 + cifrado, R9) → PDF → archivos →
@@ -58,7 +59,17 @@ class CertificateService
 
     public const UNKNOWN_ITEM = 'UNKNOWN_ITEM';
 
+    /**
+     * Spec 021 (FR-006). Desde la spec 025 (FR-012) las fechas y el método
+     * salen de los tratamientos: la emisión ya no responde este código.
+     */
     public const INCOMPLETE_DATES = 'INCOMPLETE_DATES';
+
+    /** Spec 025 (FR-011, contracts §10): algún residuo del certificado tiene saldo por tratar. */
+    public const TREATMENT_PENDING = 'TREATMENT_PENDING';
+
+    /** Spec 025 (FR-012): fechas y método del borrador no se editan a mano. */
+    public const TREATMENT_DATA_DERIVED = 'TREATMENT_DATA_DERIVED';
 
     public const INVALID_SIGNATURE = 'INVALID_SIGNATURE';
 
@@ -81,6 +92,12 @@ class CertificateService
      * enviados (los demás no cambian). Las fechas pueden quedar vacías en el
      * borrador; si vienen, se validan (R5).
      *
+     * Spec 025 (FR-012, reemplaza la Clarification 12 y el FR-006 de la 021):
+     * las fechas de tratamiento y el método de disposición salen de los
+     * tratamientos al emitir; si el cuerpo trae alguno, 422
+     * `TREATMENT_DATA_DERIVED` (después de `NOT_DRAFT`, la versión y los ítems
+     * desconocidos). Sin esos campos solo sube la versión.
+     *
      * @param  list<array{id: int, disposal_method?: ?string, treated_from?: ?string, treated_until?: ?string}>  $items
      * @param  array{ip?: string|null, user_agent?: string|null}  $context
      */
@@ -94,6 +111,15 @@ class CertificateService
 
             if ($unknown !== []) {
                 throw CodedUnprocessable::because(self::UNKNOWN_ITEM, 'items', 'El certificado no tiene esos residuos.', ['items' => $unknown]);
+            }
+
+            foreach ($items as $index => $item) {
+                if (array_intersect(array_keys($item), ['disposal_method', 'treated_from', 'treated_until']) !== []) {
+                    throw CodedUnprocessable::because(
+                        self::TREATMENT_DATA_DERIVED, "items.{$index}",
+                        'Las fechas de tratamiento y el método de disposición se toman de los tratamientos registrados; no se editan en el certificado.',
+                    );
+                }
             }
 
             $today = self::today();
@@ -154,7 +180,7 @@ class CertificateService
                 self::assertSourcesConfirmed($sources);
                 $items = $locked->items()->with(['waste:id,name', 'waste.wasteStreams', 'waste.hazardCharacteristics', 'treatment:id,name'])->get();
 
-                self::assertComplete($items);
+                $items = self::applyTreatments($locked, $items);
 
                 try {
                     $image = SignatureImageValidator::validate((string) $data['signature']);
@@ -418,34 +444,61 @@ class CertificateService
     }
 
     /**
-     * FR-006: cada residuo con fechas desde–hasta y método de disposición; si
-     * no, 422 `INCOMPLETE_DATES` con los ids. Luego las fechas guardadas deben
-     * seguir siendo válidas el día de la firma.
+     * Spec 025 (FR-011, FR-012; research R4; RN-128, RN-TRT-039): todos los
+     * residuos deben estar tratados (saldo 0: finalizado más cerrado); si
+     * no, 422 `TREATMENT_PENDING` con `pending: [{waste, generator,
+     * balance_kg}]`. Las fechas (primer inicio y último fin) y el método
+     * (métodos distintos unidos) se copian de los tratamientos al ítem en la
+     * misma transacción, antes de la instantánea. Un residuo sin fechas reales
+     * (p. ej. sus líneas suman 0 kg) también queda en `pending`; cada entrada
+     * lleva `item_id`. Sin método aplicado, el precargado del catálogo.
      *
      * @param  Collection<int, CertificateItem>  $items
+     * @return Collection<int, CertificateItem>
      */
-    private static function assertComplete($items): void
+    private static function applyTreatments(Certificate $certificate, Collection $items): Collection
     {
-        $incomplete = $items
-            ->filter(fn (CertificateItem $item) => $item->treated_from === null || $item->treated_until === null || trim((string) $item->disposal_method) === '')
-            ->pluck('id')->values()->all();
+        $summary = CertificateTreatmentSummary::forCertificate($certificate);
+        $certificate->loadMissing('generatorOrganization:id,legal_name');
 
-        if ($incomplete !== []) {
-            throw CodedUnprocessable::because(self::INCOMPLETE_DATES, 'items', 'Complete las fechas de tratamiento y el método de disposición de cada residuo antes de firmar.', ['items' => $incomplete]);
+        // /code-review 2: además de saldo 0, cada residuo necesita fechas reales
+        // de tratamiento (un ítem cuyas líneas suman 0 kg no tiene ninguna).
+        $pending = $items
+            ->filter(fn (CertificateItem $item) => ! ($summary[$item->id]['is_treated'] ?? false)
+                || $summary[$item->id]['treated_from'] === null
+                || $summary[$item->id]['treated_until'] === null)
+            ->map(fn (CertificateItem $item) => [
+                'item_id' => $item->id,
+                'waste' => ['id' => $item->waste_id, 'name' => $item->waste?->name],
+                'generator' => ['id' => $certificate->generator_organization_id, 'name' => $certificate->generatorOrganization?->legal_name],
+                'balance_kg' => $summary[$item->id]['balance_kg'] ?? '0.000',
+            ])->values()->all();
+
+        if ($pending !== []) {
+            throw CodedUnprocessable::because(self::TREATMENT_PENDING, 'items', 'Para emitir, todos los residuos del certificado deben estar tratados.', ['pending' => $pending]);
         }
 
-        $today = self::today();
-        $errors = [];
+        foreach ($items as $item) {
+            $treated = $summary[$item->id];
+            $method = CertificateTreatmentSummary::joinedMethods($treated['methods']) ?? trim((string) $item->disposal_method);
 
-        foreach ($items->values() as $index => $item) {
-            foreach (self::dateErrors($item, $item->treated_from->toDateString(), $item->treated_until->toDateString(), $today) as $field => $message) {
-                $errors["items.{$index}.{$field}"] = [$message];
+            if ($method === '') {
+                throw CodedUnprocessable::because(self::TREATMENT_PENDING, 'items', 'Para emitir, todos los residuos del certificado deben estar tratados.', ['pending' => [[
+                    'item_id' => $item->id,
+                    'waste' => ['id' => $item->waste_id, 'name' => $item->waste?->name],
+                    'generator' => ['id' => $certificate->generator_organization_id, 'name' => $certificate->generatorOrganization?->legal_name],
+                    'balance_kg' => $treated['balance_kg'],
+                ]]]);
             }
+
+            $item->forceFill([
+                'treated_from' => $treated['treated_from'],
+                'treated_until' => $treated['treated_until'],
+                'disposal_method' => $method,
+            ])->save();
         }
 
-        if ($errors !== []) {
-            throw ValidationException::withMessages($errors);
-        }
+        return $items;
     }
 
     /**

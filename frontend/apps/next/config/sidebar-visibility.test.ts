@@ -186,4 +186,22 @@ describe('getVisibleSidebarGroups (spec 017 T006)', () => {
       LINKED_ORGANIZATIONS_URLS.gestores,
     ])
   })
+
+  // Spec 025 (T012, FR-018): el grupo Tratamientos se habilita con el módulo OPERACIONES.
+  test('spec 025 FR-018 "Tratamientos" aparece al gestor con OPERACIONES habilitado y el permiso', () => {
+    const gestor = {
+      permissions: ['treatments.executions.read'],
+      organization_enabled_sidebar_modules: ['OPERACIONES'],
+      organization_business_roles: ['GESTOR'],
+    }
+    expect(urls(getVisibleSidebarGroups(gestor), 'TRATAMIENTOS')).toEqual(['/admin/treatments/pending', '/admin/treatments/executions'])
+    expect(keys(getVisibleSidebarGroups({ ...gestor, organization_enabled_sidebar_modules: [] }))).toEqual([])
+    expect(keys(getVisibleSidebarGroups({ ...gestor, organization_business_roles: ['GENERATOR'] }))).toEqual([])
+    // Clarification 10: el staff lo ve sin módulo ni rol de negocio, solo con el permiso.
+    expect(urls(getVisibleSidebarGroups({ permissions: ['treatments.executions.read'], is_platform_staff: true }), 'TRATAMIENTOS')).toEqual([
+      '/admin/treatments/pending',
+      '/admin/treatments/executions',
+    ])
+  })
 })
+

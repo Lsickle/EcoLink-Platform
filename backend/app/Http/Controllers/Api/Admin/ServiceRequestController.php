@@ -25,6 +25,7 @@ use App\Services\OrganizationNotifier;
 use App\Services\ServiceRequestApprovalService;
 use App\Services\ServiceRequestDecisionService;
 use App\Services\TreatmentApprovalPresenter;
+use App\Services\Treatments\ServiceRequestTreatmentStatus;
 use App\Services\WasteEligibilityService;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -391,6 +392,19 @@ class ServiceRequestController extends Controller
             ->map(fn (array $item) => [...$item, 'is_scheduled' => $scheduledItemIds->has($item['id'])])
             ->all();
         $payload['items'] = $this->withOnSiteMarks($payload['items'], $serviceRequest);
+
+        // Spec 025 (contracts §12, FR-016): estado de tratamiento por residuo
+        // (pendiente, en proceso o tratado) y sus fechas; sin evidencias,
+        // observaciones ni códigos de tratamiento. Clarification 15 (B3): el
+        // alcance lo decide `gestorScopeFor()` (generador, su matriz,
+        // Subgestor y staff, todos; un gestor, solo los suyos).
+        $treatmentStatuses = ServiceRequestTreatmentStatus::forItems(
+            $serviceRequest->items->pluck('id')->map(fn ($id) => (int) $id)->all(),
+            ServiceRequestTreatmentStatus::gestorScopeFor($actor, $serviceRequest),
+        );
+        $payload['items'] = collect($payload['items'])
+            ->map(fn (array $item) => [...$item, ...($treatmentStatuses[(int) $item['id']] ?? ['treatment_status' => null, 'treated_from' => null, 'treated_until' => null])])
+            ->all();
 
         if ($this->isGeneratorView($serviceRequest, $actor)) {
             $payload = $this->generatorChainView($payload, $serviceRequest, $decision['requires_intermediary_approval']);

@@ -53,6 +53,7 @@ use App\Http\Controllers\Api\Admin\TransportPersonnelController;
 use App\Http\Controllers\Api\Admin\TransportRouteController;
 use App\Http\Controllers\Api\Admin\TransportScheduleController;
 use App\Http\Controllers\Api\Admin\TreatmentController;
+use App\Http\Controllers\Api\Admin\TreatmentExecutionController;
 use App\Http\Controllers\Api\Admin\UnCodeController;
 use App\Http\Controllers\Api\Admin\UnloadReceptionController;
 use App\Http\Controllers\Api\Admin\UnloadRequestController;
@@ -939,6 +940,19 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::get('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'index'])->name('service-requests.third-party-certificates.index');
         Route::post('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'store'])->name('service-requests.third-party-certificates.store')->middleware('throttle:files-upload');
         Route::get('third-party-certificates/{certificate}/file', [ThirdPartyCertificateController::class, 'file'])->name('third-party-certificates.file');
+
+        // Spec 025 (contracts §1–§9): registro de tratamientos del gestor.
+        Route::get('treatment-executions/pending', [TreatmentExecutionController::class, 'pending'])->name('treatment-executions.pending');
+        Route::post('treatment-executions/lines/{line}/close-balance', [TreatmentExecutionController::class, 'closeBalance'])->name('treatment-executions.close-balance');
+        Route::get('treatment-executions', [TreatmentExecutionController::class, 'index'])->name('treatment-executions.index');
+        Route::post('treatment-executions', [TreatmentExecutionController::class, 'store'])->name('treatment-executions.store');
+        Route::get('treatment-executions/{execution}', [TreatmentExecutionController::class, 'show'])->name('treatment-executions.show');
+        Route::put('treatment-executions/{execution}', [TreatmentExecutionController::class, 'update'])->name('treatment-executions.update');
+        Route::post('treatment-executions/{execution}/evidences', [TreatmentExecutionController::class, 'storeEvidence'])->name('treatment-executions.evidences.store')->middleware('throttle:files-upload');
+        Route::get('treatment-executions/{execution}/evidences/{file}', [TreatmentExecutionController::class, 'downloadEvidence'])->name('treatment-executions.evidences.download');
+        Route::delete('treatment-executions/{execution}/evidences/{file}', [TreatmentExecutionController::class, 'destroyEvidence'])->name('treatment-executions.evidences.destroy');
+        Route::post('treatment-executions/{execution}/finalize', [TreatmentExecutionController::class, 'finalize'])->name('treatment-executions.finalize');
+        Route::post('treatment-executions/{execution}/cancel', [TreatmentExecutionController::class, 'cancel'])->name('treatment-executions.cancel');
 
         // Subsistema TRANSVERSAL de archivos (esquema-bd: `files`). La
         // autorización real vive SIEMPRE en la entidad dueña (Policy

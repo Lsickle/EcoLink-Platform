@@ -4,12 +4,14 @@ use App\Models\Certificate;
 use App\Models\CertificateStatus;
 use App\Models\File;
 use App\Models\SecurityLog;
+use App\Models\WasteTreatmentExecution;
 use App\Models\WorkflowLog;
 use App\Services\Certificates\CertificatePdfRenderer;
 use App\Services\Certificates\CertificateQrCode;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
 use App\Services\DocumentSequence;
+use Database\Factories\WasteTreatmentExecutionFactory;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T013; contracts §4; FR-007 a FR-010; research R7, R8, R9):
 // firmar y emitir el borrador.
@@ -29,16 +32,15 @@ beforeEach(function () {
     $this->today = Carbon::now('America/Bogota')->startOfDay();
 });
 
+/**
+ * Spec 025 (T014, FR-011/FR-012): antes escribía a mano las fechas de
+ * tratamiento del borrador; ahora emitir exige los residuos tratados y las
+ * fechas y el método salen de los tratamientos, así que trata todas sus
+ * fuentes (inicio = primera recepción, fin = hoy).
+ */
 function cer21Dated($test, Certificate $certificate): Certificate
 {
-    foreach ($certificate->items()->get() as $item) {
-        $item->forceFill([
-            'treated_from' => $item->first_received_on->toDateString(),
-            'treated_until' => $test->today->toDateString(),
-        ])->save();
-    }
-
-    return $certificate->fresh();
+    return TreatmentScenario::treatCertificate($certificate);
 }
 
 /** @param  array<string, mixed>  $overrides */
@@ -59,25 +61,50 @@ function cer21IssueHttp($test, $actor, Certificate $certificate, array $override
     return $test->actingAs($actor)->postJson("/api/admin/certificates/{$certificate->uuid}/issue", cer21IssueBody($certificate, $overrides));
 }
 
-test('spec 021 FR-006: sin fechas completas → 422 INCOMPLETE_DATES con la lista de ítems', function () {
+// Spec 025 (T014): este test pedía fechas completas (INCOMPLETE_DATES). Desde
+// la 025 (FR-011) se exige el residuo tratado: con uno solo tratado, 422
+// TREATMENT_PENDING con el que falta y su saldo.
+test('spec 021 FR-006 spec 025 FR-011: con un residuo sin tratar → 422 TREATMENT_PENDING con la lista', function () {
     $items = $this->certificate->items()->orderBy('id')->get();
-    $items[0]->forceFill(['treated_from' => $this->today->copy()->subDays(2)->toDateString(), 'treated_until' => $this->today->copy()->subDay()->toDateString()])->save();
+    $lineIds = DB::table('certificate_item_sources')->where('certificate_item_id', $items[0]->id)->pluck('weight_distribution_line_id');
+    $branchTreatment = $items[0]->treatment_id === $this->s->treatmentA->id ? $this->s->branchTreatments['A'] : $this->s->branchTreatments['B'];
+    $execution = WasteTreatmentExecution::factory()->forBranchTreatment($branchTreatment, $this->s->gestorOperations)->create();
+    foreach ($lineIds as $lineId) {
+        DB::table('waste_treatment_execution_inputs')->insert(['waste_treatment_execution_id' => $execution->id, 'weight_distribution_line_id' => $lineId, 'quantity_kg' => DB::table('weight_distribution_lines')->where('id', $lineId)->value('quantity_kg'), 'created_at' => now(), 'updated_at' => now()]);
+    }
+    DB::table('waste_treatment_executions')->where('id', $execution->id)->update([
+        'treatment_execution_status_id' => WasteTreatmentExecutionFactory::statusId('FINALIZED'),
+        'finished_on' => $this->today->toDateString(), 'finalized_at' => now(), 'finalized_by' => $this->s->gestorOperations->id,
+    ]);
 
     cer21IssueHttp($this, $this->s->gestorTechnician, $this->certificate)
         ->assertUnprocessable()
-        ->assertJsonPath('code', 'INCOMPLETE_DATES')
-        ->assertJsonPath('items', [$items[1]->id]);
+        ->assertJsonPath('code', 'TREATMENT_PENDING')
+        ->assertJsonCount(1, 'pending')
+        ->assertJsonPath('pending.0.waste.id', $items[1]->waste_id);
 
     expect($this->certificate->fresh()->isDraft())->toBeTrue();
 });
 
-test('spec 021 FR-006: sin método de disposición → INCOMPLETE_DATES', function () {
-    $certificate = cer21Dated($this, $this->certificate);
-    $item = $certificate->items()->orderBy('id')->first();
-    $item->forceFill(['disposal_method' => ' '])->save();
+// Spec 025 (T014): este test pedía el método escrito a mano (INCOMPLETE_DATES
+// sin método). Desde la 025 (FR-012) el método sale de los tratamientos; si el
+// tratamiento no registró método, el certificado conserva el precargado del
+// catálogo (Clarification 10 de la 021), nunca vacío.
+test('spec 021 FR-006 spec 025 FR-012: sin método aplicado en el tratamiento se conserva el método precargado', function () {
+    $preloaded = $this->certificate->items()->orderBy('id')->pluck('disposal_method', 'id');
+    $certificate = TreatmentScenario::treatCertificate($this->certificate, '');
 
-    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertUnprocessable()
-        ->assertJsonPath('code', 'INCOMPLETE_DATES')->assertJsonPath('items', [$item->id]);
+    $response = cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertOk();
+
+    expect(collect($response->json('data.items'))->pluck('disposal_method', 'id')->all())->toBe($preloaded->all());
+});
+
+test('spec 025 FR-012: el método del certificado es el aplicado en los tratamientos', function () {
+    $certificate = TreatmentScenario::treatCertificate($this->certificate, 'Incineración controlada');
+
+    $response = cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertOk();
+
+    expect(collect($response->json('data.items'))->pluck('disposal_method')->unique()->values()->all())->toBe(['Incineración controlada']);
 });
 
 test('spec 021 FR-007: una firma inválida → 422 INVALID_SIGNATURE', function () {

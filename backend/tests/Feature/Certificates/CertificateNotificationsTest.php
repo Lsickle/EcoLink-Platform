@@ -18,13 +18,13 @@ use App\Services\Certificates\CertificateService;
 use Database\Seeders\NotificationEventSeeder;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T023; FR-016, research R11, Clarification 24): avisos por
 // correo, dirigidos por permiso, después del commit, sin adjunto y con el
@@ -40,9 +40,9 @@ function cer21IssueReal($test, array $case): Certificate
 {
     $certificate = app(CertificateReadiness::class)->evaluate($case['request']->id, $test->s->gestor->id)['certificate'];
 
-    foreach ($certificate->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => Carbon::now('America/Bogota')->toDateString()])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($certificate);
 
     return CertificateService::issue($certificate->fresh(), $test->s->gestorAdmin, [
         'expected_version' => $certificate->fresh()->version,

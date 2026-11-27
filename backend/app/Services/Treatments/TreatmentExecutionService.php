@@ -1,0 +1,722 @@
+<?php
+
+namespace App\Services\Treatments;
+
+use App\Exceptions\CodedConflict;
+use App\Exceptions\CodedUnprocessable;
+use App\Models\BranchTreatment;
+use App\Models\File;
+use App\Models\TreatmentExecutionStatus;
+use App\Models\User;
+use App\Models\WasteTreatmentBalanceClosure;
+use App\Models\WasteTreatmentExecution;
+use App\Models\WasteTreatmentExecutionInput;
+use App\Models\WasteTreatmentOutput;
+use App\Services\Certificates\CertificateDraftBuilder;
+use App\Services\DocumentSequence;
+use App\Services\PdfDocumentRenderer;
+use App\Services\SecurityEventLogger;
+use App\Services\StoredFileWriter;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Throwable;
+
+/**
+ * Spec 025 (T010; contracts §3 a §9; FR-003 a FR-010; research R1, R3 y R6):
+ * crear, editar, evidencias, finalizar y anular tratamientos, y cerrar saldos.
+ *
+ * Todo en una transacción. Orden de bloqueo: el tratamiento (`FOR UPDATE`),
+ * luego las distribuciones de sus líneas (`FOR SHARE`) y las líneas (`FOR
+ * UPDATE`, en orden de id; `TreatmentBalance::lockLines()`). Así dos
+ * tratamientos sobre la misma línea, un cierre de saldo y la anulación de la
+ * distribución (que la toma `FOR UPDATE`) se serializan (SC-002, FR-013).
+ *
+ * Orden de las respuestas: finalizado o anulado → 422 `NOT_EDITABLE`;
+ * `expected_version` distinta → 409 `EXECUTION_CHANGED`; después las reglas
+ * de cada acción. Quién puede actuar lo decide antes
+ * `WasteTreatmentExecutionPolicy`; el motor valida el rol en cada transición.
+ *
+ * Fechas en America/Bogota. El inicio no es futuro ni anterior a la primera
+ * recepción de sus residuos; el fin, no anterior al inicio ni a la última
+ * recepción, ni futuro (FR-009).
+ */
+class TreatmentExecutionService
+{
+    public const MIXING_NOT_ALLOWED = 'MIXING_NOT_ALLOWED';
+
+    public const TREATMENT_NOT_ENABLED = 'TREATMENT_NOT_ENABLED';
+
+    public const LINE_NOT_PENDING = 'LINE_NOT_PENDING';
+
+    public const DIFFERENT_TREATMENT_OR_BRANCH = 'DIFFERENT_TREATMENT_OR_BRANCH';
+
+    public const EXECUTION_CHANGED = 'EXECUTION_CHANGED';
+
+    public const QUANTITY_EXCEEDS_BALANCE = 'QUANTITY_EXCEEDS_BALANCE';
+
+    public const NOT_EDITABLE = 'NOT_EDITABLE';
+
+    public const EMPTY_EXECUTION = 'EMPTY_EXECUTION';
+
+    public const UNKNOWN_LINE = 'UNKNOWN_LINE';
+
+    public const EVIDENCE_REQUIRED = 'EVIDENCE_REQUIRED';
+
+    public const EVIDENCE_LIMIT = 'EVIDENCE_LIMIT';
+
+    public const INVALID_DATES = 'INVALID_DATES';
+
+    public const ZERO_QUANTITY = 'ZERO_QUANTITY';
+
+    public const NO_BALANCE = 'NO_BALANCE';
+
+    public const LINE_IN_PROGRESS = 'LINE_IN_PROGRESS';
+
+    /** Decisión 3 (2026-11-27, FR-010): cerrar saldo exige un tratamiento finalizado con cantidad. */
+    public const NO_TREATMENT_YET = 'NO_TREATMENT_YET';
+
+    /** Revisión de seguridad M1: cuentan también las quitadas (borrado lógico). */
+    public const MAX_EVIDENCES = 20;
+
+    /** M1: bytes totales de evidencias por tratamiento, también las quitadas. */
+    public const MAX_EVIDENCE_BYTES = 100 * 1024 * 1024;
+
+    /** M1: subidas de evidencias por organización y día (America/Bogota). */
+    public const DAILY_EVIDENCE_QUOTA = 500;
+
+    public const EVIDENCE_DAILY_QUOTA = 'EVIDENCE_DAILY_QUOTA';
+
+    /** Clarification 14 (M2): la habilitación no está activa o vigente en el periodo del tratamiento. */
+    public const TREATMENT_NOT_VALID_ON_DATES = 'TREATMENT_NOT_VALID_ON_DATES';
+
+    /** Mensaje del 404 de una línea ajena o inexistente al cerrar saldo. */
+    public const LINE_NOT_FOUND_MESSAGE = 'El residuo no existe.';
+
+    /**
+     * Contracts §3 (FR-003; RN-TRT-016, RN-TRT-017). Cada residuo nace con
+     * todo su saldo disponible como cantidad (se ajusta después).
+     *
+     * @param  array{branch_id: int, treatment_id: int, line_ids: list<int>, started_on?: ?string}  $data
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function create(User $actor, array $data, array $context = []): WasteTreatmentExecution
+    {
+        abort_unless(
+            TreatmentWorkflowService::actorMayTransition($actor, TreatmentExecutionStatus::PENDING, TreatmentExecutionStatus::IN_PROGRESS),
+            403, 'El actor no tiene el rol requerido por el workflow configurado para registrar tratamientos.',
+        );
+
+        return DB::transaction(function () use ($actor, $data, $context) {
+            $organizationId = (int) $actor->tenant_organization_id;
+            $branchTreatment = self::enabledBranchTreatment($organizationId, (int) $data['branch_id'], (int) $data['treatment_id']);
+            $lineIds = array_values(array_unique(array_map('intval', $data['line_ids'])));
+
+            // B1: solo se bloquean las líneas propias; después del bloqueo se revalida.
+            self::assertOwned($organizationId, $lineIds);
+            TreatmentBalance::lockLines($lineIds);
+            $lines = self::assertAddable($organizationId, $lineIds, $branchTreatment, null);
+            self::assertMixing($branchTreatment, array_map(fn (object $line) => (int) $line->waste_id, $lines));
+
+            $startedOn = $data['started_on'] ?? null;
+
+            if ($startedOn !== null) {
+                self::assertStartDate($startedOn, $lines);
+            }
+
+            $year = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->year;
+            $execution = new WasteTreatmentExecution;
+            $execution->forceFill([
+                'code' => sprintf('TRT-%d-%06d', $year, DocumentSequence::next($organizationId, DocumentSequence::TREATMENT_EXECUTION, $year)),
+                'organization_id' => $organizationId,
+                'branch_id' => $branchTreatment->branch_id,
+                'treatment_id' => $branchTreatment->treatment_id,
+                'branch_treatment_id' => $branchTreatment->id,
+                'treatment_execution_status_id' => TreatmentExecutionStatus::idFor(TreatmentExecutionStatus::PENDING),
+                'responsible_user_id' => $actor->id,
+                'created_by' => $actor->id,
+                'version' => 1,
+            ])->save();
+
+            $balances = TreatmentBalance::forLines($lineIds);
+
+            foreach ($lineIds as $lineId) {
+                WasteTreatmentExecutionInput::query()->create([
+                    'waste_treatment_execution_id' => $execution->id,
+                    'weight_distribution_line_id' => $lineId,
+                    'quantity_kg' => $balances[$lineId]['available_kg'],
+                ]);
+            }
+
+            TreatmentWorkflowService::recordCreation($execution, $actor);
+
+            if ($startedOn !== null) {
+                TreatmentWorkflowService::transition($execution, $actor, TreatmentExecutionStatus::IN_PROGRESS, ['started_on' => $startedOn]);
+            }
+
+            SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_CREATED', 'SUCCESS', 'Tratamiento registrado.', $actor, [
+                'treatment_execution_id' => $execution->id,
+                'code' => $execution->code,
+                'line_ids' => $lineIds,
+                'acting_organization_id' => $organizationId,
+            ]);
+
+            return $execution->fresh();
+        });
+    }
+
+    /**
+     * Contracts §5 (FR-004 a FR-006).
+     *
+     * @param  array<string, mixed>  $data  validado por `UpdateTreatmentExecutionRequest`
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function update(WasteTreatmentExecution $execution, User $actor, array $data, array $context = []): WasteTreatmentExecution
+    {
+        return DB::transaction(function () use ($execution, $actor, $data, $context) {
+            $locked = self::lock($execution, (int) $data['expected_version']);
+            $branchTreatment = BranchTreatment::query()->withTrashed()->findOrFail($locked->branch_treatment_id);
+
+            $currentLineIds = $locked->inputs()->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->all();
+            $addIds = array_values(array_diff(array_unique(array_map('intval', $data['add_line_ids'] ?? [])), $currentLineIds));
+            $removeIds = array_values(array_intersect(array_unique(array_map('intval', $data['remove_line_ids'] ?? [])), $currentLineIds));
+            $finalIds = array_values(array_merge(array_diff($currentLineIds, $removeIds), $addIds));
+
+            if ($finalIds === []) {
+                throw CodedUnprocessable::because(self::EMPTY_EXECUTION, 'remove_line_ids', 'El tratamiento debe conservar al menos un residuo.');
+            }
+
+            // B1: las nuevas, solo si son propias; se revalidan tras el bloqueo.
+            self::assertOwned($locked->organization_id, $addIds);
+            TreatmentBalance::lockLines(array_values(array_unique([...$currentLineIds, ...$addIds])));
+
+            if ($addIds !== []) {
+                self::assertAddable($locked->organization_id, $addIds, $branchTreatment, $locked->id);
+            }
+
+            $lines = TreatmentPendingQuery::context($locked->organization_id, $finalIds);
+            self::assertMixing($branchTreatment, array_map(fn (object $line) => (int) $line->waste_id, $lines));
+
+            $transitionToInProgress = false;
+
+            if (array_key_exists('started_on', $data)) {
+                if ($data['started_on'] === null) {
+                    if ($locked->started_on !== null) {
+                        throw CodedUnprocessable::because(self::INVALID_DATES, 'started_on', 'La fecha de inicio no se puede quitar.');
+                    }
+                } else {
+                    self::assertStartDate((string) $data['started_on'], $lines);
+                    $locked->started_on = $data['started_on'];
+                    $transitionToInProgress = $locked->statusCode() === TreatmentExecutionStatus::PENDING;
+                }
+            }
+
+            foreach (['method_applied', 'observations'] as $field) {
+                if (array_key_exists($field, $data)) {
+                    $value = $data[$field] === null ? null : trim((string) $data[$field]);
+                    $locked->{$field} = $value === '' ? null : $value;
+                }
+            }
+
+            if ($removeIds !== []) {
+                $locked->inputs()->whereIn('weight_distribution_line_id', $removeIds)->delete();
+            }
+
+            $balances = TreatmentBalance::forLines($finalIds, excludeExecutionId: $locked->id);
+
+            foreach ($addIds as $lineId) {
+                WasteTreatmentExecutionInput::query()->create([
+                    'waste_treatment_execution_id' => $locked->id,
+                    'weight_distribution_line_id' => $lineId,
+                    'quantity_kg' => $balances[$lineId]['available_kg'],
+                ]);
+            }
+
+            foreach (array_values($data['inputs'] ?? []) as $index => $input) {
+                $lineId = (int) $input['line_id'];
+
+                if (! in_array($lineId, $finalIds, true)) {
+                    throw CodedUnprocessable::because(self::UNKNOWN_LINE, "inputs.{$index}.line_id", 'Ese residuo no está en el tratamiento.', ['line_id' => $lineId]);
+                }
+
+                $quantity = TreatmentBalance::kg($input['quantity_kg']);
+                self::assertWithinBalance($index, $lineId, $quantity, $balances[$lineId]['available_kg']);
+
+                $locked->inputs()->where('weight_distribution_line_id', $lineId)->update(['quantity_kg' => $quantity, 'updated_at' => now()]);
+            }
+
+            if (array_key_exists('outputs', $data)) {
+                $locked->outputs()->delete();
+
+                foreach ($data['outputs'] ?? [] as $output) {
+                    WasteTreatmentOutput::query()->create([
+                        'waste_treatment_execution_id' => $locked->id,
+                        'kind' => $output['kind'],
+                        'description' => trim((string) $output['description']),
+                        'quantity' => $output['quantity'],
+                        'measurement_unit_id' => (int) $output['measurement_unit_id'],
+                        'destination' => isset($output['destination']) && trim((string) $output['destination']) !== '' ? trim((string) $output['destination']) : null,
+                    ]);
+                }
+            }
+
+            $locked->version = $locked->version + 1;
+
+            if ($transitionToInProgress) {
+                TreatmentWorkflowService::transition($locked, $actor, TreatmentExecutionStatus::IN_PROGRESS);
+            } else {
+                $locked->save();
+            }
+
+            SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_UPDATED', 'SUCCESS', 'Tratamiento actualizado.', $actor, [
+                'treatment_execution_id' => $locked->id,
+                'version' => $locked->version,
+                'added_line_ids' => $addIds,
+                'removed_line_ids' => $removeIds,
+                'acting_organization_id' => $actor->tenant_organization_id,
+            ]);
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Contracts §6 (FR-007): evidencia PDF/JPG/PNG (tipo y tamaño los valida
+     * el request). No sube la versión: la finalización bloquea el tratamiento
+     * y ve las evidencias del momento.
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function addEvidence(WasteTreatmentExecution $execution, User $actor, UploadedFile $upload, array $context = []): WasteTreatmentExecution
+    {
+        $stored = null;
+
+        try {
+            return DB::transaction(function () use ($execution, $actor, $upload, $context, &$stored) {
+                $locked = self::lockEditable($execution);
+
+                self::assertEvidenceLimits($locked, (int) $upload->getSize());
+
+                $file = StoredFileWriter::store($upload, WasteTreatmentExecution::FILE_ENTITY_TYPE, $locked->id, WasteTreatmentExecution::EVIDENCE_CATEGORY, $locked->organization_id, $actor);
+                $stored = $file;
+                $locked->evidences()->attach($file->id, ['uploaded_by' => $actor->id, 'created_at' => now()]);
+
+                SecurityEventLogger::log($context, 'TREATMENT_EVIDENCE_UPLOADED', 'SUCCESS', 'Evidencia de tratamiento subida.', $actor, [
+                    'treatment_execution_id' => $locked->id,
+                    'file_id' => $file->id,
+                    'acting_organization_id' => $actor->tenant_organization_id,
+                ]);
+
+                return $locked->fresh();
+            });
+        } catch (Throwable $exception) {
+            if ($stored !== null) {
+                Storage::disk($stored->storage_provider)->delete($stored->storage_path);
+            }
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Contracts §6: quita una evidencia (en proceso). La fila de `files` queda
+     * inactiva y borrada de forma lógica (RN-158).
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function removeEvidence(WasteTreatmentExecution $execution, User $actor, File $file, array $context = []): WasteTreatmentExecution
+    {
+        return DB::transaction(function () use ($execution, $actor, $file, $context) {
+            $locked = self::lockEditable($execution);
+            $locked->evidences()->detach($file->id);
+            $file->forceFill(['is_active' => false])->save();
+            $file->delete();
+
+            SecurityEventLogger::log($context, 'TREATMENT_EVIDENCE_DELETED', 'SUCCESS', 'Evidencia de tratamiento eliminada.', $actor, [
+                'treatment_execution_id' => $locked->id,
+                'file_id' => $file->id,
+                'acting_organization_id' => $actor->tenant_organization_id,
+            ]);
+
+            return $locked->fresh();
+        });
+    }
+
+    /**
+     * Contracts §7 (FR-007 a FR-009; RN-TRT-026, RN-TRT-032, RN-TRT-037).
+     * Sin método aplicado, se toma el del catálogo (supuesto de la spec: "se
+     * elige del método del tratamiento del catálogo o se escribe").
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function finalize(WasteTreatmentExecution $execution, User $actor, int $expectedVersion, string $finishedOn, array $context = []): WasteTreatmentExecution
+    {
+        return DB::transaction(function () use ($execution, $actor, $expectedVersion, $finishedOn, $context) {
+            $locked = self::lock($execution, $expectedVersion);
+
+            if ($locked->started_on === null || $locked->statusCode() !== TreatmentExecutionStatus::IN_PROGRESS) {
+                throw CodedUnprocessable::because(self::INVALID_DATES, 'started_on', 'Registre la fecha de inicio antes de finalizar.');
+            }
+
+            $inputs = $locked->inputs()->orderBy('id')->get();
+            $lineIds = $inputs->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->all();
+            $lines = TreatmentPendingQuery::contextForPresentation($lineIds);
+
+            self::assertFinishDate($finishedOn, $locked->started_on->toDateString(), $lines);
+            self::assertValidOnDates($locked, $locked->started_on->toDateString(), $finishedOn);
+
+            $zero = $inputs->filter(fn (WasteTreatmentExecutionInput $input) => bccomp((string) $input->quantity_kg, '0', 3) !== 1)->pluck('weight_distribution_line_id')->values()->all();
+
+            if ($zero !== []) {
+                throw CodedUnprocessable::because(self::ZERO_QUANTITY, 'inputs', 'Registre una cantidad mayor que 0 en cada residuo o quítelo del tratamiento.', ['line_ids' => $zero]);
+            }
+
+            $treatment = $locked->treatment()->first();
+
+            if ($treatment?->requires_evidence === true && ! $locked->evidences()->exists()) {
+                throw CodedUnprocessable::because(self::EVIDENCE_REQUIRED, 'evidences', 'Este tratamiento exige al menos una evidencia para finalizar.');
+            }
+
+            TreatmentBalance::lockLines($lineIds);
+            $balances = TreatmentBalance::forLines($lineIds, excludeExecutionId: $locked->id);
+
+            foreach ($inputs->values() as $index => $input) {
+                $lineId = (int) $input->weight_distribution_line_id;
+                self::assertWithinBalance($index, $lineId, TreatmentBalance::kg($input->quantity_kg), $balances[$lineId]['available_kg']);
+            }
+
+            $method = trim((string) $locked->method_applied);
+
+            $finalized = TreatmentWorkflowService::transition($locked, $actor, TreatmentExecutionStatus::FINALIZED, [
+                'finished_on' => $finishedOn,
+                'finalized_at' => now(),
+                'finalized_by' => $actor->id,
+                'method_applied' => $method !== '' ? $method : ($treatment === null ? null : mb_substr(CertificateDraftBuilder::disposalMethodFor($treatment), 0, 200)),
+                'version' => $locked->version + 1,
+            ]);
+
+            SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_FINALIZED', 'SUCCESS', 'Tratamiento finalizado.', $actor, [
+                'treatment_execution_id' => $finalized->id,
+                'code' => $finalized->code,
+                'acting_organization_id' => $actor->tenant_organization_id,
+            ]);
+
+            return $finalized->fresh();
+        });
+    }
+
+    /**
+     * Contracts §8 (FR-008, RN-199). El motivo queda en la fila y en el
+     * historial del gestor; no va a la auditoría (puede traer datos
+     * personales, como la spec 021).
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     */
+    public static function cancel(WasteTreatmentExecution $execution, User $actor, int $expectedVersion, string $reason, array $context = []): WasteTreatmentExecution
+    {
+        return DB::transaction(function () use ($execution, $actor, $expectedVersion, $reason, $context) {
+            $locked = self::lock($execution, $expectedVersion);
+            $reason = trim($reason);
+
+            $cancelled = TreatmentWorkflowService::transition($locked, $actor, TreatmentExecutionStatus::CANCELLED, [
+                'cancelled_at' => now(),
+                'cancelled_by' => $actor->id,
+                'cancellation_reason' => $reason,
+                'version' => $locked->version + 1,
+            ], $reason);
+
+            SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_CANCELLED', 'SUCCESS', 'Tratamiento anulado.', $actor, [
+                'treatment_execution_id' => $cancelled->id,
+                'code' => $cancelled->code,
+                'acting_organization_id' => $actor->tenant_organization_id,
+            ]);
+
+            return $cancelled->fresh();
+        });
+    }
+
+    /**
+     * Contracts §9 (FR-010, Clarification 6): cierra el saldo restante de una
+     * línea del gestor. Ajena o inexistente → 404; sin saldo → 422
+     * `NO_BALANCE`; con cantidad comprometida en un tratamiento sin
+     * finalizar → 422 `LINE_IN_PROGRESS`; sin ningún tratamiento finalizado
+     * con cantidad → 422 `NO_TREATMENT_YET` (decisión 3: así todo residuo
+     * certificado tiene fechas y método reales). No se revierte. La justificación
+     * queda en la fila; la auditoría lleva la línea y los kg.
+     *
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     * @return array<string, string>
+     */
+    public static function closeBalance(User $actor, int $lineId, string $justification, array $context = []): array
+    {
+        return DB::transaction(function () use ($actor, $lineId, $justification, $context) {
+            $organizationId = (int) $actor->tenant_organization_id;
+            abort_if(TreatmentPendingQuery::context($organizationId, [$lineId]) === [], 404, self::LINE_NOT_FOUND_MESSAGE);
+
+            TreatmentBalance::lockLines([$lineId]);
+            // B1: revalida la pertenencia después del bloqueo.
+            abort_if(TreatmentPendingQuery::context($organizationId, [$lineId]) === [], 404, self::LINE_NOT_FOUND_MESSAGE);
+            $balance = TreatmentBalance::forLines([$lineId])[$lineId];
+
+            if (bccomp($balance['balance_kg'], '0', 3) !== 1) {
+                throw CodedUnprocessable::because(self::NO_BALANCE, 'line', 'El residuo ya no tiene saldo por tratar.');
+            }
+
+            if (bccomp($balance['committed_kg'], '0', 3) === 1) {
+                throw CodedUnprocessable::because(self::LINE_IN_PROGRESS, 'line', 'El residuo tiene cantidad en un tratamiento sin finalizar. Finalícelo o anúlelo antes de cerrar el saldo.');
+            }
+
+            if (bccomp($balance['treated_kg'], '0', 3) !== 1) {
+                throw CodedUnprocessable::because(self::NO_TREATMENT_YET, 'line', 'Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.');
+            }
+
+            WasteTreatmentBalanceClosure::query()->create([
+                'weight_distribution_line_id' => $lineId,
+                'organization_id' => $organizationId,
+                'quantity_kg' => $balance['balance_kg'],
+                'justification' => trim($justification),
+                'closed_by' => $actor->id,
+            ]);
+
+            SecurityEventLogger::log($context, 'TREATMENT_BALANCE_CLOSED', 'SUCCESS', 'Saldo de residuo cerrado con justificación.', $actor, [
+                'weight_distribution_line_id' => $lineId,
+                'quantity_kg' => $balance['balance_kg'],
+                'acting_organization_id' => $organizationId,
+            ]);
+
+            return TreatmentBalance::forLines([$lineId])[$lineId];
+        });
+    }
+
+    /** RN-TRT-017: habilitaciones activas y vigentes hoy (tratamiento activo). */
+    public static function enabledBranchTreatments(): Builder
+    {
+        $today = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
+
+        return BranchTreatment::query()
+            ->where('branch_treatments.is_active', true)
+            ->where('branch_treatments.operational_status', 'ACTIVE')
+            ->where(fn ($query) => $query->whereNull('branch_treatments.valid_from')->orWhereDate('branch_treatments.valid_from', '<=', $today))
+            ->where(fn ($query) => $query->whereNull('branch_treatments.valid_until')->orWhereDate('branch_treatments.valid_until', '>=', $today))
+            ->whereHas('treatment', fn ($query) => $query->where('is_active', true))
+            // B2: la sede, activa y sin borrar.
+            ->whereHas('branch', fn ($query) => $query->where('is_active', true));
+    }
+
+    /**
+     * RN-TRT-017, decisión 2 (2026-11-27): la sede elegida es del gestor y
+     * tiene el tratamiento habilitado y vigente; no tiene que ser la sede de
+     * la recepción.
+     */
+    private static function enabledBranchTreatment(int $organizationId, int $branchId, int $treatmentId): BranchTreatment
+    {
+        $branchTreatment = self::enabledBranchTreatments()
+            ->where('branch_treatments.organization_id', $organizationId)
+            ->where('branch_treatments.branch_id', $branchId)
+            ->where('branch_treatments.treatment_id', $treatmentId)
+            ->orderBy('branch_treatments.id')
+            ->first();
+
+        if ($branchTreatment === null) {
+            throw CodedUnprocessable::because(self::TREATMENT_NOT_ENABLED, 'treatment_id', 'La sede no tiene ese tratamiento habilitado y vigente.');
+        }
+
+        return $branchTreatment;
+    }
+
+    /**
+     * Las líneas son del gestor, tienen saldo disponible y son del mismo
+     * tratamiento (FR-003, decisión 2).
+     *
+     * @param  list<int>  $lineIds
+     * @return array<int, object>
+     */
+    private static function assertAddable(int $organizationId, array $lineIds, BranchTreatment $branchTreatment, ?int $excludeExecutionId): array
+    {
+        $lines = TreatmentPendingQuery::context($organizationId, $lineIds);
+        $balances = TreatmentBalance::forLines(array_keys($lines), $excludeExecutionId);
+        $notPending = array_values(array_filter($lineIds, fn (int $id) => ! isset($lines[$id]) || bccomp($balances[$id]['available_kg'], '0', 3) !== 1));
+
+        if ($notPending !== []) {
+            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'line_ids', 'Algún residuo ya no está pendiente de tratar.', ['line_ids' => $notPending]);
+        }
+
+        // Decisión 2 (2026-11-27): basta el mismo tratamiento; la sede es la
+        // del tratamiento (elegida), no la de la recepción de cada residuo.
+        $different = array_values(array_filter($lineIds, fn (int $id) => (int) $lines[$id]->treatment_id !== $branchTreatment->treatment_id));
+
+        if ($different !== []) {
+            throw CodedUnprocessable::because(self::DIFFERENT_TREATMENT_OR_BRANCH, 'line_ids', 'Todos los residuos deben ser del mismo tratamiento.', ['line_ids' => $different]);
+        }
+
+        return $lines;
+    }
+
+    /**
+     * RN-TRT-016: residuos distintos solo se mezclan si la sede lo permite.
+     *
+     * @param  list<int>  $wasteIds
+     */
+    private static function assertMixing(BranchTreatment $branchTreatment, array $wasteIds): void
+    {
+        if (count(array_unique($wasteIds)) > 1 && ! $branchTreatment->allows_mixed_waste) {
+            throw CodedUnprocessable::because(self::MIXING_NOT_ALLOWED, 'line_ids', 'La sede no permite mezclar residuos distintos en este tratamiento.');
+        }
+    }
+
+    private static function assertWithinBalance(int $index, int $lineId, string $quantity, string $available): void
+    {
+        if (bccomp($quantity, $available, 3) === 1) {
+            throw CodedUnprocessable::because(
+                self::QUANTITY_EXCEEDS_BALANCE, "inputs.{$index}.quantity_kg",
+                'La cantidad supera el saldo disponible del residuo ('.$available.' kg).',
+                ['line_id' => $lineId, 'balance_kg' => $available],
+            );
+        }
+    }
+
+    /** @param  array<int, object>  $lines */
+    private static function assertStartDate(string $startedOn, array $lines): void
+    {
+        $today = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
+        $firstReceived = collect($lines)->map(fn (object $line) => self::receivedOn($line))->filter()->min();
+
+        if ($startedOn > $today) {
+            throw CodedUnprocessable::because(self::INVALID_DATES, 'started_on', 'La fecha de inicio no puede ser futura.');
+        }
+
+        if ($firstReceived !== null && $startedOn < $firstReceived) {
+            throw CodedUnprocessable::because(self::INVALID_DATES, 'started_on', 'La fecha de inicio no puede ser anterior a la recepción en planta ('.Carbon::createFromFormat('Y-m-d', $firstReceived)->format('d/m/Y').').');
+        }
+    }
+
+    /** @param  array<int, object>  $lines */
+    private static function assertFinishDate(string $finishedOn, string $startedOn, array $lines): void
+    {
+        $today = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
+        $lastReceived = collect($lines)->map(fn (object $line) => self::receivedOn($line))->filter()->max();
+
+        $message = match (true) {
+            $finishedOn > $today => 'La fecha de fin no puede ser futura.',
+            $finishedOn < $startedOn => 'La fecha de fin no puede ser anterior a la de inicio.',
+            $lastReceived !== null && $finishedOn < $lastReceived => 'La fecha de fin no puede ser anterior a la recepción en planta de sus residuos ('.Carbon::createFromFormat('Y-m-d', $lastReceived)->format('d/m/Y').').',
+            default => null,
+        };
+
+        if ($message !== null) {
+            throw CodedUnprocessable::because(self::INVALID_DATES, 'finished_on', $message);
+        }
+    }
+
+    /**
+     * B1: líneas que no son del gestor (o no existen, o no son pendientes de
+     * plataforma) → `LINE_NOT_PENDING` antes de bloquear nada.
+     *
+     * @param  list<int>  $lineIds
+     */
+    private static function assertOwned(int $organizationId, array $lineIds): void
+    {
+        $owned = array_keys(TreatmentPendingQuery::context($organizationId, $lineIds));
+        $foreign = array_values(array_diff($lineIds, $owned));
+
+        if ($foreign !== []) {
+            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'line_ids', 'Algún residuo ya no está pendiente de tratar.', ['line_ids' => $foreign]);
+        }
+    }
+
+    /**
+     * M1: hasta 20 evidencias y 100 MB por tratamiento, contando las quitadas,
+     * y 500 subidas por organización y día.
+     */
+    private static function assertEvidenceLimits(WasteTreatmentExecution $execution, int $incomingBytes): void
+    {
+        $files = File::query()->withTrashed()
+            ->where('entity_type', WasteTreatmentExecution::FILE_ENTITY_TYPE)
+            ->where('entity_id', $execution->id);
+
+        if ((clone $files)->count() >= self::MAX_EVIDENCES || (int) (clone $files)->sum('file_size_bytes') + $incomingBytes > self::MAX_EVIDENCE_BYTES) {
+            throw CodedUnprocessable::because(self::EVIDENCE_LIMIT, 'file', 'El tratamiento alcanzó el máximo de '.self::MAX_EVIDENCES.' evidencias o 100 MB (cuentan también las quitadas).');
+        }
+
+        $todayStart = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->startOfDay()->utc();
+        $today = File::query()->withTrashed()
+            ->where('entity_type', WasteTreatmentExecution::FILE_ENTITY_TYPE)
+            ->where('tenant_organization_id', $execution->organization_id)
+            ->where('created_at', '>=', $todayStart)
+            ->count();
+
+        if ($today >= self::DAILY_EVIDENCE_QUOTA) {
+            throw CodedUnprocessable::because(self::EVIDENCE_DAILY_QUOTA, 'file', 'Su organización alcanzó el máximo de '.self::DAILY_EVIDENCE_QUOTA.' evidencias por día. Intente mañana.');
+        }
+    }
+
+    /**
+     * Clarification 14 (M2): al finalizar, la habilitación sigue activa (sin
+     * borrar, activa, operativa, con la sede activa) y su vigencia cubre todo
+     * el periodo `[started_on, finished_on]`.
+     */
+    private static function assertValidOnDates(WasteTreatmentExecution $execution, string $startedOn, string $finishedOn): void
+    {
+        $branchTreatment = BranchTreatment::query()->withTrashed()->with(['branch' => fn ($query) => $query->withTrashed()])->find($execution->branch_treatment_id);
+        $format = fn (?Carbon $date) => $date?->format('d/m/Y');
+
+        $active = $branchTreatment !== null && ! $branchTreatment->trashed() && $branchTreatment->is_active
+            && $branchTreatment->operational_status === 'ACTIVE'
+            && $branchTreatment->branch !== null && ! $branchTreatment->branch->trashed() && $branchTreatment->branch->is_active;
+
+        if (! $active) {
+            throw CodedUnprocessable::because(self::TREATMENT_NOT_VALID_ON_DATES, 'finished_on', 'La habilitación del tratamiento en la sede ya no está activa; no se puede finalizar.');
+        }
+
+        $from = $branchTreatment->valid_from?->toDateString();
+        $until = $branchTreatment->valid_until?->toDateString();
+
+        if (($from !== null && $startedOn < $from) || ($until !== null && $finishedOn > $until)) {
+            $range = match (true) {
+                $from !== null && $until !== null => "del {$format($branchTreatment->valid_from)} al {$format($branchTreatment->valid_until)}",
+                $from !== null => "desde el {$format($branchTreatment->valid_from)}",
+                default => "hasta el {$format($branchTreatment->valid_until)}",
+            };
+
+            throw CodedUnprocessable::because(
+                self::TREATMENT_NOT_VALID_ON_DATES, 'finished_on',
+                "El periodo del tratamiento debe estar dentro de la vigencia de la habilitación en la sede ({$range}).",
+            );
+        }
+    }
+
+    public static function receivedOn(object $line): ?string
+    {
+        return $line->weighed_at === null ? null : Carbon::parse($line->weighed_at)->setTimezone(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
+    }
+
+    /** Bloquea y verifica estado y versión. */
+    private static function lock(WasteTreatmentExecution $execution, int $expectedVersion): WasteTreatmentExecution
+    {
+        $locked = self::lockEditable($execution);
+
+        if ($expectedVersion !== $locked->version) {
+            throw CodedConflict::because(self::EXECUTION_CHANGED, 'expected_version', 'El tratamiento cambió mientras lo editaba. Recárguelo e intente de nuevo.');
+        }
+
+        return $locked;
+    }
+
+    private static function lockEditable(WasteTreatmentExecution $execution): WasteTreatmentExecution
+    {
+        $locked = WasteTreatmentExecution::query()->whereKey($execution->id)->lockForUpdate()->firstOrFail();
+
+        if (! $locked->isEditable()) {
+            throw self::notEditable();
+        }
+
+        return $locked;
+    }
+
+    public static function notEditable(): CodedUnprocessable
+    {
+        return CodedUnprocessable::because(self::NOT_EDITABLE, 'treatment_execution', 'El tratamiento está finalizado o anulado y no admite cambios.');
+    }
+}

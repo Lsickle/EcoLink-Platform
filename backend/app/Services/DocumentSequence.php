@@ -28,6 +28,9 @@ final class DocumentSequence
     /** Spec 021 (R7): certificado `CER-{año}-{000001}`, serie GLOBAL con la organización plataforma. */
     public const CERTIFICATE = 'CERTIFICATE';
 
+    /** Spec 025 (R2): tratamiento `TRT-{año}-{000001}`, por organización gestora. */
+    public const TREATMENT_EXECUTION = 'TREATMENT_EXECUTION';
+
     public static function next(int $organizationId, string $code, int $year, ?string $connection = null): int
     {
         $db = DB::connection($connection);

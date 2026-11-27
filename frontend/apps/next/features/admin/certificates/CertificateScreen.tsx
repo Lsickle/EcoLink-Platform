@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -14,9 +14,8 @@ import {
   getCertificate,
   issueCertificate,
   revokeCertificate,
-  saveCertificateDraft,
 } from 'app/features/admin/certificateApi'
-import type { CertificateDetail, CertificateTimelineEvent } from 'app/features/admin/certificateTypes'
+import type { CertificateDetail, CertificatePendingTreatment, CertificateTimelineEvent } from 'app/features/admin/certificateTypes'
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { InfoField } from '../conciliations/ConciliationComparison'
@@ -29,20 +28,17 @@ import {
   CERTIFICATE_TIMELINE_LABEL,
   certificateHref,
   formatDate,
-  incompleteItemIds,
   incompleteItemsMessage,
-  initialItemValues,
-  localItemErrors,
-  todayInBogota,
-  type ItemDraftValue,
-  type ItemDraftValues,
-  type ItemFieldErrors,
+  pendingItemIds,
+  pendingTreatmentText,
 } from './certificateFormat'
+import { TREATMENTS_PENDING_PATH } from '../treatments/treatmentFormat'
 
 const LINK_CLASS = 'font-medium text-blue-700 underline-offset-4 hover:underline dark:text-blue-400'
 const NOT_FOUND_MESSAGE = 'No se encontró el certificado o no tiene acceso a él.'
 const NOT_DRAFT_MESSAGE = 'El certificado ya no es un borrador. Se cargó la versión vigente en solo lectura.'
-const ITEM_ERRORS_MESSAGE = 'Hay residuos con datos no válidos. Corríjalos y vuelva a guardar.'
+// Spec 025 (T016, FR-011, contracts §10).
+const TREATMENT_PENDING_MESSAGE = 'No se puede emitir: hay residuos sin tratar.'
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, espere un momento.'
 const FORBIDDEN_MESSAGE = 'No tiene permiso para realizar esta acción.'
 // T034 (contracts §7).
@@ -118,21 +114,17 @@ function saveBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-function nullable(value: string): string | null {
-  const trimmed = value.trim()
-  return trimmed === '' ? null : trimmed
-}
-
 /**
  * Spec 021 (T021, US1 escenarios 3–5, FR-005–FR-011; T029, US2): detalle de
  * un certificado (`certificates.read`).
- *   - Borrador con `permissions.edit`: residuos editables y "Guardar"
- *     (FR-005, aunque falten fechas); con `permissions.sign`, "Firmar y
- *     emitir" (FR-007), que exige el borrador guardado y las fechas
- *     completas (FR-006) y abre la firma en pantalla.
- *   - 422 por ítem (`errors["items.N.campo"]`, N = índice enviado), 422
- *     `INCOMPLETE_DATES` (resalta los ítems), `INVALID_SIGNATURE` (junto al
- *     lienzo), `NOT_DRAFT` y 409 `CERTIFICATE_CHANGED` (FR-011) recargan.
+ *   - Borrador: residuos en solo lectura. Spec 025 (T016, FR-011, FR-012):
+ *     las fechas de tratamiento y el método salen de los tratamientos
+ *     finalizados (`treatment_summary`, con enlace a cada uno) y ya no se
+ *     editan ni se guardan. Con `permissions.sign`, "Firmar y emitir"
+ *     (FR-007); el 422 `TREATMENT_PENDING` cierra la firma, resalta los
+ *     residuos y lista los pendientes con su saldo y enlace a Pendientes.
+ *   - 422 `INCOMPLETE_DATES` (heredado, resalta los ítems), `INVALID_SIGNATURE`
+ *     (junto al lienzo), `NOT_DRAFT` y 409 `CERTIFICATE_CHANGED` recargan.
  *   - Emitido o revocado: solo lectura con número, fechas, firmante y
  *     "Descargar PDF" (`permissions.download`, FR-019 lo registra el backend).
  *   - Entrega (T029): `DeliveryActions` mientras está emitido.
@@ -144,10 +136,8 @@ function nullable(value: string): string | null {
 export function CertificateScreen({ uuid }: { uuid: string }) {
   const { isAuthorized, user } = useRequireAuth('certificates.read')
   const [certificate, setCertificate] = useState<CertificateDetail | null>(null)
-  const [values, setValues] = useState<ItemDraftValues>({})
-  const [isDirty, setIsDirty] = useState(false)
-  const [serverErrors, setServerErrors] = useState<Record<number, ItemFieldErrors>>({})
   const [highlightedIds, setHighlightedIds] = useState<number[]>([])
+  const [pendingTreatments, setPendingTreatments] = useState<CertificatePendingTreatment[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -158,14 +148,11 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [revoking, setRevoking] = useState(false)
   const [revokeError, setRevokeError] = useState<string | null>(null)
-  const today = useMemo(() => todayInBogota(), [])
 
   const show = useCallback((detail: CertificateDetail) => {
     setCertificate(detail)
-    setValues(initialItemValues(detail.items))
-    setIsDirty(false)
-    setServerErrors({})
     setHighlightedIds([])
+    setPendingTreatments(null)
   }, [])
 
   const load = useCallback(async () => {
@@ -194,9 +181,7 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const isDraft = current.status.code === 'DRAFT'
   const isIssued = current.status.code === 'ISSUED'
   const isRevoked = current.status.code === 'REVOKED'
-  const editable = isDraft && current.permissions.edit
   const canSign = isDraft && current.permissions.sign
-  const hasLocalErrors = editable && Object.keys(localItemErrors(current.items, values, today)).length > 0
   const title = current.certificate_code ?? 'Borrador'
 
   function namesOf(ids: number[]): string {
@@ -206,21 +191,7 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
       .join(', ')
   }
 
-  function handleChange(id: number, patch: Partial<ItemDraftValue>) {
-    setValues((previous) => ({ ...previous, [id]: { ...previous[id]!, ...patch } }))
-    setIsDirty(true)
-    setHighlightedIds((previous) => previous.filter((candidate) => candidate !== id))
-    setServerErrors((previous) => {
-      if (!(id in previous)) return previous
-      const next = { ...previous }
-      const fields = { ...next[id] }
-      for (const key of Object.keys(patch)) delete fields[key as keyof ItemFieldErrors]
-      next[id] = fields
-      return next
-    })
-  }
-
-  /** 409/NOT_DRAFT recargan; 422 por ítem se reparte por id. `true` si lo manejó. */
+  /** 409/NOT_DRAFT recargan; 422 `TREATMENT_PENDING` lista los pendientes. `true` si lo manejó. */
   function handleCommonError(error: unknown): boolean {
     const rejection = certificateRejectionOf(error)
     if (rejection?.code === 'CERTIFICATE_CHANGED' || rejection?.code === 'NOT_DRAFT') {
@@ -236,56 +207,30 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
       setActionError(ids.length > 0 ? incompleteItemsMessage(namesOf(ids)) : rejection.message)
       return true
     }
-    const byIndex = certificateItemErrorsOf(error)
-    if (Object.keys(byIndex).length > 0) {
-      const byId: Record<number, ItemFieldErrors> = {}
-      for (const [index, fields] of Object.entries(byIndex)) {
-        const item = current.items[Number(index)]
-        if (item) byId[item.id] = fields as ItemFieldErrors
-      }
+    if (rejection?.code === 'TREATMENT_PENDING') {
+      const pending = rejection.pending ?? []
       setSigning(false)
-      setServerErrors(byId)
-      setActionError(ITEM_ERRORS_MESSAGE)
+      setHighlightedIds(pendingItemIds(current.items, pending))
+      setPendingTreatments(pending)
+      setActionError(null)
+      return true
+    }
+    const byIndex = certificateItemErrorsOf(error)
+    const first = Object.values(byIndex).flatMap((fields) => Object.values(fields))[0]
+    if (first) {
+      setSigning(false)
+      setActionError(first)
       return true
     }
     return false
   }
 
-  async function save() {
-    setIsWorking(true)
-    setActionError(null)
-    setNotice(null)
-    try {
-      const detail = await saveCertificateDraft(uuid, {
-        expected_version: current.version,
-        items: current.items.map((item) => {
-          const value = values[item.id]!
-          return {
-            id: item.id,
-            disposal_method: nullable(value.disposal_method),
-            treated_from: nullable(value.treated_from),
-            treated_until: nullable(value.treated_until),
-          }
-        }),
-      })
-      show(detail)
-      setNotice('Borrador guardado.')
-    } catch (error) {
-      if (!handleCommonError(error)) setActionError(errorText(error))
-    } finally {
-      setIsWorking(false)
-    }
-  }
-
+  // Spec 025 (FR-011): si faltan tratamientos lo decide el servidor al emitir
+  // (422 `TREATMENT_PENDING`); ya no hay fechas que completar antes de firmar.
   function startSigning() {
     setActionError(null)
     setNotice(null)
-    const missing = incompleteItemIds(current.items, values)
-    if (missing.length > 0) {
-      setHighlightedIds(missing)
-      setActionError(incompleteItemsMessage(namesOf(missing)))
-      return
-    }
+    setPendingTreatments(null)
     setSignatureError(null)
     setSignError(null)
     setSigning(true)
@@ -476,22 +421,29 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
           <CardTitle className="text-base">Residuos certificados</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          {editable && (
+          {isDraft && (
             <p className="text-sm text-muted-foreground">
-              Indique la fecha de tratamiento de cada residuo (desde–hasta): no puede ser anterior a la recepción en planta ni futura. Puede
-              ajustar el método de disposición final.
+              Las fechas de tratamiento y el método de disposición se toman de los tratamientos finalizados de cada residuo. Para emitir,
+              todos los residuos deben estar tratados.
             </p>
           )}
-          <CertificateItemsForm
-            items={current.items}
-            values={values}
-            onChange={handleChange}
-            today={today}
-            readOnly={!editable}
-            serverErrors={serverErrors}
-            highlightedIds={highlightedIds}
-            disabled={isWorking}
-          />
+          <CertificateItemsForm items={current.items} isDraft={isDraft} highlightedIds={highlightedIds} />
+
+          {pendingTreatments && (
+            <div className="flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-3 text-sm" role="alert">
+              <p className="font-medium text-destructive">{TREATMENT_PENDING_MESSAGE}</p>
+              {pendingTreatments.length > 0 && (
+                <ul aria-label="Residuos pendientes de tratar" className="list-disc pl-5">
+                  {pendingTreatments.map((entry, index) => (
+                    <li key={index}>{pendingTreatmentText(entry)}</li>
+                  ))}
+                </ul>
+              )}
+              <Link href={TREATMENTS_PENDING_PATH} className={LINK_CLASS}>
+                Ir a Pendientes de tratar
+              </Link>
+            </div>
+          )}
 
           {actionError && (
             <p className="text-sm text-destructive" role="alert">
@@ -499,20 +451,11 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
             </p>
           )}
 
-          {(editable || canSign) && (
+          {canSign && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-              {isDirty && <p className="text-sm text-amber-700 sm:mr-auto dark:text-amber-400">Hay cambios sin guardar.</p>}
-              {isDirty && canSign && <p className="text-xs text-muted-foreground">Guarde el borrador antes de firmar.</p>}
-              {editable && (
-                <Button type="button" variant="outline" disabled={isWorking || !isDirty || hasLocalErrors} onClick={() => void save()}>
-                  Guardar
-                </Button>
-              )}
-              {canSign && (
-                <Button type="button" disabled={isWorking || isDirty || hasLocalErrors} onClick={startSigning}>
-                  Firmar y emitir…
-                </Button>
-              )}
+              <Button type="button" disabled={isWorking} onClick={startSigning}>
+                Firmar y emitir…
+              </Button>
             </div>
           )}
         </CardContent>

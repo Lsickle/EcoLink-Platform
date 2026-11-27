@@ -8,11 +8,11 @@ use App\Models\WasteServiceRequestItem;
 use App\Models\WorkflowLog;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\CertificateScenario;
 use Tests\Support\ManifestLoadScenario;
+use Tests\Support\TreatmentScenario;
 
 // Spec 021 (T031; contracts §7; FR-020, FR-021; Clarifications 14, 18, 27,
 // 28; RN-130 a RN-133, D-CER-04): revocar un emitido con motivo y la nueva
@@ -29,11 +29,10 @@ beforeEach(function () {
 function cer21RevokeIssue(CertificateScenario $s, array $case): Certificate
 {
     $draft = app(CertificateReadiness::class)->evaluate($case['request']->id, $s->gestor->id)['certificate'];
-    $today = Carbon::now('America/Bogota')->toDateString();
 
-    foreach ($draft->items()->get() as $item) {
-        $item->forceFill(['treated_from' => $item->first_received_on->toDateString(), 'treated_until' => $today, 'disposal_method' => "Método {$item->waste_id}"])->save();
-    }
+    // Spec 025 (T014, FR-011/FR-012): emitir exige los residuos tratados; las fechas y el
+    // método salen de los tratamientos (antes se escribían a mano en el borrador).
+    TreatmentScenario::treatCertificate($draft);
 
     return CertificateService::issue($draft->fresh(), $s->gestorTechnician, [
         'expected_version' => $draft->fresh()->version,

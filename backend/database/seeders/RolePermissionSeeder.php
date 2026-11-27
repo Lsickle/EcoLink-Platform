@@ -92,6 +92,9 @@ class RolePermissionSeeder extends Seeder
         'notifications.history.read', 'notifications.history.resend', 'notifications.history.export',
         'generator_subgestor_relationships.read', 'generator_subgestor_relationships.create', 'generator_subgestor_relationships.revoke',
         'generator_gestor_relationships.read', 'generator_gestor_relationships.create', 'generator_gestor_relationships.revoke',
+        // Spec 025 (research R5, Clarification 5): registro de tratamientos.
+        // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
+        'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
     ];
 
     /**
@@ -342,6 +345,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 021 (research R10): certificados (sin `.revoke`,
         // Clarification 18). Firmar lo restringe el motor (DRAFT -> ISSUED).
         'certificates.read', 'certificates.manage',
+        // Spec 025 (research R5, Clarification 5): registro de tratamientos.
+        // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
+        'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
     ];
 
     /**
@@ -394,6 +400,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 021 (research R10, Clarification 9): el técnico del gestor
         // revisa y firma el certificado (DRAFT -> ISSUED); sin `.revoke`.
         'certificates.read', 'certificates.manage',
+        // Spec 025 (research R5, Clarification 5): registro de tratamientos.
+        // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
+        'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
     ];
 
     /**
