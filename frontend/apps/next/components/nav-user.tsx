@@ -58,7 +58,7 @@ export function NavUser() {
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <SidebarMenuButton size="lg" className="aria-expanded:bg-muted" />
+              <SidebarMenuButton size="lg" className="aria-expanded:bg-sidebar-accent" />
             }
           >
             <Avatar className="size-8 rounded-lg grayscale">
@@ -66,7 +66,7 @@ export function NavUser() {
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{displayName}</span>
-              <span className="truncate text-xs text-foreground/70">
+              <span className="truncate text-xs text-sidebar-foreground/70">
                 {user.email}
               </span>
               {roleLabel && (

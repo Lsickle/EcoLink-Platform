@@ -4,7 +4,6 @@ import * as React from "react"
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { useTheme } from "next-themes"
 
 import { NavMain, findActiveItem } from "@/components/nav-main"
 import { NavSecondary } from "@/components/nav-secondary"
@@ -40,13 +39,6 @@ const navSecondary = [
 ]
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
-  // Mismo patrón anti-parpadeo de hidratación que features/auth/AuthLayout.tsx
-  // -- el tema real solo se conoce en cliente.
-  const { resolvedTheme } = useTheme()
-  const [mounted, setMounted] = React.useState(false)
-  React.useEffect(() => setMounted(true), [])
-
-  const iconSrc = !mounted ? null : resolvedTheme === "dark" ? "/icon-mark-dark.png" : "/icon-mark-light.png"
 
   // Filtro del menú (permiso, módulo habilitado, audiencia y rol
   // organizacional) en `config/sidebar-visibility.ts` -- spec 017 (T006) lo
@@ -97,7 +89,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               className="data-[slot=sidebar-menu-button]:p-1.5!"
               render={<Link href="/" />}
             >
-              {iconSrc && <Image src={iconSrc} alt="" width={28} height={18} priority unoptimized />}
+              <Image src="/icon-mark-dark.png" alt="" width={28} height={18} priority unoptimized />
               <span className="text-base font-semibold">EcoLink</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
