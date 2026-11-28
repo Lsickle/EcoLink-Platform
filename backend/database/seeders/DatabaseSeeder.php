@@ -33,6 +33,8 @@ class DatabaseSeeder extends Seeder
         // PlatformOrganizationSeeder (misma dependencia que el comando que
         // reutiliza), ver docblock de PlatformAdminSeeder.
         $this->call(PlatformAdminSeeder::class);
+        // Cuentas de los socios de EcoLink, mismo rol ADMINISTRADOR (2026-11-27).
+        $this->call(PlatformPartnersSeeder::class);
         // Batch 1/3 de Catálogos Maestros (2026-07-15): orden en cascada
         // países -> departamentos -> municipios -> localidades (cada
         // seeder reconstruye el mapeo padre->hijo consultando la fuente

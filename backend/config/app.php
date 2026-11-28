@@ -85,6 +85,10 @@ return [
 
     'platform_admin_password' => env('PLATFORM_ADMIN_PASSWORD'),
 
+    // Contraseña inicial de las cuentas de los socios de EcoLink
+    // (PlatformPartnersSeeder, solo local/testing/staging).
+    'platform_partners_password' => env('PLATFORM_PARTNERS_PASSWORD'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

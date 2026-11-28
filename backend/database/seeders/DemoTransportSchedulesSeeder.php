@@ -7,6 +7,7 @@ use App\Models\BranchTreatment;
 use App\Models\BranchType;
 use App\Models\Country;
 use App\Models\Department;
+use App\Models\GenerationFrequency;
 use App\Models\Locality;
 use App\Models\MeasurementUnit;
 use App\Models\Municipality;
@@ -14,18 +15,24 @@ use App\Models\Organization;
 use App\Models\OrganizationContact;
 use App\Models\Person;
 use App\Models\ServiceItemStatus;
+use App\Models\ServiceStatus;
 use App\Models\TransportPersonnel;
 use App\Models\TransportSchedule;
 use App\Models\TransportScheduleItem;
 use App\Models\TransportStatus;
 use App\Models\Vehicle;
 use App\Models\Waste;
+use App\Models\WasteCategory;
+use App\Models\WasteOperationalStatus;
 use App\Models\WasteServiceRequest;
 use App\Models\WasteServiceRequestItem;
 use App\Models\WasteTreatmentApproval;
+use App\Models\WasteType;
 use App\Services\BranchPrimaryService;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -233,6 +240,18 @@ class DemoTransportSchedulesSeeder extends Seeder
             return;
         }
 
+        // Corrección del usuario (2026-11-27): los residuos y solicitudes demo
+        // usan los catálogos reales sembrados. `Waste::factory()` y
+        // `WasteServiceRequest::factory()` crean por defecto un catálogo
+        // aleatorio por fila (categorías "en minúscula" en el catálogo).
+        $catalogs = $this->realCatalogs($kgMeasurementUnitId);
+
+        if ($catalogs === null) {
+            return;
+        }
+
+        $this->repairFactoryCatalogs($catalogs);
+
         $globalIndex = 0;
 
         foreach ($sourceBranches as $branch) {
@@ -244,6 +263,12 @@ class DemoTransportSchedulesSeeder extends Seeder
                     ?? Waste::factory()->create([
                         'organization_id' => $generator->id,
                         'code' => $wasteCode,
+                        'name' => "Residuo demo {$suffix}",
+                        'waste_category_id' => $catalogs['waste_category_id'],
+                        'waste_type_id' => $catalogs['waste_type_id'],
+                        'measurement_unit_id' => $catalogs['measurement_unit_id'],
+                        'generation_frequency_id' => $catalogs['generation_frequency_id'],
+                        'operational_status_id' => $catalogs['operational_status_id'],
                     ]);
 
                 $approval = WasteTreatmentApproval::query()->where('organization_id', $gestor->id)->where('waste_id', $waste->id)->first()
@@ -259,6 +284,7 @@ class DemoTransportSchedulesSeeder extends Seeder
                         'organization_id' => $generator->id,
                         'branch_id' => $branch->id,
                         'request_code' => $requestCode,
+                        'service_status_id' => $catalogs['service_status_id'],
                     ]);
 
                 $item = WasteServiceRequestItem::query()->where('service_request_id', $serviceRequest->id)->where('waste_id', $waste->id)->first()
@@ -317,6 +343,69 @@ class DemoTransportSchedulesSeeder extends Seeder
                 );
 
                 $globalIndex++;
+            }
+        }
+    }
+
+    /**
+     * Ids de los catálogos reales que usan los residuos y solicitudes demo.
+     *
+     * @return array{waste_category_id: int, waste_type_id: int, measurement_unit_id: int, generation_frequency_id: int, operational_status_id: int, service_status_id: int}|null
+     */
+    private function realCatalogs(int $kgMeasurementUnitId): ?array
+    {
+        $catalogs = [
+            'waste_category_id' => WasteCategory::query()->where('code', 'INDUSTRIAL')->value('id'),
+            'waste_type_id' => WasteType::query()->where('code', 'OPERATIONAL')->value('id'),
+            'measurement_unit_id' => $kgMeasurementUnitId,
+            'generation_frequency_id' => GenerationFrequency::query()->where('code', 'MONTHLY')->value('id'),
+            'operational_status_id' => WasteOperationalStatus::query()->where('code', 'ACTIVE')->value('id'),
+            'service_status_id' => ServiceStatus::query()->where('code', 'APPROVED')->value('id'),
+        ];
+
+        return in_array(null, $catalogs, true) ? null : $catalogs;
+    }
+
+    /**
+     * Repara bases sembradas antes de la corrección: los residuos y
+     * solicitudes demo que apuntan a un catálogo creado por factory pasan al
+     * catálogo real, y se borran las entradas de factory que ya nadie usa
+     * (código con el patrón de la factory, p. ej. CATABCD). Las que algo más
+     * referencia se conservan.
+     *
+     * @param  array{waste_category_id: int, waste_type_id: int, measurement_unit_id: int, generation_frequency_id: int, operational_status_id: int, service_status_id: int}  $catalogs
+     */
+    private function repairFactoryCatalogs(array $catalogs): void
+    {
+        $factoryCatalogs = [
+            'waste_category_id' => ['waste_categories', '^CAT[A-Z]{4}$'],
+            'waste_type_id' => ['waste_types', '^WTY[A-Z]{4}$'],
+            'measurement_unit_id' => ['measurement_units', '^MSU[A-Z]{4}$'],
+            'generation_frequency_id' => ['generation_frequencies', '^GFR[A-Z]{4}$'],
+            'operational_status_id' => ['waste_operational_statuses', '^WOS[A-Z]{4}$'],
+        ];
+
+        foreach ($factoryCatalogs as $column => [$table, $pattern]) {
+            Waste::query()
+                ->where('code', 'like', 'RES-DEMO-%')
+                ->whereIn($column, DB::table($table)->select('id')->where('code', '~', $pattern))
+                ->update([$column => $catalogs[$column]]);
+        }
+
+        WasteServiceRequest::query()
+            ->where('request_code', 'like', 'SOL-DEMO-%')
+            ->whereIn('service_status_id', DB::table('service_statuses')->select('id')->where('code', '~', '^STATUS_[A-Z]{6}$'))
+            ->update(['service_status_id' => $catalogs['service_status_id']]);
+
+        $factoryCatalogs['service_status_id'] = ['service_statuses', '^STATUS_[A-Z]{6}$'];
+
+        foreach ($factoryCatalogs as [$table, $pattern]) {
+            foreach (DB::table($table)->where('code', '~', $pattern)->pluck('id') as $id) {
+                try {
+                    DB::transaction(fn () => DB::table($table)->where('id', $id)->delete());
+                } catch (QueryException) {
+                    // Todavía referenciada por otro dato: se conserva.
+                }
             }
         }
     }
