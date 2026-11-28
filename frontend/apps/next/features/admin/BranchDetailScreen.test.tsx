@@ -770,4 +770,45 @@ describe('BranchDetailScreen', () => {
     expect(await screen.findByText(/la ubicación de la sede vuelve a "Por confirmar"/)).toBeInTheDocument()
     await waitFor(() => expect(geolocationPanelMock.mock.calls.length).toBeGreaterThan(mountsBefore))
   })
+
+  // Spec 026 (T012, FR-013): acceso al diseño de áreas de almacenamiento, solo
+  // para sedes de organizaciones gestoras o subgestoras y con `storage_areas.read`.
+  describe('botón "Áreas de almacenamiento" (spec 026)', () => {
+    const withPermissions = (permissions: string[]) =>
+      useRequireAuthMock.mockImplementation(() => ({
+        user: { id: 1, permissions: ['branches.read', ...permissions] } as { id: number },
+        isLoading: false,
+        isAuthorized: true,
+      }))
+    const defaultAuth = () => useRequireAuthMock.mockImplementation(() => ({ user: { id: 1 }, isLoading: false, isAuthorized: true }))
+
+    afterEach(defaultAuth)
+
+    test('spec 026 FR-013 enlaza a la página de diseño en sedes de un gestor o subgestor', async () => {
+      withPermissions(['storage_areas.read'])
+      for (const roles of [['GESTOR'], ['GENERATOR', 'SUBGESTOR']]) {
+        fetchBranchMock.mockResolvedValue({ branch: branchDetail({ organization: { id: 1, legal_name: 'EcoRecicla S.A.S.', business_role_codes: roles } }) })
+        const { unmount } = render(<BranchDetailScreen branchId={10} />)
+        await screen.findByText('Planta Norte')
+
+        expect(screen.getByRole('link', { name: 'Áreas de almacenamiento' })).toHaveAttribute('href', '/admin/branches/10/storage')
+        unmount()
+      }
+    })
+
+    test('spec 026 FR-013 no aparece para un generador ni sin storage_areas.read', async () => {
+      withPermissions(['storage_areas.read'])
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ organization: { id: 1, legal_name: 'EcoRecicla S.A.S.', business_role_codes: ['GENERATOR', 'TRANSPORTER'] } }) })
+      const first = render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+      expect(screen.queryByRole('link', { name: 'Áreas de almacenamiento' })).not.toBeInTheDocument()
+      first.unmount()
+
+      withPermissions([])
+      fetchBranchMock.mockResolvedValue({ branch: branchDetail({ organization: { id: 1, legal_name: 'EcoRecicla S.A.S.', business_role_codes: ['GESTOR'] } }) })
+      render(<BranchDetailScreen branchId={10} />)
+      await screen.findByText('Planta Norte')
+      expect(screen.queryByRole('link', { name: 'Áreas de almacenamiento' })).not.toBeInTheDocument()
+    })
+  })
 })

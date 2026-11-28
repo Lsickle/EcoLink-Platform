@@ -303,7 +303,9 @@ class ManifestUnloadController extends Controller
             'items.*.reception_condition' => ['sometimes', 'string', 'max:50'],
             'items.*.rejection_reason' => ['sometimes', 'nullable', 'string'],
             'items.*.inspection_approved' => ['sometimes', 'boolean'],
-            'items.*.storage_location_id' => ['sometimes', 'nullable', 'integer', 'exists:branch_locations,id'],
+            // Spec 026 (revisión de seguridad R1): la ubicación de almacenamiento la define la spec 027;
+            // antes aceptaba cualquier fila de `branch_locations`, de cualquier organización. Null sigue valiendo.
+            'items.*.storage_location_id' => ['prohibited'],
             'items.*.observations' => ['sometimes', 'nullable', 'string'],
         ]);
 

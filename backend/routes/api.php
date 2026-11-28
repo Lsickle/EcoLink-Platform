@@ -47,6 +47,7 @@ use App\Http\Controllers\Api\Admin\RespelStatusController;
 use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
 use App\Http\Controllers\Api\Admin\SidebarModuleController;
+use App\Http\Controllers\Api\Admin\StorageLayoutController;
 use App\Http\Controllers\Api\Admin\SubgestorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\ThirdPartyCertificateController;
 use App\Http\Controllers\Api\Admin\TransportPersonnelController;
@@ -940,6 +941,15 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::get('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'index'])->name('service-requests.third-party-certificates.index');
         Route::post('service-requests/{serviceRequestUuid}/third-party-certificates', [ThirdPartyCertificateController::class, 'store'])->name('service-requests.third-party-certificates.store')->middleware('throttle:files-upload');
         Route::get('third-party-certificates/{certificate}/file', [ThirdPartyCertificateController::class, 'file'])->name('third-party-certificates.file');
+
+        // Spec 026 (contracts §1–§5): diseño de áreas de almacenamiento por sede.
+        Route::get('branches/{branch}/storage-layout', [StorageLayoutController::class, 'show'])->name('storage-layout.show');
+        Route::post('branches/{branch}/storage-floors', [StorageLayoutController::class, 'storeFloor'])->middleware('throttle:storage-layout-write')->name('storage-floors.store');
+        Route::put('storage-floors/{floor}', [StorageLayoutController::class, 'updateFloor'])->middleware('throttle:storage-layout-write')->name('storage-floors.update');
+        Route::delete('storage-floors/{floor}', [StorageLayoutController::class, 'destroyFloor'])->middleware('throttle:storage-layout-write')->name('storage-floors.destroy');
+        Route::post('storage-floors/{floor}/areas', [StorageLayoutController::class, 'storeArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.store');
+        Route::put('storage-areas/{area}', [StorageLayoutController::class, 'updateArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.update');
+        Route::delete('storage-areas/{area}', [StorageLayoutController::class, 'destroyArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.destroy');
 
         // Spec 025 (contracts §1–§9): registro de tratamientos del gestor.
         Route::get('treatment-executions/pending', [TreatmentExecutionController::class, 'pending'])->name('treatment-executions.pending');

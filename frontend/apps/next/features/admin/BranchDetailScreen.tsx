@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Building2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -41,6 +42,7 @@ import {
 import { formatDate } from 'app/features/admin/formatDate'
 import { useRequireAuth } from 'app/provider/auth'
 import {
+  hasStorageAreas,
   showsEnvironmentalLicenseFields,
   showsOperationalCapacityFields,
 } from 'app/features/admin/branchFieldVisibility'
@@ -108,6 +110,8 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
   // `wastes.read`, la misma regla que aplica el backend.
   const canReadBranchWastes = Boolean(user?.permissions?.includes('wastes.read'))
   const canCreateBranchTreatments = Boolean(user?.permissions?.includes('branch_treatments.create'))
+  // Spec 026 (FR-013): diseño de áreas de almacenamiento, página aparte.
+  const canReadStorageAreas = Boolean(user?.permissions?.includes('storage_areas.read'))
   const [branch, setBranch] = useState<AdminBranchDetail | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -503,6 +507,11 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
             {/* Sigue a `is_active`, no a `status`: es el único control
                 visible de la sede (decisión del usuario, 2026-11-02). */}
             <Badge variant={branch.is_active ? 'default' : 'secondary'}>{branch.is_active ? 'Activa' : 'Inactiva'}</Badge>
+            {canReadStorageAreas && hasStorageAreas(branch.organization.business_role_codes) && (
+              <Link href={`/admin/branches/${branch.id}/storage`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                Áreas de almacenamiento
+              </Link>
+            )}
             <Button
               variant="outline"
               size="sm"

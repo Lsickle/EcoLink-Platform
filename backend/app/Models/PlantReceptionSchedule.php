@@ -193,9 +193,10 @@ class PlantReceptionSchedule extends Model
         return $this->belongsTo(Branch::class, 'receiving_branch_id');
     }
 
+    /** Spec 026 (R1): solo muelles; un espacio de almacenamiento nunca es el muelle de una cita. */
     public function dockLocation(): BelongsTo
     {
-        return $this->belongsTo(BranchLocation::class, 'dock_location_id');
+        return $this->belongsTo(BranchLocation::class, 'dock_location_id')->where('location_type', BranchLocation::TYPE_DOCK);
     }
 
     public function proposedByUser(): BelongsTo

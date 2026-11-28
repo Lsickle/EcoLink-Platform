@@ -20,6 +20,11 @@ use Illuminate\Validation\ValidationException;
  * diferencia de `VehicleController`) -- `branch_locations` solo tiene
  * `is_active`, gestionado directamente vía `update()`, mismo criterio que
  * `TransportPersonnelController`.
+ *
+ * Spec 026 (R1): la tabla también guarda espacios de almacenamiento
+ * (`location_type = STORAGE`), que se diseñan en `StorageLayoutController`.
+ * Aquí solo existen muelles: el listado filtra DOCK, un espacio responde 404
+ * y lo creado es siempre DOCK.
  */
 class BranchLocationController extends Controller
 {
@@ -34,6 +39,7 @@ class BranchLocationController extends Controller
         $search = $request->input('search');
 
         $locations = BranchLocation::query()
+            ->docks()
             ->when(! $actor->isPlatformStaff(), function ($query) use ($actor) {
                 $query->whereHas('branch', fn ($query) => $query->where('organization_id', $actor->tenant_organization_id));
             })
@@ -54,6 +60,7 @@ class BranchLocationController extends Controller
 
     public function show(Request $request, BranchLocation $branchLocation)
     {
+        abort_unless($branchLocation->isDock(), 404);
         abort_unless((new BranchLocationPolicy)->view($request->user(), $branchLocation), 403, 'No tiene acceso a este muelle.');
 
         $branchLocation->load(['branch:id,name,organization_id', 'createdBy:id,username', 'updatedBy:id,username']);
@@ -98,6 +105,7 @@ class BranchLocationController extends Controller
     public function update(Request $request, BranchLocation $branchLocation)
     {
         $actor = $request->user();
+        abort_unless($branchLocation->isDock(), 404);
         abort_unless((new BranchLocationPolicy)->update($actor, $branchLocation), 403, 'No tiene acceso a este muelle.');
 
         $data = $request->validate($this->validationRules(sometimes: true));

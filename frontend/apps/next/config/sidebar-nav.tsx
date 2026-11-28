@@ -127,6 +127,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         icon: <MapPinnedIcon />,
         permission: ["branches.read", "transport_schedules.update"],
       },
+      // Spec 026 (FR-013): diseño de áreas de almacenamiento de las sedes que
+      // reciben residuos. La página lista las sedes con enlace a su editor.
+      {
+        title: "Áreas de almacenamiento",
+        url: "/admin/storage-areas",
+        icon: <LayoutGridIcon />,
+        permission: "storage_areas.read",
+        businessRoles: ["GESTOR", "SUBGESTOR"],
+      },
       { title: "Contactos", url: "/admin/contacts", icon: <IdCardIcon />, permission: "contacts.read" },
       // Spec 015 (US5, FR-009, contracts §3): tolerancia de descargue de la
       // organización propia (ADMINISTRADOR del gestor o Subgestor; el staff

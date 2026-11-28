@@ -16,6 +16,8 @@ use App\Services\Geo\NullRouteOptimizer;
 use App\Services\Geo\NullRoutingService;
 use App\Services\Geo\OpenRouteServiceOptimizer;
 use App\Services\Geo\OpenRouteServiceRouting;
+use App\Services\Storage\EmptyStorageSpaceUsage;
+use App\Services\Storage\StorageSpaceUsage;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -33,6 +35,9 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->registerGeoProviders();
+
+        // Spec 026 (research R4): sin inventario todavía; la spec 027 registra la real.
+        $this->app->bind(StorageSpaceUsage::class, EmptyStorageSpaceUsage::class);
     }
 
     /**
@@ -473,6 +478,11 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('manifest-signatures', fn (Request $request) => Limit::perMinute(20)
             ->by('manifest-signatures:'.($request->user()?->id ?? $request->ip()))
             ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Demasiadas firmas seguidas. Espere un momento e intente de nuevo.'], 429, $headers)));
+        // Spec 026 (revisión de seguridad R5): escrituras del diseño de áreas
+        // de almacenamiento, 60 por minuto por usuario.
+        RateLimiter::for('storage-layout-write', fn (Request $request) => Limit::perMinute(60)
+            ->by('storage-layout-write:'.($request->user()?->id ?? $request->ip())));
+
         RateLimiter::for('manifest-resend', fn (Request $request) => Limit::perMinute(6)
             ->by('manifest-resend:'.($request->user()?->id ?? $request->ip()))
             ->response(fn (Request $request, array $headers) => response()->json(['message' => 'Espere un momento antes de reenviar.'], 429, $headers)));

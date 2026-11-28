@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Branch;
+use App\Models\BranchLocation;
 use App\Models\File;
 use App\Models\ManifestLoad;
 use App\Models\ManifestStatus;
@@ -394,6 +395,30 @@ test('generate() rechaza (422) mientras la inspección no haya registrado los pe
     $this->actingAs($receiverActor)->postJson("/api/admin/manifest-unloads/{$manifest->id}/generate")
         ->assertUnprocessable()
         ->assertJsonValidationErrors('received_total_weight_kg');
+});
+
+// Spec 026 (revisión de seguridad R1): la ubicación de almacenamiento de un
+// residuo la define la spec 027; hasta entonces `storage_location_id` no se
+// acepta (aceptaba cualquier fila de `branch_locations`, de cualquier
+// organización). Un null sigue valiendo.
+test('spec 026 R1 (seguridad): inspectItems() rechaza storage_location_id con valor y acepta null', function () {
+    [$unloadRequest, , $receiver, , $receiverActor] = muApprovedUnloadRequestFixture();
+    $receiverPerson = muPersonInOrganization($receiver->id);
+
+    $manifest = ManifestUnload::query()->findOrFail($this->actingAs($receiverActor)->postJson('/api/admin/manifest-unloads', [
+        'unload_request_id' => $unloadRequest->id,
+        'receiver_person_id' => $receiverPerson->id,
+    ])->assertCreated()->json('manifest_unload.id'));
+    $itemId = $manifest->items->first()->id;
+    $dock = BranchLocation::factory()->create();
+
+    $this->actingAs($receiverActor)->postJson("/api/admin/manifest-unloads/{$manifest->id}/inspect-items", muInspectPayload([$itemId], ['storage_location_id' => $dock->id]))
+        ->assertUnprocessable()->assertJsonValidationErrors('items.0.storage_location_id');
+
+    $this->actingAs($receiverActor)->postJson("/api/admin/manifest-unloads/{$manifest->id}/inspect-items", muInspectPayload([$itemId], ['storage_location_id' => null]))
+        ->assertOk();
+
+    expect($manifest->items()->first()->storage_location_id)->toBeNull();
 });
 
 test('inspectItems() registra cantidades/pesos por línea + totales de cabecera; generate() luego SÍ transiciona a GENERATED', function () {

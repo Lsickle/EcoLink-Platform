@@ -27,3 +27,12 @@ export function showsEnvironmentalLicenseFields(businessRoleCodes: string[]): bo
 export function showsOperationalCapacityFields(businessRoleCodes: string[]): boolean {
   return businessRoleCodes.some((code) => OPERATIONAL_CAPACITY_ROLES.includes(code))
 }
+
+// Spec 026 (FR-013, Assumptions): las áreas de almacenamiento son de las sedes
+// que reciben residuos -- organizaciones GESTOR o SUBGESTOR (mismo grupo que la
+// capacidad operativa). El backend responde 404 al resto (R5).
+const STORAGE_AREA_ROLES = ['GESTOR', 'SUBGESTOR']
+
+export function hasStorageAreas(businessRoleCodes: string[] | undefined): boolean {
+  return (businessRoleCodes ?? []).some((code) => STORAGE_AREA_ROLES.includes(code))
+}

@@ -114,6 +114,20 @@ describe('sidebar-nav', () => {
     })
   })
 
+  // Spec 026 (FR-013): el diseño de áreas va en Organización, junto a las sedes.
+  test('spec 026 FR-013 "Áreas de almacenamiento" en Organización, para gestores y subgestores con storage_areas.read', () => {
+    const items = sidebarModuleGroups.find((group) => group.code === 'ORGANIZACION')?.items ?? []
+    const index = items.findIndex((entry) => entry.url === '/admin/storage-areas')
+    expect(items[index]).toMatchObject({
+      title: 'Áreas de almacenamiento',
+      permission: 'storage_areas.read',
+      businessRoles: ['GESTOR', 'SUBGESTOR'],
+    })
+    expect(items[index]?.audience).toBeUndefined()
+    // Justo después de las entradas de sedes.
+    expect(items[index - 1]?.url).toBe('/admin/branches/location-review')
+  })
+
   // Spec 020 (T044, US4, FR-020): la bandeja de distribución va en Certificados,
   // después de "Conciliación de pesos" (cadena conciliación -> distribución -> certificado).
   test('"Distribución de pesos" está en Certificados con weight_distributions.read, después de la conciliación', () => {

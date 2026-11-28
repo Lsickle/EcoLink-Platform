@@ -95,6 +95,10 @@ class RolePermissionSeeder extends Seeder
         // Spec 025 (research R5, Clarification 5): registro de tratamientos.
         // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
         'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
+        // Spec 026 (research R5, FR-012): diseño de áreas de almacenamiento.
+        // `StorageLayoutPolicy` exige además ser la organización dueña de la
+        // sede (gestor o subgestor) o staff.
+        'storage_areas.read', 'storage_areas.manage',
     ];
 
     /**
@@ -348,6 +352,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 025 (research R5, Clarification 5): registro de tratamientos.
         // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
         'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
+        // Spec 026 (research R5, FR-012): ve el diseño de áreas de
+        // almacenamiento en solo lectura (diseña el ADMINISTRADOR).
+        'storage_areas.read',
     ];
 
     /**
@@ -403,6 +410,9 @@ class RolePermissionSeeder extends Seeder
         // Spec 025 (research R5, Clarification 5): registro de tratamientos.
         // `WasteTreatmentExecutionPolicy` exige además ser el gestor dueño.
         'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
+        // Spec 026 (research R5, FR-012): ve el diseño de áreas de
+        // almacenamiento en solo lectura (diseña el ADMINISTRADOR).
+        'storage_areas.read',
     ];
 
     /**
