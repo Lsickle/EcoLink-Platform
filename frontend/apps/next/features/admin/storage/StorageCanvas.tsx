@@ -1,14 +1,20 @@
 'use client'
 
 // Spec 026 (T012, FR-006/FR-007, research R6): plano SVG sin librerías
-// (Clarification 2). Cuadrícula de 1 m (más marcada cada 5 m) con reglas,
-// zoom y arrastre con pointer capture (prototipo `renderMap`/`toM`). El lienzo
-// solo traduce eventos a metros; las reglas de edición viven en la pantalla.
-import { useRef } from 'react'
+// (Clarification 2). Zoom y arrastre con pointer capture (prototipo
+// `renderMap`/`toM`). El lienzo solo traduce eventos a metros; las reglas de
+// edición viven en la pantalla.
+//
+// Plantas grandes (pedido del usuario, 2026-11-29): la cuadrícula se adapta al
+// zoom (1, 5, 10, 50 o 100 m) y se dibuja con `<pattern>` (pocos nodos aunque
+// la planta mida 1.000 m); las medidas y el arrastre siguen en 1 m. Se desplaza
+// con el scroll del contenedor, con espacio + arrastrar o con el botón central,
+// y al arrastrar una forma cerca del borde el contenedor se desplaza solo.
+import { useEffect, useId, useRef, useState } from 'react'
 import { EllipseAreaShape } from './EllipseAreaShape'
 import { PolygonAreaShape } from './PolygonAreaShape'
 import { RectAreaShape } from './RectAreaShape'
-import { CANVAS_MARGIN_M, PX_PER_M, canvasExtent, type AreaDraft } from './storageGeometry'
+import { CANVAS_MARGIN_M, PX_PER_M, canvasExtent, edgeScrollDelta, gridSteps, type AreaDraft } from './storageGeometry'
 import type { CanvasTarget, DecorateLeaf, DragSpec, MeterPoint, Selection, TargetModifiers, Tool } from './storageEditorTypes'
 
 export function StorageCanvas({
@@ -54,6 +60,77 @@ export function StorageCanvas({
   const H = (maxY + CANVAS_MARGIN_M) * s
   const X = (meters: number) => (meters + CANVAS_MARGIN_M) * s
 
+  const patternId = `grid-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+  const { minor, major, label } = gridSteps(zoom)
+
+  // ---------- Desplazamiento (espacio + arrastrar, botón central) ----------
+  const [spaceHeld, setSpaceHeld] = useState(false)
+  const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+  const scrollBox = () => svgRef.current?.parentElement ?? null
+
+  useEffect(() => {
+    const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+    const down = (event: KeyboardEvent) => {
+      if (event.code === 'Space' && !typing(event.target)) setSpaceHeld(true)
+    }
+    const up = (event: KeyboardEvent) => {
+      if (event.code === 'Space') setSpaceHeld(false)
+    }
+    const blur = () => setSpaceHeld(false)
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', blur)
+    }
+  }, [])
+
+  /** Antes que las formas: con espacio o el botón central el puntero desplaza, no selecciona. */
+  function handlePointerDownCapture(event: React.PointerEvent<SVGSVGElement>) {
+    if (!(event.button === 1 || (spaceHeld && event.button === 0))) return
+    const box = scrollBox()
+    if (!box) return
+    event.preventDefault()
+    event.stopPropagation()
+    panRef.current = { x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop }
+    try {
+      svgRef.current?.setPointerCapture?.(event.pointerId)
+    } catch {
+      // Sin captura el desplazamiento sigue por los eventos del SVG.
+    }
+  }
+
+  // ---------- Desplazamiento automático al arrastrar cerca del borde ----------
+  const lastPointer = useRef<{ x: number; y: number } | null>(null)
+  const frameRef = useRef<number | null>(null)
+
+  function stopEdgeScroll() {
+    if (frameRef.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameRef.current)
+    frameRef.current = null
+  }
+
+  function edgeScrollLoop() {
+    const drag = dragRef.current
+    const box = scrollBox()
+    const point = lastPointer.current
+    if (!drag || !box || !point) {
+      frameRef.current = null
+      return
+    }
+    const { dx, dy } = edgeScrollDelta(point, box.getBoundingClientRect())
+    if (dx !== 0 || dy !== 0) {
+      box.scrollLeft += dx
+      box.scrollTop += dy
+      // El contenido se movió bajo el puntero quieto: la forma sigue al puntero (el lienzo crece con ella).
+      onDragMove(drag, toMeters({ clientX: point.x, clientY: point.y }))
+    }
+    frameRef.current = requestAnimationFrame(edgeScrollLoop)
+  }
+
+  useEffect(() => stopEdgeScroll, [])
+
   function toMeters(event: { clientX: number; clientY: number }): MeterPoint {
     const box = svgRef.current?.getBoundingClientRect()
     return {
@@ -68,6 +145,8 @@ export function StorageCanvas({
     const drag = onTargetDown(target, toMeters(event), { multi: event.ctrlKey || event.shiftKey || event.metaKey })
     if (!drag) return
     dragRef.current = drag
+    lastPointer.current = { x: event.clientX, y: event.clientY }
+    if (frameRef.current === null && typeof requestAnimationFrame === 'function') frameRef.current = requestAnimationFrame(edgeScrollLoop)
     try {
       svgRef.current?.setPointerCapture?.(event.pointerId)
     } catch {
@@ -89,34 +168,32 @@ export function StorageCanvas({
   }
 
   function finishDrag() {
+    panRef.current = null
+    stopEdgeScroll()
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
     onDragEnd(drag)
   }
 
-  const gridLines: React.ReactNode[] = []
-  for (let i = 0; i <= maxX; i++) {
-    gridLines.push(<line key={`gx-${i}`} x1={X(i)} y1={X(0)} x2={X(i)} y2={H} strokeWidth={1} className={i % 5 ? 'stroke-border/60' : 'stroke-border'} />)
-  }
-  for (let j = 0; j <= maxY; j++) {
-    gridLines.push(<line key={`gy-${j}`} x1={X(0)} y1={X(j)} x2={W} y2={X(j)} strokeWidth={1} className={j % 5 ? 'stroke-border/60' : 'stroke-border'} />)
-  }
+  // Reglas cada `label` m (pocas etiquetas aunque la planta sea grande).
   const rulers: React.ReactNode[] = []
-  for (let i = 0; i <= maxX; i += 5) {
+  for (let i = 0; i <= maxX; i += label) {
     rulers.push(
       <text key={`rx-${i}`} x={X(i)} y={12} textAnchor="middle" className="fill-muted-foreground font-mono text-[10px]">
         {i}
       </text>
     )
   }
-  for (let j = 5; j <= maxY; j += 5) {
+  for (let j = label; j <= maxY; j += label) {
     rulers.push(
       <text key={`ry-${j}`} x={4} y={X(j) + 3} className="fill-muted-foreground font-mono text-[10px]">
         {j}
       </text>
     )
   }
+  const minorPx = Math.round(minor * s * 1000) / 1000
+  const majorPx = Math.round(major * s * 1000) / 1000
 
   return (
     <svg
@@ -127,15 +204,36 @@ export function StorageCanvas({
       height={H}
       viewBox={`0 0 ${W} ${H}`}
       className="block touch-none select-none"
+      style={panRef.current || spaceHeld ? { cursor: panRef.current ? 'grabbing' : 'grab' } : undefined}
+      onPointerDownCapture={handlePointerDownCapture}
       onPointerMove={(event) => {
-        if (dragRef.current) onDragMove(dragRef.current, toMeters(event))
+        const pan = panRef.current
+        const box = scrollBox()
+        if (pan && box) {
+          box.scrollLeft = pan.left - (event.clientX - pan.x)
+          box.scrollTop = pan.top - (event.clientY - pan.y)
+          return
+        }
+        if (dragRef.current) {
+          lastPointer.current = { x: event.clientX, y: event.clientY }
+          onDragMove(dragRef.current, toMeters(event))
+        }
       }}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
     >
       <rect x={0} y={0} width={W} height={H} className="fill-card" onPointerDown={onBackgroundDown} />
+      <defs>
+        <pattern id={`${patternId}-minor`} x={X(0)} y={X(0)} width={minorPx} height={minorPx} patternUnits="userSpaceOnUse">
+          <path d={`M ${minorPx} 0 L 0 0 0 ${minorPx}`} fill="none" strokeWidth={1} className="stroke-border/60" />
+        </pattern>
+        <pattern id={`${patternId}-major`} x={X(0)} y={X(0)} width={majorPx} height={majorPx} patternUnits="userSpaceOnUse">
+          <path d={`M ${majorPx} 0 L 0 0 0 ${majorPx}`} fill="none" strokeWidth={1} className="stroke-border" />
+        </pattern>
+      </defs>
       <g aria-hidden="true" pointerEvents="none">
-        {gridLines}
+        <rect x={X(0)} y={X(0)} width={maxX * s} height={maxY * s} fill={`url(#${patternId}-minor)`} />
+        <rect x={X(0)} y={X(0)} width={maxX * s} height={maxY * s} fill={`url(#${patternId}-major)`} className="stroke-border" strokeWidth={1} />
         {rulers}
       </g>
       {areas.map((area) => {

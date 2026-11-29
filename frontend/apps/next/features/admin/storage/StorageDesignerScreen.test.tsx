@@ -785,4 +785,32 @@ describe('StorageDesignerScreen (spec 026 T012–T014, T016)', () => {
       expect(createStorageAreaMock.mock.calls[0][1]).toMatchObject({ max_capacity: 20000, radius_y: 4 })
     })
   })
+
+  describe('plantas grandes', () => {
+    test('el zoom baja hasta el 2 % con pasos multiplicativos', async () => {
+      await renderScreen()
+      const zoom = screen.getByRole('group', { name: 'Zoom' })
+      fireEvent.click(within(zoom).getByRole('button', { name: 'Alejar' }))
+      expect(within(zoom).getByRole('button', { name: 'Ajustar al ancho' })).toHaveTextContent('80 %')
+      for (let i = 0; i < 25; i++) fireEvent.click(within(zoom).getByRole('button', { name: 'Alejar' }))
+      expect(within(zoom).getByRole('button', { name: 'Ajustar al ancho' })).toHaveTextContent('2 %')
+      fireEvent.click(within(zoom).getByRole('button', { name: 'Acercar' }))
+      expect(within(zoom).getByRole('button', { name: 'Ajustar al ancho' })).toHaveTextContent('2,5 %')
+    })
+
+    test('al crear un área el plano se desplaza hasta ella', async () => {
+      const scrollTo = vi.fn()
+      HTMLElement.prototype.scrollTo = scrollTo as unknown as typeof HTMLElement.prototype.scrollTo
+      await renderScreen()
+      createStorageAreaMock.mockResolvedValue(bodega({ id: 50, name: 'Lejana', x: 300, y: 280, layout: { space_id: 60 }, spaces: [space(60, { name: 'Lejana' })] }))
+      fireEvent.click(screen.getByRole('button', { name: '+ Rectangular (divisible)' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.change(within(dialog).getByLabelText('Nombre'), { target: { value: 'Lejana' } })
+      fireEvent.change(within(dialog).getByLabelText('Capacidad máxima'), { target: { value: '100' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Crear área' }))
+      // A 100 %: (300 + 4) × 28 − 48 px.
+      await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ left: 8464, top: 7904, behavior: 'smooth' }))
+      expect(within(canvas()).getByRole('button', { name: /Espacio Lejana/ })).toBeInTheDocument()
+    })
+  })
 })

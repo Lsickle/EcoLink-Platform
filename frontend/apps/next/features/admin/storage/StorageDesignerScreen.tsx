@@ -48,10 +48,12 @@ import { StorageCanvas } from './StorageCanvas'
 import { areaPayload, draftFromServer, nextTmpKey, remapLeafUid } from './storageDraft'
 import type { CanvasTarget, DragSpec, MeterPoint, Selection, Tool } from './storageEditorTypes'
 import {
+  CANVAS_MARGIN_M,
+  PX_PER_M,
+  formatZoom,
+  zoomIn,
+  zoomOut,
   MAX_SIZE_M,
-  ZOOM_MAX,
-  ZOOM_MIN,
-  ZOOM_STEP,
   areaBounds,
   boundsOverlap,
   canvasExtent,
@@ -570,8 +572,10 @@ export function StorageDesignerScreen({ branchId }: { branchId: string }) {
     try {
       const created = await createStorageArea(floorId, params)
       for (const space of created.spaces) serverSpaceNames.current.set(space.id, space.name)
-      setAreas((current) => [...current, draftFromServer(created, floorId)])
+      const draft = draftFromServer(created, floorId)
+      setAreas((current) => [...current, draft])
       setSelection({ areaId: created.id })
+      scrollToArea(draft)
       setNewAreaShape(null)
       setTool('select')
       say(params.shape === 'RECT' ? 'Área creada. Divídela con la barra de herramientas.' : 'Área creada. Ajusta su forma con las asas.')
@@ -579,6 +583,17 @@ export function StorageDesignerScreen({ branchId }: { branchId: string }) {
     } catch (err) {
       return rejectionMessage(err, { name: params.name } as AreaDraft)
     }
+  }
+
+  /** Lleva el plano hasta el área (p. ej. la nueva, que puede quedar a cientos de metros). */
+  function scrollToArea(area: AreaDraft) {
+    const box = canvasBoxRef.current
+    if (!box || typeof box.scrollTo !== 'function') return
+    const b = areaBounds(area)
+    const px = (meters: number) => Math.max(0, Math.round((meters + CANVAS_MARGIN_M) * PX_PER_M * zoom - 48))
+    const run = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (callback: FrameRequestCallback) => callback(0)
+    // Después de pintar: el lienzo ya creció con el área.
+    run(() => box.scrollTo({ left: px(b.x1), top: px(b.y1), behavior: 'smooth' }))
   }
 
   async function confirmDelete() {
@@ -732,13 +747,13 @@ export function StorageDesignerScreen({ branchId }: { branchId: string }) {
                   : 'Haz clic dentro de un espacio para agregar la línea donde hiciste clic.'}
             </span>
             <div role="group" aria-label="Zoom" className="inline-flex items-center overflow-hidden rounded-lg border border-border">
-              <button type="button" aria-label="Alejar" className="px-2 py-1" onClick={() => setZoom((z) => Math.max(ZOOM_MIN, z - ZOOM_STEP))}>
+              <button type="button" aria-label="Alejar" className="px-2 py-1" onClick={() => setZoom(zoomOut)}>
                 <Minus className="size-3.5" aria-hidden="true" />
               </button>
               <button type="button" aria-label="Ajustar al ancho" title="Ajustar al ancho" className="px-2 py-1 font-mono text-xs tabular-nums" onClick={fit}>
-                {Math.round(zoom * 100)} %
+                {formatZoom(zoom)}
               </button>
-              <button type="button" aria-label="Acercar" className="px-2 py-1" onClick={() => setZoom((z) => Math.min(ZOOM_MAX, z + ZOOM_STEP))}>
+              <button type="button" aria-label="Acercar" className="px-2 py-1" onClick={() => setZoom(zoomIn)}>
                 <Plus className="size-3.5" aria-hidden="true" />
               </button>
             </div>

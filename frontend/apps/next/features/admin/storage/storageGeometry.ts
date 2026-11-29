@@ -79,9 +79,11 @@ export interface AreaDraft {
 /** Margen del lienzo en metros (para las cotas) y píxeles por metro a zoom 1 (prototipo). */
 export const CANVAS_MARGIN_M = 4
 export const PX_PER_M = 28
-export const ZOOM_MIN = 0.5
+/** Plantas de cientos de metros: hasta ~2 % para ver 1.000 m completos. */
+export const ZOOM_MIN = 0.02
 export const ZOOM_MAX = 2.5
-export const ZOOM_STEP = 0.25
+/** Los botones +/− multiplican (pasos útiles también a zoom bajo). */
+export const ZOOM_FACTOR = 1.25
 export const POLYGON_MAX_VERTICES = 50
 /** Límites técnicos del backend (contracts "Detalles de la implementación"). */
 export const MAX_SIZE_M = 1000
@@ -480,11 +482,62 @@ export function canvasExtent(areas: AreaDraft[]): { maxX: number; maxY: number }
   return { maxX, maxY }
 }
 
-/** Zoom "ajustar al ancho" del prototipo: entre 50 % y 125 %, en pasos de 5 %. */
+/** Zoom "ajustar al ancho": hasta 125 %; sin piso del 50 % (plantas grandes), en pasos de 5 % (de 0,1 % bajo el 10 %). */
 export function fitZoom(containerWidth: number, maxX: number): number {
   if (containerWidth <= 0) return 1
-  const raw = Math.floor((containerWidth / ((maxX + CANVAS_MARGIN_M) * PX_PER_M)) * 20) / 20
+  const exact = containerWidth / ((maxX + CANVAS_MARGIN_M) * PX_PER_M)
+  const raw = exact >= 0.1 ? Math.floor(exact * 20) / 20 : Math.floor(exact * 1000) / 1000
   return Math.max(ZOOM_MIN, Math.min(1.25, raw))
+}
+
+export function zoomIn(zoom: number): number {
+  return Math.min(ZOOM_MAX, zoom * ZOOM_FACTOR)
+}
+
+export function zoomOut(zoom: number): number {
+  return Math.max(ZOOM_MIN, zoom / ZOOM_FACTOR)
+}
+
+const zoomFormat = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 1 })
+
+/** "100 %"; bajo el 10 %, con un decimal ("3,5 %"). */
+export function formatZoom(zoom: number): string {
+  return zoom < 0.1 ? `${zoomFormat.format(Math.round(zoom * 1000) / 10)} %` : `${Math.round(zoom * 100)} %`
+}
+
+/** Escalones de la cuadrícula en metros. Las medidas y el arrastre siguen en 1 m. */
+const GRID_LADDER = [1, 5, 10, 50, 100, 500, 1000]
+const MIN_GRID_PX = 8
+const MIN_LABEL_PX = 40
+
+/**
+ * Cuadrícula adaptable: `minor` = el menor escalón que deja las líneas a ≥ 8 px;
+ * `major` = el siguiente (líneas marcadas); `label` = paso de las reglas (≥ 40 px, mínimo 5 m).
+ */
+export function gridSteps(zoom: number): { minor: number; major: number; label: number } {
+  const s = PX_PER_M * zoom
+  const found = GRID_LADDER.findIndex((step) => step * s >= MIN_GRID_PX)
+  const minorIndex = found === -1 ? GRID_LADDER.length - 1 : found
+  const minor = GRID_LADDER[minorIndex]
+  const major = GRID_LADDER[Math.min(minorIndex + 1, GRID_LADDER.length - 1)]
+  const label = GRID_LADDER.find((step) => step >= 5 && step * s >= MIN_LABEL_PX) ?? GRID_LADDER[GRID_LADDER.length - 1]
+  return { minor, major, label }
+}
+
+/**
+ * Desplazamiento automático al arrastrar cerca del borde del contenedor (o
+ * fuera de él, con el puntero capturado): px por cuadro, mayor cuanto más cerca.
+ */
+export function edgeScrollDelta(
+  point: { x: number; y: number },
+  rect: { left: number; top: number; right: number; bottom: number },
+  threshold = 32,
+  maxSpeed = 24
+): { dx: number; dy: number } {
+  const speed = (distance: number) => (distance >= threshold ? 0 : Math.ceil(maxSpeed * (1 - Math.max(0, distance) / threshold)))
+  const dx = point.x > rect.right - threshold ? speed(rect.right - point.x) : point.x < rect.left + threshold ? -speed(point.x - rect.left) : 0
+  const dy = point.y > rect.bottom - threshold ? speed(rect.bottom - point.y) : point.y < rect.top + threshold ? -speed(point.y - rect.top) : 0
+  return { dx, dy }
 }
 
 /** FR-004 / R3: enteros con 1 ≤ amarilla < roja ≤ 100. */

@@ -3,6 +3,12 @@ import {
   areaBounds,
   boundsOverlap,
   canvasExtent,
+  edgeScrollDelta,
+  formatZoom,
+  gridSteps,
+  zoomIn,
+  zoomOut,
+  ZOOM_MIN,
   dimensionChain,
   dividerRange,
   dividersOf,
@@ -286,5 +292,55 @@ describe('storageGeometry (spec 026 T011)', () => {
     expect(formatMeters(20000)).toBe('20.000')
     expect(formatMeters(5.4)).toBe('5,4')
     expect(formatMeters(Math.hypot(3, 3))).toBe('4,2')
+  })
+
+  describe('plantas grandes (cientos de metros)', () => {
+    test('la cuadrícula pasa a 5, 10, 50 o 100 m para no quedar a menos de 8 px; las reglas a ≥ 40 px', () => {
+      // A 100 % un metro son 28 px.
+      expect(gridSteps(1)).toEqual({ minor: 1, major: 5, label: 5 })
+      expect(gridSteps(0.25)).toEqual({ minor: 5, major: 10, label: 10 })
+      expect(gridSteps(0.05)).toEqual({ minor: 10, major: 50, label: 50 })
+      expect(gridSteps(0.02)).toEqual({ minor: 50, major: 100, label: 100 })
+      // Por debajo del mínimo (por si acaso): 50 m siguen a ≥ 8 px y la regla pasa a 500.
+      expect(gridSteps(0.008)).toEqual({ minor: 50, major: 100, label: 500 })
+      // Al acercar, la regla no baja de 5 m.
+      expect(gridSteps(2.5)).toEqual({ minor: 1, major: 5, label: 5 })
+    })
+
+    test('zoom mínimo bajo (≈2 %) y "ajustar al ancho" sin tope del 50 %', () => {
+      expect(ZOOM_MIN).toBe(0.02)
+      // Planta de 1.000 m en 1.000 px: 1000 / (1004 × 28) ≈ 3,6 %.
+      expect(fitZoom(1000, 1000)).toBe(0.035)
+      expect(fitZoom(100, 1000)).toBe(ZOOM_MIN)
+      expect(fitZoom(1000, 49)).toBe(0.65)
+    })
+
+    test('los botones +/− multiplican, con pasos útiles a zoom bajo, y respetan los límites', () => {
+      expect(zoomIn(1)).toBe(1.25)
+      expect(zoomOut(1)).toBe(0.8)
+      expect(zoomOut(0.025)).toBe(0.02)
+      expect(zoomOut(0.02)).toBe(0.02)
+      expect(zoomIn(2.4)).toBe(2.5)
+      expect(zoomIn(0.035)).toBeCloseTo(0.04375, 5)
+      expect(formatZoom(1)).toBe('100 %')
+      expect(formatZoom(0.035)).toBe('3,5 %')
+      expect(formatZoom(0.65)).toBe('65 %')
+    })
+
+    test('el lienzo crece con el área hasta 1.000 m (sin tope por lo visible)', () => {
+      const far = { shape: 'RECT', x: 300, y: 280, length: 20, width: 12 } as AreaDraft
+      expect(canvasExtent([far])).toEqual({ maxX: 326, maxY: 298 })
+    })
+
+    test('al arrastrar cerca del borde del contenedor se desplaza hacia ese lado', () => {
+      const rect = { left: 100, top: 50, right: 900, bottom: 650 }
+      expect(edgeScrollDelta({ x: 500, y: 300 }, rect)).toEqual({ dx: 0, dy: 0 })
+      const right = edgeScrollDelta({ x: 895, y: 300 }, rect)
+      expect(right.dx).toBeGreaterThan(0)
+      expect(right.dy).toBe(0)
+      expect(edgeScrollDelta({ x: 500, y: 52 }, rect).dy).toBeLessThan(0)
+      // Más allá del borde (con el puntero capturado) va a la velocidad máxima.
+      expect(edgeScrollDelta({ x: 1200, y: 300 }, rect).dx).toBe(edgeScrollDelta({ x: 950, y: 300 }, rect).dx)
+    })
   })
 })

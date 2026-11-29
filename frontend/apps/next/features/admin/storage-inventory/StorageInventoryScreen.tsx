@@ -23,7 +23,7 @@ import type { SearchPlacement, SpaceContents, StorageInventoryMap, StoragePlacem
 import { useRequireAuth } from 'app/provider/auth'
 import { FloorsPanel } from '../storage/FloorsPanel'
 import { StorageCanvas } from '../storage/StorageCanvas'
-import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, canvasExtent, fitZoom, leavesOf } from '../storage/storageGeometry'
+import { canvasExtent, fitZoom, formatZoom, leavesOf, zoomIn, zoomOut } from '../storage/storageGeometry'
 import type { CanvasTarget, DecorateLeaf, TargetModifiers } from '../storage/storageEditorTypes'
 import { InventorySearch } from './InventorySearch'
 import { LEVEL_BADGE, LEVEL_FILL, LEVEL_LABEL, formatPercent, formatQty, inventoryErrorText, unitText } from './inventoryFormat'
@@ -294,13 +294,13 @@ export function StorageInventoryScreen({ branchId }: { branchId: string }) {
                 </div>
               )}
               <div role="group" aria-label="Zoom" className="inline-flex items-center overflow-hidden rounded-lg border border-border">
-                <button type="button" aria-label="Alejar" className="px-2 py-1" onClick={() => setZoom((value) => Math.max(ZOOM_MIN, value - ZOOM_STEP))}>
+                <button type="button" aria-label="Alejar" className="px-2 py-1" onClick={() => setZoom(zoomOut)}>
                   <Minus className="size-3.5" aria-hidden="true" />
                 </button>
                 <button type="button" aria-label="Ajustar al ancho" title="Ajustar al ancho" className="px-2 py-1 font-mono text-xs tabular-nums" onClick={fit}>
-                  {Math.round(zoom * 100)} %
+                  {formatZoom(zoom)}
                 </button>
-                <button type="button" aria-label="Acercar" className="px-2 py-1" onClick={() => setZoom((value) => Math.min(ZOOM_MAX, value + ZOOM_STEP))}>
+                <button type="button" aria-label="Acercar" className="px-2 py-1" onClick={() => setZoom(zoomIn)}>
                   <Plus className="size-3.5" aria-hidden="true" />
                 </button>
               </div>
