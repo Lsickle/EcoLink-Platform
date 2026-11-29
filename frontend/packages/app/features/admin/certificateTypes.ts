@@ -93,8 +93,35 @@ export type CertificateItem = {
   treatment_summary?: CertificateTreatmentSummary | null
 }
 
-/** Spec 025 (contracts §10): resumen de tratamiento de un ítem. */
+/**
+ * Spec 028 (FR-012, contracts §3): de qué lote (agrupado o residuo) sale el
+ * ítem, cuánto necesita, cuánto tratado disponible tiene y cuánto falta. En
+ * un emitido `needed_kg` = lo comprometido y `available_kg` = null.
+ */
+export type CertificateLotNeed = {
+  lot_uuid: string | null
+  kind: 'GROUPED' | 'PER_WASTE' | null
+  name: string | null
+  needed_kg: string
+  available_kg: string | null
+  missing_kg: string
+  /**
+   * Clarification 19 (solo en emitidos): kilos respaldados como "emitido
+   * antes de Tratamientos" (migración); `0.000` si no hay.
+   */
+  legacy_kg?: string
+}
+
+/** Spec 025 (contracts §10) + spec 028 (contracts §3): resumen de tratamiento de un ítem. */
 export type CertificateTreatmentSummary = {
+  /**
+   * Spec 028: solo para el gestor emisor y el staff; vacío para generador,
+   * Subgestor y matriz (el disponible de un agrupado suma kilos de otros
+   * generadores, SC-005). Opcional: ausente en respuestas anteriores a la 028.
+   */
+  lots?: CertificateLotNeed[]
+  /** Spec 028 (FR-008): el disponible alcanza en todos sus lotes. */
+  ready?: boolean
   /** Primera fecha de inicio (`YYYY-MM-DD`). */
   treated_from: string | null
   /** Última fecha de fin (`YYYY-MM-DD`). */
@@ -103,9 +130,9 @@ export type CertificateTreatmentSummary = {
   methods: string[]
   /** Solo para el gestor emisor y el staff; vacío para generador, Subgestor y matriz. */
   executions: Array<{ uuid: string; code: string | null }>
-  /** Lo que falta por tratar (distribuido − tratado − cerrado). */
+  /** Spec 028: lo que falta (alias de la 025). */
   balance_kg: string
-  /** Saldo en 0: tratado o cerrado por saldo. */
+  /** Spec 028: alias de `ready`. */
   is_treated: boolean
 }
 
@@ -210,6 +237,8 @@ export type CertificateRow = {
   issued_at: string | null
   expires_at: string | null
   perspective: CertificatePerspective
+  /** Spec 028 (FR-012): solo en `drafts`, el borrador ya se puede emitir. */
+  ready_to_issue?: boolean
 }
 
 export type CertificateInboxPage = {
@@ -228,6 +257,10 @@ export type CertificateInboxPage = {
     perspective?: CertificateInboxPerspective
     /** Todas las perspectivas del actor, la principal primero. */
     perspectives?: CertificateInboxPerspective[]
+    /** Spec 028 (B6): con `ready_to_issue=1`, cuántos borradores recientes se evalúan como máximo. */
+    ready_to_issue_limit?: number
+    /** Spec 028 (B6): hay más borradores que el límite; el filtro no los evaluó todos. */
+    ready_to_issue_truncated?: boolean
   }
 }
 
@@ -272,7 +305,12 @@ export type CertificateInboxFilters = {
 }
 
 /** §1: sin `tab`, el backend usa la primera pestaña de la perspectiva del actor. */
-export type ListCertificatesParams = { tab?: CertificateTab; page?: number } & CertificateInboxFilters
+export type ListCertificatesParams = {
+  tab?: CertificateTab
+  page?: number
+  /** Spec 028 (FR-012): solo en `drafts`, los listos para emitir (`ready_to_issue=1`). */
+  ready_to_issue?: boolean
+} & CertificateInboxFilters
 
 /** §3: ítem editable del borrador. */
 export type CertificateDraftItemInput = {
@@ -316,6 +354,8 @@ export type CertificateRejection = {
   item_errors?: CertificateItemErrors
   /** Spec 025: solo en 422 `TREATMENT_PENDING`, los residuos sin tratar con su saldo. */
   pending?: CertificatePendingTreatment[]
+  /** Spec 028 (FR-008): solo en 422 `TREATMENT_PENDING`, los lotes que no alcanzan. */
+  missing?: CertificateLotNeed[]
 }
 
 /** §5 y §8: binario y su nombre (Content-Disposition). */

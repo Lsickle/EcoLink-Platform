@@ -8,8 +8,10 @@ use App\Jobs\PrepareCertificates;
 use App\Jobs\PrepareWeightDistribution;
 use App\Models\Certificate;
 use App\Models\User;
+use App\Models\WasteQuantityEvent;
 use App\Models\WeightDistribution;
 use App\Models\WeightDistributionStatus;
+use App\Services\Quantities\WasteQuantityLedger;
 use App\Services\SecurityEventLogger;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
@@ -48,9 +50,6 @@ class WeightDistributionService
 
     /** Spec 021 (FR-022, ECO-441): respalda un certificado emitido vigente. */
     public const CERTIFIED = 'CERTIFIED';
-
-    /** Spec 025 (FR-013, contracts §11): alguna línea tiene tratamientos. */
-    public const TREATMENT_EXISTS = 'TREATMENT_EXISTS';
 
     /** FR-007: kg no negativos con hasta 3 decimales (15 enteros: NUMERIC(18,3)). */
     private const CELL_PATTERN = '/^\d{1,15}(\.\d{1,3})?$/';
@@ -225,6 +224,9 @@ class WeightDistributionService
                 'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
+            // Spec 028 (FR-021): la distribuida de sus residuos.
+            WasteQuantityLedger::onDistributionChanged($confirmed, WasteQuantityEvent::SOURCE_DISTRIBUTION_CONFIRM, $actor);
+
             // Spec 021 (R2): los borradores de certificado se preparan en cola, después del commit.
             PrepareCertificates::dispatchAfterCommit($confirmed->id, $actor->id);
 
@@ -281,7 +283,8 @@ class WeightDistributionService
             // una emisión que confirmó mientras se esperaba se ve aquí.
             self::lockCertificatesUsing($locked);
             self::assertNotCertified($locked);
-            self::assertWithoutTreatments($locked);
+            // Spec 028 (FR-014): los tratamientos ya no dependen de la distribución;
+            // se anula aunque haya tratamientos, si no hay certificados emitidos vigentes.
 
             $annulled = WeightDistributionWorkflowService::transition($locked, $actor, WeightDistributionStatus::ANNULLED, [
                 'annulled_at' => now(),
@@ -299,6 +302,8 @@ class WeightDistributionService
             ]);
 
             self::discardCertificateDrafts($annulled, $actor, $context);
+            // Spec 028 (FR-021): la distribuida de sus residuos vuelve a vacía.
+            WasteQuantityLedger::onDistributionChanged($annulled, WasteQuantityEvent::SOURCE_DISTRIBUTION_ANNUL, $actor);
 
             PrepareWeightDistribution::dispatchAfterCommit($annulled->unload_reception_id, $actor->id);
 
@@ -321,39 +326,6 @@ class WeightDistributionService
                 'La distribución respalda un certificado emitido vigente. Primero revoque el certificado.',
             );
         }
-    }
-
-    /**
-     * Spec 025 (FR-013, contracts §11, research R4): no se anula mientras
-     * alguna línea tenga un tratamiento no anulado (pendiente, en proceso o
-     * finalizado) o un cierre de saldo. El trigger
-     * `weight_distributions_with_treatments` es la defensa en profundidad. Un
-     * tratamiento que se crea a la vez toma la distribución `FOR SHARE`
-     * (`TreatmentBalance::lockLines()`) y espera a esta anulación, que la
-     * tiene `FOR UPDATE`; después ve la línea anulada y responde
-     * `LINE_NOT_PENDING`.
-     */
-    private static function assertWithoutTreatments(WeightDistribution $distribution): void
-    {
-        if (self::hasTreatments($distribution)) {
-            throw CodedUnprocessable::because(
-                self::TREATMENT_EXISTS, 'weight_distribution',
-                'La distribución tiene tratamientos registrados (en proceso, finalizados o con saldo cerrado) sobre sus residuos y no se puede anular.',
-            );
-        }
-    }
-
-    /** Spec 025 (FR-013): si alguna línea tiene tratamientos o saldo cerrado (`permissions.annul`). */
-    public static function hasTreatments(WeightDistribution $distribution): bool
-    {
-        $lineIds = DB::table('weight_distribution_lines')->where('weight_distribution_id', $distribution->id)->select('id');
-
-        return DB::table('waste_treatment_execution_inputs as i')
-            ->join('waste_treatment_executions as e', 'e.id', '=', 'i.waste_treatment_execution_id')
-            ->whereIn('i.weight_distribution_line_id', $lineIds)
-            ->whereNull('e.cancelled_at')
-            ->exists()
-            || DB::table('waste_treatment_balance_closures')->whereIn('weight_distribution_line_id', $lineIds)->exists();
     }
 
     /** Spec 021 (FR-022): si respalda un certificado emitido vigente (`permissions.annul`). */

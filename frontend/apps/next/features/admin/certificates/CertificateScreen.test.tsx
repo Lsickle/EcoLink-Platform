@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError, NotFoundError } from 'app/lib/api-client'
 import { CertificateScreen } from './CertificateScreen'
-import { NO_PERMISSIONS, certificateDetail, certificateItem, issuedCertificate, thirdPartyCertificate, treatmentSummary } from './certificateTestFixtures'
+import { NO_PERMISSIONS, certificateDetail, certificateItem, issuedCertificate, lotNeed, thirdPartyCertificate, treatmentSummary } from './certificateTestFixtures'
 
 const getMock = vi.fn()
 const saveMock = vi.fn()
@@ -173,6 +173,67 @@ describe('CertificateScreen (T021)', () => {
     ])
     expect(within(alert).getByRole('link', { name: 'Ir a Pendientes de tratar' })).toHaveAttribute('href', '/admin/treatments/pending')
     expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  // Spec 028 (T020, FR-008, contracts §3): el mensaje usa `missing[]` por lote.
+  test('spec 028 FR-008 422 TREATMENT_PENDING con missing: lista cada lote con necesario, disponible y faltante', async () => {
+    getMock.mockResolvedValue(complete)
+    issueMock.mockRejectedValue(
+      new ApiValidationError(
+        'x',
+        { items: ['Para emitir, lo tratado y aún no certificado debe alcanzar la cantidad de cada residuo del certificado.'] },
+        {
+          code: 'TREATMENT_PENDING',
+          missing: [{ lot_uuid: 'lot-g1', kind: 'GROUPED', name: 'Agrupado Incineración · MDE-2026-000001', needed_kg: '700.000', available_kg: '500.000', missing_kg: '200.000' }],
+          pending: [{ item_id: 1, waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '200.000' }],
+        }
+      )
+    )
+    render(<CertificateScreen uuid="cer-1" />)
+    await openSignDialogAndSign()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('No se puede emitir: lo tratado y aún no certificado no alcanza.')
+    const list = within(alert).getByRole('list', { name: 'Lo que falta para emitir' })
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Agrupado Incineración · MDE-2026-000001: necesita 700 kg, disponible 500 kg, faltan 200 kg',
+    ])
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  test('spec 028 TREATMENT_PENDING por método faltante (missing vacío, saldo 0): mensaje del servidor, sin "sin tratar" ni "saldo 0 kg"', async () => {
+    getMock.mockResolvedValue(complete)
+    issueMock.mockRejectedValue(
+      new ApiValidationError(
+        'x',
+        { items: ['Para emitir, los tratamientos del residuo deben registrar el método aplicado.'] },
+        {
+          code: 'TREATMENT_PENDING',
+          missing: [],
+          pending: [{ item_id: 1, waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '0.000' }],
+        }
+      )
+    )
+    render(<CertificateScreen uuid="cer-1" />)
+    await openSignDialogAndSign()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('No se puede emitir: Para emitir, los tratamientos del residuo deben registrar el método aplicado.')
+    expect(alert).not.toHaveTextContent('hay residuos sin tratar')
+    const list = within(alert).getByRole('list', { name: 'Residuos sin método aplicado' })
+    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Aceite usado · Generador Andes'])
+    expect(within(alert).queryByRole('link', { name: 'Ir a Pendientes de tratar' })).not.toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveAttribute('data-highlighted', 'true')
+  })
+
+  test('spec 028 US3 con lotes sin disponible, junto al botón se explica qué falta (el servidor decide al emitir)', async () => {
+    getMock.mockResolvedValue(
+      certificateDetail({
+        items: [certificateItem({ treatment_summary: treatmentSummary({ ready: false, is_treated: false, balance_kg: '200.000', lots: [lotNeed()] }) })],
+      })
+    )
+    render(<CertificateScreen uuid="cer-1" />)
+    const button = await screen.findByRole('button', { name: 'Firmar y emitir…' })
+    expect(button).toBeEnabled()
+    expect(button).toHaveAccessibleDescription('Aún no alcanza lo tratado: Agrupado Incineración · MDE-2026-000001 necesita 700 kg y tiene 500 kg disponibles (faltan 200 kg).')
   })
 
   // Hallazgo del code review: cada pendiente trae `item_id`; se empareja por él antes que por el residuo.

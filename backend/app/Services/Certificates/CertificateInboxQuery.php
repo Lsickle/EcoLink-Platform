@@ -42,8 +42,8 @@ use Illuminate\Support\Facades\DB;
  * vacía; una desconocida la rechaza el controlador (422). Los filtros
  * (`generator_id`, `branch_id`, `service_request_id`,
  * `service_request_code`, `waste_id`, `from`/`to` por `issued_at`, en
- * `drafts` por `created_at`, días de Colombia) aplican a la lista y a los
- * conteos.
+ * `drafts` por `created_at`, días de Colombia; spec 028: `ready_to_issue`,
+ * solo en `drafts`) aplican a la lista y a los conteos.
  *
  * @phpstan-type InboxFilters array{generator_id?: int, branch_id?: int, service_request_id?: int, service_request_code?: string, waste_id?: int, from?: string, to?: string}
  */
@@ -62,7 +62,17 @@ final class CertificateInboxQuery
 
     public const TABS = ['drafts', 'issued', 'correction', 'revoked', 'to_enable', 'retained', 'enabled', 'available', 'third_party'];
 
-    public const FILTERS = ['generator_id', 'branch_id', 'service_request_id', 'service_request_code', 'waste_id', 'from', 'to'];
+    /**
+     * Spec 028 (B6): el filtro `ready_to_issue` simula la emisión de, como
+     * máximo, este número de borradores (los más recientes de la pestaña);
+     * la respuesta indica si se cortó (`meta.ready_to_issue_truncated`).
+     */
+    public const READY_TO_ISSUE_LIMIT = 200;
+
+    /** Para los tests; en producción es `READY_TO_ISSUE_LIMIT`. */
+    public static int $readyToIssueLimit = self::READY_TO_ISSUE_LIMIT;
+
+    public const FILTERS = ['generator_id', 'branch_id', 'service_request_id', 'service_request_code', 'waste_id', 'from', 'to', 'ready_to_issue'];
 
     /**
      * Contracts §1 (`meta.perspectives`): todas las perspectivas del actor,
@@ -301,5 +311,24 @@ final class CertificateInboxQuery
         if (isset($filters['to'])) {
             $query->where($column, '<', Carbon::createFromFormat('!Y-m-d', $filters['to'], $timezone)->addDay()->utc());
         }
+
+        // Spec 028 (FR-012, contracts §3, B6): borradores que hoy se pueden
+        // emitir, entre los más recientes de la pestaña (hasta el límite).
+        if (filter_var($filters['ready_to_issue'] ?? false, FILTER_VALIDATE_BOOLEAN) && $tab === 'drafts') {
+            $candidates = self::order((clone $query)->select('certificates.id'))->limit(self::$readyToIssueLimit)->pluck('certificates.id')->all();
+            $query->whereIn('certificates.id', CertificateLotAvailability::readyCertificateIds($candidates));
+        }
+    }
+
+    /**
+     * B6: si el filtro `ready_to_issue` de la pestaña dejó borradores sin
+     * evaluar (más que el límite).
+     *
+     * @param  list<string>  $perspectives
+     * @param  InboxFilters  $filters
+     */
+    public static function readyToIssueTruncated(User $actor, array $perspectives, array $filters): bool
+    {
+        return self::tab($actor, $perspectives, 'drafts', array_diff_key($filters, ['ready_to_issue' => true]))->count() > self::$readyToIssueLimit;
     }
 }

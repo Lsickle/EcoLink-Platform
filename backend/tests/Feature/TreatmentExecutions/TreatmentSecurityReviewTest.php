@@ -2,6 +2,7 @@
 
 use App\Models\Branch;
 use App\Models\File;
+use App\Models\ReceivedLot;
 use App\Models\User;
 use App\Models\WasteTreatmentExecution;
 use App\Models\WasteTreatmentExecutionInput;
@@ -26,7 +27,8 @@ beforeEach(function () {
     Storage::fake(config('filesystems.default'));
     $this->t = TreatmentScenario::make($this);
     $this->c = $this->t->c;
-    $this->l = $this->t->lines;
+    // Spec 028 (research R3): tratamientos sobre lotes recibidos (`lot_uuid`).
+    $this->l = $this->t->lots;
     $this->day = fn (int $days) => Carbon::now('America/Bogota')->subDays($days)->toDateString();
 });
 
@@ -35,7 +37,7 @@ function trt25SrCreate($test, array $lineKeys, string $key = 'A', array $overrid
     return $test->actingAs($test->c->gestorOperations)->postJson('/api/admin/treatment-executions', [
         'branch_id' => $test->c->plant->id,
         'treatment_id' => ($key === 'A' ? $test->c->treatmentA : $test->c->treatmentB)->id,
-        'line_ids' => array_map(fn ($lineKey) => $test->l[$lineKey]->id, $lineKeys),
+        'lot_uuids' => array_map(fn ($lineKey) => $test->l[$lineKey]->uuid, $lineKeys),
         'started_on' => ($test->day)(1),
         ...$overrides,
     ])->assertCreated()->json('data.uuid');
@@ -159,50 +161,48 @@ test('spec 025 M3: la base exige coherencia de organización, sede y habilitaci�
         ->toThrow(QueryException::class, 'no cambian');
 });
 
-test('spec 025 M3: una entrada exige que la línea sea del mismo gestor y de una recepción PLATFORM', function () {
+test('spec 025 M3 spec 028: una entrada exige que el lote sea del mismo gestor y de una recepción PLATFORM cerrada', function () {
     $gestor2Execution = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['gestor2A'], $this->c->gestor2Admin)->create();
     expect(fn () => DB::transaction(fn () => WasteTreatmentExecutionInput::factory()->create([
-        'waste_treatment_execution_id' => $gestor2Execution->id, 'weight_distribution_line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '1',
+        'waste_treatment_execution_id' => $gestor2Execution->id, 'received_lot_id' => $this->l['w1Partial']->id, 'quantity_kg' => '1',
     ])))->toThrow(QueryException::class, 'del mismo gestor');
 
+    // Spec 028 (R1): una recepción EXTERNAL no tiene lotes recibidos.
     $external = $this->c->externalCase();
-    $externalExecution = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['externalA'])->create();
-    expect(fn () => DB::transaction(fn () => WasteTreatmentExecutionInput::factory()->create([
-        'waste_treatment_execution_id' => $externalExecution->id, 'weight_distribution_line_id' => $external['distribution']->lines()->value('id'), 'quantity_kg' => '1',
-    ])))->toThrow(QueryException::class, 'PLATFORM');
+    expect(ReceivedLot::query()->whereIn('unload_reception_group_id', $external['reception']->groups()->pluck('id'))->exists())->toBeFalse();
 });
 
-test('spec 025 M3: el cierre exige la línea del gestor que cierra y un tratamiento finalizado suyo', function () {
+test('spec 025 M3: el cierre exige el lote del gestor que cierra y un tratamiento finalizado suyo', function () {
     $this->t->treat('A', [$this->l['w1Partial']->id => '10.000'], ($this->day)(1), ($this->day)(0));
 
     expect(fn () => DB::transaction(fn () => DB::table('waste_treatment_balance_closures')->insert([
-        'uuid' => (string) Str::uuid(), 'weight_distribution_line_id' => $this->l['w1Partial']->id, 'organization_id' => $this->c->gestor2->id,
+        'uuid' => (string) Str::uuid(), 'received_lot_id' => $this->l['w1Partial']->id, 'organization_id' => $this->c->gestor2->id,
         'quantity_kg' => '1.000', 'justification' => 'x', 'closed_by' => $this->c->gestor2Admin->id, 'created_at' => now(),
     ])))->toThrow(QueryException::class, 'del mismo gestor');
 });
 
 // --- B1 / B2 ----------------------------------------------------------------
 
-test('spec 025 B1: líneas ajenas no se bloquean (FOR UPDATE) y responden LINE_NOT_PENDING', function () {
+test('spec 025 B1 spec 028: lotes ajenos no bloquean su grupo (FOR UPDATE) y responden LINE_NOT_PENDING', function () {
     $locks = [];
     DB::listen(function ($query) use (&$locks) {
-        if (str_contains($query->sql, 'for update') && str_contains($query->sql, 'weight_distribution_lines')) {
+        if (str_contains($query->sql, 'for update') && str_contains($query->sql, 'reception_group_handlings')) {
             $locks[] = $query->bindings;
         }
     });
 
     $this->actingAs($this->c->gestorOperations)->postJson('/api/admin/treatment-executions', [
-        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'line_ids' => [$this->l['gestor2']->id],
+        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'lot_uuids' => [$this->l['gestor2']->uuid],
     ])->assertUnprocessable()->assertJsonPath('code', 'LINE_NOT_PENDING');
 
-    expect(collect($locks)->flatten()->contains($this->l['gestor2']->id))->toBeFalse();
+    expect($locks)->toBe([]);
 });
 
 test('spec 025 B2: no se registra en una sede inactiva o borrada aunque la habilitación siga activa', function (string $case) {
     $case === 'inactiva' ? $this->c->plant->forceFill(['is_active' => false])->save() : $this->c->plant->delete();
 
     $this->actingAs($this->c->gestorOperations)->postJson('/api/admin/treatment-executions', [
-        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'line_ids' => [$this->l['w1Partial']->id],
+        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'lot_uuids' => [$this->l['w1Partial']->uuid],
     ])->assertUnprocessable()->assertJsonPath('code', 'TREATMENT_NOT_ENABLED');
 })->with(['inactiva', 'borrada']);
 

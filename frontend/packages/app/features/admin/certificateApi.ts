@@ -9,7 +9,7 @@
 //
 // Errores (api-client.ts): 422 con `code` -> `ApiValidationError`
 // (`NOT_DRAFT`, `UNKNOWN_ITEM`, `INCOMPLETE_DATES` con `items`,
-// `TREATMENT_PENDING` con `pending` (spec 025),
+// `TREATMENT_PENDING` con `pending` (spec 025) y `missing` por lote (spec 028),
 // `INVALID_SIGNATURE`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`, `EXPIRED`);
 // 422 sin código con `errors["items.N.campo"]`; 409 -> `ConflictError`
 // (`CERTIFICATE_CHANGED`); 403 -> `ForbiddenError`; 404 -> `NotFoundError`;
@@ -29,6 +29,7 @@ import type {
   CertificateFilterOptions,
   CertificateInboxPage,
   CertificateItemErrors,
+  CertificateLotNeed,
   CertificateNoteParams,
   CertificatePendingTreatment,
   CertificateRejection,
@@ -125,12 +126,15 @@ export function certificateRejectionOf(error: unknown): CertificateRejection | n
     const itemErrors = certificateItemErrorsOf(error)
     // Spec 025 (FR-011, contracts §10): residuos sin tratar con su saldo.
     const pending = code === 'TREATMENT_PENDING' ? (Array.isArray(error.body?.pending) ? (error.body.pending as CertificatePendingTreatment[]) : []) : null
+    // Spec 028 (FR-008, contracts §3): lotes sin disponible suficiente.
+    const missing = code === 'TREATMENT_PENDING' ? (Array.isArray(error.body?.missing) ? (error.body.missing as CertificateLotNeed[]) : []) : null
     return {
       status: 422,
       code,
       message: Object.values(error.errors)[0]?.[0] ?? error.message,
       ...(incompleteItems ? { incomplete_items: incompleteItems } : {}),
       ...(pending ? { pending } : {}),
+      ...(missing ? { missing } : {}),
       ...(Object.keys(itemErrors).length > 0 ? { item_errors: itemErrors } : {}),
     }
   }
@@ -150,8 +154,9 @@ export function certificateRejectionOf(error: unknown): CertificateRejection | n
 export async function listCertificates(params: ListCertificatesParams): Promise<CertificateInboxPage> {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === null || value === '') continue
-    search.set(key, String(value))
+    // Spec 028: `ready_to_issue` viaja como 1 y solo si es true.
+    if (value === undefined || value === null || value === '' || value === false) continue
+    search.set(key, value === true ? '1' : String(value))
   }
   return apiFetch<CertificateInboxPage>(`${BASE}?${search.toString()}`)
 }

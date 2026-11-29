@@ -232,5 +232,10 @@ class DatabaseSeeder extends Seeder
         // Spec 022 (T004, data-model §3): catálogo de tipos de aviso de la
         // bandeja de notificaciones. Se corre al desplegar.
         $this->call(NotificationEventSeeder::class);
+
+        // Spec 028 (T015, research R5, FR-018): resumen de cantidades por
+        // etapa de los residuos y lotes existentes (idempotente). Al final:
+        // lee los datos de todos los módulos.
+        $this->call(WasteQuantityBackfillSeeder::class);
     }
 }

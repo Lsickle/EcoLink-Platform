@@ -44,6 +44,8 @@ export type EditorItem = {
   actual_volume_m3: number | null
   /** Spec 014 (US5): "Incluido en sitio a solicitud del Generador". */
   added_on_site?: boolean
+  /** Spec 028 (Clarification 21): el backend permite corregir la cargada de este ítem. */
+  can_correct_loaded?: boolean
 }
 
 /**
@@ -416,6 +418,7 @@ export function stopsFromDetail(detail: CollectionRouteDetail): EditorStop[] {
         actual_weight_kg: item.actual_weight_kg,
         actual_volume_m3: item.actual_volume_m3,
         ...(item.added_on_site ? { added_on_site: true } : {}),
+        ...(item.can_correct_loaded ? { can_correct_loaded: true } : {}),
       })),
     }
   })

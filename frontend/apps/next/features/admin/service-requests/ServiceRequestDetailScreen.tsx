@@ -31,6 +31,7 @@ import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { useAuth, useRequireAuth } from 'app/provider/auth'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { ServiceRequestCollectionsBlock, SCHEDULING_STATUS_LABEL } from './ServiceRequestCollectionsBlock'
+import { ServiceRequestQuantitiesBlock } from './ServiceRequestQuantitiesBlock'
 import { SERVICE_REQUEST_ITEM_TREATMENT_LABEL } from 'app/features/admin/treatmentExecutionsTypes'
 import { formatDate as formatPlainDate } from '../certificates/certificateFormat'
 
@@ -91,6 +92,8 @@ const TREATMENT_STATUS_BADGE_CLASS: Record<string, string> = {
   PENDING: '',
   IN_PROGRESS: 'border-sky-600 text-sky-800 dark:text-sky-300',
   TREATED: 'border-emerald-600 text-emerald-800 dark:text-emerald-300',
+  // Spec 028 (FR-015, R6).
+  CERTIFIED: 'border-emerald-700 bg-emerald-600/10 text-emerald-900 dark:text-emerald-200',
 }
 
 function TreatmentStatusCell({ item }: { item: AdminServiceRequestItem }) {
@@ -722,6 +725,25 @@ export function ServiceRequestDetailScreen({ serviceRequestId }: { serviceReques
           </div>
         </CardContent>
       </Card>
+
+      {/* Spec 028 (T021, US7, FR-019–FR-025): resumen de cantidades por etapa, historial y corrección. */}
+      <ServiceRequestQuantitiesBlock
+        items={detail.items.filter(isFullServiceRequestItem)}
+        onItemUpdated={(itemId, updated) =>
+          setDetail((previous) =>
+            previous
+              ? {
+                  ...previous,
+                  items: previous.items.map((candidate) =>
+                    candidate.id === itemId && isFullServiceRequestItem(candidate)
+                      ? { ...candidate, quantities: updated.quantities, can_correct: updated.can_correct }
+                      : candidate
+                  ),
+                }
+              : previous
+          )
+        }
+      />
 
       {/* Spec 011 (FR-002): rechazar exige motivo (3–2000 caracteres). */}
       <Dialog

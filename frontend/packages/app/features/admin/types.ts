@@ -1,3 +1,5 @@
+import type { CorrectableQuantityStage, WasteQuantities } from './receivedLotsTypes'
+
 // Shapes espejo del contrato de /api/admin/* (backend RBAC ya cerrado,
 // 151 tests Pest, 2 pasadas de revisión de seguridad -- ver resumen del
 // lote RBAC). No inventar campos que la API no documenta.
@@ -3109,9 +3111,17 @@ export type AdminServiceRequestItem = {
   // el generador y el Subgestor (sin evidencias ni observaciones del gestor).
   // Null si aún no hay distribución confirmada o si lo trata otro gestor
   // (Clarification 15); la pantalla muestra "—".
-  treatment_status?: 'PENDING' | 'IN_PROGRESS' | 'TREATED' | null
+  // Spec 028 (FR-015, R6): suma `CERTIFIED`.
+  treatment_status?: 'PENDING' | 'IN_PROGRESS' | 'TREATED' | 'CERTIFIED' | null
   treated_from?: string | null
   treated_until?: string | null
+  // Spec 028 (FR-019, FR-024, FR-025, contracts §5): resumen de cantidades
+  // por etapa (solo las claves que ve el actor; `null` = aún no ocurre) y
+  // las etapas que el actor puede corregir a mano.
+  quantities?: WasteQuantities
+  can_correct?: CorrectableQuantityStage[]
+  // Spec 028 (Clarification 13): GROUPED si alguna parte está en un agrupado; null sin lote.
+  lot_kind?: 'GROUPED' | 'PER_WASTE' | null
 }
 
 // Hallazgo Media (especialista-seguridad, revisión de

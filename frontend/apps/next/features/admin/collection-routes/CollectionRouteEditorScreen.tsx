@@ -55,6 +55,7 @@ import { CheckpointVoidDialog } from './CheckpointVoidDialog'
 import { ReassignResourcesDialog } from './ReassignResourcesDialog'
 import { RouteSegmentsCard } from './RouteSegmentsCard'
 import { TransferStopsDialog } from './TransferStopsDialog'
+import { LoadedCorrectionDialog } from './LoadedCorrectionDialog'
 import { CorrectQuantitiesDialog } from './CorrectQuantitiesDialog'
 import { ManifestSigningDialog } from '../manifest-loads/ManifestSigningDialog'
 import { manifestStatusLabel } from '../manifest-loads/manifestFormat'
@@ -263,6 +264,8 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
   // Spec 013: firma del manifiesto, corrección de cantidades y bloqueo RN-193.
   const [signingManifestId, setSigningManifestId] = useState<number | null>(null)
   const [correction, setCorrection] = useState<EditorPickupStop | null>(null)
+  const [loadedCorrection, setLoadedCorrection] = useState<EditorPickupStop | null>(null)
+  const [loadedNotice, setLoadedNotice] = useState<string | null>(null)
   const [missingManifests, setMissingManifests] = useState<{ message: string; list: MissingManifest[] } | null>(null)
   const [issuedManifest, setIssuedManifest] = useState<{ id: number; manifest_number: string } | null>(null)
   // Spec 014: salida bloqueada por el manifiesto sin firmar (FR-008), anulación
@@ -902,6 +905,15 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
       )}
       {crewBlock && <CrewAccountBlock rejection={crewBlock} />}
       {crewMissing && !crewBlock && <MissingCrewNotice missing={missingCrew} />}
+      {/* Spec 028 (Clarification 21): resultado de "Corregir cargada". */}
+      {loadedNotice && (
+        <div role="status" aria-label="Cargada corregida" className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+          <span>{loadedNotice}</span>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setLoadedNotice(null)}>
+            Cerrar
+          </Button>
+        </div>
+      )}
       {issuedManifest && (
         <div role="status" aria-label="Manifiesto generado" className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
           <span>{`Se generó el manifiesto ${issuedManifest.manifest_number}. Falta firmarlo.`}</span>
@@ -1231,6 +1243,15 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             onSignManifest={(stop) => stop.manifest_load && setSigningManifestId(stop.manifest_load.id)}
             onCorrectQuantities={canUpdate ? (stop) => setCorrection(stop) : undefined}
             onGenerateManifest={canUpdate ? (stop) => void issueManifest(stop.stop_id) : undefined}
+            // Spec 028 (Clarification 21): el botón sale solo con `can_correct_loaded` en algún ítem.
+            onCorrectLoaded={
+              !crewReadOnly
+                ? (stop) => {
+                    setLoadedNotice(null)
+                    setLoadedCorrection(stop)
+                  }
+                : undefined
+            }
             onArrive={executing ? arriveAt : undefined}
             onDepart={executing ? departFrom : undefined}
             onVoidCheckpoint={
@@ -1665,6 +1686,18 @@ export function CollectionRouteEditorScreen({ routeId }: { routeId: string }) {
             setWithdrawTarget(null)
             applyRoute(updated)
             setNotices(['Residuo adicional retirado del punto.'])
+          }}
+        />
+      )}
+
+      {loadedCorrection && (
+        <LoadedCorrectionDialog
+          routeId={current.id}
+          stop={loadedCorrection}
+          onClose={() => setLoadedCorrection(null)}
+          onDone={(message) => {
+            setLoadedCorrection(null)
+            setLoadedNotice(message)
           }}
         />
       )}

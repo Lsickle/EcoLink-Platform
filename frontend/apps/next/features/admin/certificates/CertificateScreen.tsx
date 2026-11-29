@@ -15,7 +15,7 @@ import {
   issueCertificate,
   revokeCertificate,
 } from 'app/features/admin/certificateApi'
-import type { CertificateDetail, CertificatePendingTreatment, CertificateTimelineEvent } from 'app/features/admin/certificateTypes'
+import type { CertificateDetail, CertificateLotNeed, CertificatePendingTreatment, CertificateTimelineEvent } from 'app/features/admin/certificateTypes'
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { InfoField } from '../conciliations/ConciliationComparison'
@@ -28,7 +28,11 @@ import {
   CERTIFICATE_TIMELINE_LABEL,
   certificateHref,
   formatDate,
+  TREATMENT_PENDING_LOTS_MESSAGE,
   incompleteItemsMessage,
+  issueBlockerText,
+  missingItemIds,
+  missingLotText,
   pendingItemIds,
   pendingTreatmentText,
 } from './certificateFormat'
@@ -39,6 +43,7 @@ const NOT_FOUND_MESSAGE = 'No se encontró el certificado o no tiene acceso a é
 const NOT_DRAFT_MESSAGE = 'El certificado ya no es un borrador. Se cargó la versión vigente en solo lectura.'
 // Spec 025 (T016, FR-011, contracts §10).
 const TREATMENT_PENDING_MESSAGE = 'No se puede emitir: hay residuos sin tratar.'
+
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, espere un momento.'
 const FORBIDDEN_MESSAGE = 'No tiene permiso para realizar esta acción.'
 // T034 (contracts §7).
@@ -138,6 +143,10 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const [certificate, setCertificate] = useState<CertificateDetail | null>(null)
   const [highlightedIds, setHighlightedIds] = useState<number[]>([])
   const [pendingTreatments, setPendingTreatments] = useState<CertificatePendingTreatment[] | null>(null)
+  // Spec 028 (FR-008): lotes sin disponible suficiente del 422 `TREATMENT_PENDING`.
+  const [missingLots, setMissingLots] = useState<CertificateLotNeed[]>([])
+  // Spec 028: `TREATMENT_PENDING` sin lotes faltantes y con saldo 0 = falta el método aplicado.
+  const [missingMethodMessage, setMissingMethodMessage] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -153,6 +162,8 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
     setCertificate(detail)
     setHighlightedIds([])
     setPendingTreatments(null)
+    setMissingLots([])
+    setMissingMethodMessage(null)
   }, [])
 
   const load = useCallback(async () => {
@@ -183,6 +194,7 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const isRevoked = current.status.code === 'REVOKED'
   const canSign = isDraft && current.permissions.sign
   const title = current.certificate_code ?? 'Borrador'
+  const issueBlocker = isDraft ? issueBlockerText(current.items) : null
 
   function namesOf(ids: number[]): string {
     return current.items
@@ -209,9 +221,13 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
     }
     if (rejection?.code === 'TREATMENT_PENDING') {
       const pending = rejection.pending ?? []
+      const missing = rejection.missing ?? []
       setSigning(false)
-      setHighlightedIds(pendingItemIds(current.items, pending))
+      setHighlightedIds(Array.from(new Set([...pendingItemIds(current.items, pending), ...missingItemIds(current.items, missing)])))
       setPendingTreatments(pending)
+      setMissingLots(missing)
+      const onlyMethod = missing.length === 0 && pending.length > 0 && pending.every((entry) => Number(entry.balance_kg) === 0)
+      setMissingMethodMessage(onlyMethod ? rejection.message : null)
       setActionError(null)
       return true
     }
@@ -231,6 +247,8 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
     setActionError(null)
     setNotice(null)
     setPendingTreatments(null)
+    setMissingLots([])
+    setMissingMethodMessage(null)
     setSignatureError(null)
     setSignError(null)
     setSigning(true)
@@ -423,25 +441,48 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
         <CardContent className="flex flex-col gap-4">
           {isDraft && (
             <p className="text-sm text-muted-foreground">
-              Las fechas de tratamiento y el método de disposición se toman de los tratamientos finalizados de cada residuo. Para emitir,
-              todos los residuos deben estar tratados.
+              Las fechas de tratamiento y el método de disposición se toman de los tratamientos finalizados de los que el certificado toma
+              kilos, en orden cronológico. Para emitir, lo tratado y aún no certificado de cada residuo (o de su agrupado) debe alcanzar su
+              cantidad.
             </p>
           )}
           <CertificateItemsForm items={current.items} isDraft={isDraft} highlightedIds={highlightedIds} />
 
           {pendingTreatments && (
             <div className="flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/5 p-3 text-sm" role="alert">
-              <p className="font-medium text-destructive">{TREATMENT_PENDING_MESSAGE}</p>
-              {pendingTreatments.length > 0 && (
+              <p className="font-medium text-destructive">
+                {missingMethodMessage
+                  ? `No se puede emitir: ${missingMethodMessage}`
+                  : missingLots.length > 0
+                    ? TREATMENT_PENDING_LOTS_MESSAGE
+                    : TREATMENT_PENDING_MESSAGE}
+              </p>
+              {/* Spec 028 (FR-008): por lote si llega `missing`; si no, por residuo (025). */}
+              {missingMethodMessage ? (
+                <ul aria-label="Residuos sin método aplicado" className="list-disc pl-5">
+                  {pendingTreatments.map((entry, index) => (
+                    <li key={index}>{pendingTreatmentText(entry, { withBalance: false })}</li>
+                  ))}
+                </ul>
+              ) : missingLots.length > 0 ? (
+                <ul aria-label="Lo que falta para emitir" className="list-disc pl-5">
+                  {missingLots.map((lot, index) => (
+                    <li key={lot.lot_uuid ?? index}>{missingLotText(lot)}</li>
+                  ))}
+                </ul>
+              ) : pendingTreatments.length > 0 && (
                 <ul aria-label="Residuos pendientes de tratar" className="list-disc pl-5">
                   {pendingTreatments.map((entry, index) => (
                     <li key={index}>{pendingTreatmentText(entry)}</li>
                   ))}
                 </ul>
               )}
-              <Link href={TREATMENTS_PENDING_PATH} className={LINK_CLASS}>
-                Ir a Pendientes de tratar
-              </Link>
+              {/* Sin método, se corrige en los tratamientos del residuo (enlazados en la tabla), no en Pendientes. */}
+              {!missingMethodMessage && (
+                <Link href={TREATMENTS_PENDING_PATH} className={LINK_CLASS}>
+                  Ir a Pendientes de tratar
+                </Link>
+              )}
             </div>
           )}
 
@@ -453,7 +494,13 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
 
           {canSign && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-              <Button type="button" disabled={isWorking} onClick={startSigning}>
+              {/* Spec 028 (US3): el botón explica qué falta; el servidor decide al emitir (FR-009). */}
+              {issueBlocker && (
+                <p id="certificate-issue-blocker" className="text-sm text-amber-700 sm:mr-auto dark:text-amber-400">
+                  {issueBlocker}
+                </p>
+              )}
+              <Button type="button" disabled={isWorking} aria-describedby={issueBlocker ? 'certificate-issue-blocker' : undefined} onClick={startSigning}>
                 Firmar y emitir…
               </Button>
             </div>

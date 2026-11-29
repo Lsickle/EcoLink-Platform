@@ -99,6 +99,10 @@ class RolePermissionSeeder extends Seeder
         // `StorageLayoutPolicy` exige además ser la organización dueña de la
         // sede (gestor o subgestor) o staff.
         'storage_areas.read', 'storage_areas.manage',
+        // Spec 028 (contracts §5, FR-024): corrección manual de cantidades.
+        // `WasteQuantityCorrection` exige además la organización responsable
+        // de la etapa (o staff).
+        'waste_quantities.correct',
     ];
 
     /**

@@ -8,17 +8,21 @@ use App\Exceptions\CodedConflict;
 use App\Exceptions\CodedUnprocessable;
 use App\Models\Certificate;
 use App\Models\CertificateItem;
+use App\Models\CertificateLotCommitment;
 use App\Models\CertificateStatus;
 use App\Models\Organization;
 use App\Models\User;
+use App\Models\WasteQuantityEvent;
 use App\Models\WasteServiceRequest;
 use App\Models\WeightDistributionStatus;
 use App\Policies\CertificatePolicy;
 use App\Services\DocumentSequence;
 use App\Services\ManifestLoadCanonical;
 use App\Services\PdfDocumentRenderer;
+use App\Services\Quantities\WasteQuantityLedger;
 use App\Services\SecurityEventLogger;
 use App\Services\SignatureImageValidator;
+use App\Services\Treatments\TreatmentBalance;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
@@ -39,10 +43,13 @@ use Throwable;
  * vuelve a validar el rol al firmar (R6).
  *
  * Emisión (R8), en este orden y en UNA transacción: distribuciones de las
- * fuentes `FOR SHARE` (T042 H1) → bloqueo → versión → fuentes confirmadas
- * (`SOURCES_NOT_CONFIRMED`) →
- * residuos tratados (spec 025, FR-011: `TREATMENT_PENDING`) y fechas y
- * método tomados de los tratamientos (FR-012) → firma
+ * fuentes `FOR SHARE` (T042 H1) → manejos de los grupos de sus lotes `FOR
+ * UPDATE` (spec 028, orden de bloqueo global; ver
+ * {@see CertificateLotAvailability}) → bloqueo del certificado → versión →
+ * fuentes confirmadas (`SOURCES_NOT_CONFIRMED`) → lo tratado y aún no
+ * comprometido de cada lote alcanza (spec 028, FR-008: `TREATMENT_PENDING`
+ * con `missing` por lote) y se compromete en orden cronológico, con las
+ * fechas y el método de los tratamientos usados (FR-009, FR-010) → firma
  * (`SignatureImageValidator`, `INVALID_SIGNATURE`) → número
  * `DocumentSequence::next(plataforma, 'CERTIFICATE', año Bogotá)` (R7) →
  * token (32 bytes base64url; sha256 + cifrado, R9) → PDF → archivos →
@@ -65,7 +72,7 @@ class CertificateService
      */
     public const INCOMPLETE_DATES = 'INCOMPLETE_DATES';
 
-    /** Spec 025 (FR-011, contracts §10): algún residuo del certificado tiene saldo por tratar. */
+    /** Spec 025 (FR-011, contracts §10); spec 028 (FR-008): lo disponible de algún lote no alcanza. */
     public const TREATMENT_PENDING = 'TREATMENT_PENDING';
 
     /** Spec 025 (FR-012): fechas y método del borrador no se editan a mano. */
@@ -176,11 +183,19 @@ class CertificateService
         try {
             $issued = DB::transaction(function () use ($certificate, $actor, $data, $context, &$written) {
                 $sources = self::shareLockSourceDistributions($certificate);
+                CertificateLotAvailability::lockLotsOf($certificate);
                 $locked = self::lock($certificate, (int) $data['expected_version']);
                 self::assertSourcesConfirmed($sources);
                 $items = $locked->items()->with(['waste:id,name', 'waste.wasteStreams', 'waste.hazardCharacteristics', 'treatment:id,name'])->get();
 
                 $items = self::applyTreatments($locked, $items);
+
+                SecurityEventLogger::log($context, 'CERTIFICATE_LOTS_COMMITTED', 'SUCCESS', 'Kilos tratados comprometidos con el certificado.', $actor, [
+                    'certificate_id' => $locked->id,
+                    'commitments' => CertificateLotCommitment::query()->where('certificate_id', $locked->id)->whereNull('released_at')->count(),
+                    'quantity_kg' => TreatmentBalance::kg(CertificateLotCommitment::query()->where('certificate_id', $locked->id)->whereNull('released_at')->sum('quantity_kg')),
+                    'acting_organization_id' => $actor->tenant_organization_id,
+                ]);
 
                 try {
                     $image = SignatureImageValidator::validate((string) $data['signature']);
@@ -237,6 +252,9 @@ class CertificateService
                     'version' => $locked->version + 1,
                 ]);
 
+                // Spec 028 (FR-021, Clarification 13): certificada (y tratada en un agrupado).
+                WasteQuantityLedger::onCertificateChanged($issued, WasteQuantityEvent::SOURCE_CERTIFICATE_ISSUE, $actor);
+
                 SecurityEventLogger::log($context, 'CERTIFICATE_ISSUED', 'SUCCESS', 'Certificado firmado y emitido.', $actor, [
                     'certificate_id' => $issued->id,
                     'certificate_code' => $code,
@@ -284,6 +302,8 @@ class CertificateService
             WasteServiceRequest::query()->whereKey($certificate->service_request_id)->lockForUpdate()->first();
             // T042 H1: distribución → certificado, como `annul()` (evita el interbloqueo con una anulación concurrente).
             self::shareLockSourceDistributions($certificate);
+            // Spec 028 (orden de bloqueo global): manejos de los grupos de sus lotes antes del certificado.
+            CertificateLotAvailability::lockLotsOf($certificate);
             $locked = Certificate::query()->whereKey($certificate->id)->lockForUpdate()->firstOrFail();
 
             if (! $locked->isIssued() || $locked->isRevoked()) {
@@ -304,6 +324,17 @@ class CertificateService
                 'revoked_by_user_id' => $actor->id,
                 'revocation_reason' => trim($reason),
                 'version' => $locked->version + 1,
+            ]);
+
+            // Spec 028 (FR-011): sus kilos comprometidos vuelven a estar disponibles.
+            $released = CertificateLotAvailability::release($revoked);
+
+            WasteQuantityLedger::onCertificateChanged($revoked, WasteQuantityEvent::SOURCE_CERTIFICATE_REVOKE, $actor);
+
+            SecurityEventLogger::log($context, 'CERTIFICATE_LOTS_RELEASED', 'SUCCESS', 'Kilos tratados del certificado revocado liberados.', $actor, [
+                'certificate_id' => $revoked->id,
+                'commitments' => $released,
+                'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
             SecurityEventLogger::log($context, 'CERTIFICATE_REVOKED', 'SUCCESS', 'Certificado revocado.', $actor, [
@@ -444,56 +475,44 @@ class CertificateService
     }
 
     /**
-     * Spec 025 (FR-011, FR-012; research R4; RN-128, RN-TRT-039): todos los
-     * residuos deben estar tratados (saldo 0: finalizado más cerrado); si
-     * no, 422 `TREATMENT_PENDING` con `pending: [{waste, generator,
-     * balance_kg}]`. Las fechas (primer inicio y último fin) y el método
-     * (métodos distintos unidos) se copian de los tratamientos al ítem en la
-     * misma transacción, antes de la instantánea. Un residuo sin fechas reales
-     * (p. ej. sus líneas suman 0 kg) también queda en `pending`; cada entrada
-     * lleva `item_id`. Sin método aplicado, el precargado del catálogo.
+     * Spec 028 (FR-008 a FR-010; research R4; reemplaza los FR-011 y FR-012
+     * de la 025; RN-128, RN-TRT-039): compromete lo tratado de cada lote en
+     * orden cronológico ({@see CertificateLotAvailability::allocate()}; si no
+     * alcanza, 422 `TREATMENT_PENDING` con `missing` por lote y `pending` por
+     * ítem con `item_id`) y copia al ítem las fechas (primer inicio y último
+     * fin de los tratamientos usados) y el método (métodos distintos unidos),
+     * en la misma transacción, antes de la instantánea. Sin método aplicado,
+     * el precargado del catálogo.
      *
      * @param  Collection<int, CertificateItem>  $items
      * @return Collection<int, CertificateItem>
      */
     private static function applyTreatments(Certificate $certificate, Collection $items): Collection
     {
-        $summary = CertificateTreatmentSummary::forCertificate($certificate);
+        $treated = CertificateLotAvailability::allocate($certificate);
         $certificate->loadMissing('generatorOrganization:id,legal_name');
 
-        // /code-review 2: además de saldo 0, cada residuo necesita fechas reales
-        // de tratamiento (un ítem cuyas líneas suman 0 kg no tiene ninguna).
-        $pending = $items
-            ->filter(fn (CertificateItem $item) => ! ($summary[$item->id]['is_treated'] ?? false)
-                || $summary[$item->id]['treated_from'] === null
-                || $summary[$item->id]['treated_until'] === null)
-            ->map(fn (CertificateItem $item) => [
-                'item_id' => $item->id,
-                'waste' => ['id' => $item->waste_id, 'name' => $item->waste?->name],
-                'generator' => ['id' => $certificate->generator_organization_id, 'name' => $certificate->generatorOrganization?->legal_name],
-                'balance_kg' => $summary[$item->id]['balance_kg'] ?? '0.000',
-            ])->values()->all();
-
-        if ($pending !== []) {
-            throw CodedUnprocessable::because(self::TREATMENT_PENDING, 'items', 'Para emitir, todos los residuos del certificado deben estar tratados.', ['pending' => $pending]);
-        }
-
         foreach ($items as $item) {
-            $treated = $summary[$item->id];
-            $method = CertificateTreatmentSummary::joinedMethods($treated['methods']) ?? trim((string) $item->disposal_method);
+            $dates = $treated[$item->id];
+            $method = CertificateTreatmentSummary::joinedMethods($dates['methods']) ?? trim((string) $item->disposal_method);
 
+            // Spec 025 (FR-012), code-review 1: sin método en los tratamientos usados
+            // ni en el ítem no se emite (la transacción revierte los compromisos).
             if ($method === '') {
-                throw CodedUnprocessable::because(self::TREATMENT_PENDING, 'items', 'Para emitir, todos los residuos del certificado deben estar tratados.', ['pending' => [[
-                    'item_id' => $item->id,
-                    'waste' => ['id' => $item->waste_id, 'name' => $item->waste?->name],
-                    'generator' => ['id' => $certificate->generator_organization_id, 'name' => $certificate->generatorOrganization?->legal_name],
-                    'balance_kg' => $treated['balance_kg'],
-                ]]]);
+                throw CodedUnprocessable::because(self::TREATMENT_PENDING, 'items', 'Para emitir, los tratamientos del residuo deben registrar el método aplicado.', [
+                    'missing' => [],
+                    'pending' => [[
+                        'item_id' => $item->id,
+                        'waste' => ['id' => $item->waste_id, 'name' => $item->waste?->name],
+                        'generator' => ['id' => $certificate->generator_organization_id, 'name' => $certificate->generatorOrganization?->legal_name],
+                        'balance_kg' => '0.000',
+                    ]],
+                ]);
             }
 
             $item->forceFill([
-                'treated_from' => $treated['treated_from'],
-                'treated_until' => $treated['treated_until'],
+                'treated_from' => $dates['treated_from'],
+                'treated_until' => $dates['treated_until'],
                 'disposal_method' => $method,
             ])->save();
         }

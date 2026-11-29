@@ -13,7 +13,8 @@ use Tests\Support\TreatmentScenario;
 beforeEach(function () {
     $this->t = TreatmentScenario::make($this);
     $this->c = $this->t->c;
-    $this->l = $this->t->lines;
+    // Spec 028 (research R3): los tratamientos son sobre lotes recibidos.
+    $this->l = $this->t->lots;
     $this->day = fn (int $days) => Carbon::now('America/Bogota')->subDays($days)->toDateString();
 });
 
@@ -25,7 +26,7 @@ function trt25List($test, $actor, array $query = [])
 test('spec 025 FR-015 US4-1: lista con estado, sede, tratamiento, fechas y cantidad total, con filtros', function () {
     $finalized = $this->t->treat('A', [$this->l['w1Partial']->id => '60.000', $this->l['w1Remainder']->id => '40.000'], ($this->day)(3), ($this->day)(1));
     $inProgress = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['B'], $this->c->gestorOperations)->create(['started_on' => ($this->day)(0)]);
-    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'weight_distribution_line_id' => $this->l['w2']->id, 'quantity_kg' => '12.000']);
+    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'received_lot_id' => $this->l['w2']->id, 'quantity_kg' => '12.000']);
     $this->t->treat('gestor2A', [$this->l['gestor2']->id => '15.000'], ($this->day)(1), ($this->day)(0));
 
     $response = trt25List($this, $this->c->gestorOperations)->assertOk();
@@ -71,7 +72,7 @@ test('spec 025 FR-016 US4-3: el generador ve por residuo pendiente, en proceso o
     $inProgress = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['B'], $this->c->gestorOperations)->create([
         'started_on' => ($this->day)(0), 'observations' => 'Nota interna del gestor',
     ]);
-    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'weight_distribution_line_id' => $this->l['w2']->id, 'quantity_kg' => '12.000']);
+    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'received_lot_id' => $this->l['w2']->id, 'quantity_kg' => '12.000']);
 
     $response = $this->actingAs($this->c->generatorAdmin)->getJson("/api/admin/service-requests/{$this->c->direct['request']->id}")->assertOk();
     $items = collect($response->json('service_request.items'))->keyBy('id');

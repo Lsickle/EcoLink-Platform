@@ -148,17 +148,27 @@ describe('cliente de certificados (spec 021)', () => {
     expect(certificateRejectionOf(withObjects)?.incomplete_items).toEqual([7, 9])
   })
 
-  // Spec 025 (T016, FR-011, contracts §10): emitir con residuos sin tratar.
-  test('spec 025 FR-011 422 TREATMENT_PENDING trae la lista de residuos pendientes con su saldo', () => {
+  // Spec 025 (T016, FR-011) + spec 028 (FR-008, contracts §3): emitir sin disponible suficiente.
+  test('spec 028 FR-008 422 TREATMENT_PENDING trae `missing` por lote y conserva `pending` por residuo', () => {
     const pending = [
       { waste: { id: 5, name: 'Aceite usado' }, generator: { id: 10, name: 'Generador Andes' }, balance_kg: '200.000' },
       { waste: 'Trapos', generator: 'Generador Caribe', balance_kg: 30 },
     ]
-    const error = new ApiValidationError('Faltan tratamientos.', { items: ['Hay residuos sin tratar.'] }, { code: 'TREATMENT_PENDING', pending })
-    expect(certificateRejectionOf(error)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending })
+    const missing = [{ lot_uuid: 'lot-a', kind: 'GROUPED', name: 'Agrupado Incineración · MDE-1', needed_kg: '700.000', available_kg: '500.000', missing_kg: '200.000' }]
+    const error = new ApiValidationError('Faltan tratamientos.', { items: ['Hay residuos sin tratar.'] }, { code: 'TREATMENT_PENDING', pending, missing })
+    expect(certificateRejectionOf(error)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending, missing })
 
     const withoutList = new ApiValidationError('x', { items: ['Hay residuos sin tratar.'] }, { code: 'TREATMENT_PENDING' })
-    expect(certificateRejectionOf(withoutList)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending: [] })
+    expect(certificateRejectionOf(withoutList)).toEqual({ status: 422, code: 'TREATMENT_PENDING', message: 'Hay residuos sin tratar.', pending: [], missing: [] })
+  })
+
+  test('spec 028 FR-012 §1 "Listos para emitir": ready_to_issue viaja como 1 y solo si es true', async () => {
+    respond(fakeResponse(200, { data: [], meta: { current_page: 1, last_page: 1, per_page: 25, total: 0, counts: { drafts: 0 } } }))
+    await listCertificates({ tab: 'drafts', ready_to_issue: true })
+    expect(Object.fromEntries(endpointCall().params)).toEqual({ tab: 'drafts', ready_to_issue: '1' })
+
+    await listCertificates({ tab: 'drafts', ready_to_issue: false })
+    expect(Object.fromEntries(endpointCall().params)).toEqual({ tab: 'drafts' })
   })
 
   test('422 NOT_DRAFT, UNKNOWN_ITEM e INVALID_SIGNATURE conservan su código', async () => {

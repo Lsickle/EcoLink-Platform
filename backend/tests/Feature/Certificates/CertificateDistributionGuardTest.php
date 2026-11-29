@@ -93,25 +93,22 @@ test('spec 021 FR-022 R6: con solo un borrador, la anulación pasa, el borrador 
         ->and(CertificateItemSource::query()->whereIn('certificate_item_id', $regenerated->items()->select('id'))->pluck('weight_distribution_line_id')->all())->toEqualCanonicalizing($lineIds);
 });
 
-// Spec 025 (T014, FR-013): antes, revocar dejaba anular la distribución (y se
-// descartaba el borrador de la nueva versión). Desde la 025 un certificado solo
-// se emite con sus residuos tratados, y una distribución con tratamientos no se
-// anula: tras revocar, la anulación responde TREATMENT_EXISTS y el borrador de
-// la nueva versión se conserva (corregir tratamientos queda fuera de alcance).
-test('spec 021 FR-022 spec 025 FR-013: después de revocar, la distribución tratada ya no se anula y el borrador nuevo se conserva', function () {
+// Spec 025 (T014, FR-013) cambió este caso: una distribución con tratamientos
+// no se anulaba. Spec 028 (FR-014) lo revierte: los tratamientos ya no dependen
+// de la distribución; tras revocar (sin emitidos vigentes) se anula y el
+// borrador de la nueva versión se descarta, como en la spec 021.
+test('spec 021 FR-022 spec 028 FR-014: después de revocar, la distribución tratada se anula y el borrador nuevo se descarta', function () {
     $issued = cer21GuardIssue($this->draft, $this->s->gestorTechnician);
     CertificateService::revoke($issued, $this->s->gestorAdmin, $issued->version, 'Fecha errada.');
     $newVersion = Certificate::query()->where('replaces_certificate_id', $issued->id)->sole();
 
     $this->actingAs($this->s->subgestorOperations)->getJson("/api/admin/weight-distributions/{$this->distribution->uuid}")
-        ->assertOk()->assertJsonPath('data.permissions.annul', false);
-    cer21GuardAnnul($this, $this->s->subgestorOperations, $this->distribution)
-        ->assertUnprocessable()->assertJsonPath('code', 'TREATMENT_EXISTS');
+        ->assertOk()->assertJsonPath('data.permissions.annul', true);
+    cer21GuardAnnul($this, $this->s->subgestorOperations, $this->distribution)->assertOk();
 
-    expect(Certificate::query()->whereKey($newVersion->id)->exists())->toBeTrue()
-        ->and($newVersion->version_number)->toBe(2)
+    expect(Certificate::query()->whereKey($newVersion->id)->exists())->toBeFalse()
         ->and($issued->fresh()->isRevoked())->toBeTrue()
-        ->and($this->distribution->fresh()->annulled_at)->toBeNull();
+        ->and($this->distribution->fresh()->annulled_at)->not->toBeNull();
 });
 
 test('spec 021 R13: el trigger impide anular por SQL directo con un emitido vigente', function () {

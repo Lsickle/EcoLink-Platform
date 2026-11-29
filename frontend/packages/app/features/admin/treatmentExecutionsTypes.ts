@@ -26,34 +26,77 @@ export type TreatmentExecutionStatus = TreatmentExecutionStatusCode | { code: Tr
 
 export type TreatmentRef = { id: number; name: string | null }
 
-// ---- §1 Pendientes ----------------------------------------------------------
+// ---- §1 Pendientes (spec 028 §2: una fila por lote recibido) ---------------
 
-export type TreatmentPendingLine = {
-  line_id: number
-  /** Clarification 10: viene en las filas para que el staff vea el gestor. */
-  gestor_organization_id?: number
-  generator: TreatmentRef
-  service_request: { id: number; uuid?: string; code: string | null }
-  waste: { id: number; name: string | null; code: string | null }
-  treatment: TreatmentRef
-  /** Alias de `receiving_branch` (Clarification 11). */
-  branch: TreatmentRef
-  /** Sede de la recepción en planta (el filtro `branch_id` es por esta sede). */
-  receiving_branch: TreatmentRef
-  /** Sedes activas del gestor con el tratamiento habilitado y vigente: donde se puede tratar. */
-  eligible_branches: TreatmentRef[]
-  /** Fecha (ISO) de la recepción en planta. */
+/** Spec 028: el agrupado (un solo residuo del grupo) o cada residuo del grupo. */
+export type TreatmentLotKind = 'GROUPED' | 'PER_WASTE'
+
+/** Spec 028 (FR-004): Por residuo sin distribución confirmada = PENDING. */
+export type TreatmentLotDistribution = 'CONFIRMED' | 'PENDING'
+
+/**
+ * Spec 028 (contracts §2): datos del lote, comunes a Pendientes y a las
+ * entradas del detalle. En un agrupado `generator`, `service_request` y
+ * `waste` vienen en null y llegan los conteos del grupo (SC-005: el gestor no
+ * ve los residuos de cada generador del agrupado).
+ */
+export type TreatmentLotFields = {
+  lot_uuid: string
+  kind: TreatmentLotKind
+  /** El nombre del agrupado, o el residuo si es Por residuo. */
+  name: string | null
+  generator: TreatmentRef | null
+  service_request: { id: number; uuid?: string; code: string | null } | null
+  waste: { id: number; name: string | null; code: string | null } | null
+  /** Solo en GROUPED (null en Por residuo). */
+  generators_count: number | null
+  wastes_count: number | null
+  /** Fecha (ISO) del pesaje en planta. */
+  weighed_at: string | null
+  /** Alias de `weighed_at` (contrato de la 025). */
   received_at: string | null
-  distributed_kg: string
+}
+
+/** Spec 028 (contracts §2, FR-004/FR-005/FR-012a): saldo de un lote. */
+export type TreatmentLotBalance = {
+  /** Tope del grupo (lo pesado; después, la base conciliada o distribuida). */
+  cap_kg: string
+  /** Lo distribuido al residuo; null sin distribución (o en el agrupado sin ella). */
+  distributed_kg: string | null
+  distribution: TreatmentLotDistribution
   /** En tratamientos finalizados. */
   treated_kg: string
-  /** En tratamientos en proceso (no descuenta, research R1). */
-  committed_kg: string
   closed_kg: string
+  /** En tratamientos en proceso (no descuenta). */
+  in_progress_kg: string
+  /** Saldo que se muestra (Por residuo con distribución: negativo = diferencia). */
   balance_kg: string
-  /** Saldo − comprometido. */
+  /** Lo que el grupo todavía admite (control duro por grupo). */
   available_kg: string
+  /** FR-012a: tratado y cerrado por encima de lo distribuido; 0 si no. */
+  difference_kg: string
+  /**
+   * Clarification 22: lo que se cierra sin Administrador ni evidencia (5 % del
+   * tope del agrupado); null en Por residuo. Opcional: respuestas anteriores.
+   */
+  free_closure_limit_kg?: string | null
 }
+
+export type TreatmentPendingLot = TreatmentLotFields &
+  TreatmentLotBalance & {
+    /** Clarification 10 (025): viene en las filas para que el staff vea el gestor. */
+    gestor_organization_id?: number
+    treatment: TreatmentRef
+    /** Alias de `receiving_branch` (Clarification 11 de la 025). */
+    branch: TreatmentRef
+    /** Sede de la recepción en planta (el filtro `branch_id` es por esta sede). */
+    receiving_branch: TreatmentRef
+    /** Sedes activas del gestor con el tratamiento habilitado y vigente: donde se puede tratar. */
+    eligible_branches: TreatmentRef[]
+  }
+
+/** Nombre de la 025; la fila ahora es un lote. */
+export type TreatmentPendingLine = TreatmentPendingLot
 
 export type TreatmentPendingFilters = {
   /** Clarification 10: solo el staff. */
@@ -144,24 +187,23 @@ export type TreatmentExecutionPage = TreatmentPage<TreatmentExecutionRow>
 export type CreateTreatmentExecutionParams = {
   branch_id: number
   treatment_id: number
-  line_ids: number[]
+  /** Spec 028: reemplaza `line_ids`. */
+  lot_uuids: string[]
   started_on?: string | null
 }
 
 // ---- §4 Detalle --------------------------------------------------------------
 
-export type TreatmentExecutionInput = {
-  line_id: number
-  generator: TreatmentRef
-  service_request: { id: number; code: string | null }
-  waste: { id: number; name: string | null; code: string | null }
-  distributed_kg: string
-  /** Saldo disponible para este tratamiento (el tope de `quantity_kg`). */
-  balance_kg: string
-  quantity_kg: string | null
-  /** Recepción en planta: la fecha de fin no puede ser anterior a la última (FR-009). */
-  received_at: string | null
-}
+/**
+ * Spec 028 (contracts §2): una entrada es un lote, con sus campos de saldo.
+ * `balance_kg` = lo que el lote todavía puede tomar en ESTE tratamiento (el
+ * tope de `quantity_kg`).
+ */
+export type TreatmentExecutionInput = TreatmentLotFields &
+  Partial<Omit<TreatmentLotBalance, 'balance_kg'>> & {
+    balance_kg: string | null
+    quantity_kg: string | null
+  }
 
 /** data-model §4: `kind`. */
 export type TreatmentOutputKind = 'SUBPRODUCT' | 'RESULTING_WASTE'
@@ -248,9 +290,10 @@ export type UpdateTreatmentExecutionParams = {
   started_on?: string | null
   method_applied?: string | null
   observations?: string | null
-  inputs?: Array<{ line_id: number; quantity_kg: number | null }>
-  add_line_ids?: number[]
-  remove_line_ids?: number[]
+  /** Spec 028: por lote (reemplaza `line_id`, `add_line_ids`, `remove_line_ids`). */
+  inputs?: Array<{ lot_uuid: string; quantity_kg: number | null }>
+  add_lot_uuids?: string[]
+  remove_lot_uuids?: string[]
   outputs?: TreatmentOutputInput[]
 }
 
@@ -258,17 +301,35 @@ export type FinalizeTreatmentExecutionParams = { expected_version: number; finis
 
 export type CancelTreatmentExecutionParams = { expected_version: number; reason: string }
 
-export type CloseBalanceParams = { justification: string }
+/**
+ * Spec 028 (contracts §2, Clarification 16): `POST …/balance-closures`. Sin
+ * `quantity_kg` cierra todo el saldo; se puede cerrar varias veces.
+ */
+export type CloseBalanceParams = {
+  lot_uuid: string
+  quantity_kg?: number
+  justification: string
+  /**
+   * Clarification 22: PDF, JPG o PNG ≤ 10 MB, máximo 10. Obligatorias si lo
+   * cerrado del agrupado supera el 5 % del tope (422 `EVIDENCE_REQUIRED`).
+   */
+  evidences?: File[]
+}
 
-/** §9: la línea con sus kg tras el cierre. */
-export type CloseBalanceResult = {
-  line_id: number
-  distributed_kg: string
-  treated_kg: string
-  committed_kg: string
-  closed_kg: string
-  balance_kg: string
-  available_kg: string
+/** El lote con su saldo tras el cierre. */
+export type CloseBalanceResult = { lot_uuid: string } & Partial<TreatmentLotBalance>
+
+/**
+ * Spec 028 (Clarification 22): un cierre de saldo del lote con sus evidencias
+ * (`GET treatment-executions/lots/{lot_uuid}/balance-closures`).
+ */
+export type TreatmentBalanceClosure = {
+  uuid: string
+  quantity_kg: string
+  justification: string
+  closed_at: string | null
+  closed_by: { name: string | null } | null
+  evidences: Array<{ uuid: string; name: string; size: number; uploaded_at: string | null }>
 }
 
 /** §6 GET: evidencia descargada. */
@@ -297,24 +358,35 @@ export type TreatmentRejectionCode =
   | 'ZERO_QUANTITY'
   | 'NO_BALANCE'
   | 'LINE_IN_PROGRESS'
+  /** Spec 028 (Clarification 17): cierre Por residuo sin distribución confirmada. */
+  | 'DISTRIBUTION_REQUIRED'
+  /** Spec 028 (Clarification 22): por encima del 5 % del tope del agrupado solo cierra el Administrador. */
+  | 'CLOSURE_REQUIRES_ADMIN'
 
 export type TreatmentRejection = {
   status: 409 | 422
   code: TreatmentRejectionCode | (string & {})
   message: string
-  /** §5/§7 `QUANTITY_EXCEEDS_BALANCE`. */
-  line_id?: number
+  /** Spec 028: `QUANTITY_EXCEEDS_BALANCE` trae el lote y lo que admite. */
+  lot_uuid?: string
+  available_kg?: string
+  /** Alias de `available_kg` (contrato de la 025). */
   balance_kg?: string
+  /** Clarification 22, `CLOSURE_REQUIRES_ADMIN`: lo que se cierra sin Administrador y lo ya cerrado. */
+  free_limit_kg?: string
+  closed_kg?: string
   /** Errores por campo que vengan junto al código (`errors`). */
   field_errors?: Record<string, string>
 }
 
 // ---- §12 Solicitud (generador / Subgestor) ------------------------------------
 
-export type ServiceRequestItemTreatmentStatus = 'PENDING' | 'IN_PROGRESS' | 'TREATED'
+/** Spec 028 (FR-015, R6): suma `CERTIFIED`. */
+export type ServiceRequestItemTreatmentStatus = 'PENDING' | 'IN_PROGRESS' | 'TREATED' | 'CERTIFIED'
 
 export const SERVICE_REQUEST_ITEM_TREATMENT_LABEL: Record<ServiceRequestItemTreatmentStatus, string> = {
   PENDING: 'Pendiente de tratar',
   IN_PROGRESS: 'En tratamiento',
   TREATED: 'Tratado',
+  CERTIFIED: 'Certificado',
 }

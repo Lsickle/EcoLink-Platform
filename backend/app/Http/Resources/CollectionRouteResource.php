@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Http\Controllers\Api\Admin\CollectionStopQuantityController;
 use App\Models\ManifestLoad;
 use App\Models\Person;
 use App\Models\TransportPersonnel;
@@ -120,6 +121,8 @@ class CollectionRouteResource
             'can_execute' => $actor !== null && app(CollectionRoutePolicy::class)->execute($actor, $route),
             // Spec 014 (US5, FR-028): agregar un residuo en el punto es solo de Logística.
             'can_manage' => $actor !== null && app(CollectionRoutePolicy::class)->manage($actor, $route),
+            // Spec 028 (Clarification 21): corregir la cargada desde la parada.
+            'can_correct_loaded' => CollectionStopQuantityController::mayCorrectLoaded($actor, $route),
             // Spec 014 (US4, contracts §2, research R5): solo la última marca
             // vigente del recorrido puede anularse, y nunca en FIN o CANC.
             'can_void' => $actor !== null && ! in_array($route->transportStatus?->code, ['FIN', 'CANC'], true) && app(CollectionRoutePolicy::class)->voidCheckpoint($actor, $route),
@@ -439,6 +442,9 @@ class CollectionRouteResource
                 'actual_volume_m3' => self::number($item->actual_volume_m3),
                 // Spec 014 (US5, contracts §3): "Incluido en sitio a solicitud del Generador".
                 'added_on_site' => $item->wasteServiceRequestItem?->added_on_site_at !== null,
+                // Spec 028 (Clarification 21, B4): el botón de corregir la cargada.
+                'can_correct_loaded' => ($context['can_correct_loaded'] ?? false) && $item->is_active
+                    && in_array($stop->execution_status, CollectionStopQuantityController::CORRECTABLE_STOP_STATUSES, true),
             ])->values()->all(),
             'missing_weight' => $computed['stop_missing_weight'] ?? false,
             'missing_volume' => $computed['stop_missing_volume'] ?? false,

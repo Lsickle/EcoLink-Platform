@@ -81,6 +81,18 @@ class UnloadReceptionGroup extends Model
         return $this->hasMany(UnloadReceptionGroupItem::class);
     }
 
+    /** Spec 028 (research R1, FR-001): cómo lo maneja el gestor (agrupado o por residuo); solo en recepciones PLATFORM cerradas. */
+    public function handling(): HasOne
+    {
+        return $this->hasOne(ReceptionGroupHandling::class);
+    }
+
+    /** Spec 028 (research R1): lotes recibidos del grupo (uno si es agrupado, uno por ítem si no). */
+    public function lots(): HasMany
+    {
+        return $this->hasMany(ReceivedLot::class);
+    }
+
     /** Spec 019 (FR-001): a lo sumo una conciliación por grupo (UNIQUE). */
     public function conciliation(): HasOne
     {

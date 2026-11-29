@@ -334,3 +334,62 @@ describe('CertificatesInboxScreen', () => {
     )
   })
 })
+
+// Spec 028 (T020, FR-012, US3, contracts §1 y §3): "Listos para emitir".
+describe('CertificatesInboxScreen — listos para emitir (spec 028)', () => {
+  const draft = (overrides: Parameters<typeof certificateRow>[0] = {}) =>
+    certificateRow({ certificate_code: null, status: { code: 'DRAFT', name: 'Borrador' }, delivery_status: null, issued_at: null, expires_at: null, ...overrides })
+
+  beforeEach(() => {
+    listMock.mockReset()
+    filtersMock.mockReset()
+    replaceMock.mockReset()
+    filtersMock.mockResolvedValue(FILTER_OPTIONS)
+    listMock.mockResolvedValue(
+      certificatePage([draft({ uuid: 'cer-b', ready_to_issue: true }), draft({ uuid: 'cer-a', service_request: { id: 43, uuid: 'sr-2', code: 'SOL-2026-0043' }, ready_to_issue: false })])
+    )
+  })
+
+  test('spec 028 FR-012 en Borradores cada fila dice si ya se puede emitir', async () => {
+    render(<CertificatesInboxScreen initialTab="drafts" />)
+    const ready = (await screen.findByText('SOL-2026-0042')).closest('tr')!
+    expect(within(ready).getByText('Listo para emitir')).toBeInTheDocument()
+    const notReady = screen.getByText('SOL-2026-0043').closest('tr')!
+    expect(within(notReady).getByText('Falta lo tratado')).toBeInTheDocument()
+    expect(within(notReady).queryByText('Listo para emitir')).not.toBeInTheDocument()
+  })
+
+  test('spec 028 FR-012 "Solo listos para emitir" pide ready_to_issue en drafts, vuelve a la página 1 y se limpia', async () => {
+    render(<CertificatesInboxScreen initialTab="drafts" />)
+    await screen.findByText('SOL-2026-0042')
+    expect(listMock).toHaveBeenLastCalledWith({ tab: 'drafts', page: 1 })
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Solo listos para emitir' }))
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ tab: 'drafts', page: 1, ready_to_issue: true }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }))
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith({ tab: 'drafts', page: 1 }))
+    expect(screen.getByRole('checkbox', { name: 'Solo listos para emitir' })).toHaveAttribute('aria-checked', 'false')
+  })
+
+  test('spec 028 B6 con ready_to_issue_truncated avisa que solo se evaluaron los 200 borradores más recientes', async () => {
+    const truncated = certificatePage([draft({ ready_to_issue: true })])
+    listMock.mockImplementation((params: { ready_to_issue?: boolean }) =>
+      Promise.resolve(params.ready_to_issue ? { ...truncated, meta: { ...truncated.meta, ready_to_issue_limit: 200, ready_to_issue_truncated: true } } : truncated)
+    )
+    render(<CertificatesInboxScreen initialTab="drafts" />)
+    await screen.findByText('SOL-2026-0042')
+    expect(screen.queryByText(/Se evaluaron los 200 borradores más recientes/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Solo listos para emitir' }))
+    expect(await screen.findByText('Se evaluaron los 200 borradores más recientes; filtra por sede o generador para ver más.')).toHaveAttribute('role', 'status')
+  })
+
+  test('spec 028 el filtro solo aparece en Borradores', async () => {
+    listMock.mockResolvedValue(certificatePage([certificateRow()]))
+    render(<CertificatesInboxScreen initialTab="issued" />)
+    await screen.findByText('SOL-2026-0042')
+    expect(screen.queryByRole('checkbox', { name: 'Solo listos para emitir' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Listo para emitir')).not.toBeInTheDocument()
+  })
+})
+

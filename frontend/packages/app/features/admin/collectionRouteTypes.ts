@@ -190,6 +190,8 @@ export type CollectionRouteStopItem = {
   actual_volume_m3: number | null
   /** Spec 014 (US5, contracts §3): "Incluido en sitio a solicitud del Generador". */
   added_on_site?: boolean
+  /** Spec 028 (Clarification 21): el actor puede corregir la cargada de este ítem. */
+  can_correct_loaded?: boolean
 }
 
 // ---- Spec 014 (contracts §2): marcas de paso ---------------------------------

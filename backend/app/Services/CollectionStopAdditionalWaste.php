@@ -17,6 +17,7 @@ use App\Models\WasteTreatmentApproval;
 use App\Notifications\AdditionalWasteAddedNotification;
 use App\Policies\UnloadRequestPolicy;
 use App\Services\Notifications\InboxNotifier;
+use App\Services\Quantities\WasteQuantityLedger;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -385,6 +386,10 @@ class CollectionStopAdditionalWaste
             'added_on_site_stop_id' => $stop->id,
             'on_site_plant_warning' => $plantWarning,
         ])->save();
+
+        // Spec 028 (FR-021): la inicial del residuo nuevo (sin peso estimado
+        // queda vacía y sin evento; la cargada llega al marcar Recogido).
+        WasteQuantityLedger::onServiceRequestSaved([$item->id], $actor);
 
         return $item;
     }

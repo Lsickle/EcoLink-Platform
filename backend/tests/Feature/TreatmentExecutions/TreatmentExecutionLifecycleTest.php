@@ -27,7 +27,8 @@ beforeEach(function () {
     $this->seed(MeasurementUnitSeeder::class);
     $this->t = TreatmentScenario::make($this);
     $this->c = $this->t->c;
-    $this->l = $this->t->lines;
+    // Spec 028 (research R3): tratamientos sobre lotes recibidos (`lot_uuid`).
+    $this->l = $this->t->lots;
     $this->today = Carbon::now('America/Bogota')->toDateString();
     $this->yesterday = Carbon::now('America/Bogota')->subDay()->toDateString();
     $this->kg = MeasurementUnit::query()->where('code', 'KG')->value('id');
@@ -45,7 +46,7 @@ function trt25Body($test, string $key, array $lineKeys, array $overrides = []): 
     return [
         'branch_id' => $test->c->plant->id,
         'treatment_id' => $treatment->id,
-        'line_ids' => array_map(fn ($lineKey) => $test->l[$lineKey]->id, $lineKeys),
+        'lot_uuids' => array_map(fn ($lineKey) => $test->l[$lineKey]->uuid, $lineKeys),
         'started_on' => $test->yesterday,
         ...$overrides,
     ];
@@ -91,9 +92,9 @@ test('spec 025 FR-003 US2-1: crea En proceso con la fecha de inicio, código TRT
         ->and($response->json('data.history.0'))->toHaveKeys(['to_status', 'to_status_name', 'at', 'user', 'comment'])
         ->and(SecurityLog::query()->where('event_type', 'TREATMENT_EXECUTION_CREATED')->exists())->toBeTrue();
 
-    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('line_id');
-    expect($pending[$this->l['w1Partial']->id]['committed_kg'])->toBe('60.000')
-        ->and($pending[$this->l['w1Partial']->id]['balance_kg'])->toBe('60.000');
+    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('lot_uuid');
+    expect($pending[$this->l['w1Partial']->uuid]['in_progress_kg'])->toBe('60.000')
+        ->and($pending[$this->l['w1Partial']->uuid]['balance_kg'])->toBe('60.000');
 });
 
 test('spec 025 R3: sin fecha de inicio queda Pendiente; al fijarla pasa a En proceso', function () {
@@ -117,7 +118,7 @@ test('spec 025 FR-003: mismo tratamiento y sede; línea ya sin saldo; habilitaci
     trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'A', ['w1Partial', 'w2']))
         ->assertUnprocessable()->assertJsonPath('code', 'DIFFERENT_TREATMENT_OR_BRANCH');
 
-    trt25Create($this, $this->c->gestorOperations, [...trt25Body($this, 'A', ['w1Partial']), 'line_ids' => [$this->l['gestor2']->id]])
+    trt25Create($this, $this->c->gestorOperations, [...trt25Body($this, 'A', ['w1Partial']), 'lot_uuids' => [$this->l['gestor2']->uuid]])
         ->assertUnprocessable()->assertJsonPath('code', 'LINE_NOT_PENDING');
 
     $this->t->treat('B', [$this->l['w2']->id => '30.000'], $this->yesterday, $this->today);
@@ -157,8 +158,8 @@ test('spec 025 FR-004 FR-006: edita método, observaciones, cantidades y subprod
         'expected_version' => 1,
         'method_applied' => 'Incineración a 1.100 °C',
         'observations' => 'Lote 7.',
-        'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '45.5']],
-        'add_line_ids' => [$this->l['w1Remainder']->id],
+        'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '45.5']],
+        'add_lot_uuids' => [$this->l['w1Remainder']->uuid],
         'outputs' => [
             ['kind' => 'SUBPRODUCT', 'description' => 'Cenizas', 'quantity' => '4.2', 'measurement_unit_id' => $this->kg, 'destination' => 'Celda de seguridad'],
             ['kind' => 'RESULTING_WASTE', 'description' => 'Escoria', 'quantity' => '1', 'measurement_unit_id' => $this->kg],
@@ -168,17 +169,17 @@ test('spec 025 FR-004 FR-006: edita método, observaciones, cantidades y subprod
     expect($response->json('data.version'))->toBe(2)
         ->and($response->json('data.method_applied'))->toBe('Incineración a 1.100 °C')
         ->and($response->json('data.observations'))->toBe('Lote 7.')
-        ->and(collect($response->json('data.inputs'))->pluck('quantity_kg', 'line_id')->all())->toBe([
-            $this->l['w1Partial']->id => '45.500', $this->l['w1Remainder']->id => '40.000',
+        ->and(collect($response->json('data.inputs'))->pluck('quantity_kg', 'lot_uuid')->all())->toBe([
+            $this->l['w1Partial']->uuid => '45.500', $this->l['w1Remainder']->uuid => '40.000',
         ])
         ->and($response->json('data.outputs.0'))->toMatchArray(['kind' => 'SUBPRODUCT', 'description' => 'Cenizas', 'quantity' => '4.200', 'measurement_unit_id' => $this->kg, 'destination' => 'Celda de seguridad'])
         ->and($response->json('data.outputs.1.destination'))->toBeNull();
 
     // Quitar una línea y reemplazar los subproductos.
-    trt25Put($this, $this->c->gestorTechnician, $uuid, ['expected_version' => 2, 'remove_line_ids' => [$this->l['w1Remainder']->id], 'outputs' => []])
+    trt25Put($this, $this->c->gestorTechnician, $uuid, ['expected_version' => 2, 'remove_lot_uuids' => [$this->l['w1Remainder']->uuid], 'outputs' => []])
         ->assertOk()->assertJsonCount(1, 'data.inputs')->assertJsonCount(0, 'data.outputs');
 
-    trt25Put($this, $this->c->gestorTechnician, $uuid, ['expected_version' => 3, 'remove_line_ids' => [$this->l['w1Partial']->id]])
+    trt25Put($this, $this->c->gestorTechnician, $uuid, ['expected_version' => 3, 'remove_lot_uuids' => [$this->l['w1Partial']->uuid]])
         ->assertUnprocessable()->assertJsonPath('code', 'EMPTY_EXECUTION');
 });
 
@@ -192,21 +193,21 @@ test('spec 025 R6: con otra versión, 409 EXECUTION_CHANGED', function () {
 test('spec 025 FR-005 RN-067 US2-2: la cantidad no supera el saldo, tampoco con dos tratamientos sobre la misma línea', function () {
     $first = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'A', ['w1Partial']))->json('data.uuid');
 
-    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '60.001']]])
+    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '60.001']]])
         ->assertUnprocessable()
         ->assertJsonPath('code', 'QUANTITY_EXCEEDS_BALANCE')
-        ->assertJsonPath('line_id', $this->l['w1Partial']->id)
+        ->assertJsonPath('lot_uuid', $this->l['w1Partial']->uuid)
         ->assertJsonPath('balance_kg', '60.000')
         ->assertJsonValidationErrors('inputs.0.quantity_kg');
 
-    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '35']]])->assertOk();
+    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '35']]])->assertOk();
 
     // El segundo tratamiento toma lo que queda (25) y no más.
     $second = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'A', ['w1Partial']))->assertCreated();
     expect($second->json('data.inputs.0.quantity_kg'))->toBe('25.000')
         ->and($second->json('data.inputs.0.balance_kg'))->toBe('25.000');
 
-    trt25Put($this, $this->c->gestorOperations, $second->json('data.uuid'), ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '26']]])
+    trt25Put($this, $this->c->gestorOperations, $second->json('data.uuid'), ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '26']]])
         ->assertUnprocessable()->assertJsonPath('code', 'QUANTITY_EXCEEDS_BALANCE')->assertJsonPath('balance_kg', '25.000');
 
     // Sin saldo disponible ya no se crea un tercero.
@@ -218,7 +219,7 @@ test('spec 025 contracts §5: validación del cuerpo con claves por campo', func
 
     trt25Put($this, $this->c->gestorOperations, $uuid, [
         'expected_version' => 1,
-        'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '-1']],
+        'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '-1']],
         'outputs' => [['kind' => 'OTRO', 'description' => '', 'quantity' => '0', 'measurement_unit_id' => 999999]],
         'method_applied' => str_repeat('a', 201),
     ])->assertUnprocessable()->assertJsonValidationErrors([
@@ -277,7 +278,7 @@ test('spec 025 FR-007 RN-TRT-024 US2-3: si el tratamiento exige evidencia, no se
 
 test('spec 025 FR-008 FR-009 US2-4: finaliza con la fecha de fin, descuenta el saldo y queda inmutable', function () {
     $uuid = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'A', ['w1Partial', 'w1Remainder']))->json('data.uuid');
-    trt25Put($this, $this->c->gestorOperations, $uuid, ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '40']]])->assertOk();
+    trt25Put($this, $this->c->gestorOperations, $uuid, ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '40']]])->assertOk();
 
     $response = trt25FinalizeHttp($this, $this->c->gestorTechnician, $uuid)->assertOk();
 
@@ -289,9 +290,9 @@ test('spec 025 FR-008 FR-009 US2-4: finaliza con la fecha de fin, descuenta el s
         ->and(WorkflowLog::query()->where('process_type', 'TREATMENT_EXECUTION')->where('new_status', 'FINALIZED')->exists())->toBeTrue()
         ->and(SecurityLog::query()->where('event_type', 'TREATMENT_EXECUTION_FINALIZED')->exists())->toBeTrue();
 
-    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('line_id');
-    expect($pending[$this->l['w1Partial']->id]['balance_kg'])->toBe('20.000')
-        ->and($pending->has($this->l['w1Remainder']->id))->toBeFalse();
+    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('lot_uuid');
+    expect($pending[$this->l['w1Partial']->uuid]['balance_kg'])->toBe('20.000')
+        ->and($pending->has($this->l['w1Remainder']->uuid))->toBeFalse();
 
     // SC-004: inmutable.
     trt25Put($this, $this->c->gestorOperations, $uuid, ['expected_version' => trt25Version($uuid), 'observations' => 'x'])
@@ -309,7 +310,7 @@ test('spec 025 FR-009: fecha de fin no anterior al inicio ni futura; cantidades 
     trt25FinalizeHttp($this, $this->c->gestorOperations, $uuid, Carbon::now('America/Bogota')->addDay()->toDateString())
         ->assertUnprocessable()->assertJsonPath('code', 'INVALID_DATES')->assertJsonValidationErrors('finished_on');
 
-    trt25Put($this, $this->c->gestorOperations, $uuid, ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w1Partial']->id, 'quantity_kg' => '0']]])->assertOk();
+    trt25Put($this, $this->c->gestorOperations, $uuid, ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w1Partial']->uuid, 'quantity_kg' => '0']]])->assertOk();
     trt25FinalizeHttp($this, $this->c->gestorOperations, $uuid)->assertUnprocessable()->assertJsonPath('code', 'ZERO_QUANTITY');
 
     $pendingUuid = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'B', ['w2'], ['started_on' => null]))->json('data.uuid');
@@ -353,9 +354,9 @@ test('spec 025 FR-008 RN-199 US2-5: anula con motivo, libera lo comprometido y n
         ->and($response->json('data.cancellation_reason'))->toBe('Registro duplicado.')
         ->and(collect($response->json('data.history'))->last()['comment'])->toBe('Registro duplicado.');
 
-    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('line_id');
-    expect($pending[$this->l['w2']->id]['committed_kg'])->toBe('0.000')
-        ->and($pending[$this->l['w2']->id]['balance_kg'])->toBe('30.000');
+    $pending = collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending')->json('data'))->keyBy('lot_uuid');
+    expect($pending[$this->l['w2']->uuid]['in_progress_kg'])->toBe('0.000')
+        ->and($pending[$this->l['w2']->uuid]['balance_kg'])->toBe('30.000');
 });
 
 // --- Cierre de saldo (FR-010, contracts §9) ---------------------------------
@@ -364,33 +365,33 @@ test('spec 025 FR-010 US2-6: cierra el saldo restante con justificación; queda 
     $this->t->treat('A', [$this->l['w1Partial']->id => '45.000'], $this->yesterday, $this->today);
 
     $response = $this->actingAs($this->c->gestorTechnician)
-        ->postJson("/api/admin/treatment-executions/lines/{$this->l['w1Partial']->id}/close-balance", ['justification' => 'Merma por humedad.'])
+        ->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $this->l['w1Partial']->uuid, 'justification' => 'Merma por humedad.'])
         ->assertOk();
 
     expect($response->json('data.closed_kg'))->toBe('15.000')
         ->and($response->json('data.balance_kg'))->toBe('0.000');
 
-    $closure = WasteTreatmentBalanceClosure::query()->where('weight_distribution_line_id', $this->l['w1Partial']->id)->sole();
+    $closure = WasteTreatmentBalanceClosure::query()->where('received_lot_id', $this->l['w1Partial']->id)->sole();
     expect($closure->quantity_kg)->toBe('15.000')
         ->and($closure->justification)->toBe('Merma por humedad.')
         ->and($closure->closed_by)->toBe($this->c->gestorTechnician->id)
         ->and(SecurityLog::query()->where('event_type', 'TREATMENT_BALANCE_CLOSED')->exists())->toBeTrue();
 
     $this->actingAs($this->c->gestorTechnician)
-        ->postJson("/api/admin/treatment-executions/lines/{$this->l['w1Partial']->id}/close-balance", ['justification' => 'Otra vez.'])
+        ->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $this->l['w1Partial']->uuid, 'justification' => 'Otra vez.'])
         ->assertUnprocessable()->assertJsonPath('code', 'NO_BALANCE');
 });
 
 test('spec 025 FR-010: no se cierra con cantidad comprometida en proceso; exige justificación, permiso y ser el dueño', function () {
     trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'B', ['w2']))->assertCreated();
-    $url = "/api/admin/treatment-executions/lines/{$this->l['w2']->id}/close-balance";
+    $closeLot = $this->l['w2']->uuid;
 
-    $this->actingAs($this->c->gestorAdmin)->postJson($url, ['justification' => 'Merma.'])->assertUnprocessable()->assertJsonPath('code', 'LINE_IN_PROGRESS');
-    $this->actingAs($this->c->gestorAdmin)->postJson("/api/admin/treatment-executions/lines/{$this->l['w1Partial']->id}/close-balance", ['justification' => ''])
+    $this->actingAs($this->c->gestorAdmin)->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $closeLot, 'justification' => 'Merma.'])->assertUnprocessable()->assertJsonPath('code', 'LINE_IN_PROGRESS');
+    $this->actingAs($this->c->gestorAdmin)->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $this->l['w1Partial']->uuid, 'justification' => ''])
         ->assertUnprocessable()->assertJsonValidationErrors('justification');
-    $this->actingAs($this->c->gestorLogistics)->postJson($url, ['justification' => 'Merma.'])->assertForbidden();
-    $this->actingAs($this->c->gestor2Admin)->postJson($url, ['justification' => 'Merma.'])->assertNotFound();
-    $this->actingAs($this->c->gestorAdmin)->postJson('/api/admin/treatment-executions/lines/99999999/close-balance', ['justification' => 'Merma.'])->assertNotFound();
+    $this->actingAs($this->c->gestorLogistics)->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $closeLot, 'justification' => 'Merma.'])->assertForbidden();
+    $this->actingAs($this->c->gestor2Admin)->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => $closeLot, 'justification' => 'Merma.'])->assertNotFound();
+    $this->actingAs($this->c->gestorAdmin)->postJson('/api/admin/treatment-executions/balance-closures', ['lot_uuid' => fake()->uuid(), 'justification' => 'Merma.'])->assertNotFound();
 });
 
 // --- Acceso y concurrencia --------------------------------------------------
@@ -413,11 +414,11 @@ test('spec 025 FR-017: el detalle y sus acciones responden 404 idéntico fuera d
 
 test('spec 025 SC-002: dos tratamientos sobre la misma línea finalizan sin superar lo distribuido', function () {
     $first = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'B', ['w2']))->json('data.uuid');
-    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['line_id' => $this->l['w2']->id, 'quantity_kg' => '20']]])->assertOk();
+    trt25Put($this, $this->c->gestorOperations, $first, ['expected_version' => 1, 'inputs' => [['lot_uuid' => $this->l['w2']->uuid, 'quantity_kg' => '20']]])->assertOk();
     $second = trt25Create($this, $this->c->gestorOperations, trt25Body($this, 'B', ['w2']))->assertJsonPath('data.inputs.0.quantity_kg', '10.000')->json('data.uuid');
 
     trt25FinalizeHttp($this, $this->c->gestorOperations, $second)->assertOk();
     trt25FinalizeHttp($this, $this->c->gestorOperations, $first)->assertOk();
 
-    expect(TreatmentBalance::forLines([$this->l['w2']->id])[$this->l['w2']->id]['balance_kg'])->toBe('0.000');
+    expect(TreatmentBalance::forLots([$this->l['w2']->id])[$this->l['w2']->id]['balance_kg'])->toBe('0.000');
 });

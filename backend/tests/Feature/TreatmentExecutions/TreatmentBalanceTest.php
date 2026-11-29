@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\ReceivedLot;
 use App\Models\WasteTreatmentBalanceClosure;
 use App\Models\WasteTreatmentExecution;
 use App\Models\WasteTreatmentExecutionInput;
@@ -8,16 +9,18 @@ use App\Services\Treatments\TreatmentBalance;
 use Database\Factories\WasteTreatmentExecutionFactory;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\CertificateScenario;
+use Tests\Support\TreatmentScenario;
 
-// Spec 025 (T007; FR-001, FR-005, research R1): saldo por línea = distribuido
-// − tratado (finalizados) − cerrado; lo en proceso es "comprometido" y no
-// descuenta; anulados no cuentan. Consultas agregadas, sin N+1.
+// Spec 025 (T007; FR-001, FR-005, research R1): saldo = distribuido − tratado
+// (finalizados) − cerrado; lo en proceso es "en curso" y no descuenta;
+// anulados no cuentan. Consultas agregadas, sin N+1. Spec 028 (research R3):
+// por lote recibido; lo asignable (`available_kg`) se controla por grupo.
 
 beforeEach(function () {
     $this->s = CertificateScenario::make($this);
     $lines = WeightDistributionLine::query()->where('weight_distribution_id', $this->s->direct['distributions'][0]->id)->get()->keyBy('waste_id');
-    $this->w1 = $lines[$this->s->direct['wastes'][1]->id]; // 60 kg
-    $this->w2 = $lines[$this->s->direct['wastes'][2]->id]; // 30 kg
+    $this->w1 = TreatmentScenario::lotOfLine($lines[$this->s->direct['wastes'][1]->id]); // 60 kg
+    $this->w2 = TreatmentScenario::lotOfLine($lines[$this->s->direct['wastes'][2]->id]); // 30 kg
 });
 
 function trt25Exec(CertificateScenario $s, string $key): WasteTreatmentExecution
@@ -25,16 +28,17 @@ function trt25Exec(CertificateScenario $s, string $key): WasteTreatmentExecution
     return WasteTreatmentExecution::factory()->forBranchTreatment($s->branchTreatments[$key], $s->gestorOperations)->create();
 }
 
-function trt25AddInput(WasteTreatmentExecution $execution, WeightDistributionLine $line, string $kg): void
+function trt25AddInput(WasteTreatmentExecution $execution, ReceivedLot $lot, string $kg): void
 {
-    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $execution->id, 'weight_distribution_line_id' => $line->id, 'quantity_kg' => $kg]);
+    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $execution->id, 'received_lot_id' => $lot->id, 'quantity_kg' => $kg]);
 }
 
 test('spec 025 FR-001: sin tratamientos el saldo es lo distribuido', function () {
-    $balance = TreatmentBalance::forLines([$this->w1->id, $this->w2->id]);
+    $balance = TreatmentBalance::forLots([$this->w1->id, $this->w2->id]);
 
-    expect($balance[$this->w1->id])->toBe([
-        'distributed_kg' => '60.000', 'treated_kg' => '0.000', 'committed_kg' => '0.000', 'closed_kg' => '0.000', 'balance_kg' => '60.000', 'available_kg' => '60.000',
+    expect(array_intersect_key($balance[$this->w1->id], array_flip(['kind', 'cap_kg', 'distributed_kg', 'distribution', 'treated_kg', 'in_progress_kg', 'closed_kg', 'balance_kg', 'available_kg', 'difference_kg'])))->toBe([
+        'kind' => 'PER_WASTE', 'cap_kg' => '60.000', 'distributed_kg' => '60.000', 'distribution' => 'CONFIRMED',
+        'treated_kg' => '0.000', 'in_progress_kg' => '0.000', 'closed_kg' => '0.000', 'balance_kg' => '60.000', 'available_kg' => '60.000', 'difference_kg' => '0.000',
     ])->and($balance[$this->w2->id]['balance_kg'])->toBe('30.000');
 });
 
@@ -57,32 +61,34 @@ test('spec 025 FR-005 R1: finalizado descuenta, en proceso compromete, anulado n
     ]);
 
     WasteTreatmentBalanceClosure::factory()->create([
-        'weight_distribution_line_id' => $this->w1->id, 'organization_id' => $this->s->gestor->id, 'quantity_kg' => '5.000', 'closed_by' => $this->s->gestorOperations->id,
+        'received_lot_id' => $this->w1->id, 'organization_id' => $this->s->gestor->id, 'quantity_kg' => '5.000', 'closed_by' => $this->s->gestorOperations->id,
     ]);
 
-    $balance = TreatmentBalance::forLines([$this->w1->id]);
+    $balance = TreatmentBalance::forLots([$this->w1->id])[$this->w1->id];
 
-    expect($balance[$this->w1->id])->toBe([
-        'distributed_kg' => '60.000', 'treated_kg' => '20.000', 'committed_kg' => '15.000', 'closed_kg' => '5.000', 'balance_kg' => '35.000', 'available_kg' => '20.000',
-    ]);
+    // Spec 028 Clarification 20: lo asignable del grupo (tope 60) ya no resta lo cerrado: 60 − 20 − 15.
+    expect([$balance['treated_kg'], $balance['in_progress_kg'], $balance['closed_kg'], $balance['balance_kg'], $balance['available_kg']])
+        ->toBe(['20.000', '15.000', '5.000', '35.000', '25.000']);
 
     // Para validar el propio tratamiento en proceso, su cantidad no compromete.
-    expect(TreatmentBalance::forLines([$this->w1->id], excludeExecutionId: $inProgress->id)[$this->w1->id]['available_kg'])->toBe('35.000');
+    expect(TreatmentBalance::forLots([$this->w1->id], excludeExecutionId: $inProgress->id)[$this->w1->id]['available_kg'])->toBe('40.000');
 });
 
-test('spec 025 T007: consultas constantes con muchas líneas (sin N+1)', function () {
-    $ids = WeightDistributionLine::query()->pluck('id')->all();
+test('spec 025 T007: consultas constantes con muchos lotes (sin N+1)', function () {
+    $ids = ReceivedLot::query()->pluck('id')->all();
 
     DB::enableQueryLog();
-    TreatmentBalance::forLines($ids);
+    TreatmentBalance::forLots($ids);
     $queries = count(DB::getQueryLog());
     DB::disableQueryLog();
 
-    expect($queries)->toBeLessThanOrEqual(3);
+    expect($queries)->toBeLessThanOrEqual(5);
 });
 
-test('spec 025 R6: lockLines bloquea las líneas y devuelve sus ids en orden', function () {
-    $locked = DB::transaction(fn () => TreatmentBalance::lockLines([$this->w2->id, $this->w1->id]));
+test('spec 028 R3: lockForLots bloquea los manejos de los grupos y devuelve sus ids en orden', function () {
+    $locked = DB::transaction(fn () => TreatmentBalance::lockForLots([$this->w2->id, $this->w1->id]));
+    $expected = DB::table('reception_group_handlings')->whereIn('unload_reception_group_id', [$this->w1->unload_reception_group_id, $this->w2->unload_reception_group_id])
+        ->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
 
-    expect($locked)->toBe(collect([$this->w1->id, $this->w2->id])->sort()->values()->all());
+    expect($locked)->toBe($expected);
 });

@@ -20,7 +20,9 @@ import {
 } from 'app/features/admin/api'
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
+import type { ReceptionGroupHandling } from 'app/features/admin/receivedLotsTypes'
 import { ConciliationBadge } from './ConciliationBadge'
+import { ReceptionGroupHandlingPanel } from './ReceptionGroupHandlingPanel'
 import { WeightDistributionBadge } from './WeightDistributionBadge'
 import {
   DECLARED_BY_CARRIER_LABEL,
@@ -150,6 +152,14 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
     }
   }
 
+  // Spec 028 (T018, FR-001): actualiza el manejo del grupo con la respuesta del PUT.
+  function handlingSaved(groupId: number, handling: ReceptionGroupHandling) {
+    setReception((previous) =>
+      previous ? { ...previous, groups: previous.groups.map((group) => (group.id === groupId ? { ...group, handling } : group)) } : previous
+    )
+  }
+
+  const handledGroups = current.groups.filter((group) => group.handling)
   const manifest = current.manifest_unload
   const showResults = current.status === 'WEIGHED' || current.status === 'CLOSED'
 
@@ -358,6 +368,27 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
           )}
         </CardContent>
       </Card>
+
+      {/* Spec 028 (T018, US1, FR-001–FR-003, contracts §1): solo con el descargue
+          cerrado, para el gestor del grupo y el staff (el backend manda `handling`). */}
+      {handledGroups.length > 0 && (
+        <section aria-label="Manejo de los residuos recibidos">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Manejo de los residuos recibidos</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                Por cada grupo, elija si lo maneja como un solo residuo agrupado (para tratarlo sin esperar la distribución de pesos) o residuo por
+                residuo. Solo se puede cambiar mientras el grupo no tenga nada tratado ni almacenado.
+              </p>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {handledGroups.map((group) => (
+                <ReceptionGroupHandlingPanel key={group.id} group={group} onSaved={handlingSaved} onReload={() => void load()} />
+              ))}
+            </CardContent>
+          </Card>
+        </section>
+      )}
     </div>
   )
 }

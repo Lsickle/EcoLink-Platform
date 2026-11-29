@@ -47,6 +47,7 @@ import { formatDate, todayInBogota } from '../certificates/certificateFormat'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { InfoField } from '../conciliations/ConciliationComparison'
 import { DECIMAL_INPUT_PROPS, TEXTAREA_CLASS, formatKg, kgInputValue, parseDecimalInput, toNumber } from '../unload-receptions/receptionFormat'
+import { BalanceClosuresDialog } from './BalanceClosuresDialog'
 import { EvidenceList } from './EvidenceList'
 import {
   OutputsEditor,
@@ -60,6 +61,11 @@ import { ReasonDialog } from './ReasonDialog'
 import {
   LINK_CLASS,
   METHOD_MAX,
+  isGroupedLot,
+  lotDescription,
+  lotGeneratorLabel,
+  lotName,
+  lotWastesLabel,
   TREATMENT_STATUS_BADGE,
   isoDateInBogota,
   quantityError,
@@ -105,12 +111,8 @@ function formOf(detail: TreatmentExecutionDetail): FormValues {
   return { started_on: detail.started_on ?? '', method_applied: detail.method_applied ?? '', observations: detail.observations ?? '' }
 }
 
-function quantitiesOf(detail: TreatmentExecutionDetail): Record<number, string> {
-  return Object.fromEntries(detail.inputs.map((input) => [input.line_id, kgInputValue(input.quantity_kg)]))
-}
-
-function wasteName(input: { waste: { id: number; name: string | null } }): string {
-  return input.waste.name ?? `Residuo ${input.waste.id}`
+function quantitiesOf(detail: TreatmentExecutionDetail): Record<string, string> {
+  return Object.fromEntries(detail.inputs.map((input) => [input.lot_uuid, kgInputValue(input.quantity_kg)]))
 }
 
 function balanceMessage(balance: string | undefined): string {
@@ -143,6 +145,11 @@ function FieldError({ id, message }: { id: string; message?: string }) {
  *   - Finalizado o anulado: todo en solo lectura (RN-TRT-026, RN-TRT-037).
  *   - 409 `EXECUTION_CHANGED` / 422 `NOT_EDITABLE` recargan; 422 por campo y
  *     `QUANTITY_EXCEEDS_BALANCE` quedan junto al campo.
+ *
+ * Spec 028 (T019, FR-002, FR-004, FR-005; contracts §2): cada entrada es un
+ * lote recibido. El agrupado aparece con su nombre y el nº de generadores y
+ * residuos (sin datos de cada generador, SC-005), su tope y "Sin
+ * distribución"; `balance_kg` = lo que el lote puede tomar aquí.
  * Sin frame de Figma: mismo lenguaje que la distribución de pesos (spec 020).
  */
 export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
@@ -150,11 +157,11 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   const ids = useId()
   const [detail, setDetail] = useState<TreatmentExecutionDetail | null>(null)
   const [form, setForm] = useState<FormValues>({ started_on: '', method_applied: '', observations: '' })
-  const [quantities, setQuantities] = useState<Record<number, string>>({})
+  const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [outputs, setOutputs] = useState<OutputDraft[]>([])
   const [isDirty, setIsDirty] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [lineErrors, setLineErrors] = useState<Record<number, string>>({})
+  const [lineErrors, setLineErrors] = useState<Record<string, string>>({})
   const [outputErrors, setOutputErrors] = useState<Record<number, OutputFieldErrors>>({})
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -165,13 +172,15 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   const [candidates, setCandidates] = useState<TreatmentPendingLine[] | null>(null)
   const [candidatePages, setCandidatePages] = useState<{ current: number; last: number }>({ current: 0, last: 0 })
   const [loadingCandidates, setLoadingCandidates] = useState(false)
-  const [toAdd, setToAdd] = useState<number[]>([])
+  const [toAdd, setToAdd] = useState<string[]>([])
   const [addError, setAddError] = useState<string | null>(null)
   const [finalizing, setFinalizing] = useState(false)
   const [finishedOn, setFinishedOn] = useState('')
   const [finalizeError, setFinalizeError] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
+  // Spec 028 (Clarification 22): cierres de saldo del lote de una entrada.
+  const [closuresOf, setClosuresOf] = useState<{ lot_uuid: string; name: string } | null>(null)
   const today = useMemo(() => todayInBogota(), [])
 
   const show = useCallback((next: TreatmentExecutionDetail) => {
@@ -218,11 +227,11 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   const units = current.measurement_units ?? []
   const isCancelled = statusCode === 'CANCELLED'
   const statusName = typeof current.status === 'string' ? null : current.status.name
-  const localLineErrors: Record<number, string> = {}
+  const localLineErrors: Record<string, string> = {}
   if (editable) {
     for (const input of current.inputs) {
-      const problem = quantityError(quantities[input.line_id] ?? '', input.balance_kg)
-      if (problem) localLineErrors[input.line_id] = problem
+      const problem = quantityError(quantities[input.lot_uuid] ?? '', input.balance_kg)
+      if (problem) localLineErrors[input.lot_uuid] = problem
     }
   }
   const hasLocalErrors = Object.keys(localLineErrors).length > 0 || outputs.some((draft) => !isCompleteOutput(draft))
@@ -238,7 +247,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   const finalizeBlockers: string[] = []
   if (!current.started_on) finalizeBlockers.push('Registre y guarde la fecha de inicio antes de finalizar.')
   if (withoutQuantity.length > 0) {
-    const names = withoutQuantity.map(wasteName).join(', ')
+    const names = withoutQuantity.map(lotName).join(', ')
     finalizeBlockers.push(
       withoutQuantity.length === 1 ? `${names} no tiene cantidad tratada mayor que 0.` : `${names} no tienen cantidad tratada mayor que 0.`
     )
@@ -262,7 +271,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
     markDirty()
   }
 
-  function changeQuantity(lineId: number, raw: string) {
+  function changeQuantity(lineId: string, raw: string) {
     setQuantities((previous) => ({ ...previous, [lineId]: raw }))
     setLineErrors((previous) => {
       if (!(lineId in previous)) return previous
@@ -274,7 +283,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   }
 
   /** 409/422 comunes. `true` si lo manejó. */
-  function handleCommonError(error: unknown, inputsSent: number[] | null): boolean {
+  function handleCommonError(error: unknown, inputsSent: string[] | null): boolean {
     const rejection = treatmentRejectionOf(error)
     if (rejection && RELOAD_CODES.includes(rejection.code)) {
       setFinalizing(false)
@@ -285,7 +294,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
       return true
     }
     const fields = treatmentFieldErrorsOf(error)
-    const byLine: Record<number, string> = {}
+    const byLine: Record<string, string> = {}
     const byOutput: Record<number, OutputFieldErrors> = {}
     const general: Record<string, string> = {}
     for (const [field, message] of Object.entries(fields)) {
@@ -296,8 +305,8 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
       else if (outputMatch) byOutput[Number(outputMatch[1])] = { ...byOutput[Number(outputMatch[1])], [outputMatch[2] as string]: message }
       else general[field] = message
     }
-    if (rejection?.code === 'QUANTITY_EXCEEDS_BALANCE' && rejection.line_id !== undefined) {
-      byLine[rejection.line_id] = balanceMessage(rejection.balance_kg)
+    if (rejection?.code === 'QUANTITY_EXCEEDS_BALANCE' && rejection.lot_uuid !== undefined) {
+      byLine[rejection.lot_uuid] = balanceMessage(rejection.available_kg ?? rejection.balance_kg)
     }
     const handled =
       Object.keys(byLine).length > 0 || Object.keys(byOutput).length > 0 || Object.keys(general).some((field) => FORM_FIELDS.includes(field))
@@ -308,7 +317,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   }
 
   async function save() {
-    const inputs = current.inputs.map((input) => ({ line_id: input.line_id, quantity_kg: parseDecimalInput(quantities[input.line_id] ?? '') }))
+    const inputs = current.inputs.map((input) => ({ lot_uuid: input.lot_uuid, quantity_kg: parseDecimalInput(quantities[input.lot_uuid] ?? '') }))
     const params: UpdateTreatmentExecutionParams = {
       expected_version: current.version,
       started_on: form.started_on || null,
@@ -325,14 +334,14 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
       setNotice('Cambios guardados.')
     } catch (error) {
       const rejection = treatmentRejectionOf(error)
-      const handledByField = handleCommonError(error, inputs.map((input) => input.line_id))
+      const handledByField = handleCommonError(error, inputs.map((input) => input.lot_uuid))
       if (!(rejection && RELOAD_CODES.includes(rejection.code))) setActionError(handledByField ? INVALID_DATA_MESSAGE : errorText(error))
     } finally {
       setIsWorking(false)
     }
   }
 
-  async function changeLines(params: Pick<UpdateTreatmentExecutionParams, 'add_line_ids' | 'remove_line_ids'>, successNotice: string) {
+  async function changeLines(params: Pick<UpdateTreatmentExecutionParams, 'add_lot_uuids' | 'remove_lot_uuids'>, successNotice: string) {
     setIsWorking(true)
     setActionError(null)
     setAddError(null)
@@ -345,7 +354,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
     } catch (error) {
       if (!handleCommonError(error, null)) {
         const message = errorText(error)
-        if (params.add_line_ids) setAddError(message)
+        if (params.add_lot_uuids) setAddError(message)
         else setActionError(message)
       }
     } finally {
@@ -366,11 +375,11 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
         per_page: 100,
         page: pageNumber,
       })
-      const present = new Set(current.inputs.map((input) => input.line_id))
-      const fresh = result.data.filter((line) => !present.has(line.line_id) && (toNumber(line.available_kg) ?? 0) > 0)
+      const present = new Set(current.inputs.map((input) => input.lot_uuid))
+      const fresh = result.data.filter((line) => !present.has(line.lot_uuid) && (toNumber(line.available_kg) ?? 0) > 0)
       setCandidates((previous) => {
-        const known = new Set((pageNumber === 1 ? [] : (previous ?? [])).map((line) => line.line_id))
-        return [...(pageNumber === 1 ? [] : (previous ?? [])), ...fresh.filter((line) => !known.has(line.line_id))]
+        const known = new Set((pageNumber === 1 ? [] : (previous ?? [])).map((line) => line.lot_uuid))
+        return [...(pageNumber === 1 ? [] : (previous ?? [])), ...fresh.filter((line) => !known.has(line.lot_uuid))]
       })
       setCandidatePages({ current: result.meta?.current_page ?? pageNumber, last: result.meta?.last_page ?? pageNumber })
     } catch (error) {
@@ -446,8 +455,8 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
       if (rejection && RELOAD_CODES.includes(rejection.code)) {
         handleCommonError(error, null)
       } else {
-        if (rejection?.code === 'QUANTITY_EXCEEDS_BALANCE' && rejection.line_id !== undefined) {
-          setLineErrors({ [rejection.line_id]: balanceMessage(rejection.balance_kg) })
+        if (rejection?.code === 'QUANTITY_EXCEEDS_BALANCE' && rejection.lot_uuid !== undefined) {
+          setLineErrors({ [rejection.lot_uuid]: balanceMessage(rejection.available_kg ?? rejection.balance_kg) })
         }
         const fields = treatmentFieldErrorsOf(error)
         setFinalizeError(fields.finished_on ?? errorText(error))
@@ -626,6 +635,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
                     <TableHead>Residuo</TableHead>
                     <TableHead>Generador</TableHead>
                     <TableHead>Solicitud</TableHead>
+                    <TableHead className="text-right">Tope</TableHead>
                     <TableHead className="text-right">Distribuido</TableHead>
                     <TableHead className="text-right">Saldo</TableHead>
                     <TableHead>{editable ? 'Cantidad tratada (kg)' : 'Cantidad tratada'}</TableHead>
@@ -634,24 +644,49 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
                 </TableHeader>
                 <TableBody>
                   {current.inputs.map((input) => {
-                    const name = wasteName(input)
-                    const error = lineErrors[input.line_id] ?? localLineErrors[input.line_id]
-                    const errorId = `${ids}-line-${input.line_id}-error`
+                    const name = lotName(input)
+                    const grouped = isGroupedLot(input)
+                    const wastesLabel = lotWastesLabel(input)
+                    const error = lineErrors[input.lot_uuid] ?? localLineErrors[input.lot_uuid]
+                    const errorId = `${ids}-line-${input.lot_uuid}-error`
                     return (
-                      <TableRow key={input.line_id}>
-                        <TableCell className="min-w-40 text-sm whitespace-normal">
-                          <span className="flex flex-col">
+                      <TableRow key={input.lot_uuid}>
+                        <TableCell className="min-w-48 text-sm whitespace-normal">
+                          <span className="flex flex-col items-start gap-0.5">
                             <span className="font-medium">{name}</span>
-                            {input.waste.code && <span className="text-xs text-muted-foreground">{input.waste.code}</span>}
+                            {grouped && (
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="secondary">Agrupado</Badge>
+                                {wastesLabel && <span className="text-xs text-muted-foreground">{wastesLabel}</span>}
+                              </span>
+                            )}
+                            {!grouped && input.waste?.code && <span className="text-xs text-muted-foreground">{input.waste.code}</span>}
+                            {(toNumber(input.closed_kg) ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                className={`text-xs ${LINK_CLASS}`}
+                                aria-label={`Ver cierres de saldo de ${name}`}
+                                onClick={() => setClosuresOf({ lot_uuid: input.lot_uuid, name })}
+                              >
+                                {`Saldo cerrado: ${formatKg(input.closed_kg)}`}
+                              </button>
+                            )}
                           </span>
                         </TableCell>
-                        <TableCell className="text-sm">{input.generator.name ?? '—'}</TableCell>
+                        <TableCell className="text-sm">{lotGeneratorLabel(input)}</TableCell>
                         <TableCell className="text-sm">
-                          <Link href={serviceRequestHref(input.service_request.id)} className={LINK_CLASS}>
-                            {input.service_request.code ?? `#${input.service_request.id}`}
-                          </Link>
+                          {input.service_request ? (
+                            <Link href={serviceRequestHref(input.service_request.id)} className={LINK_CLASS}>
+                              {input.service_request.code ?? `#${input.service_request.id}`}
+                            </Link>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
                         </TableCell>
-                        <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(input.distributed_kg)}</TableCell>
+                        <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(input.cap_kg)}</TableCell>
+                        <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">
+                          {input.distribution === 'PENDING' ? <Badge variant="outline">Sin distribución</Badge> : formatKg(input.distributed_kg)}
+                        </TableCell>
                         <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(input.balance_kg)}</TableCell>
                         <TableCell className="min-w-36 align-top">
                           {editable ? (
@@ -662,9 +697,9 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
                                 aria-invalid={Boolean(error)}
                                 aria-describedby={error ? errorId : undefined}
                                 className="w-32 text-right tabular-nums"
-                                value={quantities[input.line_id] ?? ''}
+                                value={quantities[input.lot_uuid] ?? ''}
                                 disabled={isWorking}
-                                onChange={(event) => changeQuantity(input.line_id, event.target.value)}
+                                onChange={(event) => changeQuantity(input.lot_uuid, event.target.value)}
                               />
                               <FieldError id={errorId} message={error} />
                             </div>
@@ -680,7 +715,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
                               variant="ghost"
                               aria-label={`Quitar ${name}`}
                               disabled={isDirty || isWorking || current.inputs.length <= 1}
-                              onClick={() => void changeLines({ remove_line_ids: [input.line_id] }, `${name} se quitó del tratamiento.`)}
+                              onClick={() => void changeLines({ remove_lot_uuids: [input.lot_uuid] }, `${name} se quitó del tratamiento.`)}
                             >
                               Quitar
                             </Button>
@@ -705,15 +740,16 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
               ) : (
                 <ul className="flex flex-col gap-1.5">
                   {candidates.map((line) => {
-                    const label = `${line.waste.name ?? `Residuo ${line.waste.id}`} de ${line.generator.name ?? 'generador'} (${line.service_request.code ?? 'solicitud'}) · saldo ${formatKg(line.balance_kg)}`
-                    const checked = toAdd.includes(line.line_id)
+                    const origin = isGroupedLot(line) ? `${lotName(line)} (${lotGeneratorLabel(line)})` : `${lotDescription(line)} (${line.service_request?.code ?? 'solicitud'})`
+                    const label = `${origin} · saldo ${formatKg(line.balance_kg)}`
+                    const checked = toAdd.includes(line.lot_uuid)
                     return (
-                      <li key={line.line_id} className="flex items-center gap-2 text-sm">
+                      <li key={line.lot_uuid} className="flex items-center gap-2 text-sm">
                         <Checkbox
                           aria-label={`Agregar ${label}`}
                           checked={checked}
                           onCheckedChange={(next) =>
-                            setToAdd((previous) => (next === true ? [...previous, line.line_id] : previous.filter((id) => id !== line.line_id)))
+                            setToAdd((previous) => (next === true ? [...previous, line.lot_uuid] : previous.filter((id) => id !== line.lot_uuid)))
                           }
                         />
                         <span>{label}</span>
@@ -742,7 +778,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
                   type="button"
                   size="sm"
                   disabled={toAdd.length === 0 || isWorking}
-                  onClick={() => void changeLines({ add_line_ids: toAdd }, toAdd.length === 1 ? 'Se agregó 1 residuo.' : `Se agregaron ${toAdd.length} residuos.`)}
+                  onClick={() => void changeLines({ add_lot_uuids: toAdd }, toAdd.length === 1 ? 'Se agregó 1 residuo.' : `Se agregaron ${toAdd.length} residuos.`)}
                 >
                   Agregar al tratamiento
                 </Button>
@@ -890,6 +926,7 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
           onSubmit={(reason) => void cancel(reason)}
         />
       )}
+      <BalanceClosuresDialog lot={closuresOf} onClose={() => setClosuresOf(null)} />
     </div>
   )
 }

@@ -11,6 +11,12 @@ const approveServiceRequestMock = vi.fn()
 const rejectServiceRequestMock = vi.fn()
 const downloadManifestLoadPdfMock = vi.fn()
 const fetchManifestLoadMock = vi.fn()
+const correctWasteQuantityMock = vi.fn()
+
+vi.mock('app/features/admin/receivedLotsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/receivedLotsApi')>()
+  return { ...actual, correctWasteQuantity: (...args: unknown[]) => correctWasteQuantityMock(...args) }
+})
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/api')>()
@@ -818,6 +824,43 @@ describe('ServiceRequestDetailScreen', () => {
     const cells = within(other).getAllByRole('cell')
     expect(cells.at(-1)).toHaveTextContent(/^—$/)
     expect(within(other).queryByText(/Pendiente de tratar|En tratamiento|Tratado/)).not.toBeInTheDocument()
+  })
+
+  // Spec 028 (T021, FR-015, R6): estado nuevo `CERTIFIED`.
+  test('spec 028 FR-015 un residuo certificado muestra "Certificado"', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: [], tenant_organization_id: 1 }
+    const base = baseServiceRequest()
+    const item = (base.items as Array<Record<string, unknown>>)[0]!
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: baseServiceRequest({ items: [{ ...item, treatment_status: 'CERTIFIED', treated_from: '2026-11-21', treated_until: '2026-11-24' }] }),
+    })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    const row = (await screen.findByText('Aceite Lubricante Usado')).closest('tr') as HTMLElement
+    expect(within(row).getByText('Certificado')).toBeInTheDocument()
+  })
+
+  // Spec 028 (T021, US7, FR-019, FR-024, contracts §5).
+  test('spec 028 FR-019 el resumen de cantidades aparece bajo los ítems y se actualiza al corregir', async () => {
+    currentUser = { id: 1, is_platform_staff: false, permissions: ['waste_quantities.correct'], tenant_organization_id: 1 }
+    const base = baseServiceRequest()
+    const item = (base.items as Array<Record<string, unknown>>)[0]!
+    fetchServiceRequestMock.mockResolvedValue({
+      service_request: baseServiceRequest({
+        items: [{ ...item, quantities: { initial_kg: '50.000', loaded_kg: null, unloaded_kg: null, conciliated_kg: null, distributed_kg: null, treated_kg: null, certified_kg: null }, can_correct: ['INITIAL'] }],
+      }),
+    })
+    correctWasteQuantityMock.mockResolvedValue({ id: 40, quantities: { initial_kg: '55.000', loaded_kg: null, unloaded_kg: null, conciliated_kg: null, distributed_kg: null, treated_kg: null, certified_kg: null }, can_correct: ['INITIAL'] })
+    render(<ServiceRequestDetailScreen serviceRequestId={7} />)
+    const table = await screen.findByRole('table', { name: 'Cantidades por etapa' })
+    expect(within(table).getByText('50 kg')).toBeInTheDocument()
+
+    fireEvent.click(within(table).getByRole('button', { name: 'Corregir cantidad · Aceite Lubricante Usado' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Corregir cantidad · Aceite Lubricante Usado' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Nuevo valor/ }), { target: { value: '55' } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Motivo/ }), { target: { value: 'Peso mal digitado' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar corrección' }))
+    await waitFor(() => expect(correctWasteQuantityMock).toHaveBeenCalledWith(40, { stage: 'INITIAL', value_kg: 55, reason: 'Peso mal digitado' }))
+    expect(await within(screen.getByRole('table', { name: 'Cantidades por etapa' })).findByText('55 kg')).toBeInTheDocument()
   })
 
   test('spec 025 sin treatment_status en los ítems no aparece la columna', async () => {

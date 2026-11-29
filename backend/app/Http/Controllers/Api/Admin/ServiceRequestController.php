@@ -22,6 +22,8 @@ use App\Policies\ServiceRequestPolicy;
 use App\Services\CollectionRouteLifecycle;
 use App\Services\CommercialCounterpartyService;
 use App\Services\OrganizationNotifier;
+use App\Services\Quantities\WasteQuantityAccess;
+use App\Services\Quantities\WasteQuantityLedger;
 use App\Services\ServiceRequestApprovalService;
 use App\Services\ServiceRequestDecisionService;
 use App\Services\TreatmentApprovalPresenter;
@@ -406,6 +408,22 @@ class ServiceRequestController extends Controller
             ->map(fn (array $item) => [...$item, ...($treatmentStatuses[(int) $item['id']] ?? ['treatment_status' => null, 'treated_from' => null, 'treated_until' => null])])
             ->all();
 
+        // Spec 028 (contracts §5, FR-019, FR-025): resumen de cantidades por
+        // etapa (solo las que ve el actor) y las etapas que puede corregir.
+        $itemsById = $serviceRequest->items->keyBy('id');
+        $lotKinds = WasteQuantityAccess::lotKinds($serviceRequest->items->pluck('id')->map(fn ($id) => (int) $id)->all());
+        $quantityAccess = WasteQuantityAccess::forItems($actor, $serviceRequest, $serviceRequest->items);
+        $payload['items'] = collect($payload['items'])
+            ->map(fn (array $item) => isset($itemsById[$item['id']])
+                ? [
+                    ...$item,
+                    ...WasteQuantityController::itemQuantities($actor, $itemsById[$item['id']]->setRelation('serviceRequest', $serviceRequest), $quantityAccess[(int) $item['id']] ?? null),
+                    // GROUPED | PER_WASTE | null: en un agrupado la web muestra la tratada en 0 hasta certificar.
+                    'lot_kind' => $lotKinds[(int) $item['id']] ?? null,
+                ]
+                : $item)
+            ->all();
+
         if ($this->isGeneratorView($serviceRequest, $actor)) {
             $payload = $this->generatorChainView($payload, $serviceRequest, $decision['requires_intermediary_approval']);
             $payload['collections'] = $collections;
@@ -754,6 +772,7 @@ class ServiceRequestController extends Controller
                 'updated_by' => $actor->id,
             ]);
             $serviceRequest->save();
+            $createdItemIds = [];
 
             foreach ($resolvedItems as $index => $resolved) {
                 /** @var Waste $waste */
@@ -762,7 +781,7 @@ class ServiceRequestController extends Controller
                 $approval = $resolved['approval'];
                 $itemData = $resolved['data'];
 
-                WasteServiceRequestItem::query()->create([
+                $createdItemIds[] = WasteServiceRequestItem::query()->create([
                     ...collect($itemData)->except(['waste_id', 'waste_treatment_approval_id'])->all(),
                     'tenant_organization_id' => $actor->tenant_organization_id,
                     'service_request_id' => $serviceRequest->id,
@@ -774,8 +793,11 @@ class ServiceRequestController extends Controller
                     'treatment_snapshot' => $approval?->branchTreatment?->treatment?->name,
                     'item_status_id' => $pendingItemStatusId,
                     'is_active' => true,
-                ]);
+                ])->id;
             }
+
+            // Spec 028 (FR-019, FR-021, Clarification 18): la inicial de cada residuo.
+            WasteQuantityLedger::onServiceRequestSaved($createdItemIds, $actor);
 
             return $serviceRequest;
         });

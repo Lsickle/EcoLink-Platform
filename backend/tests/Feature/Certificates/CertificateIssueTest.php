@@ -5,6 +5,7 @@ use App\Models\CertificateStatus;
 use App\Models\File;
 use App\Models\SecurityLog;
 use App\Models\WasteTreatmentExecution;
+use App\Models\WeightDistributionLine;
 use App\Models\WorkflowLog;
 use App\Services\Certificates\CertificatePdfRenderer;
 use App\Services\Certificates\CertificateQrCode;
@@ -70,7 +71,9 @@ test('spec 021 FR-006 spec 025 FR-011: con un residuo sin tratar → 422 TREATME
     $branchTreatment = $items[0]->treatment_id === $this->s->treatmentA->id ? $this->s->branchTreatments['A'] : $this->s->branchTreatments['B'];
     $execution = WasteTreatmentExecution::factory()->forBranchTreatment($branchTreatment, $this->s->gestorOperations)->create();
     foreach ($lineIds as $lineId) {
-        DB::table('waste_treatment_execution_inputs')->insert(['waste_treatment_execution_id' => $execution->id, 'weight_distribution_line_id' => $lineId, 'quantity_kg' => DB::table('weight_distribution_lines')->where('id', $lineId)->value('quantity_kg'), 'created_at' => now(), 'updated_at' => now()]);
+        // Spec 028 (research R3): la entrada es el lote recibido de la línea.
+        $line = WeightDistributionLine::query()->findOrFail($lineId);
+        DB::table('waste_treatment_execution_inputs')->insert(['waste_treatment_execution_id' => $execution->id, 'received_lot_id' => TreatmentScenario::lotOfLine($line)->id, 'quantity_kg' => $line->quantity_kg, 'created_at' => now(), 'updated_at' => now()]);
     }
     DB::table('waste_treatment_executions')->where('id', $execution->id)->update([
         'treatment_execution_status_id' => WasteTreatmentExecutionFactory::statusId('FINALIZED'),

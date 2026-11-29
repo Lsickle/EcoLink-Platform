@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\BranchTreatment;
 use App\Models\Certificate;
 use App\Models\Organization;
+use App\Models\ReceptionGroupHandling;
 use App\Models\ServiceItemStatus;
 use App\Models\ServiceStatus;
 use App\Models\TransportRoute;
@@ -25,6 +26,7 @@ use App\Models\WasteTreatmentApproval;
 use App\Models\WeightDistribution;
 use App\Models\WeightDistributionGroup;
 use App\Models\WeightDistributionLine;
+use App\Services\ReceivedLots\ReceivedLotProvisioner;
 use Database\Seeders\CertificateStatusSeeder;
 use Database\Seeders\CertificateWorkflowSeeder;
 use Database\Seeders\RespelStatusSeeder;
@@ -528,7 +530,7 @@ final class CertificateScenario
     }
 
     /** Solicitud APROBADA del generador con su contraparte y flujo (spec 011/012). */
-    private function request(Organization $generator, Branch $branch, ?Organization $counterparty, ?string $flowType, ?Organization $gestor = null): WasteServiceRequest
+    public function request(Organization $generator, Branch $branch, ?Organization $counterparty, ?string $flowType, ?Organization $gestor = null): WasteServiceRequest
     {
         $request = WasteServiceRequest::factory()->create([
             'organization_id' => $generator->id,
@@ -555,7 +557,7 @@ final class CertificateScenario
      *
      * @return array{item: WasteServiceRequestItem, waste: Waste, scheduleItem: ?TransportScheduleItem}
      */
-    private function item(WasteServiceRequest $request, BranchTreatment $branchTreatment, ?string $via = null, bool $scheduled = true): array
+    public function item(WasteServiceRequest $request, BranchTreatment $branchTreatment, ?string $via = null, bool $scheduled = true): array
     {
         $this->wasteCounter++;
         $waste = Waste::factory()->create([
@@ -593,13 +595,13 @@ final class CertificateScenario
         return ['item' => $item, 'waste' => $waste, 'scheduleItem' => $scheduleItem];
     }
 
-    private function route(Organization $carrier): TransportRoute
+    public function route(Organization $carrier): TransportRoute
     {
         return TransportRoute::factory()->trip('FIN')->create(['organization_id' => $carrier->id]);
     }
 
     /** Recepción CLOSED en la parada UNLOAD `$sequence` del recorrido, pesada en `$receivedAt`. */
-    private function reception(TransportRoute $route, Branch $plant, int $sequence, string $mode = UnloadReception::MODE_PLATFORM, mixed $receivedAt = null): UnloadReception
+    public function reception(TransportRoute $route, Branch $plant, int $sequence, string $mode = UnloadReception::MODE_PLATFORM, mixed $receivedAt = null): UnloadReception
     {
         $receivedAt ??= now()->subDay();
         $stop = TransportRouteStop::factory()->unload($plant)->create(['transport_route_id' => $route->id, 'stop_sequence' => $sequence]);
@@ -635,7 +637,7 @@ final class CertificateScenario
      *
      * @param  list<array{0: TransportScheduleItem, 1: ?string, 2: ?string}>  $lines
      */
-    private function group(UnloadReception $reception, BranchTreatment $branchTreatment, array $lines, ?string $declared, ?string $received): UnloadReceptionGroup
+    public function group(UnloadReception $reception, BranchTreatment $branchTreatment, array $lines, ?string $declared, ?string $received, string $handlingMode = ReceptionGroupHandling::MODE_PER_WASTE, bool $requiresConciliation = false, int $generatorCount = 1): UnloadReceptionGroup
     {
         $loaded = '0.000';
         $missing = 0;
@@ -651,7 +653,7 @@ final class CertificateScenario
             'treatment_id' => $branchTreatment->treatment_id,
             'gestor_organization_id' => $branchTreatment->organization_id,
             'waste_count' => count($lines),
-            'generator_count' => 1,
+            'generator_count' => $generatorCount,
             'loaded_weight_kg' => $loaded,
             'missing_weight_count' => $missing,
             'declared_unload_kg' => $declared,
@@ -661,7 +663,7 @@ final class CertificateScenario
             'discrepancy_kg' => $received === null || $declared === null ? null : bcsub($received, $declared, 3),
             'discrepancy_percentage' => $received === null || $declared === null || bccomp($declared, '0', 3) === 0 ? null : '0.00',
             'tolerance_percent' => '2.00',
-            'requires_conciliation' => false,
+            'requires_conciliation' => $requiresConciliation,
         ]);
 
         foreach ($lines as [$scheduleItem, $kg, $unloaded]) {
@@ -671,6 +673,12 @@ final class CertificateScenario
                 'loaded_weight_kg' => $kg,
                 'unloaded_weight_kg' => $unloaded,
             ]);
+        }
+
+        // Spec 028 (FR-018): como los grupos ya cerrados al migrar, Por residuo
+        // (o el modo pedido).
+        if ($reception->mode === UnloadReception::MODE_PLATFORM && $reception->status === UnloadReception::STATUS_CLOSED) {
+            ReceivedLotProvisioner::provisionGroup($group, $handlingMode, $handlingMode);
         }
 
         return $group;

@@ -16,6 +16,7 @@ use App\Notifications\ConciliationAgreedNotification;
 use App\Notifications\ConciliationAwaitingResponseNotification;
 use App\Policies\ConciliationPolicy;
 use App\Services\Notifications\InboxNotifier;
+use App\Services\Quantities\WasteQuantityLedger;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -166,6 +167,8 @@ class ConciliationService
             'version' => $conciliation->version + 1,
         ]);
 
+        // Spec 028 (FR-021, Clarification 15): la conciliada del agrupado.
+        WasteQuantityLedger::onConciliationAgreed($group, $actor);
         self::audit($context, 'CONCILIATION_SINGLE_PARTY_AGREED', "Conciliación {$agreed->reference_number} registrada por una sola parte.", $actor, $agreed, $proposal, $fileIds);
         // Spec 020 (T025, FR-024): la distribución se prepara después del commit.
         PrepareWeightDistribution::dispatchAfterCommit($agreed->unload_reception_id, $actor->id);
@@ -201,6 +204,8 @@ class ConciliationService
                 'version' => $locked->version + 1,
             ]);
 
+            // Spec 028 (FR-021, Clarification 15): la conciliada del agrupado.
+            WasteQuantityLedger::onConciliationAgreed(UnloadReceptionGroup::query()->findOrFail($agreed->unload_reception_group_id), $actor);
             self::audit($context, 'CONCILIATION_AGREED', "Conciliación {$agreed->reference_number} acordada.", $actor, $agreed, $pending, []);
             // Spec 020 (T025, FR-024): la distribución se prepara después del commit.
             PrepareWeightDistribution::dispatchAfterCommit($agreed->unload_reception_id, $actor->id);

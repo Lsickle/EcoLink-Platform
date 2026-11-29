@@ -4,6 +4,7 @@ import type {
   CertificateDetail,
   CertificateInboxPage,
   CertificateItem,
+  CertificateLotNeed,
   CertificatePermissions,
   CertificateRow,
   CertificateTreatmentSummary,
@@ -34,6 +35,19 @@ export function treatmentSummary(overrides: Partial<CertificateTreatmentSummary>
     ],
     balance_kg: '0.000',
     is_treated: true,
+    ...overrides,
+  }
+}
+
+// Spec 028 (contracts §3): lote de origen de un ítem (el agrupado del ejemplo de referencia).
+export function lotNeed(overrides: Partial<CertificateLotNeed> = {}): CertificateLotNeed {
+  return {
+    lot_uuid: 'lot-g1',
+    kind: 'GROUPED',
+    name: 'Agrupado Incineración · MDE-2026-000001',
+    needed_kg: '700.000',
+    available_kg: '500.000',
+    missing_kg: '200.000',
     ...overrides,
   }
 }

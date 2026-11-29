@@ -3,7 +3,6 @@
 namespace Database\Factories;
 
 use App\Models\WasteTreatmentBalanceClosure;
-use App\Models\WeightDistributionLine;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -16,7 +15,7 @@ class WasteTreatmentBalanceClosureFactory extends Factory
     public function definition(): array
     {
         return [
-            'weight_distribution_line_id' => WeightDistributionLine::factory(),
+            'received_lot_id' => fn () => throw new \LogicException('Indique received_lot_id (spec 028).'),
             'organization_id' => fn () => throw new \LogicException('Indique organization_id del gestor.'),
             'quantity_kg' => '1.000',
             'justification' => 'Merma por humedad.',

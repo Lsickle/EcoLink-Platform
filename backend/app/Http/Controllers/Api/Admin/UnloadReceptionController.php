@@ -9,6 +9,7 @@ use App\Models\TransportRoute;
 use App\Models\TransportRouteStop;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
+use App\Models\User;
 use App\Policies\CollectionRoutePolicy;
 use App\Policies\UnloadReceptionPolicy;
 use App\Services\CarrierUnloadFollowUpQuery;
@@ -222,7 +223,7 @@ class UnloadReceptionController extends Controller
     }
 
     /** @param  array<string, mixed>  $data */
-    private function carrierIndex(\App\Models\User $actor, array $data): JsonResponse
+    private function carrierIndex(User $actor, array $data): JsonResponse
     {
         $this->authorizeCarrierList($actor);
 
@@ -242,7 +243,7 @@ class UnloadReceptionController extends Controller
     }
 
     /** Logística del transportador (no la tripulación ni el staff). */
-    private function authorizeCarrierList(\App\Models\User $actor): void
+    private function authorizeCarrierList(User $actor): void
     {
         abort_unless($actor->hasPermission('transport_schedules.read') && $actor->tenant_organization_id !== null && ! $actor->isPlatformStaff(), 403, 'No tiene permiso para consultar los descargues de sus recorridos.');
     }
@@ -253,7 +254,7 @@ class UnloadReceptionController extends Controller
         $actor = $request->user();
         $this->authorizeAsPlant($actor, $reception);
 
-        return response()->json(['reception' => UnloadReceptionResource::presentForPlant($reception, $actor)]);
+        return response()->json(['reception' => UnloadReceptionResource::presentForPlant($reception, $actor, withHandling: true)]);
     }
 
     /** Contracts §2: `POST /unload-receptions/{reception}/weigh` (DECLARED -> WEIGHED, genera el MDE). */
@@ -309,7 +310,7 @@ class UnloadReceptionController extends Controller
         return response()->json(['reception' => UnloadReceptionResource::presentForPlant($reception, $actor)]);
     }
 
-    private function authorizeOnRoute(\App\Models\User $actor, TransportRoute $route): void
+    private function authorizeOnRoute(User $actor, TransportRoute $route): void
     {
         if (! $this->policy->openOnRoute($actor, $route)) {
             $visible = $this->routePolicy->view($actor, $route) || $this->routePolicy->viewAsChainGestor($actor, $route);
@@ -318,7 +319,7 @@ class UnloadReceptionController extends Controller
     }
 
     /** Una recepción OPEN no existe todavía para la planta (404); fuera de su planta, 403. */
-    private function authorizeAsPlant(\App\Models\User $actor, UnloadReception $reception): void
+    private function authorizeAsPlant(User $actor, UnloadReception $reception): void
     {
         if ($reception->status === UnloadReception::STATUS_OPEN && $this->policy->plantSide($actor, $reception)) {
             abort(404);

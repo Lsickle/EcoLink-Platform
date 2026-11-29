@@ -146,16 +146,23 @@ class CertificateResource extends JsonResource
     /**
      * Spec 025 (contracts §10): `{treated_from, treated_until, methods,
      * executions, balance_kg, is_treated}`; `executions` solo para el gestor
-     * emisor y el staff; vacío para generador, Subgestor y matriz.
+     * emisor y el staff; vacío para generador, Subgestor y matriz. Spec 028
+     * (contracts §3, FR-015, SC-005): `lots` (lote de origen, necesario,
+     * disponible, faltante) y `ready`; `lots` también solo para el gestor y
+     * el staff (el disponible de un agrupado suma kilos de otros generadores).
      *
      * @param  array<string, mixed>|null  $summary
      * @return array<string, mixed>
      */
     private static function treatmentSummary(?array $summary, bool $showsExecutions): array
     {
-        $summary ??= ['treated_from' => null, 'treated_until' => null, 'methods' => [], 'executions' => [], 'balance_kg' => '0.000', 'is_treated' => false];
+        $summary ??= ['lots' => [], 'ready' => false, 'treated_from' => null, 'treated_until' => null, 'methods' => [], 'executions' => [], 'balance_kg' => '0.000', 'is_treated' => false];
 
-        return [...$summary, 'executions' => $showsExecutions ? $summary['executions'] : []];
+        return [
+            ...$summary,
+            'lots' => $showsExecutions ? $summary['lots'] : [],
+            'executions' => $showsExecutions ? $summary['executions'] : [],
+        ];
     }
 
     /**

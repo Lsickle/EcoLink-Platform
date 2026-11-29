@@ -1,6 +1,7 @@
 // Spec 025 (T012/T013/T019): datos de prueba con la forma de contracts/api.md §1, §2 y §4.
 import type {
   TreatmentExecutionDetail,
+  TreatmentExecutionInput,
   TreatmentExecutionRow,
   TreatmentPage,
   TreatmentPendingLine,
@@ -8,11 +9,15 @@ import type {
 
 export function pendingLine(overrides: Partial<TreatmentPendingLine> = {}): TreatmentPendingLine {
   return {
-    line_id: 11,
+    lot_uuid: 'lot-11',
+    kind: 'PER_WASTE',
+    name: 'Aceite usado',
     gestor_organization_id: 20,
     generator: { id: 10, name: 'Generador Andes' },
     service_request: { id: 42, uuid: 'sr-42', code: 'SOL-2026-0042' },
     waste: { id: 5, name: 'Aceite usado', code: 'RES-0005' },
+    generators_count: null,
+    wastes_count: null,
     treatment: { id: 7, name: 'Incineración' },
     branch: { id: 4, name: 'Planta Mosquera' },
     receiving_branch: { id: 4, name: 'Planta Mosquera' },
@@ -20,15 +25,41 @@ export function pendingLine(overrides: Partial<TreatmentPendingLine> = {}): Trea
       { id: 4, name: 'Planta Mosquera' },
       { id: 5, name: 'Planta Funza' },
     ],
+    weighed_at: '2026-11-20T15:00:00Z',
     received_at: '2026-11-20T15:00:00Z',
+    cap_kg: '1200.000',
     distributed_kg: '1200.000',
+    distribution: 'CONFIRMED',
     treated_kg: '200.000',
-    committed_kg: '0.000',
+    in_progress_kg: '0.000',
     closed_kg: '0.000',
     balance_kg: '1000.000',
     available_kg: '1000.000',
+    difference_kg: '0.000',
     ...overrides,
   }
+}
+
+/** Spec 028: el agrupado del ejemplo de referencia (1.545 kg conciliados, sin distribución). */
+export function groupedLot(overrides: Partial<TreatmentPendingLine> = {}): TreatmentPendingLine {
+  return pendingLine({
+    lot_uuid: 'lot-g1',
+    kind: 'GROUPED',
+    name: 'Agrupado Incineración · MDE-2026-000001',
+    generator: null,
+    service_request: null,
+    waste: null,
+    generators_count: 3,
+    wastes_count: 3,
+    cap_kg: '1545.000',
+    distributed_kg: null,
+    distribution: 'PENDING',
+    treated_kg: '500.000',
+    balance_kg: '1045.000',
+    available_kg: '1045.000',
+    free_closure_limit_kg: '77.250',
+    ...overrides,
+  })
 }
 
 export function page<Row>(rows: Row[], meta: Partial<TreatmentPage<Row>['meta']> = {}): TreatmentPage<Row> {
@@ -71,6 +102,32 @@ export function executionRow(overrides: Partial<TreatmentExecutionRow> = {}): Tr
   }
 }
 
+export function executionInput(overrides: Partial<TreatmentExecutionInput> = {}): TreatmentExecutionInput {
+  return {
+    lot_uuid: 'lot-11',
+    kind: 'PER_WASTE',
+    name: 'Aceite usado',
+    generator: { id: 10, name: 'Generador Andes' },
+    service_request: { id: 42, code: 'SOL-2026-0042' },
+    waste: { id: 5, name: 'Aceite usado', code: 'RES-0005' },
+    generators_count: null,
+    wastes_count: null,
+    weighed_at: '2026-11-20T15:00:00Z',
+    received_at: '2026-11-20T15:00:00Z',
+    cap_kg: '1000.000',
+    distributed_kg: '1000.000',
+    distribution: 'CONFIRMED',
+    treated_kg: '0.000',
+    closed_kg: '0.000',
+    in_progress_kg: '800.000',
+    available_kg: '1000.000',
+    difference_kg: '0.000',
+    balance_kg: '1000.000',
+    quantity_kg: null,
+    ...overrides,
+  }
+}
+
 export function executionDetail(overrides: Partial<TreatmentExecutionDetail> = {}): TreatmentExecutionDetail {
   return {
     uuid: 'trt-1',
@@ -85,26 +142,21 @@ export function executionDetail(overrides: Partial<TreatmentExecutionDetail> = {
     responsible: { name: 'Ana Ruiz' },
     cancellation_reason: null,
     inputs: [
-      {
-        line_id: 11,
-        generator: { id: 10, name: 'Generador Andes' },
-        service_request: { id: 42, code: 'SOL-2026-0042' },
-        waste: { id: 5, name: 'Aceite usado', code: 'RES-0005' },
-        received_at: '2026-11-20T15:00:00Z',
-        distributed_kg: '1000.000',
-        balance_kg: '1000.000',
-        quantity_kg: '800.000',
-      },
-      {
-        line_id: 12,
+      executionInput({ quantity_kg: '800.000' }),
+      executionInput({
+        lot_uuid: 'lot-12',
+        name: 'Trapos contaminados',
         generator: { id: 12, name: 'Generador Caribe' },
         service_request: { id: 43, code: 'SOL-2026-0043' },
         waste: { id: 6, name: 'Trapos contaminados', code: 'RES-0006' },
+        weighed_at: '2026-11-21T15:00:00Z',
         received_at: '2026-11-21T15:00:00Z',
+        cap_kg: '30.000',
         distributed_kg: '30.000',
         balance_kg: '30.000',
+        available_kg: '30.000',
         quantity_kg: null,
-      },
+      }),
     ],
     outputs: [],
     evidences: [],

@@ -2,6 +2,7 @@
 // totales (grupos tratamiento · gestor), su manifiesto de descargue (MDE) de
 // recorrido con firmas y PDF, la tolerancia y los pendientes de Logística.
 // Pesos en kg como string con 3 decimales (así los serializa el backend).
+import type { ReceptionGroupHandling } from './receivedLotsTypes'
 import type { WeightDistributionSummary } from './weightDistributionTypes'
 
 export type UnloadReceptionStatus = 'OPEN' | 'DECLARED' | 'WEIGHED' | 'CLOSED'
@@ -62,6 +63,12 @@ export type UnloadReceptionGroupBase = {
   requires_conciliation: boolean
   /** Spec 019 (contracts §7). Opcional: ausente en respuestas anteriores a la 019. */
   conciliation?: UnloadReceptionGroupConciliation | null
+  /**
+   * Spec 028 (contracts §1): Agrupado / Por residuo. Solo en el detalle de
+   * planta y solo para el gestor del grupo y el staff; null en los listados
+   * y en recepciones sin cerrar.
+   */
+  handling?: ReceptionGroupHandling | null
 }
 
 /** Vista del transportador (`UnloadReceptionResource::present()`). */

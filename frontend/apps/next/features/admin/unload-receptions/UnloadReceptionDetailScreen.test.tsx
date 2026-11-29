@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError } from 'app/features/admin/api'
 import { UnloadReceptionDetailScreen } from './UnloadReceptionDetailScreen'
@@ -9,6 +9,7 @@ const requestDistributionMock = vi.fn()
 const pushMock = vi.fn()
 const weighMock = vi.fn()
 const reweighMock = vi.fn()
+const updateHandlingMock = vi.fn()
 let permissions: string[] = []
 
 vi.mock('app/features/admin/api', async (importOriginal) => {
@@ -24,6 +25,11 @@ vi.mock('app/features/admin/api', async (importOriginal) => {
 vi.mock('app/features/admin/weightDistributionApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/weightDistributionApi')>()
   return { ...actual, requestWeightDistribution: (...args: unknown[]) => requestDistributionMock(...args) }
+})
+
+vi.mock('app/features/admin/receivedLotsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/receivedLotsApi')>()
+  return { ...actual, updateReceptionGroupHandling: (...args: unknown[]) => updateHandlingMock(...args) }
 })
 
 vi.mock('next/navigation', () => ({
@@ -264,5 +270,48 @@ describe('UnloadReceptionDetailScreen: kg con coma y corrección precargada (T03
     render(<UnloadReceptionDetailScreen receptionId="5" />)
     expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
     expect(screen.queryByText('Distribución de pesos')).not.toBeInTheDocument()
+  })
+
+  // Spec 028 (T018, US1, FR-001–FR-003, contracts §1): manejo por grupo en el descargue cerrado.
+  test('spec 028 FR-001 en un descargue cerrado muestra el manejo de cada grupo con handling; al guardar actualiza el grupo', async () => {
+    const handling = {
+      id: 9,
+      mode: 'PER_WASTE' as const,
+      suggested_mode: 'GROUPED' as const,
+      grouped_name: null,
+      proposed_name: 'Agrupado Incineración · MDE-2026-000001',
+      version: 1,
+      can_change: true,
+      can_rename: true,
+      locked_reason: null,
+      lots: [],
+    }
+    fetchMock.mockResolvedValue({ reception: { ...weighed, status: 'CLOSED', groups: [{ ...weighed.groups[0]!, handling }] } })
+    updateHandlingMock.mockResolvedValue({ ...handling, mode: 'GROUPED', grouped_name: 'Agrupado Incineración · MDE-2026-000001', version: 2 })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+
+    const section = await screen.findByRole('region', { name: 'Manejo de los residuos recibidos' })
+    const trigger = within(section).getByRole('combobox', { name: 'Manejo · Incineración · Veolia' })
+    expect(trigger).toHaveTextContent('Por residuo')
+    fireEvent.click(trigger)
+    const listbox = await screen.findByRole('listbox')
+    await act(async () => {
+      const option = within(listbox).getByRole('option', { name: 'Agrupado' })
+      fireEvent.pointerDown(option)
+      fireEvent.click(option)
+    })
+    fireEvent.click(within(section).getByRole('button', { name: 'Guardar manejo · Incineración · Veolia' }))
+    await waitFor(() =>
+      expect(updateHandlingMock).toHaveBeenCalledWith(9, { expected_version: 1, mode: 'GROUPED', grouped_name: 'Agrupado Incineración · MDE-2026-000001' })
+    )
+    await waitFor(() => expect(within(section).getByRole('combobox', { name: 'Manejo · Incineración · Veolia' })).toHaveTextContent('Agrupado'))
+    expect(within(section).getByRole('button', { name: 'Guardar manejo · Incineración · Veolia' })).toBeDisabled()
+  })
+
+  test('spec 028 sin handling en los grupos (sin cerrar, otro gestor) no aparece la sección', async () => {
+    fetchMock.mockResolvedValue({ reception: { ...weighed, groups: [{ ...weighed.groups[0]!, handling: null }] } })
+    render(<UnloadReceptionDetailScreen receptionId="5" />)
+    expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Manejo de los residuos recibidos' })).not.toBeInTheDocument()
   })
 })

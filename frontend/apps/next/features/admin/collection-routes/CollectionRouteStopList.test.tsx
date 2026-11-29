@@ -478,3 +478,81 @@ describe('enlace al manifiesto de la parada (spec 016, can_view)', () => {
     expect(screen.getByText('MAN-2026-000123')).toBeInTheDocument()
   })
 })
+
+// Spec 028 (T021, Clarification 21): "Corregir cargada" en la parada de recolección recogida.
+describe('Corregir cargada (spec 028 Clarification 21)', () => {
+  const collected: EditorPickupStop = {
+    key: 'pickup-1',
+    stop_type: 'PICKUP',
+    stop_id: 901,
+    transport_schedule_id: 1,
+    service_request: { id: 1, request_code: 'SOL-1', flow_type: 'DIRECT', is_exclusive_service: false },
+    gestor_organization_id: null,
+    generator: { id: 77, legal_name: 'Clínica Norte' },
+    branch: null,
+    pickup_window_start: null,
+    pickup_window_end: null,
+    leg_km: null,
+    execution_status: 'COLLECTED',
+    not_collected_reason: null,
+    items: [
+      {
+        transport_schedule_item_id: 77,
+        waste_service_request_item_id: 177,
+        waste: { id: 5, name: 'Aceite usado', code: null },
+        scheduled_quantity: 50,
+        container_quantity: null,
+        measurement_unit: { code: 'KG' },
+        estimated_weight_kg: 50,
+        estimated_volume_m3: null,
+        actual_quantity: 48,
+        actual_weight_kg: 48,
+        actual_volume_m3: null,
+        can_correct_loaded: true,
+      },
+    ],
+    manifest_load: null,
+  }
+
+  function renderList(onCorrectLoaded?: (stop: EditorPickupStop) => void, stop: EditorPickupStop = collected) {
+    render(
+      <CollectionRouteStopList
+        stops={[stop]}
+        loads={{}}
+        assignment={{}}
+        cumulativeKm={{}}
+        capacity={{ kg: null, m3: null }}
+        editable={false}
+        routeDate="2026-11-12"
+        stopErrors={{}}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn()}
+        onCorrectLoaded={onCorrectLoaded}
+      />
+    )
+  }
+
+  test('spec 028 con can_correct_loaded en un ítem la parada recogida ofrece "Corregir cargada"', () => {
+    const onCorrectLoaded = vi.fn()
+    renderList(onCorrectLoaded)
+    fireEvent.click(screen.getByRole('button', { name: 'Corregir cargada' }))
+    expect(onCorrectLoaded).toHaveBeenCalledWith(collected)
+  })
+
+  test('spec 028 sin la acción, o sin recoger, no aparece', () => {
+    renderList(undefined)
+    expect(screen.queryByRole('button', { name: 'Corregir cargada' })).not.toBeInTheDocument()
+  })
+
+  test('spec 028 sin can_correct_loaded en ningún ítem no aparece', () => {
+    renderList(vi.fn(), { ...collected, items: collected.items.map((item) => ({ ...item, can_correct_loaded: false })) })
+    expect(screen.queryByRole('button', { name: 'Corregir cargada' })).not.toBeInTheDocument()
+  })
+
+  test('spec 028 una parada sin recoger no ofrece "Corregir cargada"', () => {
+    renderList(vi.fn(), { ...collected, execution_status: 'PENDING' })
+    expect(screen.queryByRole('button', { name: 'Corregir cargada' })).not.toBeInTheDocument()
+  })
+})
+

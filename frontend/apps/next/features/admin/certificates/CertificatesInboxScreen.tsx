@@ -6,6 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -50,8 +51,12 @@ type RequestFilter = Pick<CertificateInboxFilters, 'service_request_id' | 'servi
 
 type Option = { value: string; label: string }
 
+const READY_CLASS = 'border-emerald-600 text-emerald-800 dark:text-emerald-300'
+
 function statusCell(row: CertificateRow) {
   const isRevoked = row.status.code === 'REVOKED'
+  // Spec 028 (FR-012): en borradores, si lo tratado ya alcanza para emitir.
+  const readiness = row.status.code === 'DRAFT' && typeof row.ready_to_issue === 'boolean' ? row.ready_to_issue : null
   return (
     <div className="flex flex-wrap gap-1">
       <Badge variant={isRevoked ? 'destructive' : row.status.code === 'ISSUED' ? 'default' : 'outline'}>{row.status.name}</Badge>
@@ -61,6 +66,16 @@ function statusCell(row: CertificateRow) {
         </Badge>
       )}
       {row.is_expired && <Badge variant="destructive">Vencido</Badge>}
+      {readiness === true && (
+        <Badge variant="outline" className={READY_CLASS}>
+          Listo para emitir
+        </Badge>
+      )}
+      {readiness === false && (
+        <Badge variant="outline" className={PENDING_CLASS}>
+          Falta lo tratado
+        </Badge>
+      )}
     </div>
   )
 }
@@ -157,6 +172,8 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
   const [filters, setFilters] = useState<CertificateInboxFilters>({})
   const [requestCode, setRequestCode] = useState('')
   const [requestFilter, setRequestFilter] = useState<RequestFilter>({})
+  // Spec 028 (FR-012): "Solo listos para emitir", solo en Borradores (`ready_to_issue=1`).
+  const [readyOnly, setReadyOnly] = useState(false)
   const requestCodeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [knownRequests, setKnownRequests] = useState<Map<string, number>>(() => new Map())
   const [filterOptions, setFilterOptions] = useState<CertificateFilterOptions>(EMPTY_FILTER_OPTIONS)
@@ -180,7 +197,8 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
   for (const key of Object.keys(tabFilters) as Array<keyof CertificateInboxFilters>) {
     if (tabFilters[key] === undefined || tabFilters[key] === '') delete tabFilters[key]
   }
-  const params: ListCertificatesParams = tab ? { tab, page, ...tabFilters } : { page, ...tabFilters }
+  const readyFilter = activeTab === 'drafts' && readyOnly ? { ready_to_issue: true } : {}
+  const params: ListCertificatesParams = tab ? { tab, page, ...tabFilters, ...readyFilter } : { page, ...tabFilters, ...readyFilter }
   const requestKey = JSON.stringify(params)
 
   useEffect(
@@ -272,7 +290,8 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
   const current = result?.key === requestKey ? result.page : null
   const meta = current?.meta
   const tabs = visibleTabs ?? (activeTab ? [activeTab] : [])
-  const hasFilters = requestCode.trim() !== '' || Object.values(tabFilters).some((value) => value !== undefined && value !== '')
+  const hasFilters =
+    requestCode.trim() !== '' || Object.values(tabFilters).some((value) => value !== undefined && value !== '') || (activeTab === 'drafts' && readyOnly)
   const isThirdParty = activeTab === 'third_party'
   const datePrefix = activeTab === 'drafts' ? 'Creado ' : isThirdParty ? '' : 'Emitido '
   const dateLabel = (word: string) => (datePrefix ? `${datePrefix}${word.toLowerCase()}` : word)
@@ -332,6 +351,7 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
     setFilters({})
     setRequestFilter({})
     setRequestCode('')
+    setReadyOnly(false)
     setPage(1)
   }
 
@@ -422,6 +442,19 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
                 </div>
               </>
             )}
+            {activeTab === 'drafts' && (
+              <div className="flex items-center gap-2 self-end pb-2">
+                <Checkbox
+                  id={`${id}-ready`}
+                  checked={readyOnly}
+                  onCheckedChange={(checked) => {
+                    setReadyOnly(checked === true)
+                    setPage(1)
+                  }}
+                />
+                <Label htmlFor={`${id}-ready`}>Solo listos para emitir</Label>
+              </div>
+            )}
             {hasFilters && (
               <Button type="button" variant="ghost" className="self-end" onClick={clearFilters}>
                 Limpiar filtros
@@ -434,6 +467,13 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
+        </p>
+      )}
+
+      {/* Spec 028 (B6): `ready_to_issue=1` evalúa como máximo los N borradores más recientes. */}
+      {activeTab === 'drafts' && readyOnly && meta?.ready_to_issue_truncated && (
+        <p role="status" className="rounded-md border border-amber-500/60 bg-amber-500/10 p-2 text-sm">
+          {`Se evaluaron los ${meta.ready_to_issue_limit ?? 200} borradores más recientes; filtra por sede o generador para ver más.`}
         </p>
       )}
 

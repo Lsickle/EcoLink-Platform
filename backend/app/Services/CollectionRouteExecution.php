@@ -12,6 +12,7 @@ use App\Models\UnloadReception;
 use App\Models\UnloadRequest;
 use App\Models\User;
 use App\Notifications\CollectionScheduleNotification;
+use App\Services\Quantities\WasteQuantityLedger;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -113,6 +114,8 @@ class CollectionRouteExecution
             $schedule = $stop->transportSchedule;
 
             self::applyActualQuantities($schedule, $items);
+            // Spec 028 (FR-021): la cargada de cada residuo, en la misma transacción.
+            WasteQuantityLedger::onCollected($schedule->items()->pluck('waste_service_request_item_id')->map(fn ($id) => (int) $id)->all(), $actor, ['transport_schedule_id' => $schedule->id]);
 
             TransportScheduleWorkflowService::transition($schedule, $actor, 'FIN');
             self::markStop($stop, TransportRouteStop::STATUS_COLLECTED, $actor);
@@ -183,6 +186,8 @@ class CollectionRouteExecution
             }
 
             self::applyActualQuantities($schedule, $items);
+            // Spec 028 (FR-021): la cargada de cada residuo, en la misma transacción.
+            WasteQuantityLedger::onCollected($schedule->items()->pluck('waste_service_request_item_id')->map(fn ($id) => (int) $id)->all(), $actor, ['transport_schedule_id' => $schedule->id]);
             [$voided, $replacement] = ManifestLoadIssuer::voidAndReplace($manifest, $schedule, $stop, $reason, $actor);
             CollectionRouteEditor::refreshTotals($locked, $actor, bumpVersion: true);
 

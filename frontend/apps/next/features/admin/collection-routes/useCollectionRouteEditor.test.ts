@@ -269,6 +269,20 @@ describe('conversión desde y hacia la API', () => {
     expect(stopsFromDetail(withNull)[1]).toMatchObject({ reception: null })
     expect(stopsFromDetail(detail)[1]).not.toHaveProperty('reception')
   })
+
+  // Spec 028 (Clarification 21): el backend dice por ítem quién corrige la cargada.
+  test('spec 028 can_correct_loaded del ítem pasa al editor solo si es true', () => {
+    const withFlag = {
+      ...detail,
+      stops: detail.stops.map((stop) =>
+        stop.stop_type === 'PICKUP' ? { ...stop, items: stop.items.map((item) => ({ ...item, can_correct_loaded: true })) } : stop
+      ),
+    } as CollectionRouteDetail
+    const pickup = stopsFromDetail(withFlag)[0]
+    expect(pickup?.stop_type === 'PICKUP' && pickup.items[0]?.can_correct_loaded).toBe(true)
+    const plain = stopsFromDetail(detail)[0]
+    expect(plain?.stop_type === 'PICKUP' && plain.items[0]).not.toHaveProperty('can_correct_loaded')
+  })
 })
 
 describe('useCollectionRouteEditor', () => {

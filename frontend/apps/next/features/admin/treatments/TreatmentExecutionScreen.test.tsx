@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, ConflictError, NotFoundError } from 'app/lib/api-client'
 import { TreatmentExecutionScreen } from './TreatmentExecutionScreen'
-import { executionDetail, page, pendingLine } from './treatmentTestFixtures'
+import { executionDetail, executionInput, groupedLot, page, pendingLine } from './treatmentTestFixtures'
 
 const getMock = vi.fn()
+const closuresMock = vi.fn()
 const updateMock = vi.fn()
 const finalizeMock = vi.fn()
 const cancelMock = vi.fn()
@@ -17,6 +18,7 @@ vi.mock('app/features/admin/treatmentExecutionsApi', async (importOriginal) => {
   return {
     ...actual,
     getTreatmentExecution: (...args: unknown[]) => getMock(...args),
+    listLotBalanceClosures: (...args: unknown[]) => closuresMock(...args),
     updateTreatmentExecution: (...args: unknown[]) => updateMock(...args),
     finalizeTreatmentExecution: (...args: unknown[]) => finalizeMock(...args),
     cancelTreatmentExecution: (...args: unknown[]) => cancelMock(...args),
@@ -82,9 +84,9 @@ describe('TreatmentExecutionScreen', () => {
     await renderScreen()
     const table = screen.getByRole('table', { name: 'Residuos del tratamiento' })
     const headers = within(table).getAllByRole('columnheader').map((cell) => cell.textContent)
-    expect(headers).toEqual(['Residuo', 'Generador', 'Solicitud', 'Distribuido', 'Saldo', 'Cantidad tratada (kg)', 'Acciones'])
+    expect(headers).toEqual(['Residuo', 'Generador', 'Solicitud', 'Tope', 'Distribuido', 'Saldo', 'Cantidad tratada (kg)', 'Acciones'])
     const row = within(table).getByText('Aceite usado').closest('tr')!
-    expect(within(row).getAllByText('1.000 kg')).toHaveLength(2)
+    expect(within(row).getAllByText('1.000 kg')).toHaveLength(3)
     expect(within(row).getByRole('link', { name: 'SOL-2026-0042' })).toHaveAttribute('href', '/admin/service-requests/42')
     expect(quantityInput('Aceite usado')).toHaveValue('800')
 
@@ -124,8 +126,8 @@ describe('TreatmentExecutionScreen', () => {
         method_applied: 'Incineración a 1.100 °C',
         observations: 'Sin novedad',
         inputs: [
-          { line_id: 11, quantity_kg: 800 },
-          { line_id: 12, quantity_kg: 30 },
+          { lot_uuid: 'lot-11', quantity_kg: 800 },
+          { lot_uuid: 'lot-12', quantity_kg: 30 },
         ],
         outputs: [{ kind: 'RESULTING_WASTE', description: 'Cenizas', quantity: 12.5, measurement_unit_id: 1, destination: 'Celda de seguridad' }],
       })
@@ -152,12 +154,12 @@ describe('TreatmentExecutionScreen', () => {
     expect(within(listbox).getAllByRole('option').map((option) => option.textContent)).toEqual(['M3 — Metro cúbico'])
   })
 
-  test('spec 025 §5 422 QUANTITY_EXCEEDS_BALANCE marca el residuo con el saldo del servidor', async () => {
+  test('spec 028 §2 422 QUANTITY_EXCEEDS_BALANCE marca el lote (lot_uuid) con lo disponible del servidor', async () => {
     updateMock.mockRejectedValue(
       new ApiValidationError(
         'Supera el saldo.',
         { 'inputs.1.quantity_kg': ['Supera el saldo.'] },
-        { code: 'QUANTITY_EXCEEDS_BALANCE', line_id: 12, balance_kg: '20.000' }
+        { code: 'QUANTITY_EXCEEDS_BALANCE', lot_uuid: 'lot-12', available_kg: '20.000', balance_kg: '20.000' }
       )
     )
     await renderScreen()
@@ -189,7 +191,7 @@ describe('TreatmentExecutionScreen', () => {
   // Hallazgo del code review: la sede del tratamiento puede ser distinta de la
   // de recepción; se busca por sede elegible, solo con disponible, de a 100.
   test('spec 025 FR-003 agrega residuos pendientes compatibles (mismo tratamiento, sede elegible) y quita uno', async () => {
-    pendingMock.mockResolvedValue(page([pendingLine({ line_id: 11 }), pendingLine({ line_id: 21, waste: { id: 9, name: 'Filtros', code: null } })]))
+    pendingMock.mockResolvedValue(page([pendingLine({ lot_uuid: 'lot-11' }), pendingLine({ lot_uuid: 'lot-21', name: 'Filtros', waste: { id: 9, name: 'Filtros', code: null } })]))
     updateMock.mockResolvedValue(executionDetail({ version: 3 }))
     await renderScreen()
     fireEvent.click(screen.getByRole('button', { name: 'Agregar residuos pendientes' }))
@@ -200,20 +202,20 @@ describe('TreatmentExecutionScreen', () => {
     expect(within(panel).queryByText('Aceite usado')).not.toBeInTheDocument()
     fireEvent.click(within(panel).getByRole('checkbox', { name: /Filtros/ }))
     fireEvent.click(within(panel).getByRole('button', { name: 'Agregar al tratamiento' }))
-    await waitFor(() => expect(updateMock).toHaveBeenCalledWith('trt-1', { expected_version: 2, add_line_ids: [21] }))
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith('trt-1', { expected_version: 2, add_lot_uuids: ['lot-21'] }))
 
     fireEvent.click(await screen.findByRole('button', { name: 'Quitar Trapos contaminados' }))
-    await waitFor(() => expect(updateMock).toHaveBeenLastCalledWith('trt-1', { expected_version: 3, remove_line_ids: [12] }))
+    await waitFor(() => expect(updateMock).toHaveBeenLastCalledWith('trt-1', { expected_version: 3, remove_lot_uuids: ['lot-12'] }))
   })
 
   test('spec 025 FR-003 con más de una página, "Cargar más" trae la siguiente; sin disponible no se ofrecen', async () => {
     pendingMock
-      .mockResolvedValueOnce(page([pendingLine({ line_id: 21, waste: { id: 9, name: 'Filtros', code: null } })], { current_page: 1, last_page: 2, per_page: 100, total: 3 }))
+      .mockResolvedValueOnce(page([pendingLine({ lot_uuid: 'lot-21', name: 'Filtros', waste: { id: 9, name: 'Filtros', code: null } })], { current_page: 1, last_page: 2, per_page: 100, total: 3 }))
       .mockResolvedValueOnce(
         page(
           [
-            pendingLine({ line_id: 22, waste: { id: 10, name: 'Envases', code: null } }),
-            pendingLine({ line_id: 23, waste: { id: 11, name: 'Comprometido', code: null }, available_kg: '0.000' }),
+            pendingLine({ lot_uuid: 'lot-22', name: 'Envases', waste: { id: 10, name: 'Envases', code: null } }),
+            pendingLine({ lot_uuid: 'lot-23', name: 'Comprometido', waste: { id: 11, name: 'Comprometido', code: null }, available_kg: '0.000' }),
           ],
           { current_page: 2, last_page: 2, per_page: 100, total: 3 }
         )
@@ -228,6 +230,63 @@ describe('TreatmentExecutionScreen', () => {
     expect(within(panel).getByText(/Filtros/)).toBeInTheDocument()
     expect(within(panel).queryByText(/Comprometido/)).not.toBeInTheDocument()
     expect(within(panel).queryByRole('button', { name: 'Cargar más' })).not.toBeInTheDocument()
+  })
+
+  // Spec 028 (T019, FR-002, FR-004, SC-005, contracts §2): entradas por lote.
+  test('spec 028 FR-002 un agrupado entra como un solo residuo: nombre, nº de generadores y residuos, "Sin distribución", sin solicitud', async () => {
+    getMock.mockResolvedValue(
+      executionDetail({
+        inputs: [
+          executionInput({
+            lot_uuid: 'lot-g1',
+            kind: 'GROUPED',
+            name: 'Agrupado Incineración · MDE-2026-000001',
+            generator: null,
+            service_request: null,
+            waste: null,
+            generators_count: 3,
+            wastes_count: 5,
+            cap_kg: '1545.000',
+            distributed_kg: null,
+            distribution: 'PENDING',
+            balance_kg: '1045.000',
+            quantity_kg: '100.000',
+          }),
+        ],
+      })
+    )
+    await renderScreen()
+    const table = screen.getByRole('table', { name: 'Residuos del tratamiento' })
+    const row = within(table).getByText('Agrupado Incineración · MDE-2026-000001').closest('tr')!
+    expect(within(row).getByText('Agrupado')).toBeInTheDocument()
+    expect(within(row).getByText('3 generadores')).toBeInTheDocument()
+    expect(within(row).getByText('5 residuos')).toBeInTheDocument()
+    expect(within(row).getByText('Sin distribución')).toBeInTheDocument()
+    expect(within(row).getByText('1.545 kg')).toBeInTheDocument()
+    expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+    expect(quantityInput('Agrupado Incineración · MDE-2026-000001')).toHaveValue('100')
+  })
+
+  test('spec 028 FR-004 "Agregar residuos pendientes" ofrece agrupados por su nombre y los agrega por lot_uuid', async () => {
+    pendingMock.mockResolvedValue(page([groupedLot()]))
+    updateMock.mockResolvedValue(executionDetail({ version: 3 }))
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar residuos pendientes' }))
+    const panel = await screen.findByRole('region', { name: 'Residuos pendientes compatibles' })
+    fireEvent.click(await within(panel).findByRole('checkbox', { name: /Agrupado Incineración · MDE-2026-000001 \(3 generadores\) · saldo 1\.045 kg/ }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Agregar al tratamiento' }))
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith('trt-1', { expected_version: 2, add_lot_uuids: ['lot-g1'] }))
+  })
+
+  test('spec 028 Clarification 22 una entrada con saldo cerrado ofrece ver sus cierres', async () => {
+    closuresMock.mockResolvedValue([])
+    getMock.mockResolvedValue(
+      executionDetail({ status: { code: 'FINALIZED', name: 'Finalizado' }, inputs: [executionInput({ closed_kg: '45.000', quantity_kg: '800.000' })] })
+    )
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Ver cierres de saldo de Aceite usado' }))
+    expect(await screen.findByText('Este residuo no tiene cierres de saldo.')).toBeInTheDocument()
+    expect(closuresMock).toHaveBeenCalledWith('lot-11')
   })
 
   test('agregar y quitar residuos esperan a que se guarden los cambios', async () => {

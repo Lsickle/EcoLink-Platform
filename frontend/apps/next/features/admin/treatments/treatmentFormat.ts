@@ -2,6 +2,7 @@
 // local de los tratamientos. Sin 'use client': las páginas (server
 // components) leen aquí los filtros de la URL.
 import {
+  type TreatmentLotFields,
   TREATMENT_EXECUTION_STATUSES,
   TREATMENT_EXECUTION_STATUS_LABEL,
   type TreatmentExecutionFilters,
@@ -144,6 +145,44 @@ export const MIXED_SELECTION_MESSAGE =
 export const NO_COMMON_BRANCH_MESSAGE = 'Los residuos marcados no tienen una sede en común con este tratamiento habilitado.'
 
 export const CLOSE_BALANCE_NEEDS_TREATMENT = 'Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.'
+
+/** Spec 028 (Clarification 17): Por residuo exige la distribución confirmada para cerrar saldo. */
+export const CLOSE_BALANCE_NEEDS_DISTRIBUTION = 'Para cerrar el saldo de un residuo Por residuo, primero se confirma la distribución de pesos.'
+
+// ---- Lotes recibidos (spec 028, contracts §2) --------------------------------
+
+type LotLike = Pick<TreatmentLotFields, 'kind' | 'name' | 'waste' | 'generator' | 'generators_count' | 'wastes_count' | 'service_request'>
+
+/** Nombre del agrupado, o del residuo si es Por residuo. */
+export function lotName(lot: Pick<TreatmentLotFields, 'name' | 'waste'>): string {
+  return lot.name ?? lot.waste?.name ?? (lot.waste ? `Residuo ${lot.waste.id}` : 'Residuo sin nombre')
+}
+
+export function isGroupedLot(lot: Pick<TreatmentLotFields, 'kind'>): boolean {
+  return lot.kind === 'GROUPED'
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count.toLocaleString('es-CO')} ${count === 1 ? one : many}`
+}
+
+/** Agrupado: "3 generadores"; Por residuo: el generador. */
+export function lotGeneratorLabel(lot: LotLike): string {
+  if (isGroupedLot(lot)) return lot.generators_count === null ? 'Varios generadores' : plural(lot.generators_count, 'generador', 'generadores')
+  return lot.generator?.name ?? '—'
+}
+
+/** Agrupado: "3 residuos"; Por residuo: null. */
+export function lotWastesLabel(lot: LotLike): string | null {
+  if (!isGroupedLot(lot) || lot.wastes_count === null) return null
+  return plural(lot.wastes_count, 'residuo', 'residuos')
+}
+
+/** Para avisos y diálogos: "Aceite usado de Generador Andes" o el nombre del agrupado. */
+export function lotDescription(lot: LotLike): string {
+  if (isGroupedLot(lot)) return lotName(lot)
+  return `${lotName(lot)} de ${lot.generator?.name ?? 'el generador'}`
+}
 
 /** Mismo tratamiento del catálogo que lo ya seleccionado (la sede de recepción puede ser otra). */
 export function isCompatibleLine(line: Pick<TreatmentPendingLine, 'treatment'>, selected: Array<Pick<TreatmentPendingLine, 'treatment'>>): boolean {

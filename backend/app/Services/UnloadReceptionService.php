@@ -12,6 +12,8 @@ use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
 use App\Models\UnloadReceptionGroupItem;
 use App\Models\User;
+use App\Services\Quantities\WasteQuantityLedger;
+use App\Services\ReceivedLots\ReceivedLotProvisioner;
 use App\Services\WeightDistribution\LargestRemainder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -503,6 +505,12 @@ final class UnloadReceptionService
                 'version' => $reception->version + 1,
             ])->save();
             CollectionRouteEditor::refreshTotals($route, $actor, bumpVersion: true);
+
+            // Spec 028 (T007, research R1, FR-001): manejo y lotes recibidos de
+            // cada grupo (solo PLATFORM), en este mismo commit del cierre.
+            ReceivedLotProvisioner::provision($reception->fresh(), $actor);
+            // Spec 028 (FR-021, FR-022): cargada, descargada y conciliada de sus residuos y lotes.
+            WasteQuantityLedger::onReceptionClosed($reception->fresh(), $actor);
 
             // Spec 020 (T025, FR-024, Clarification 20): solo se despacha la
             // preparación de la distribución, después del commit; nunca corre

@@ -4,8 +4,8 @@
 //
 // Errores (api-client.ts): 422 con `code` -> `ApiValidationError`
 // (`MIXING_NOT_ALLOWED`, `TREATMENT_NOT_ENABLED`, `LINE_NOT_PENDING`,
-// `DIFFERENT_TREATMENT_OR_BRANCH`, `QUANTITY_EXCEEDS_BALANCE` con `line_id` y
-// `balance_kg`, `NOT_EDITABLE`, `EVIDENCE_REQUIRED`, `INVALID_DATES`,
+// `DIFFERENT_TREATMENT_OR_BRANCH`, `QUANTITY_EXCEEDS_BALANCE` con `lot_uuid` y
+// `available_kg` (spec 028), `NOT_EDITABLE`, `EVIDENCE_REQUIRED`, `INVALID_DATES`,
 // `ZERO_QUANTITY`, `NO_BALANCE`, `LINE_IN_PROGRESS`); 422 sin código con
 // errores por campo; 409 -> `ConflictError` (`EXECUTION_CHANGED`); 404 ->
 // `NotFoundError` (404 idéntico fuera del gestor dueño, FR-017).
@@ -18,6 +18,7 @@ import type {
   FinalizeTreatmentExecutionParams,
   ListTreatmentExecutionsParams,
   ListTreatmentPendingParams,
+  TreatmentBalanceClosure,
   TreatmentEvidence,
   TreatmentEvidenceFile,
   TreatmentExecutionDetail,
@@ -98,7 +99,7 @@ export async function listTreatmentExecutions(params: ListTreatmentExecutionsPar
 
 // §3 (US2, FR-003): 201 con el detalle.
 export async function createTreatmentExecution(params: CreateTreatmentExecutionParams): Promise<TreatmentExecutionDetail> {
-  const payload: Record<string, unknown> = { branch_id: params.branch_id, treatment_id: params.treatment_id, line_ids: params.line_ids }
+  const payload: Record<string, unknown> = { branch_id: params.branch_id, treatment_id: params.treatment_id, lot_uuids: params.lot_uuids }
   if (params.started_on) payload.started_on = params.started_on
   const body = await apiFetch<{ data: TreatmentExecutionDetail }>(BASE, { method: 'POST', body: JSON.stringify(payload) })
   return body.data
@@ -149,13 +150,19 @@ export async function cancelTreatmentExecution(uuid: string, params: CancelTreat
   return body.data
 }
 
-// §9 (FR-010, `.close_balance`): no se puede deshacer. 422 `NO_BALANCE`,
-// `LINE_IN_PROGRESS`, `NO_TREATMENT_YET` (Clarification 12).
-export async function closeTreatmentBalance(lineId: number, params: CloseBalanceParams): Promise<CloseBalanceResult> {
-  const body = await apiFetch<{ data: CloseBalanceResult }>(`${BASE}/lines/${encodeURIComponent(String(lineId))}/close-balance`, {
-    method: 'POST',
-    body: JSON.stringify({ justification: params.justification }),
-  })
+// Spec 028 (contracts §2, Clarification 16 y 17; `.close_balance`): cierre
+// de saldo por lote, sin deshacer. Sin `quantity_kg` cierra todo el saldo.
+// 422 `DISTRIBUTION_REQUIRED`, `NO_BALANCE`, `LINE_IN_PROGRESS`,
+// `NO_TREATMENT_YET`, `QUANTITY_EXCEEDS_BALANCE` (con `lot_uuid`, `available_kg`),
+// `CLOSURE_REQUIRES_ADMIN` (con `free_limit_kg`, `closed_kg`), `EVIDENCE_REQUIRED`.
+export async function closeTreatmentBalance(params: CloseBalanceParams): Promise<CloseBalanceResult> {
+  // Clarification 22: multipart con `evidences[]` (`apiFetch` deja el boundary al navegador).
+  const form = new FormData()
+  form.append('lot_uuid', params.lot_uuid)
+  if (params.quantity_kg !== undefined) form.append('quantity_kg', String(params.quantity_kg))
+  form.append('justification', params.justification)
+  for (const file of params.evidences ?? []) form.append('evidences[]', file)
+  const body = await apiFetch<{ data: CloseBalanceResult }>(`${BASE}/balance-closures`, { method: 'POST', body: form })
   return body.data
 }
 
@@ -175,11 +182,12 @@ function filenameFromContentDisposition(header: string | null): string | null {
   return value ? value : null
 }
 
-// §6 GET (también el staff, Clarification 10): binario, no pasa por
-// `apiFetch()`. GET sin efectos: cookie de sesión y `Accept` JSON para que un
-// error llegue como JSON (RN-181, igual que `downloadCertificatePdf`).
-export async function downloadTreatmentEvidence(uuid: string, evidence: Pick<TreatmentEvidence, 'uuid' | 'name'>): Promise<TreatmentEvidenceFile> {
-  const response = await fetch(apiUrl(`${executionPath(uuid, 'evidences')}/${encodeURIComponent(evidence.uuid)}`), {
+/**
+ * Binario sin `apiFetch()`. GET sin efectos: cookie de sesión y `Accept`
+ * JSON para que un error llegue como JSON (RN-181, igual que `downloadCertificatePdf`).
+ */
+async function downloadBinary(path: string, fallbackName: string): Promise<TreatmentEvidenceFile> {
+  const response = await fetch(apiUrl(path), {
     credentials: 'include',
     headers: { Accept: 'application/json' },
   })
@@ -193,8 +201,25 @@ export async function downloadTreatmentEvidence(uuid: string, evidence: Pick<Tre
   }
   return {
     blob: await response.blob(),
-    filename: filenameFromContentDisposition(response.headers.get('Content-Disposition')) ?? evidence.name,
+    filename: filenameFromContentDisposition(response.headers.get('Content-Disposition')) ?? fallbackName,
   }
+}
+
+// §6 GET (también el staff, Clarification 10).
+export function downloadTreatmentEvidence(uuid: string, evidence: Pick<TreatmentEvidence, 'uuid' | 'name'>): Promise<TreatmentEvidenceFile> {
+  return downloadBinary(`${executionPath(uuid, 'evidences')}/${encodeURIComponent(evidence.uuid)}`, evidence.name)
+}
+
+// Spec 028 (Clarification 22): cierres de saldo del lote, con sus evidencias
+// (gestor dueño y staff; 403 sin `treatments.executions.read`, 404 idéntico).
+export async function listLotBalanceClosures(lotUuid: string): Promise<TreatmentBalanceClosure[]> {
+  const body = await apiFetch<{ data: TreatmentBalanceClosure[] }>(`${BASE}/lots/${encodeURIComponent(lotUuid)}/balance-closures`)
+  return body.data ?? []
+}
+
+// Spec 028 (Clarification 22): descarga de una evidencia de un cierre.
+export function downloadBalanceClosureEvidence(closureUuid: string, evidence: { uuid: string; name: string }): Promise<TreatmentEvidenceFile> {
+  return downloadBinary(`${BASE}/balance-closures/${encodeURIComponent(closureUuid)}/evidences/${encodeURIComponent(evidence.uuid)}`, evidence.name)
 }
 
 /** Errores por campo (`errors[campo]` -> primer mensaje). Vacío si no es un 422. */
@@ -207,20 +232,28 @@ export function treatmentFieldErrorsOf(error: unknown): Record<string, string> {
   return fields
 }
 
+function kgOf(value: unknown): string | null {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : null
+}
+
 /** 409/422 con `code` -> forma única para las pantallas; `null` si no trae código. */
 export function treatmentRejectionOf(error: unknown): TreatmentRejection | null {
   if (error instanceof ApiValidationError) {
     const code = error.body?.code
     if (typeof code !== 'string' || code === '') return null
-    const lineId = error.body?.line_id
-    const balance = error.body?.balance_kg
+    const lotUuid = error.body?.lot_uuid
+    const available = kgOf(error.body?.available_kg)
+    const balance = kgOf(error.body?.balance_kg) ?? available
     const fieldErrors = treatmentFieldErrorsOf(error)
     return {
       status: 422,
       code,
       message: Object.values(error.errors)[0]?.[0] ?? error.message,
-      ...(typeof lineId === 'number' ? { line_id: lineId } : {}),
-      ...(typeof balance === 'string' || typeof balance === 'number' ? { balance_kg: String(balance) } : {}),
+      ...(typeof lotUuid === 'string' && lotUuid !== '' ? { lot_uuid: lotUuid } : {}),
+      ...(available !== null ? { available_kg: available } : {}),
+      ...(balance !== null ? { balance_kg: balance } : {}),
+      ...(kgOf(error.body?.free_limit_kg) !== null ? { free_limit_kg: kgOf(error.body?.free_limit_kg)! } : {}),
+      ...(kgOf(error.body?.closed_kg) !== null ? { closed_kg: kgOf(error.body?.closed_kg)! } : {}),
       ...(Object.keys(fieldErrors).length > 0 ? { field_errors: fieldErrors } : {}),
     }
   }

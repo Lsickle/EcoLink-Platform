@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -27,11 +28,18 @@ import type {
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDate, todayInBogota } from '../certificates/certificateFormat'
 import { formatKg, toNumber } from '../unload-receptions/receptionFormat'
-import { ReasonDialog } from './ReasonDialog'
+import { BalanceClosuresDialog } from './BalanceClosuresDialog'
+import { CloseBalanceDialog } from './CloseBalanceDialog'
 import { ALL, DateFilter, FilterSelect, filterItems, idOrUndefined, mergeOptions } from './TreatmentFilterControls'
 import {
+  CLOSE_BALANCE_NEEDS_DISTRIBUTION,
   CLOSE_BALANCE_NEEDS_TREATMENT,
   LINK_CLASS,
+  isGroupedLot,
+  lotDescription,
+  lotGeneratorLabel,
+  lotName,
+  lotWastesLabel,
   MIXED_SELECTION_MESSAGE,
   NO_COMMON_BRANCH_MESSAGE,
   commonEligibleBranches,
@@ -61,8 +69,18 @@ function withoutEmpty(filters: TreatmentPendingFilters): TreatmentPendingFilters
   return next
 }
 
-function wasteName(line: TreatmentPendingLine): string {
-  return line.waste.name ?? `Residuo ${line.waste.id}`
+/** Clarification 22: el 422 del cierre de saldo, en palabras del usuario. */
+function closeErrorText(error: unknown): string {
+  const rejection = treatmentRejectionOf(error)
+  if (rejection?.code === 'CLOSURE_REQUIRES_ADMIN' && rejection.free_limit_kg) {
+    return `Este cierre supera el 5 % del tope del agrupado: solo lo puede hacer el Administrador. Sin él se cierran hasta ${formatKg(rejection.free_limit_kg)} en total y ya hay ${formatKg(rejection.closed_kg ?? '0')} cerrados.`
+  }
+  return errorText(error, 'No se pudo cerrar el saldo.')
+}
+
+/** Diferencia (FR-012a): "—" si no hay. */
+function differenceText(value: string): string {
+  return (toNumber(value) ?? 0) > 0 ? formatKg(value) : '—'
 }
 
 /**
@@ -76,6 +94,14 @@ function wasteName(line: TreatmentPendingLine): string {
  *   - Con `meta.permissions.close_balance`: "Cerrar saldo" por fila, con
  *     justificación y aviso de que no se deshace; bloqueado si hay cantidad
  *     en un tratamiento en proceso (§9 `LINE_IN_PROGRESS`).
+ *
+ * Spec 028 (T019, US2, US5, FR-002, FR-004–FR-006, FR-012a; contracts §2):
+ * una fila por lote recibido. El agrupado muestra su nombre, el nº de
+ * generadores y residuos (sin datos de cada generador, SC-005); "Sin
+ * distribución" cuando no hay distribución confirmada; tope, tratado, en
+ * proceso, cerrado, saldo y diferencia. "Cerrar saldo…" usa
+ * `balance-closures` con cantidad opcional (Clarification 16 y 20); Por
+ * residuo sin distribución no cierra (Clarification 17).
  * Sin frame de Figma: mismo lenguaje de tabla que la distribución de pesos.
  */
 export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }: { initialFilters?: TreatmentPendingFilters; initialPage?: number } = {}) {
@@ -100,6 +126,8 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
   const [isWorking, setIsWorking] = useState(false)
   const [closing, setClosing] = useState<TreatmentPendingLine | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
+  // Spec 028 (Clarification 22): cierres del lote con sus evidencias.
+  const [closuresOf, setClosuresOf] = useState<{ lot_uuid: string; name: string } | null>(null)
   const today = useMemo(() => todayInBogota(), [])
   const requestKey = JSON.stringify({ filters, pageNumber, reloadCount })
 
@@ -149,7 +177,7 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
   function toggle(line: TreatmentPendingLine, checked: boolean) {
     setCreateError(null)
     if (!checked) {
-      setSelected((previous) => previous.filter((candidate) => candidate.line_id !== line.line_id))
+      setSelected((previous) => previous.filter((candidate) => candidate.lot_uuid !== line.lot_uuid))
       setSelectionWarning(null)
       return
     }
@@ -170,7 +198,7 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
       const detail = await createTreatmentExecution({
         branch_id: branchId,
         treatment_id: first.treatment.id,
-        line_ids: selected.map((line) => line.line_id),
+        lot_uuids: selected.map((line) => line.lot_uuid),
         ...(startedOn ? { started_on: startedOn } : {}),
       })
       router.push(treatmentExecutionHref(detail.uuid))
@@ -180,18 +208,18 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
     }
   }
 
-  async function closeBalance(justification: string) {
+  async function closeBalance(params: { quantity_kg?: number; justification: string; evidences?: File[] }) {
     if (!closing) return
     setIsWorking(true)
     setCloseError(null)
     try {
-      await closeTreatmentBalance(closing.line_id, { justification })
-      setNotice(`Saldo cerrado: ${wasteName(closing)} de ${closing.generator.name ?? 'el generador'}.`)
+      await closeTreatmentBalance({ lot_uuid: closing.lot_uuid, ...params })
+      setNotice(`Saldo cerrado: ${lotDescription(closing)}.`)
       setClosing(null)
-      setSelected((previous) => previous.filter((line) => line.line_id !== closing.line_id))
+      setSelected((previous) => previous.filter((line) => line.lot_uuid !== closing.lot_uuid))
       setReloadCount((count) => count + 1)
     } catch (caught) {
-      setCloseError(errorText(caught, 'No se pudo cerrar el saldo.'))
+      setCloseError(closeErrorText(caught))
     } finally {
       setIsWorking(false)
     }
@@ -202,9 +230,9 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
   const canManage = Boolean(meta?.permissions?.manage)
   const canCloseBalance = Boolean(meta?.permissions?.close_balance)
   const hasFilters = Object.keys(filters).length > 0
-  const selectedIds = new Set(selected.map((line) => line.line_id))
+  const selectedIds = new Set(selected.map((line) => line.lot_uuid))
   const first = selected[0]
-  const committed = closing ? (toNumber(closing.committed_kg) ?? 0) : 0
+  const committed = closing ? (toNumber(closing.in_progress_kg) ?? 0) : 0
   // Clarification 11: la sede del tratamiento, entre las elegibles comunes; con una sola, preseleccionada.
   const commonBranches = commonEligibleBranches(selected)
   const branchId =
@@ -376,75 +404,109 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
                   <TableHead>Tratamiento</TableHead>
                   <TableHead>Sede de recepción</TableHead>
                   <TableHead>Recibido el</TableHead>
+                  <TableHead className="text-right">Tope</TableHead>
                   <TableHead className="text-right">Distribuido</TableHead>
                   <TableHead className="text-right">Tratado</TableHead>
                   <TableHead className="text-right">En proceso</TableHead>
                   <TableHead className="text-right">Cerrado</TableHead>
                   <TableHead className="text-right">Saldo</TableHead>
+                  <TableHead className="text-right">Diferencia</TableHead>
                   {canCloseBalance && <TableHead>Acciones</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {current.data.map((line) => {
-                  const name = wasteName(line)
-                  const isSelected = selectedIds.has(line.line_id)
-                  // Clarification 12: sin kg tratado en un tratamiento finalizado no se cierra el saldo.
+                  const name = lotName(line)
+                  const grouped = isGroupedLot(line)
+                  const wastesLabel = lotWastesLabel(line)
+                  const isSelected = selectedIds.has(line.lot_uuid)
+                  // Clarification 12 (025): sin kg tratado en un tratamiento finalizado no se cierra el saldo.
                   const needsTreatment = (toNumber(line.treated_kg) ?? 0) <= 0
-                  const closeHintId = `${ids}-close-${line.line_id}`
+                  // Clarification 17: Por residuo sin distribución confirmada no cierra saldo.
+                  const needsDistribution = !grouped && line.distribution === 'PENDING'
+                  const closeHint = needsDistribution ? CLOSE_BALANCE_NEEDS_DISTRIBUTION : needsTreatment ? CLOSE_BALANCE_NEEDS_TREATMENT : null
+                  const closeHintId = `${ids}-close-${line.lot_uuid}`
                   return (
-                    <TableRow key={line.line_id} data-state={isSelected ? 'selected' : undefined}>
+                    <TableRow key={line.lot_uuid} data-state={isSelected ? 'selected' : undefined}>
                       {canManage && (
                         <TableCell>
                           <Checkbox
-                            aria-label={`Seleccionar ${name} de ${line.generator.name ?? 'el generador'}`}
+                            aria-label={grouped ? `Seleccionar ${name}` : `Seleccionar ${name} de ${line.generator?.name ?? 'el generador'}`}
                             checked={isSelected}
                             onCheckedChange={(checked) => toggle(line, checked === true)}
                           />
                         </TableCell>
                       )}
                       {isStaff && <TableCell className="text-sm">{gestorName(line.gestor_organization_id)}</TableCell>}
-                      <TableCell className="text-sm">{line.generator.name ?? '—'}</TableCell>
+                      <TableCell className="text-sm">{lotGeneratorLabel(line)}</TableCell>
                       <TableCell className="text-sm">
-                        <Link href={serviceRequestHref(line.service_request.id)} className={LINK_CLASS}>
-                          {line.service_request.code ?? `#${line.service_request.id}`}
-                        </Link>
+                        {line.service_request ? (
+                          <Link href={serviceRequestHref(line.service_request.id)} className={LINK_CLASS}>
+                            {line.service_request.code ?? `#${line.service_request.id}`}
+                          </Link>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </TableCell>
-                      <TableCell className="min-w-40 text-sm whitespace-normal">
-                        <span className="flex flex-col">
+                      <TableCell className="min-w-48 text-sm whitespace-normal">
+                        <span className="flex flex-col items-start gap-0.5">
                           <span className="font-medium">{name}</span>
-                          {line.waste.code && <span className="text-xs text-muted-foreground">{line.waste.code}</span>}
+                          {grouped && (
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="secondary">Agrupado</Badge>
+                              {wastesLabel && <span className="text-xs text-muted-foreground">{wastesLabel}</span>}
+                            </span>
+                          )}
+                          {!grouped && line.waste?.code && <span className="text-xs text-muted-foreground">{line.waste.code}</span>}
                         </span>
                       </TableCell>
                       <TableCell className="text-sm">{line.treatment.name ?? '—'}</TableCell>
                       <TableCell className="text-sm">{(line.receiving_branch ?? line.branch).name ?? '—'}</TableCell>
-                      <TableCell className="text-sm whitespace-nowrap">{formatDate(line.received_at)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.distributed_kg)}</TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">{formatDate(line.weighed_at ?? line.received_at)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.cap_kg)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">
+                        {line.distribution === 'PENDING' ? <Badge variant="outline">Sin distribución</Badge> : formatKg(line.distributed_kg)}
+                      </TableCell>
                       <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.treated_kg)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.committed_kg)}</TableCell>
-                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.closed_kg)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{formatKg(line.in_progress_kg)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">
+                        {(toNumber(line.closed_kg) ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            className={LINK_CLASS}
+                            aria-label={`Ver cierres de saldo de ${name}`}
+                            onClick={() => setClosuresOf({ lot_uuid: line.lot_uuid, name })}
+                          >
+                            {formatKg(line.closed_kg)}
+                          </button>
+                        ) : (
+                          formatKg(line.closed_kg)
+                        )}
+                      </TableCell>
                       <TableCell className="text-right text-sm font-semibold tabular-nums whitespace-nowrap">{formatKg(line.balance_kg)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums whitespace-nowrap">{differenceText(line.difference_kg)}</TableCell>
                       {canCloseBalance && (
                         <TableCell>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              aria-label={`Cerrar saldo de ${name}`}
-                              aria-describedby={needsTreatment ? closeHintId : undefined}
-                              disabled={isWorking || needsTreatment}
-                              onClick={() => {
-                                setCloseError(null)
-                                setNotice(null)
-                                setClosing(line)
-                              }}
-                            >
-                              Cerrar saldo…
-                            </Button>
-                            {needsTreatment && (
-                              <p id={closeHintId} className="mt-1 max-w-48 text-xs whitespace-normal text-muted-foreground">
-                                {CLOSE_BALANCE_NEEDS_TREATMENT}
-                              </p>
-                            )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Cerrar saldo de ${name}`}
+                            aria-describedby={closeHint ? closeHintId : undefined}
+                            disabled={isWorking || closeHint !== null}
+                            onClick={() => {
+                              setCloseError(null)
+                              setNotice(null)
+                              setClosing(line)
+                            }}
+                          >
+                            Cerrar saldo…
+                          </Button>
+                          {closeHint && (
+                            <p id={closeHintId} className="mt-1 max-w-48 text-xs whitespace-normal text-muted-foreground">
+                              {closeHint}
+                            </p>
+                          )}
                         </TableCell>
                       )}
                     </TableRow>
@@ -468,21 +530,23 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
         </>
       )}
 
+      <BalanceClosuresDialog lot={closuresOf} onClose={() => setClosuresOf(null)} />
+
       {canCloseBalance && (
-        <ReasonDialog
+        <CloseBalanceDialog
           open={closing !== null}
-          title="Cerrar el saldo del residuo"
+          balanceKg={closing?.balance_kg ?? null}
           description={
             closing ? (
               <>
-                {`Se cierra el saldo de ${formatKg(closing.balance_kg)} de ${wasteName(closing)} (${closing.generator.name ?? 'generador'}, ${closing.service_request.code ?? 'solicitud'}). `}
-                El residuo queda tratado con este cierre y no se puede deshacer.
+                {`Saldo de ${formatKg(closing.balance_kg)} de ${
+                  isGroupedLot(closing) ? lotName(closing) : `${lotName(closing)} (${closing.generator?.name ?? 'generador'}, ${closing.service_request?.code ?? 'solicitud'})`
+                }. `}
+                Lo cerrado cuenta como disponible para certificar y no se puede deshacer.
               </>
             ) : null
           }
-          label="Justificación"
-          requiredMessage="Escriba la justificación del cierre."
-          confirmLabel="Cerrar saldo"
+          freeClosureLimitKg={closing?.free_closure_limit_kg ?? null}
           isWorking={isWorking}
           error={closeError}
           blockedNote={
@@ -491,7 +555,7 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
               : null
           }
           onCancel={() => setClosing(null)}
-          onSubmit={(justification) => void closeBalance(justification)}
+          onSubmit={(params) => void closeBalance(params)}
         />
       )}
     </div>

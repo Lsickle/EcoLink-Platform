@@ -140,10 +140,13 @@ final class UnloadReceptionResource
      * que va para otras plantas), sin residuos ni paradas de los Generadores
      * (de los sin peso, solo el conteo).
      *
+     * Spec 028 (contracts §1): con `$withHandling` (el detalle de planta, no
+     * los listados), cada grupo trae su manejo Agrupado / Por residuo.
+     *
      * @param  array{treatments: Collection<int, string>, organizations: Collection<int, string>, arrivals: Collection<int, string>}|null  $context  `plantContext()`; NULL = se calcula para esta sola recepción
      * @return array<string, mixed>
      */
-    public static function presentForPlant(UnloadReception $reception, User $actor, ?array $context = null): array
+    public static function presentForPlant(UnloadReception $reception, User $actor, ?array $context = null, bool $withHandling = false): array
     {
         $context ??= self::plantContext(new EloquentCollection([$reception]));
         $treatments = $context['treatments'];
@@ -190,6 +193,10 @@ final class UnloadReceptionResource
                 'tolerance_percent' => $group->tolerance_percent,
                 'requires_conciliation' => $group->requires_conciliation,
                 'conciliation' => self::conciliationBadge($group, $canReadConciliations),
+                // Spec 028 (contracts §1): solo para el gestor del grupo (y el staff).
+                'handling' => $withHandling && $group->handling !== null && ($actor->isPlatformStaff() || $actor->tenant_organization_id === $group->gestor_organization_id)
+                    ? ReceptionGroupHandlingResource::present($group->handling, $actor)
+                    : null,
             ])->values()->all(),
             'manifest_unload' => $manifest === null ? null : [
                 'id' => $manifest->id,

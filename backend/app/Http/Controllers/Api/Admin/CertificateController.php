@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Policies\CertificatePolicy;
 use App\Services\Certificates\CertificateDeliveryService;
 use App\Services\Certificates\CertificateInboxQuery;
+use App\Services\Certificates\CertificateLotAvailability;
 use App\Services\Certificates\CertificatePdfRenderer;
 use App\Services\Certificates\CertificateService;
 use App\Services\Certificates\ThirdPartyInboxQuery;
@@ -63,6 +64,8 @@ class CertificateController extends Controller
             'waste_id' => ['sometimes', 'integer', 'min:1'],
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
+            // Spec 028 (FR-012, contracts §3): solo borradores listos para emitir.
+            'ready_to_issue' => ['sometimes', 'boolean'],
         ]);
 
         return $actor->rememberingPermissions(function () use ($actor, $data, $request) {
@@ -81,6 +84,12 @@ class CertificateController extends Controller
                     ->with(CertificateRowResource::RELATIONS)
                     ->paginate($perPage);
                 $rows = $page->getCollection()->map(fn (Certificate $certificate) => (new CertificateRowResource($certificate))->resolve($request))->values()->all();
+
+                // Spec 028 (FR-012): en borradores, si hoy se puede emitir.
+                if ($tab === 'drafts') {
+                    $ready = CertificateLotAvailability::readyCertificateIds($page->getCollection()->pluck('id')->all());
+                    $rows = array_map(fn (array $row, Certificate $certificate) => [...$row, 'ready_to_issue' => in_array($certificate->id, $ready, true)], $rows, $page->getCollection()->values()->all());
+                }
             }
 
             return response()->json([
@@ -93,6 +102,11 @@ class CertificateController extends Controller
                     'perspective' => $perspectives[0],
                     'perspectives' => $perspectives,
                     'counts' => CertificateInboxQuery::counts($actor, $perspectives, $filters),
+                    // Spec 028 (B6): el filtro "listos para emitir" evalúa hasta un límite de borradores.
+                    ...($tab === 'drafts' && filter_var($filters['ready_to_issue'] ?? false, FILTER_VALIDATE_BOOLEAN) ? [
+                        'ready_to_issue_limit' => CertificateInboxQuery::$readyToIssueLimit,
+                        'ready_to_issue_truncated' => CertificateInboxQuery::readyToIssueTruncated($actor, $perspectives, $filters),
+                    ] : []),
                 ],
             ]);
         });

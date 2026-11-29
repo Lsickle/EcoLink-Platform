@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\TreatmentExecutionResource;
 use App\Models\File;
+use App\Models\ReceivedLot;
 use App\Models\TreatmentExecutionStatus;
 use App\Models\User;
+use App\Models\WasteTreatmentBalanceClosure;
 use App\Models\WasteTreatmentExecution;
 use App\Models\WasteTreatmentOutput;
 use App\Policies\WasteTreatmentExecutionPolicy;
@@ -41,6 +43,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class TreatmentExecutionController extends Controller
 {
+    /** Spec 028: el 404 idéntico de las evidencias de cierre (ajena, inexistente o sin acceso). */
+    public const CLOSURE_EVIDENCE_NOT_FOUND = 'La evidencia no existe.';
+
     /** Contracts §1 (FR-001, FR-002): residuos pendientes de tratar. */
     public function pending(Request $request): JsonResponse
     {
@@ -63,22 +68,21 @@ class TreatmentExecutionController extends Controller
         $organizationId = $this->scopeOf($actor, $data);
         $filters = array_diff_key(array_intersect_key($data, array_flip(TreatmentPendingQuery::FILTERS)), ['gestor_organization_id' => true]);
         $page = TreatmentPendingQuery::pending($organizationId, $filters)->paginate((int) ($data['per_page'] ?? 25));
-        $balances = TreatmentBalance::forLines($page->getCollection()->pluck('line_id')->map(fn ($id) => (int) $id)->all());
+        $balances = TreatmentBalance::forLots($page->getCollection()->pluck('lot_id')->map(fn ($id) => (int) $id)->all());
         $eligible = TreatmentPendingQuery::eligibleBranches($page->getCollection()
-            ->map(fn (object $line) => ['gestor' => (int) $line->gestor_organization_id, 'treatment' => (int) $line->treatment_id])->unique()->values()->all());
+            ->map(fn (object $lot) => ['gestor' => (int) $lot->gestor_organization_id, 'treatment' => (int) $lot->treatment_id])->unique()->values()->all());
 
-        $rows = $page->getCollection()->map(fn (object $line) => [
-            'line_id' => (int) $line->line_id,
-            ...TreatmentExecutionResource::lineFields($line),
-            'gestor_organization_id' => (int) $line->gestor_organization_id,
-            'treatment' => ['id' => (int) $line->treatment_id, 'name' => $line->treatment_name],
+        // Spec 028 (contracts §2): una fila por lote (agrupado o por residuo).
+        $rows = $page->getCollection()->map(fn (object $lot) => [
+            ...TreatmentExecutionResource::lotFields($lot),
+            'gestor_organization_id' => (int) $lot->gestor_organization_id,
+            'treatment' => ['id' => (int) $lot->treatment_id, 'name' => $lot->treatment_name],
             // `branch` se conserva como alias de la sede de recepción (contrato inicial).
-            'branch' => ['id' => (int) $line->branch_id, 'name' => $line->branch_name],
-            'receiving_branch' => ['id' => (int) $line->branch_id, 'name' => $line->branch_name],
+            'branch' => ['id' => (int) $lot->branch_id, 'name' => $lot->branch_name],
+            'receiving_branch' => ['id' => (int) $lot->branch_id, 'name' => $lot->branch_name],
             // Decisión 2 (2026-11-27): sedes del gestor con el tratamiento vigente.
-            'eligible_branches' => $eligible[$line->gestor_organization_id.'|'.$line->treatment_id] ?? [],
-            ...array_diff_key($balances[(int) $line->line_id], ['available_kg' => true]),
-            'available_kg' => $balances[(int) $line->line_id]['available_kg'],
+            'eligible_branches' => $eligible[$lot->gestor_organization_id.'|'.$lot->treatment_id] ?? [],
+            ...TreatmentExecutionResource::balanceFields($balances[(int) $lot->lot_id]),
         ])->values()->all();
 
         return response()->json(['data' => $rows, 'meta' => $this->meta($page, $actor, $organizationId)]);
@@ -141,8 +145,8 @@ class TreatmentExecutionController extends Controller
         $data = $request->validate([
             'branch_id' => ['required', 'integer', 'min:1'],
             'treatment_id' => ['required', 'integer', 'min:1'],
-            'line_ids' => ['required', 'array', 'min:1', 'max:100'],
-            'line_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'lot_uuids' => ['required', 'array', 'min:1', 'max:100'],
+            'lot_uuids.*' => ['required', 'string', 'uuid', 'distinct'],
             'started_on' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
         ]);
 
@@ -168,12 +172,12 @@ class TreatmentExecutionController extends Controller
             'method_applied' => ['sometimes', 'nullable', 'string', 'max:200'],
             'observations' => ['sometimes', 'nullable', 'string', 'max:5000'],
             'inputs' => ['sometimes', 'array', 'max:100'],
-            'inputs.*.line_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'inputs.*.lot_uuid' => ['required', 'string', 'uuid', 'distinct'],
             'inputs.*.quantity_kg' => ['required', 'numeric', 'decimal:0,3', 'min:0', 'max:999999999'],
-            'add_line_ids' => ['sometimes', 'array', 'max:100'],
-            'add_line_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
-            'remove_line_ids' => ['sometimes', 'array', 'max:100'],
-            'remove_line_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
+            'add_lot_uuids' => ['sometimes', 'array', 'max:100'],
+            'add_lot_uuids.*' => ['required', 'string', 'uuid', 'distinct'],
+            'remove_lot_uuids' => ['sometimes', 'array', 'max:100'],
+            'remove_lot_uuids.*' => ['required', 'string', 'uuid', 'distinct'],
             'outputs' => ['sometimes', 'array', 'max:50'],
             'outputs.*.kind' => ['required', 'string', Rule::in(WasteTreatmentOutput::KINDS)],
             'outputs.*.description' => ['required', 'string', 'max:300'],
@@ -249,17 +253,95 @@ class TreatmentExecutionController extends Controller
         return $this->detail(TreatmentExecutionService::cancel($found, $request->user(), (int) $data['expected_version'], (string) $data['reason'], SecurityEventLogger::contextFromRequest($request)), $request);
     }
 
-    /** Contracts §9 (FR-010). */
-    public function closeBalance(Request $request, string $line): JsonResponse
+    /** Contracts §9 (FR-010); spec 028 (contracts §2, Clarifications 16 y 17): cierre por lote. */
+    public function closeBalance(Request $request): JsonResponse
     {
         $actor = $this->gestor($request, WasteTreatmentExecutionPolicy::CLOSE_BALANCE_PERMISSION);
-        abort_unless(ctype_digit($line) && strlen($line) <= 18, 404, TreatmentExecutionService::LINE_NOT_FOUND_MESSAGE);
 
-        $data = $request->validate(['justification' => ['required', 'string', 'max:500']]);
+        $data = $request->validate([
+            'lot_uuid' => ['required', 'string'],
+            'quantity_kg' => ['sometimes', 'nullable', 'numeric', 'decimal:0,3', 'gt:0', 'max:999999999'],
+            'justification' => ['required', 'string', 'max:500'],
+            // Clarification 22: evidencias del cierre de un agrupado por encima del 5 % (como las de tratamiento).
+            'evidences' => ['sometimes', 'array', 'max:10'],
+            'evidences.*' => ['file', 'max:10240', 'mimes:pdf,jpg,jpeg,png'],
+        ]);
+        abort_unless(Str::isUuid($data['lot_uuid']), 404, TreatmentExecutionService::LINE_NOT_FOUND_MESSAGE);
 
-        $balance = TreatmentExecutionService::closeBalance($actor, (int) $line, (string) $data['justification'], SecurityEventLogger::contextFromRequest($request));
+        $balance = TreatmentExecutionService::closeBalance(
+            $actor, (string) $data['lot_uuid'], isset($data['quantity_kg']) ? (string) $data['quantity_kg'] : null, (string) $data['justification'],
+            SecurityEventLogger::contextFromRequest($request), array_values($request->file('evidences', [])),
+        );
 
-        return response()->json(['data' => ['line_id' => (int) $line, ...$balance]]);
+        return response()->json(['data' => ['lot_uuid' => (string) $data['lot_uuid'], ...TreatmentExecutionResource::balanceFields($balance)]]);
+    }
+
+    /**
+     * Spec 028 (Clarification 22): cierres de saldo de un lote con sus
+     * evidencias. Gestor dueño y staff (solo lectura); para los demás, el 404
+     * idéntico.
+     */
+    public function lotClosures(Request $request, string $lot): JsonResponse
+    {
+        $actor = $this->closureReader($request);
+        $found = Str::isUuid($lot) ? ReceivedLot::query()->where('uuid', $lot)->first() : null;
+        abort_if($found === null || ! $this->ownsLot($actor, $found), 404, ReceivedLot::NOT_FOUND_MESSAGE);
+
+        $closures = WasteTreatmentBalanceClosure::query()
+            ->where('received_lot_id', $found->id)
+            ->with(['evidences', 'closedBy:id,username,person_id', 'closedBy.person:id,full_name'])
+            ->orderBy('created_at')->orderBy('id')
+            ->get();
+
+        return response()->json(['data' => $closures->map(fn (WasteTreatmentBalanceClosure $closure) => [
+            'uuid' => $closure->uuid,
+            'quantity_kg' => TreatmentBalance::kg($closure->quantity_kg),
+            'justification' => $closure->justification,
+            'closed_at' => $closure->created_at?->toIso8601ZuluString(),
+            'closed_by' => ['name' => $closure->closedBy?->person?->full_name ?? $closure->closedBy?->username],
+            'evidences' => $closure->evidences->sortBy('id')->values()->map(fn (File $file) => [
+                'uuid' => $file->uuid,
+                'name' => $file->original_filename,
+                'size' => (int) $file->file_size_bytes,
+                'uploaded_at' => Carbon::parse($file->pivot->created_at ?? $file->uploaded_at)->toIso8601ZuluString(),
+            ])->all(),
+        ])->values()->all()]);
+    }
+
+    /**
+     * Spec 028 (Clarification 22): descarga de una evidencia de cierre, con
+     * el patrón de `downloadEvidence()` (adjunto, `nosniff`, `sandbox`).
+     * Gestor dueño y staff; para los demás, el 404 idéntico.
+     */
+    public function downloadClosureEvidence(Request $request, string $closure, string $file): StreamedResponse
+    {
+        $actor = $this->closureReader($request);
+        $found = Str::isUuid($closure) ? WasteTreatmentBalanceClosure::query()->where('uuid', $closure)->first() : null;
+        $lot = $found === null ? null : ReceivedLot::query()->find($found->received_lot_id);
+        abort_if($lot === null || ! $this->ownsLot($actor, $lot), 404, self::CLOSURE_EVIDENCE_NOT_FOUND);
+
+        $evidence = Str::isUuid($file) ? $found->evidences()->where('files.uuid', $file)->first() : null;
+        abort_if($evidence === null, 404, self::CLOSURE_EVIDENCE_NOT_FOUND);
+
+        return Storage::disk($evidence->storage_provider)->download($evidence->storage_path, $evidence->downloadFilename(), [
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => 'sandbox',
+        ]);
+    }
+
+    /** 403 sin `.read`; el staff con `.read` o el gestor; los demás, 404 (mismo mensaje que la evidencia inexistente). */
+    private function closureReader(Request $request): User
+    {
+        $actor = $request->user();
+        abort_unless($actor->hasPermission(WasteTreatmentExecutionPolicy::READ_PERMISSION), 403, 'No tiene permiso para esta acción de tratamientos.');
+        abort_unless(WasteTreatmentExecutionPolicy::readsAll($actor) || WasteTreatmentExecutionPolicy::actsAsGestor($actor), 404, self::CLOSURE_EVIDENCE_NOT_FOUND);
+
+        return $actor;
+    }
+
+    private function ownsLot(User $actor, ReceivedLot $lot): bool
+    {
+        return WasteTreatmentExecutionPolicy::readsAll($actor) || $lot->gestor_organization_id === $actor->tenant_organization_id;
     }
 
     /**

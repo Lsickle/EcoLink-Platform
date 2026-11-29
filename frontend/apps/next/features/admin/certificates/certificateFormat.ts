@@ -5,12 +5,13 @@ import {
   CERTIFICATE_TABS_BY_PERSPECTIVE,
   type CertificateDeliveryStatus,
   type CertificateItem,
+  type CertificateLotNeed,
   type CertificatePendingTreatment,
   type CertificatePerspective,
   type CertificateTab,
   type CertificateTimelineEventType,
 } from 'app/features/admin/certificateTypes'
-import { formatKg } from '../unload-receptions/receptionFormat'
+import { formatKg, toNumber } from '../unload-receptions/receptionFormat'
 
 export const CERTIFICATES_BASE_PATH = '/admin/certificates'
 
@@ -195,8 +196,9 @@ function refName(value: CertificatePendingTreatment['waste']): string | null {
 }
 
 /** Spec 025 (FR-011): "Aceite usado · Generador Andes · saldo 200 kg". */
-export function pendingTreatmentText(entry: CertificatePendingTreatment): string {
-  return [refName(entry.waste) ?? 'Residuo', refName(entry.generator), `saldo ${formatKg(entry.balance_kg)}`].filter(Boolean).join(' · ')
+export function pendingTreatmentText(entry: CertificatePendingTreatment, options: { withBalance?: boolean } = {}): string {
+  const balance = options.withBalance === false ? null : `saldo ${formatKg(entry.balance_kg)}`
+  return [refName(entry.waste) ?? 'Residuo', refName(entry.generator), balance].filter(Boolean).join(' · ')
 }
 
 /**
@@ -220,4 +222,47 @@ export function pendingItemIds(items: CertificateItem[], pending: CertificatePen
 /** Aviso de los ítems incompletos al firmar (local o 422 `INCOMPLETE_DATES`). */
 export function incompleteItemsMessage(names: string): string {
   return `Falta la fecha de tratamiento o el método de disposición de: ${names}.`
+}
+
+// ---- Spec 028 (FR-008, FR-012, contracts §3): disponible por lote -------------
+
+export const TREATMENT_PENDING_LOTS_MESSAGE = 'No se puede emitir: lo tratado y aún no certificado no alcanza.'
+
+function lotLabel(lot: Pick<CertificateLotNeed, 'name'>): string {
+  return lot.name ?? 'Residuo recibido'
+}
+
+/** "Agrupado X: necesita 700 kg, disponible 500 kg, faltan 200 kg". */
+export function missingLotText(lot: CertificateLotNeed): string {
+  return `${lotLabel(lot)}: necesita ${formatKg(lot.needed_kg)}, disponible ${formatKg(lot.available_kg ?? '0')}, faltan ${formatKg(lot.missing_kg)}`
+}
+
+/** Hay faltante en el lote. */
+export function lotIsShort(lot: Pick<CertificateLotNeed, 'missing_kg'>): boolean {
+  return (toNumber(lot.missing_kg) ?? 0) > 0
+}
+
+/**
+ * US3 (FR-008): qué falta para emitir, desde los lotes del borrador (solo
+ * gestor emisor y staff); `null` si alcanza o si no llegan lotes.
+ */
+export function issueBlockerText(items: CertificateItem[]): string | null {
+  const seen = new Set<string>()
+  const parts: string[] = []
+  for (const item of items) {
+    if (item.treatment_summary?.ready !== false) continue
+    for (const lot of item.treatment_summary.lots ?? []) {
+      const key = lot.lot_uuid ?? `${item.id}-${lot.name}`
+      if (!lotIsShort(lot) || seen.has(key)) continue
+      seen.add(key)
+      parts.push(`${lotLabel(lot)} necesita ${formatKg(lot.needed_kg)} y tiene ${formatKg(lot.available_kg ?? '0')} disponibles (faltan ${formatKg(lot.missing_kg)})`)
+    }
+  }
+  return parts.length > 0 ? `Aún no alcanza lo tratado: ${parts.join('; ')}.` : null
+}
+
+/** Ítems cuyos lotes aparecen en `missing` del 422. */
+export function missingItemIds(items: CertificateItem[], missing: CertificateLotNeed[]): number[] {
+  const uuids = new Set(missing.map((lot) => lot.lot_uuid).filter(Boolean))
+  return items.filter((item) => (item.treatment_summary?.lots ?? []).some((lot) => lot.lot_uuid && uuids.has(lot.lot_uuid))).map((item) => item.id)
 }

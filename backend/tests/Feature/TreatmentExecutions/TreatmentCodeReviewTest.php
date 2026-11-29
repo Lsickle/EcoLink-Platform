@@ -20,7 +20,8 @@ use Tests\Support\TreatmentScenario;
 beforeEach(function () {
     $this->t = TreatmentScenario::make($this);
     $this->c = $this->t->c;
-    $this->l = $this->t->lines;
+    // Spec 028 (research R3): tratamientos sobre lotes recibidos (`lot_uuid`).
+    $this->l = $this->t->lots;
     $this->day = fn (int $days) => Carbon::now('America/Bogota')->subDays($days)->toDateString();
 });
 
@@ -39,10 +40,10 @@ test('spec 025 code-review 1: dos gestores reciben cada uno TRT-{año}-000001 (c
     $year = Carbon::now('America/Bogota')->year;
 
     $first = $this->actingAs($this->c->gestorOperations)->postJson('/api/admin/treatment-executions', [
-        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'line_ids' => [$this->l['w1Partial']->id], 'started_on' => ($this->day)(1),
+        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentA->id, 'lot_uuids' => [$this->l['w1Partial']->uuid], 'started_on' => ($this->day)(1),
     ])->assertCreated();
     $second = $this->actingAs($this->c->gestor2Admin)->postJson('/api/admin/treatment-executions', [
-        'branch_id' => $this->c->plant2->id, 'treatment_id' => $this->c->treatmentA->id, 'line_ids' => [$this->l['gestor2']->id], 'started_on' => ($this->day)(0),
+        'branch_id' => $this->c->plant2->id, 'treatment_id' => $this->c->treatmentA->id, 'lot_uuids' => [$this->l['gestor2']->uuid], 'started_on' => ($this->day)(0),
     ])->assertCreated();
 
     expect($first->json('data.code'))->toBe(sprintf('TRT-%d-000001', $year))
@@ -85,12 +86,12 @@ test('spec 025 code-review 3: los pendientes por saldo también traen item_id', 
         ->assertJsonPath('pending.0.balance_kg', '50.000');
 });
 
-test('spec 025 code-review 2: las líneas de 0 kg no salen en pendientes y cuentan como sin saldo', function () {
+test('spec 025 code-review 2: los residuos de 0 kg no salen en pendientes y cuentan como sin saldo', function () {
     $zero = $this->c->zeroKgCase(allZero: true);
     $zeroLine = $zero['distribution']->lines()->firstOrFail();
 
-    expect(collect($this->actingAs($this->c->gestorAdmin)->getJson('/api/admin/treatment-executions/pending?per_page=100')->json('data'))->pluck('line_id'))
-        ->not->toContain($zeroLine->id);
+    expect(collect($this->actingAs($this->c->gestorAdmin)->getJson('/api/admin/treatment-executions/pending?per_page=100')->json('data'))->pluck('lot_uuid'))
+        ->not->toContain(TreatmentScenario::lotOfLine($zeroLine)->uuid);
 });
 
 test('spec 025 code-review 4: los filtros from/to de la lista usan el día de Bogotá', function () {
@@ -110,18 +111,18 @@ test('spec 025 code-review 4: los filtros from/to de la lista usan el día de Bo
 test('spec 025 code-review 6: pendientes filtran por sede elegible y solo con saldo disponible', function () {
     $plant3 = Branch::factory()->create(['organization_id' => $this->c->gestor->id]);
     BranchTreatment::factory()->create(['organization_id' => $this->c->gestor->id, 'branch_id' => $plant3->id, 'treatment_id' => $this->c->treatmentB->id]);
-    $ids = fn (array $query) => collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending?'.http_build_query($query))->assertOk()->json('data'))->pluck('line_id')->sort()->values()->all();
+    $ids = fn (array $query) => collect($this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending?'.http_build_query($query))->assertOk()->json('data'))->pluck('lot_uuid')->sort()->values()->all();
 
-    expect($ids(['eligible_branch_id' => $plant3->id]))->toBe([$this->l['w2']->id])
+    expect($ids(['eligible_branch_id' => $plant3->id]))->toBe([$this->l['w2']->uuid])
         ->and($ids(['eligible_branch_id' => $this->c->plant->id]))->toHaveCount(5);
 
     // w2 queda comprometida por completo en un tratamiento en proceso.
     $this->actingAs($this->c->gestorOperations)->postJson('/api/admin/treatment-executions', [
-        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentB->id, 'line_ids' => [$this->l['w2']->id], 'started_on' => ($this->day)(1),
+        'branch_id' => $this->c->plant->id, 'treatment_id' => $this->c->treatmentB->id, 'lot_uuids' => [$this->l['w2']->uuid], 'started_on' => ($this->day)(1),
     ])->assertCreated();
 
-    expect($ids([]))->toContain($this->l['w2']->id)
-        ->and($ids(['available_only' => 1]))->not->toContain($this->l['w2']->id)
+    expect($ids([]))->toContain($this->l['w2']->uuid)
+        ->and($ids(['available_only' => 1]))->not->toContain($this->l['w2']->uuid)
         ->and($ids(['available_only' => 1]))->toHaveCount(4);
 
     $this->actingAs($this->c->gestorOperations)->getJson('/api/admin/treatment-executions/pending?per_page=100')->assertOk()->assertJsonPath('meta.per_page', 100);

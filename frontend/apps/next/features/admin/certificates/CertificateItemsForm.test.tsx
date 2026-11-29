@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { CertificateItemsForm } from './CertificateItemsForm'
 import { itemDisposalMethod, itemTreatmentRange } from './certificateFormat'
-import { certificateDetail, certificateItem, treatmentSummary } from './certificateTestFixtures'
+import { certificateDetail, certificateItem, lotNeed, treatmentSummary } from './certificateTestFixtures'
 
 // Spec 021 (T020, US1 escenarios 3 y 4, FR-005) ajustado por la spec 025
 // (T016, FR-012, US3 escenarios 2 y 4): las fechas de tratamiento y el método
@@ -71,9 +71,52 @@ describe('CertificateItemsForm (T020, ajustado por la spec 025 T016)', () => {
     expect(screen.getByRole('row', { name: /Trapos contaminados/ })).not.toHaveAttribute('data-highlighted')
   })
 
-  test('spec 025 FR-011 residuo tratado en parte: muestra el saldo por tratar', () => {
-    render(<CertificateItemsForm items={[certificateItem({ treatment_summary: treatmentSummary({ balance_kg: '200.000', is_treated: false }) })]} isDraft />)
-    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveTextContent('Saldo por tratar: 200 kg')
+  test('spec 028 FR-008 residuo sin disponible suficiente: muestra lo que falta', () => {
+    render(<CertificateItemsForm items={[certificateItem({ treatment_summary: treatmentSummary({ balance_kg: '200.000', is_treated: false, ready: false }) })]} isDraft />)
+    expect(screen.getByRole('row', { name: /Aceite usado/ })).toHaveTextContent('Faltan 200 kg tratados')
+  })
+
+  // Spec 028 (T020, FR-012, US3 escenarios 1–3 y 5, contracts §3).
+  test('spec 028 FR-012 por ítem: lote de origen, necesario, disponible y faltante (uno por lote)', () => {
+    const item = certificateItem({
+      treatment_summary: treatmentSummary({
+        ready: false,
+        is_treated: false,
+        balance_kg: '200.000',
+        lots: [lotNeed(), lotNeed({ lot_uuid: 'lot-11', kind: 'PER_WASTE', name: 'Aceite usado', needed_kg: '20.000', available_kg: '30.000', missing_kg: '0.000' })],
+      }),
+    })
+    render(<CertificateItemsForm items={[item]} isDraft />)
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent)
+    expect(headers).toContain('Lote de origen')
+    const lots = screen.getByRole('list', { name: 'Lotes de origen de Aceite usado' })
+    const [grouped, perWaste] = within(lots).getAllByRole('listitem')
+    expect(grouped).toHaveTextContent('Agrupado Incineración · MDE-2026-000001')
+    expect(within(grouped!).getByText('Agrupado')).toBeInTheDocument()
+    expect(grouped).toHaveTextContent('Necesario 700 kg')
+    expect(grouped).toHaveTextContent('Disponible 500 kg')
+    expect(grouped).toHaveTextContent('Faltan 200 kg')
+    expect(perWaste).toHaveTextContent('Necesario 20 kg')
+    expect(perWaste).toHaveTextContent('Disponible 30 kg')
+    expect(perWaste).toHaveTextContent('Alcanza')
+  })
+
+  test('spec 028 SC-005 sin lotes (generador, Subgestor, matriz) no aparece la columna', () => {
+    render(<CertificateItemsForm items={[certificateItem({ treatment_summary: treatmentSummary({ lots: [] }) })]} isDraft />)
+    expect(screen.queryByRole('columnheader', { name: 'Lote de origen' })).not.toBeInTheDocument()
+  })
+
+  test('spec 028 Clarification 19 emitido: lo comprometido por lote y el respaldo heredado', () => {
+    const item = certificateItem({
+      treated_from: '2026-11-21',
+      treated_until: '2026-11-22',
+      treatment_summary: treatmentSummary({ lots: [lotNeed({ needed_kg: '320.000', available_kg: null, missing_kg: '0.000', legacy_kg: '20.000' })] }),
+    })
+    render(<CertificateItemsForm items={[item]} isDraft={false} />)
+    const lot = within(screen.getByRole('list', { name: 'Lotes de origen de Aceite usado' })).getByRole('listitem')
+    expect(lot).toHaveTextContent('Comprometido 320 kg')
+    expect(lot).toHaveTextContent('Emitido antes de Tratamientos: 20 kg')
+    expect(lot).not.toHaveTextContent('Disponible')
   })
 
   test('emitido: el método y el rango guardados como texto', () => {

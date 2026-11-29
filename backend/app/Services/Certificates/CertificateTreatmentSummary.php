@@ -3,23 +3,24 @@
 namespace App\Services\Certificates;
 
 use App\Models\Certificate;
-use App\Services\Treatments\TreatmentBalance;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Spec 025 (T015; contracts §10; FR-011, FR-012; research R4; RN-128,
- * RN-TRT-039): lo tratado de cada residuo del certificado, a partir de las
- * líneas de distribución que suma (`certificate_item_sources`).
+ * Spec 025 (T015; contracts §10; FR-011, FR-012; RN-128, RN-TRT-039)
+ * reescrito por la spec 028 (T011; contracts §3; FR-010, FR-012; research
+ * R4): lo tratado de cada residuo del certificado, por lote recibido.
  *
- *   - `treated_from` = la primera fecha de inicio y `treated_until` = la
- *     última fecha de fin de los tratamientos FINALIZADOS de esas líneas;
- *   - `methods` = los métodos aplicados distintos, en orden de finalización;
- *   - `executions` = esos tratamientos (`uuid`, `code`);
- *   - `balance_kg` = Σ saldo de las líneas; el residuo está tratado
- *     (`is_treated`) con saldo 0 (lo tratado más lo cerrado iguala lo
- *     distribuido, Clarification 6).
+ *   - Borrador: vista previa de la asignación cronológica contra lo
+ *     disponible hoy ({@see CertificateLotAvailability::plan()}): por lote
+ *     `{lot_uuid, kind, name, needed_kg, available_kg, missing_kg}`, `ready`,
+ *     y las fechas, métodos y tratamientos que tomaría.
+ *   - Emitido (o revocado): lo comprometido al emitir
+ *     (`certificate_lot_commitments`); las fechas y el método son los del
+ *     ítem (congelados). `legacy_kg`: lo respaldado con origen heredado
+ *     (emitido antes de Tratamientos, Clarification 19).
  *
- * Dos consultas para todo el certificado (fuentes con saldo y tratamientos).
+ * `balance_kg` (lo que falta) e `is_treated` (= `ready`) se conservan por el
+ * contrato de la spec 025.
  */
 final class CertificateTreatmentSummary
 {
@@ -27,58 +28,11 @@ final class CertificateTreatmentSummary
     public const METHOD_SEPARATOR = ' · ';
 
     /**
-     * @return array<int, array{treated_from: ?string, treated_until: ?string, methods: list<string>, executions: list<array{uuid: string, code: string}>, balance_kg: string, is_treated: bool}>
+     * @return array<int, array{lots: list<array<string, mixed>>, ready: bool, treated_from: ?string, treated_until: ?string, methods: list<string>, executions: list<array{uuid: string, code: string}>, balance_kg: string, is_treated: bool}>
      */
     public static function forCertificate(Certificate $certificate): array
     {
-        $sources = DB::table('certificate_item_sources as s')
-            ->join('certificate_items as i', 'i.id', '=', 's.certificate_item_id')
-            ->where('i.certificate_id', $certificate->id)
-            ->get(['s.certificate_item_id', 's.weight_distribution_line_id']);
-
-        $lineIds = $sources->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
-        $balances = TreatmentBalance::forLines($lineIds);
-
-        $executions = $lineIds === [] ? collect() : DB::table('waste_treatment_execution_inputs as wi')
-            ->join('waste_treatment_executions as e', 'e.id', '=', 'wi.waste_treatment_execution_id')
-            ->whereIn('wi.weight_distribution_line_id', $lineIds)
-            ->whereNotNull('e.finalized_at')
-            ->orderBy('e.finalized_at')->orderBy('e.id')
-            ->get(['wi.weight_distribution_line_id', 'e.id', 'e.uuid', 'e.code', 'e.started_on', 'e.finished_on', 'e.method_applied'])
-            ->groupBy('weight_distribution_line_id');
-
-        $summary = [];
-
-        foreach ($certificate->items()->pluck('id') as $itemId) {
-            $summary[(int) $itemId] = ['from' => [], 'until' => [], 'methods' => [], 'executions' => [], 'balance_kg' => '0.000'];
-        }
-
-        foreach ($sources as $source) {
-            $itemId = (int) $source->certificate_item_id;
-            $lineId = (int) $source->weight_distribution_line_id;
-            $summary[$itemId]['balance_kg'] = bcadd($summary[$itemId]['balance_kg'], $balances[$lineId]['balance_kg'] ?? '0.000', 3);
-
-            foreach ($executions->get($lineId, collect()) as $execution) {
-                $summary[$itemId]['from'][] = (string) $execution->started_on;
-                $summary[$itemId]['until'][] = (string) $execution->finished_on;
-                $method = trim((string) $execution->method_applied);
-
-                if ($method !== '' && ! in_array($method, $summary[$itemId]['methods'], true)) {
-                    $summary[$itemId]['methods'][] = $method;
-                }
-
-                $summary[$itemId]['executions'][(int) $execution->id] = ['uuid' => (string) $execution->uuid, 'code' => (string) $execution->code];
-            }
-        }
-
-        return array_map(fn (array $item) => [
-            'treated_from' => $item['from'] === [] ? null : min($item['from']),
-            'treated_until' => $item['until'] === [] ? null : max($item['until']),
-            'methods' => $item['methods'],
-            'executions' => array_values($item['executions']),
-            'balance_kg' => $item['balance_kg'],
-            'is_treated' => bccomp($item['balance_kg'], '0', 3) !== 1,
-        ], $summary);
+        return $certificate->isDraft() ? self::forDraft($certificate) : self::forIssued($certificate);
     }
 
     /** FR-012: métodos unidos para el certificado (500 caracteres como máximo). */
@@ -87,5 +41,74 @@ final class CertificateTreatmentSummary
         $joined = implode(self::METHOD_SEPARATOR, $methods);
 
         return $joined === '' ? null : mb_substr($joined, 0, 500);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private static function forDraft(Certificate $certificate): array
+    {
+        $plan = CertificateLotAvailability::plan([$certificate->id])[$certificate->id];
+
+        return array_map(fn (array $item) => [
+            'lots' => $item['lots'],
+            'ready' => $item['ready'],
+            'treated_from' => $item['treated_from'],
+            'treated_until' => $item['treated_until'],
+            'methods' => $item['methods'],
+            'executions' => $item['executions'],
+            'balance_kg' => $item['missing_kg'],
+            'is_treated' => $item['ready'],
+        ], $plan['items']);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private static function forIssued(Certificate $certificate): array
+    {
+        $items = $certificate->items()->get(['id', 'treated_from', 'treated_until', 'disposal_method'])->keyBy('id');
+        $commitments = DB::table('certificate_lot_commitments as k')
+            ->join('received_lots as l', 'l.id', '=', 'k.received_lot_id')
+            ->join('reception_group_handlings as h', 'h.id', '=', 'l.reception_group_handling_id')
+            ->leftJoin('unload_reception_group_items as gi', 'gi.id', '=', 'l.unload_reception_group_item_id')
+            ->leftJoin('transport_schedule_items as tsi', 'tsi.id', '=', 'gi.transport_schedule_item_id')
+            ->leftJoin('wastes as w', 'w.id', '=', 'tsi.waste_id')
+            ->leftJoin('waste_treatment_executions as e', 'e.id', '=', 'k.waste_treatment_execution_id')
+            ->where('k.certificate_id', $certificate->id)
+            ->orderBy('k.id')
+            ->get(['k.certificate_item_id', 'k.quantity_kg', 'k.is_legacy', 'l.uuid', 'l.kind', 'h.grouped_name', 'w.name as waste_name', 'e.id as execution_id', 'e.uuid as execution_uuid', 'e.code as execution_code']);
+
+        $summary = [];
+
+        foreach ($items as $itemId => $item) {
+            $own = $commitments->where('certificate_item_id', $itemId);
+            $lots = [];
+
+            foreach ($own->groupBy('uuid') as $uuid => $rows) {
+                $first = $rows->first();
+                $kg = $rows->reduce(fn (string $carry, object $row) => bcadd($carry, (string) $row->quantity_kg, 3), '0.000');
+                $legacy = $rows->filter(fn (object $row) => (bool) $row->is_legacy)->reduce(fn (string $carry, object $row) => bcadd($carry, (string) $row->quantity_kg, 3), '0.000');
+                $lots[] = [
+                    'lot_uuid' => (string) $uuid, 'kind' => $first->kind,
+                    'name' => $first->kind === 'GROUPED' ? $first->grouped_name : $first->waste_name,
+                    'needed_kg' => $kg, 'available_kg' => null, 'missing_kg' => '0.000',
+                    // Clarification 19: kilos de un certificado emitido antes de Tratamientos.
+                    'legacy_kg' => $legacy,
+                ];
+            }
+
+            $methods = trim((string) $item->disposal_method) === '' ? [] : explode(self::METHOD_SEPARATOR, (string) $item->disposal_method);
+
+            $summary[(int) $itemId] = [
+                'lots' => $lots,
+                'ready' => true,
+                'treated_from' => $item->treated_from?->toDateString(),
+                'treated_until' => $item->treated_until?->toDateString(),
+                'methods' => $methods,
+                'executions' => $own->whereNotNull('execution_id')->unique('execution_id')
+                    ->map(fn (object $row) => ['uuid' => (string) $row->execution_uuid, 'code' => (string) $row->execution_code])->values()->all(),
+                'balance_kg' => '0.000',
+                'is_treated' => true,
+            ];
+        }
+
+        return $summary;
     }
 }

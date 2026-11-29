@@ -30,6 +30,13 @@ class WasteServiceRequestItem extends Model
     /** @use HasFactory<WasteServiceRequestItemFactory> */
     use HasFactory, HasUuid, SoftDeletes;
 
+    /**
+     * Spec 028 (contracts §5, FR-025): el resumen de cantidades no sale en
+     * `toArray()`; el detalle lo presenta como `quantities` con las etapas que
+     * cada parte puede ver.
+     */
+    protected $hidden = ['initial_kg', 'loaded_kg', 'unloaded_kg', 'conciliated_kg', 'distributed_kg', 'treated_kg', 'certified_kg'];
+
     protected function casts(): array
     {
         return [

@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\Admin\BusinessRoleController;
 use App\Http\Controllers\Api\Admin\CancellationReasonController;
 use App\Http\Controllers\Api\Admin\CertificateController;
 use App\Http\Controllers\Api\Admin\CollectionRouteController;
+use App\Http\Controllers\Api\Admin\CollectionStopQuantityController;
 use App\Http\Controllers\Api\Admin\ConciliationController;
 use App\Http\Controllers\Api\Admin\ContactController;
 use App\Http\Controllers\Api\Admin\CountryController;
@@ -43,6 +44,7 @@ use App\Http\Controllers\Api\Admin\PermissionController;
 use App\Http\Controllers\Api\Admin\PhysicalStateController;
 use App\Http\Controllers\Api\Admin\PlantReceptionScheduleController;
 use App\Http\Controllers\Api\Admin\PreapprovedWasteController;
+use App\Http\Controllers\Api\Admin\ReceptionGroupHandlingController;
 use App\Http\Controllers\Api\Admin\RespelStatusController;
 use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
@@ -67,6 +69,7 @@ use App\Http\Controllers\Api\Admin\WasteController;
 use App\Http\Controllers\Api\Admin\WasteEvaluationRequestController;
 use App\Http\Controllers\Api\Admin\WasteOperationalStatusController;
 use App\Http\Controllers\Api\Admin\WastePreapprovedSourceController;
+use App\Http\Controllers\Api\Admin\WasteQuantityController;
 use App\Http\Controllers\Api\Admin\WasteStreamController;
 use App\Http\Controllers\Api\Admin\WasteTreatmentApprovalController;
 use App\Http\Controllers\Api\Admin\WasteTypeController;
@@ -721,6 +724,9 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
             Route::get('collection-routes/{route}/stops/{stop}/additional-wastes', [CollectionRouteController::class, 'additionalWastes'])->name('collection-routes.stops.additional-wastes.index');
             Route::post('collection-routes/{route}/stops/{stop}/additional-wastes', [CollectionRouteController::class, 'addAdditionalWaste'])->name('collection-routes.stops.additional-wastes.store');
             Route::post('collection-routes/{route}/stops/{stop}/additional-wastes/{item}/withdraw', [CollectionRouteController::class, 'withdrawAdditionalWaste'])->whereNumber('item')->name('collection-routes.stops.additional-wastes.withdraw');
+            // Spec 028 (Clarification 21, contracts §5): cargada de los residuos de la parada y su historial.
+            Route::get('collection-routes/{route}/stops/{stop}/items/{scheduleItem}/loaded-history', [CollectionStopQuantityController::class, 'loadedHistory'])->whereNumber('scheduleItem')->name('collection-routes.stops.items.loaded-history');
+            Route::post('collection-routes/{route}/stops/{stop}/items/{scheduleItem}/loaded-correction', [CollectionStopQuantityController::class, 'correctLoaded'])->whereNumber('scheduleItem')->name('collection-routes.stops.items.loaded-correction');
             // Spec 014 (US4, FR-014 a FR-018): anular una marca; debe ser del recorrido (404 si no).
             Route::post('collection-routes/{route}/checkpoints/{checkpoint}/void', [CollectionRouteController::class, 'voidCheckpoint'])->name('collection-routes.checkpoints.void');
         });
@@ -952,8 +958,17 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::delete('storage-areas/{area}', [StorageLayoutController::class, 'destroyArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.destroy');
 
         // Spec 025 (contracts §1–§9): registro de tratamientos del gestor.
+        // Spec 028 (contracts §5): resumen de cantidades, historial y corrección a mano.
+        Route::get('service-request-items/{item}/quantity-history', [WasteQuantityController::class, 'itemHistory'])->name('service-request-items.quantity-history');
+        Route::post('service-request-items/{item}/quantity-corrections', [WasteQuantityController::class, 'correct'])->name('service-request-items.quantity-corrections');
+        Route::get('received-lots/{lot}/quantity-history', [WasteQuantityController::class, 'lotHistory'])->name('received-lots.quantity-history');
+        // Spec 028 (contracts §1): manejo Agrupado / Por residuo de un grupo recibido.
+        Route::put('reception-group-handlings/{handling}', [ReceptionGroupHandlingController::class, 'update'])->name('reception-group-handlings.update');
         Route::get('treatment-executions/pending', [TreatmentExecutionController::class, 'pending'])->name('treatment-executions.pending');
-        Route::post('treatment-executions/lines/{line}/close-balance', [TreatmentExecutionController::class, 'closeBalance'])->name('treatment-executions.close-balance');
+        Route::post('treatment-executions/balance-closures', [TreatmentExecutionController::class, 'closeBalance'])->name('treatment-executions.close-balance');
+        // Spec 028 (Clarification 22): cierres de un lote con sus evidencias y descarga de una evidencia.
+        Route::get('treatment-executions/lots/{lot}/balance-closures', [TreatmentExecutionController::class, 'lotClosures'])->name('treatment-executions.lots.balance-closures');
+        Route::get('treatment-executions/balance-closures/{closure}/evidences/{file}', [TreatmentExecutionController::class, 'downloadClosureEvidence'])->name('treatment-executions.balance-closures.evidences.download');
         Route::get('treatment-executions', [TreatmentExecutionController::class, 'index'])->name('treatment-executions.index');
         Route::post('treatment-executions', [TreatmentExecutionController::class, 'store'])->name('treatment-executions.store');
         Route::get('treatment-executions/{execution}', [TreatmentExecutionController::class, 'show'])->name('treatment-executions.show');

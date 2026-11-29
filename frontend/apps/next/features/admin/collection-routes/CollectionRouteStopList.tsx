@@ -292,6 +292,12 @@ export interface CollectionRouteStopListProps {
   onCorrectQuantities?: (stop: EditorPickupStop) => void
   /** Quinta ronda: generar el manifiesto de una recolección que no lo tiene. */
   onGenerateManifest?: (stop: EditorPickupStop) => void
+  /**
+   * Spec 028 (Clarification 21): corregir la cantidad cargada (resumen de
+   * cantidades) de una recolección recogida. Solo aparece si algún ítem trae
+   * `can_correct_loaded`; el backend decide igual (403).
+   */
+  onCorrectLoaded?: (stop: EditorPickupStop) => void
   /** Spec 014 (US1): "Registrar llegada" / "Registrar salida" (según `permissions`). */
   onArrive?: (stop: EditorStop) => void
   onDepart?: (stop: EditorStop) => void
@@ -393,6 +399,7 @@ function SortableStopRow({
   canSignManifests = false,
   onCorrectQuantities,
   onGenerateManifest,
+  onCorrectLoaded,
   onArrive,
   onDepart,
   onVoidCheckpoint,
@@ -815,6 +822,11 @@ function SortableStopRow({
             {canCorrect && onCorrectQuantities && (
               <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onCorrectQuantities(stop)}>
                 Corregir cantidades
+              </Button>
+            )}
+            {onCorrectLoaded && stop.stop_type === 'PICKUP' && stop.stop_id !== null && stop.items.some((item) => item.can_correct_loaded) && (
+              <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={() => onCorrectLoaded(stop)}>
+                Corregir cargada
               </Button>
             )}
           </div>

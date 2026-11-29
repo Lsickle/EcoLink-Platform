@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use App\Models\MeasurementUnit;
+use App\Models\ReceivedLot;
 use App\Models\TreatmentExecutionStatus;
 use App\Models\User;
 use App\Models\WasteTreatmentExecution;
@@ -12,6 +13,7 @@ use App\Models\WorkflowLog;
 use App\Policies\WasteTreatmentExecutionPolicy;
 use App\Services\Certificates\CertificateDraftBuilder;
 use App\Services\Treatments\TreatmentBalance;
+use App\Services\Treatments\TreatmentExecutionService;
 use App\Services\Treatments\TreatmentPendingQuery;
 use App\Services\Treatments\TreatmentWorkflowService;
 use Illuminate\Http\Request;
@@ -24,9 +26,11 @@ use Illuminate\Support\Carbon;
  *
  *   - `status` `{code, name}`; `treatment` con `method` (el del catálogo,
  *     para precargar) y `requires_evidence`; `responsible {name}`.
- *   - `inputs[]`: residuo distribuido con generador, solicitud, residuo,
- *     `received_at`, `distributed_kg`, `balance_kg` = saldo disponible para
- *     ESTE tratamiento (descontado lo comprometido por otros) y `quantity_kg`.
+ *   - `inputs[]` (spec 028, contracts §2): un lote recibido (agrupado o por
+ *     residuo) con `lot_uuid`, `kind`, `name`, generador, solicitud y residuo
+ *     (null en un agrupado), `weighed_at`, los campos de saldo de
+ *     `balanceFields()` y `quantity_kg`. `balance_kg` = lo que el lote todavía
+ *     puede tomar en ESTE tratamiento (descontado lo que tienen otros).
  *   - `outputs[]` con `measurement_unit_id`; `evidences[]`; `history[]`
  *     `{to_status, to_status_name, at, user {name}, comment}` del motor.
  *   - `measurement_units` (OPERACIONES y TECNICO_AMBIENTAL no tienen
@@ -51,9 +55,9 @@ class TreatmentExecutionResource extends JsonResource
     {
         $execution = $this->resource;
         $actor = $request->user();
-        $lineIds = $execution->inputs->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->all();
-        $lines = TreatmentPendingQuery::contextForPresentation($lineIds);
-        $balances = TreatmentBalance::forLines($lineIds, excludeExecutionId: $execution->isEditable() ? $execution->id : null);
+        $lotIds = $execution->inputs->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
+        $lots = TreatmentPendingQuery::contextForPresentation($lotIds);
+        $balances = TreatmentBalance::forLots($lotIds, excludeExecutionId: $execution->isEditable() ? $execution->id : null);
         $statuses = TreatmentExecutionStatus::query()->pluck('name', 'code');
 
         return [
@@ -78,14 +82,14 @@ class TreatmentExecutionResource extends JsonResource
             'cancelled_at' => $execution->cancelled_at?->toIso8601ZuluString(),
             'version' => $execution->version,
             'total_kg' => $execution->inputs->reduce(fn (string $carry, WasteTreatmentExecutionInput $input) => bcadd($carry, (string) $input->quantity_kg, 3), '0.000'),
-            'inputs' => $execution->inputs->sortBy('id')->values()->map(function (WasteTreatmentExecutionInput $input) use ($lines, $balances) {
-                $lineId = (int) $input->weight_distribution_line_id;
+            'inputs' => $execution->inputs->sortBy('id')->values()->map(function (WasteTreatmentExecutionInput $input) use ($lots, $balances) {
+                $lotId = (int) $input->received_lot_id;
+                $balance = $balances[$lotId] ?? null;
 
                 return [
-                    'line_id' => $lineId,
-                    ...self::lineFields($lines[$lineId] ?? null),
-                    'distributed_kg' => $balances[$lineId]['distributed_kg'] ?? null,
-                    'balance_kg' => $balances[$lineId]['available_kg'] ?? null,
+                    ...self::lotFields($lots[$lotId] ?? null),
+                    ...($balance === null ? [] : self::balanceFields($balance)),
+                    'balance_kg' => $balance === null ? null : TreatmentBalance::defaultQuantity($balance, $balance['available_kg']),
                     'quantity_kg' => TreatmentBalance::kg($input->quantity_kg),
                 ];
             })->all(),
@@ -112,17 +116,55 @@ class TreatmentExecutionResource extends JsonResource
     }
 
     /**
-     * Campos comunes de una línea (pendientes y entradas).
+     * Spec 028 (contracts §2): campos comunes de un lote (pendientes y
+     * entradas). En un agrupado, sin generador, solicitud ni residuo; con los
+     * conteos del grupo.
      *
      * @return array<string, mixed>
      */
-    public static function lineFields(?object $line): array
+    public static function lotFields(?object $lot): array
+    {
+        $grouped = $lot?->kind === ReceivedLot::KIND_GROUPED;
+        $perWaste = $lot !== null && ! $grouped;
+        $weighedAt = $lot?->weighed_at === null ? null : Carbon::parse($lot->weighed_at)->toIso8601ZuluString();
+
+        return [
+            'lot_uuid' => $lot?->lot_uuid,
+            'kind' => $lot?->kind,
+            'name' => $lot === null ? null : ($grouped ? $lot->grouped_name : $lot->waste_name),
+            'generator' => $perWaste && $lot->generator_id !== null ? ['id' => (int) $lot->generator_id, 'name' => $lot->generator_name] : null,
+            'service_request' => $perWaste && $lot->service_request_id !== null ? ['id' => (int) $lot->service_request_id, 'uuid' => $lot->service_request_uuid, 'code' => $lot->service_request_code] : null,
+            'waste' => $perWaste && $lot->waste_id !== null ? ['id' => (int) $lot->waste_id, 'name' => $lot->waste_name, 'code' => $lot->waste_code] : null,
+            'generators_count' => $grouped ? (int) $lot->generator_count : null,
+            'wastes_count' => $grouped ? (int) $lot->waste_count : null,
+            'weighed_at' => $weighedAt,
+            // Alias del contrato de la spec 025.
+            'received_at' => $weighedAt,
+        ];
+    }
+
+    /**
+     * Spec 028 (contracts §2): saldo de un lote ({@see TreatmentBalance::forLots()}).
+     *
+     * @param  array<string, mixed>  $balance
+     * @return array<string, mixed>
+     */
+    public static function balanceFields(array $balance): array
     {
         return [
-            'generator' => $line === null ? null : ['id' => (int) $line->generator_id, 'name' => $line->generator_name],
-            'service_request' => $line === null ? null : ['id' => (int) $line->service_request_id, 'uuid' => $line->service_request_uuid, 'code' => $line->service_request_code],
-            'waste' => $line === null ? null : ['id' => (int) $line->waste_id, 'name' => $line->waste_name, 'code' => $line->waste_code],
-            'received_at' => $line?->weighed_at === null ? null : Carbon::parse($line->weighed_at)->toIso8601ZuluString(),
+            'cap_kg' => $balance['cap_kg'],
+            'distributed_kg' => $balance['distributed_kg'],
+            'distribution' => $balance['distribution'],
+            'treated_kg' => $balance['treated_kg'],
+            'closed_kg' => $balance['closed_kg'],
+            // Clarification 22: en un agrupado, lo que Operaciones y Técnico pueden cerrar (5 % del tope); null en Por residuo.
+            'free_closure_limit_kg' => $balance['kind'] === ReceivedLot::KIND_GROUPED
+                ? bcdiv(bcmul($balance['cap_kg'], TreatmentExecutionService::GROUPED_CLOSURE_FREE_PERCENT, 6), '100', 3)
+                : null,
+            'in_progress_kg' => $balance['in_progress_kg'],
+            'balance_kg' => $balance['balance_kg'],
+            'available_kg' => $balance['available_kg'],
+            'difference_kg' => $balance['difference_kg'],
         ];
     }
 

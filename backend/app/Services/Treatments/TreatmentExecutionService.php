@@ -6,6 +6,7 @@ use App\Exceptions\CodedConflict;
 use App\Exceptions\CodedUnprocessable;
 use App\Models\BranchTreatment;
 use App\Models\File;
+use App\Models\ReceivedLot;
 use App\Models\TreatmentExecutionStatus;
 use App\Models\User;
 use App\Models\WasteTreatmentBalanceClosure;
@@ -15,6 +16,8 @@ use App\Models\WasteTreatmentOutput;
 use App\Services\Certificates\CertificateDraftBuilder;
 use App\Services\DocumentSequence;
 use App\Services\PdfDocumentRenderer;
+use App\Services\Quantities\WasteQuantityLedger;
+use App\Services\ReceivedLots\GroupCap;
 use App\Services\SecurityEventLogger;
 use App\Services\StoredFileWriter;
 use Illuminate\Database\Eloquent\Builder;
@@ -27,12 +30,26 @@ use Throwable;
 /**
  * Spec 025 (T010; contracts §3 a §9; FR-003 a FR-010; research R1, R3 y R6):
  * crear, editar, evidencias, finalizar y anular tratamientos, y cerrar saldos.
+ * Desde la spec 028 (T009; contracts §2; research R3; FR-004 a FR-006) las
+ * entradas son lotes recibidos (agrupados o por residuo) de descargues
+ * cerrados, sin esperar la distribución de pesos.
  *
- * Todo en una transacción. Orden de bloqueo: el tratamiento (`FOR UPDATE`),
- * luego las distribuciones de sus líneas (`FOR SHARE`) y las líneas (`FOR
- * UPDATE`, en orden de id; `TreatmentBalance::lockLines()`). Así dos
- * tratamientos sobre la misma línea, un cierre de saldo y la anulación de la
- * distribución (que la toma `FOR UPDATE`) se serializan (SC-002, FR-013).
+ * Todo en una transacción. ORDEN DE BLOQUEO GLOBAL de la spec 028 (el mismo
+ * en el manejo de grupos, la emisión y la revocación de certificados):
+ *   1. distribuciones de pesos `FOR SHARE` (solo el cierre de saldo, que lee
+ *      lo distribuido; la anulación de la spec 020 las toma `FOR UPDATE`);
+ *   2. `reception_group_handlings` de los grupos de los lotes `FOR UPDATE`,
+ *      en orden de id (`TreatmentBalance::lockForLots()`): serializa dos
+ *      tratamientos sobre el mismo grupo, un cierre de saldo, una emisión y
+ *      un cambio de modo (SC-002);
+ *   3. el tratamiento `FOR UPDATE`.
+ * Para editar y finalizar, los lotes del tratamiento se leen antes de
+ * bloquearlo; si cambian entretanto, su versión también cambió y la
+ * respuesta es 409 `EXECUTION_CHANGED`.
+ *
+ * Tope (FR-005): lo tratado y en curso de los lotes de un grupo no supera
+ * su tope (el cierre de saldo no cuenta, Clarification 20) ({@see GroupCap}); el
+ * trigger `received_lot_group_overflow()` es la defensa en profundidad.
  *
  * Orden de las respuestas: finalizado o anulado → 422 `NOT_EDITABLE`;
  * `expected_version` distinta → 409 `EXECUTION_CHANGED`; después las reglas
@@ -92,14 +109,35 @@ class TreatmentExecutionService
     /** Clarification 14 (M2): la habilitación no está activa o vigente en el periodo del tratamiento. */
     public const TREATMENT_NOT_VALID_ON_DATES = 'TREATMENT_NOT_VALID_ON_DATES';
 
-    /** Mensaje del 404 de una línea ajena o inexistente al cerrar saldo. */
+    /** Mensaje del 404 de un lote ajeno o inexistente al cerrar saldo. */
     public const LINE_NOT_FOUND_MESSAGE = 'El residuo no existe.';
 
     /**
-     * Contracts §3 (FR-003; RN-TRT-016, RN-TRT-017). Cada residuo nace con
-     * todo su saldo disponible como cantidad (se ajusta después).
+     * Spec 028 (Clarification 22, revisión de seguridad M2): en un agrupado,
+     * OPERACIONES y TÉCNICO cierran saldo hasta este porcentaje del tope del
+     * agrupado, sumando todos sus cierres; por encima, solo el ADMINISTRADOR
+     * del gestor y con evidencia adjunta. El trigger diferido
+     * `waste_treatment_balance_closures_evidence` usa el mismo 5 %.
+     */
+    public const GROUPED_CLOSURE_FREE_PERCENT = '5';
+
+    /** Clarification 22: el cierre supera el 5 % del tope del agrupado y el actor no es ADMINISTRADOR. */
+    public const CLOSURE_REQUIRES_ADMIN = 'CLOSURE_REQUIRES_ADMIN';
+
+    /** Clarification 22: evidencias de un cierre de saldo (`files`). */
+    public const CLOSURE_FILE_ENTITY_TYPE = 'TREATMENT_BALANCE_CLOSURE';
+
+    public const CLOSURE_EVIDENCE_CATEGORY = 'CLOSURE_EVIDENCE';
+
+    /** Spec 028 (Clarification 17): en Por residuo, cerrar saldo exige la distribución confirmada. */
+    public const DISTRIBUTION_REQUIRED = 'DISTRIBUTION_REQUIRED';
+
+    /**
+     * Contracts §3 (FR-003; RN-TRT-016, RN-TRT-017; spec 028 contracts §2).
+     * Cada lote nace con lo que le queda por tratar, sin pasar de lo que su
+     * grupo todavía admite (se ajusta después).
      *
-     * @param  array{branch_id: int, treatment_id: int, line_ids: list<int>, started_on?: ?string}  $data
+     * @param  array{branch_id: int, treatment_id: int, lot_uuids: list<string>, started_on?: ?string}  $data
      * @param  array{ip?: string|null, user_agent?: string|null}  $context
      */
     public static function create(User $actor, array $data, array $context = []): WasteTreatmentExecution
@@ -112,18 +150,17 @@ class TreatmentExecutionService
         return DB::transaction(function () use ($actor, $data, $context) {
             $organizationId = (int) $actor->tenant_organization_id;
             $branchTreatment = self::enabledBranchTreatment($organizationId, (int) $data['branch_id'], (int) $data['treatment_id']);
-            $lineIds = array_values(array_unique(array_map('intval', $data['line_ids'])));
+            $lotIds = self::ownedLotIds($organizationId, $data['lot_uuids']);
 
-            // B1: solo se bloquean las líneas propias; después del bloqueo se revalida.
-            self::assertOwned($organizationId, $lineIds);
-            TreatmentBalance::lockLines($lineIds);
-            $lines = self::assertAddable($organizationId, $lineIds, $branchTreatment, null);
-            self::assertMixing($branchTreatment, array_map(fn (object $line) => (int) $line->waste_id, $lines));
+            // B1: solo se bloquean los lotes propios; después del bloqueo se revalida.
+            TreatmentBalance::lockForLots($lotIds);
+            $lots = self::assertAddable($organizationId, $lotIds, $branchTreatment, null);
+            self::assertMixing($branchTreatment, $lots);
 
             $startedOn = $data['started_on'] ?? null;
 
             if ($startedOn !== null) {
-                self::assertStartDate($startedOn, $lines);
+                self::assertStartDate($startedOn, $lots);
             }
 
             $year = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->year;
@@ -140,13 +177,11 @@ class TreatmentExecutionService
                 'version' => 1,
             ])->save();
 
-            $balances = TreatmentBalance::forLines($lineIds);
-
-            foreach ($lineIds as $lineId) {
+            foreach (self::defaultQuantities($lotIds, null) as $lotId => $quantity) {
                 WasteTreatmentExecutionInput::query()->create([
                     'waste_treatment_execution_id' => $execution->id,
-                    'weight_distribution_line_id' => $lineId,
-                    'quantity_kg' => $balances[$lineId]['available_kg'],
+                    'received_lot_id' => $lotId,
+                    'quantity_kg' => $quantity,
                 ]);
             }
 
@@ -159,7 +194,7 @@ class TreatmentExecutionService
             SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_CREATED', 'SUCCESS', 'Tratamiento registrado.', $actor, [
                 'treatment_execution_id' => $execution->id,
                 'code' => $execution->code,
-                'line_ids' => $lineIds,
+                'received_lot_ids' => $lotIds,
                 'acting_organization_id' => $organizationId,
             ]);
 
@@ -168,36 +203,40 @@ class TreatmentExecutionService
     }
 
     /**
-     * Contracts §5 (FR-004 a FR-006).
+     * Contracts §5 (FR-004 a FR-006; spec 028 contracts §2: `inputs[].lot_uuid`,
+     * `add_lot_uuids`, `remove_lot_uuids`).
      *
-     * @param  array<string, mixed>  $data  validado por `UpdateTreatmentExecutionRequest`
+     * @param  array<string, mixed>  $data  validado por el controlador
      * @param  array{ip?: string|null, user_agent?: string|null}  $context
      */
     public static function update(WasteTreatmentExecution $execution, User $actor, array $data, array $context = []): WasteTreatmentExecution
     {
         return DB::transaction(function () use ($execution, $actor, $data, $context) {
+            $organizationId = (int) $execution->organization_id;
+            $addIds = array_values(self::lotIdsByUuid($organizationId, $data['add_lot_uuids'] ?? [], strict: true));
+            $removeIds = array_values(self::lotIdsByUuid($organizationId, $data['remove_lot_uuids'] ?? []));
+
+            // Orden global: manejos de los grupos (actuales y nuevos) → tratamiento.
+            $preread = WasteTreatmentExecutionInput::query()->where('waste_treatment_execution_id', $execution->id)->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
+            TreatmentBalance::lockForLots(array_values(array_unique([...$preread, ...$addIds])));
             $locked = self::lock($execution, (int) $data['expected_version']);
             $branchTreatment = BranchTreatment::query()->withTrashed()->findOrFail($locked->branch_treatment_id);
 
-            $currentLineIds = $locked->inputs()->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->all();
-            $addIds = array_values(array_diff(array_unique(array_map('intval', $data['add_line_ids'] ?? [])), $currentLineIds));
-            $removeIds = array_values(array_intersect(array_unique(array_map('intval', $data['remove_line_ids'] ?? [])), $currentLineIds));
-            $finalIds = array_values(array_merge(array_diff($currentLineIds, $removeIds), $addIds));
+            $currentLotIds = $locked->inputs()->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
+            $addIds = array_values(array_diff($addIds, $currentLotIds));
+            $removeIds = array_values(array_intersect($removeIds, $currentLotIds));
+            $finalIds = array_values(array_merge(array_diff($currentLotIds, $removeIds), $addIds));
 
             if ($finalIds === []) {
-                throw CodedUnprocessable::because(self::EMPTY_EXECUTION, 'remove_line_ids', 'El tratamiento debe conservar al menos un residuo.');
+                throw CodedUnprocessable::because(self::EMPTY_EXECUTION, 'remove_lot_uuids', 'El tratamiento debe conservar al menos un residuo.');
             }
-
-            // B1: las nuevas, solo si son propias; se revalidan tras el bloqueo.
-            self::assertOwned($locked->organization_id, $addIds);
-            TreatmentBalance::lockLines(array_values(array_unique([...$currentLineIds, ...$addIds])));
 
             if ($addIds !== []) {
                 self::assertAddable($locked->organization_id, $addIds, $branchTreatment, $locked->id);
             }
 
-            $lines = TreatmentPendingQuery::context($locked->organization_id, $finalIds);
-            self::assertMixing($branchTreatment, array_map(fn (object $line) => (int) $line->waste_id, $lines));
+            $lots = TreatmentPendingQuery::context($locked->organization_id, $finalIds);
+            self::assertMixing($branchTreatment, $lots);
 
             $transitionToInProgress = false;
 
@@ -207,7 +246,7 @@ class TreatmentExecutionService
                         throw CodedUnprocessable::because(self::INVALID_DATES, 'started_on', 'La fecha de inicio no se puede quitar.');
                     }
                 } else {
-                    self::assertStartDate((string) $data['started_on'], $lines);
+                    self::assertStartDate((string) $data['started_on'], $lots);
                     $locked->started_on = $data['started_on'];
                     $transitionToInProgress = $locked->statusCode() === TreatmentExecutionStatus::PENDING;
                 }
@@ -221,30 +260,31 @@ class TreatmentExecutionService
             }
 
             if ($removeIds !== []) {
-                $locked->inputs()->whereIn('weight_distribution_line_id', $removeIds)->delete();
+                $locked->inputs()->whereIn('received_lot_id', $removeIds)->delete();
             }
 
-            $balances = TreatmentBalance::forLines($finalIds, excludeExecutionId: $locked->id);
-
-            foreach ($addIds as $lineId) {
+            foreach (self::defaultQuantities($addIds, $locked->id) as $lotId => $quantity) {
                 WasteTreatmentExecutionInput::query()->create([
                     'waste_treatment_execution_id' => $locked->id,
-                    'weight_distribution_line_id' => $lineId,
-                    'quantity_kg' => $balances[$lineId]['available_kg'],
+                    'received_lot_id' => $lotId,
+                    'quantity_kg' => $quantity,
                 ]);
             }
 
-            foreach (array_values($data['inputs'] ?? []) as $index => $input) {
-                $lineId = (int) $input['line_id'];
+            $uuids = collect($lots)->mapWithKeys(fn (object $lot) => [(string) $lot->lot_uuid => (int) $lot->lot_id])->all();
 
-                if (! in_array($lineId, $finalIds, true)) {
-                    throw CodedUnprocessable::because(self::UNKNOWN_LINE, "inputs.{$index}.line_id", 'Ese residuo no está en el tratamiento.', ['line_id' => $lineId]);
+            foreach (array_values($data['inputs'] ?? []) as $index => $input) {
+                $lotId = $uuids[(string) $input['lot_uuid']] ?? null;
+
+                if ($lotId === null) {
+                    throw CodedUnprocessable::because(self::UNKNOWN_LINE, "inputs.{$index}.lot_uuid", 'Ese residuo no está en el tratamiento.', ['lot_uuid' => (string) $input['lot_uuid']]);
                 }
 
-                $quantity = TreatmentBalance::kg($input['quantity_kg']);
-                self::assertWithinBalance($index, $lineId, $quantity, $balances[$lineId]['available_kg']);
+                $locked->inputs()->where('received_lot_id', $lotId)->update(['quantity_kg' => TreatmentBalance::kg($input['quantity_kg']), 'updated_at' => now()]);
+            }
 
-                $locked->inputs()->where('weight_distribution_line_id', $lineId)->update(['quantity_kg' => $quantity, 'updated_at' => now()]);
+            if (array_key_exists('inputs', $data)) {
+                self::assertWithinGroupCaps($locked);
             }
 
             if (array_key_exists('outputs', $data)) {
@@ -273,8 +313,8 @@ class TreatmentExecutionService
             SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_UPDATED', 'SUCCESS', 'Tratamiento actualizado.', $actor, [
                 'treatment_execution_id' => $locked->id,
                 'version' => $locked->version,
-                'added_line_ids' => $addIds,
-                'removed_line_ids' => $removeIds,
+                'added_received_lot_ids' => $addIds,
+                'removed_received_lot_ids' => $removeIds,
                 'acting_organization_id' => $actor->tenant_organization_id,
             ]);
 
@@ -354,6 +394,8 @@ class TreatmentExecutionService
     public static function finalize(WasteTreatmentExecution $execution, User $actor, int $expectedVersion, string $finishedOn, array $context = []): WasteTreatmentExecution
     {
         return DB::transaction(function () use ($execution, $actor, $expectedVersion, $finishedOn, $context) {
+            // Orden global: manejos de los grupos → tratamiento.
+            TreatmentBalance::lockForLots(WasteTreatmentExecutionInput::query()->where('waste_treatment_execution_id', $execution->id)->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all());
             $locked = self::lock($execution, $expectedVersion);
 
             if ($locked->started_on === null || $locked->statusCode() !== TreatmentExecutionStatus::IN_PROGRESS) {
@@ -361,16 +403,16 @@ class TreatmentExecutionService
             }
 
             $inputs = $locked->inputs()->orderBy('id')->get();
-            $lineIds = $inputs->pluck('weight_distribution_line_id')->map(fn ($id) => (int) $id)->all();
-            $lines = TreatmentPendingQuery::contextForPresentation($lineIds);
+            $lots = TreatmentPendingQuery::contextForPresentation($inputs->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all());
 
-            self::assertFinishDate($finishedOn, $locked->started_on->toDateString(), $lines);
+            self::assertFinishDate($finishedOn, $locked->started_on->toDateString(), $lots);
             self::assertValidOnDates($locked, $locked->started_on->toDateString(), $finishedOn);
 
-            $zero = $inputs->filter(fn (WasteTreatmentExecutionInput $input) => bccomp((string) $input->quantity_kg, '0', 3) !== 1)->pluck('weight_distribution_line_id')->values()->all();
+            $zero = $inputs->filter(fn (WasteTreatmentExecutionInput $input) => bccomp((string) $input->quantity_kg, '0', 3) !== 1)
+                ->map(fn (WasteTreatmentExecutionInput $input) => $lots[(int) $input->received_lot_id]->lot_uuid ?? null)->values()->all();
 
             if ($zero !== []) {
-                throw CodedUnprocessable::because(self::ZERO_QUANTITY, 'inputs', 'Registre una cantidad mayor que 0 en cada residuo o quítelo del tratamiento.', ['line_ids' => $zero]);
+                throw CodedUnprocessable::because(self::ZERO_QUANTITY, 'inputs', 'Registre una cantidad mayor que 0 en cada residuo o quítelo del tratamiento.', ['lot_uuids' => $zero]);
             }
 
             $treatment = $locked->treatment()->first();
@@ -379,13 +421,7 @@ class TreatmentExecutionService
                 throw CodedUnprocessable::because(self::EVIDENCE_REQUIRED, 'evidences', 'Este tratamiento exige al menos una evidencia para finalizar.');
             }
 
-            TreatmentBalance::lockLines($lineIds);
-            $balances = TreatmentBalance::forLines($lineIds, excludeExecutionId: $locked->id);
-
-            foreach ($inputs->values() as $index => $input) {
-                $lineId = (int) $input->weight_distribution_line_id;
-                self::assertWithinBalance($index, $lineId, TreatmentBalance::kg($input->quantity_kg), $balances[$lineId]['available_kg']);
-            }
+            self::assertWithinGroupCaps($locked);
 
             $method = trim((string) $locked->method_applied);
 
@@ -396,6 +432,9 @@ class TreatmentExecutionService
                 'method_applied' => $method !== '' ? $method : ($treatment === null ? null : mb_substr(CertificateDraftBuilder::disposalMethodFor($treatment), 0, 200)),
                 'version' => $locked->version + 1,
             ]);
+
+            // Spec 028 (FR-021): la tratada de sus lotes y residuos.
+            WasteQuantityLedger::onTreatmentFinalized($finalized, $actor);
 
             SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_FINALIZED', 'SUCCESS', 'Tratamiento finalizado.', $actor, [
                 'treatment_execution_id' => $finalized->id,
@@ -438,56 +477,133 @@ class TreatmentExecutionService
     }
 
     /**
-     * Contracts §9 (FR-010, Clarification 6): cierra el saldo restante de una
-     * línea del gestor. Ajena o inexistente → 404; sin saldo → 422
-     * `NO_BALANCE`; con cantidad comprometida en un tratamiento sin
-     * finalizar → 422 `LINE_IN_PROGRESS`; sin ningún tratamiento finalizado
-     * con cantidad → 422 `NO_TREATMENT_YET` (decisión 3: así todo residuo
-     * certificado tiene fechas y método reales). No se revierte. La justificación
-     * queda en la fila; la auditoría lleva la línea y los kg.
+     * Contracts §9 (FR-010, Clarification 6) y spec 028 (contracts §2,
+     * Clarifications 16 y 17): cierra el saldo de un lote del gestor, todo o
+     * `$quantityKg`. Ajeno o inexistente → 404; Por residuo sin distribución
+     * confirmada → 422 `DISTRIBUTION_REQUIRED`; sin saldo → 422 `NO_BALANCE`;
+     * con cantidad en un tratamiento sin finalizar → 422 `LINE_IN_PROGRESS`;
+     * sin ningún tratamiento finalizado con cantidad → 422 `NO_TREATMENT_YET`
+     * (decisión 3: todo residuo certificado tiene fechas y método reales);
+     * más que el saldo del lote → 422 `QUANTITY_EXCEEDS_BALANCE` (el cierre no
+     * cuenta contra el tope del grupo, Clarification 20). Un lote admite varios cierres. No se
+     * revierte. La justificación queda en la fila; la auditoría lleva el lote
+     * y los kg.
      *
+     * Agrupado (Clarification 22): si lo cerrado del lote con este cierre
+     * supera el 5 % del tope, solo el ADMINISTRADOR (422
+     * `CLOSURE_REQUIRES_ADMIN`) y con al menos una evidencia (422
+     * `EVIDENCE_REQUIRED`), que se guarda en `files` y
+     * `waste_treatment_balance_closure_files`.
+     *
+     * Bloqueo (orden global): distribuciones del grupo `FOR SHARE` → manejo
+     * del grupo `FOR UPDATE`.
+     *
+     * @param  list<UploadedFile>  $evidences
      * @param  array{ip?: string|null, user_agent?: string|null}  $context
-     * @return array<string, string>
+     * @return array<string, mixed>
      */
-    public static function closeBalance(User $actor, int $lineId, string $justification, array $context = []): array
+    public static function closeBalance(User $actor, string $lotUuid, ?string $quantityKg, string $justification, array $context = [], array $evidences = []): array
     {
-        return DB::transaction(function () use ($actor, $lineId, $justification, $context) {
-            $organizationId = (int) $actor->tenant_organization_id;
-            abort_if(TreatmentPendingQuery::context($organizationId, [$lineId]) === [], 404, self::LINE_NOT_FOUND_MESSAGE);
+        $stored = [];
 
-            TreatmentBalance::lockLines([$lineId]);
-            // B1: revalida la pertenencia después del bloqueo.
-            abort_if(TreatmentPendingQuery::context($organizationId, [$lineId]) === [], 404, self::LINE_NOT_FOUND_MESSAGE);
-            $balance = TreatmentBalance::forLines([$lineId])[$lineId];
-
-            if (bccomp($balance['balance_kg'], '0', 3) !== 1) {
-                throw CodedUnprocessable::because(self::NO_BALANCE, 'line', 'El residuo ya no tiene saldo por tratar.');
+        try {
+            return DB::transaction(fn () => self::closeBalanceLocked($actor, $lotUuid, $quantityKg, $justification, $context, $evidences, $stored));
+        } catch (Throwable $exception) {
+            foreach ($stored as $file) {
+                Storage::disk($file->storage_provider)->delete($file->storage_path);
             }
 
-            if (bccomp($balance['committed_kg'], '0', 3) === 1) {
-                throw CodedUnprocessable::because(self::LINE_IN_PROGRESS, 'line', 'El residuo tiene cantidad en un tratamiento sin finalizar. Finalícelo o anúlelo antes de cerrar el saldo.');
-            }
+            throw $exception;
+        }
+    }
 
-            if (bccomp($balance['treated_kg'], '0', 3) !== 1) {
-                throw CodedUnprocessable::because(self::NO_TREATMENT_YET, 'line', 'Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.');
-            }
+    /**
+     * @param  list<UploadedFile>  $evidences
+     * @param  array{ip?: string|null, user_agent?: string|null}  $context
+     * @param  list<File>  $stored
+     * @return array<string, mixed>
+     */
+    private static function closeBalanceLocked(User $actor, string $lotUuid, ?string $quantityKg, string $justification, array $context, array $evidences, array &$stored): array
+    {
+        $organizationId = (int) $actor->tenant_organization_id;
+        $lotId = TreatmentPendingQuery::idsByUuid($organizationId, [$lotUuid])[$lotUuid] ?? null;
+        abort_if($lotId === null, 404, self::LINE_NOT_FOUND_MESSAGE);
 
-            WasteTreatmentBalanceClosure::query()->create([
-                'weight_distribution_line_id' => $lineId,
-                'organization_id' => $organizationId,
-                'quantity_kg' => $balance['balance_kg'],
-                'justification' => trim($justification),
-                'closed_by' => $actor->id,
+        TreatmentBalance::lockForLots([$lotId], shareDistributions: true);
+        // B1: revalida la pertenencia después del bloqueo.
+        abort_if(TreatmentPendingQuery::context($organizationId, [$lotId]) === [], 404, self::LINE_NOT_FOUND_MESSAGE);
+        $balance = TreatmentBalance::forLots([$lotId])[$lotId];
+
+        if ($balance['kind'] === ReceivedLot::KIND_PER_WASTE && $balance['distributed_kg'] === null) {
+            throw CodedUnprocessable::because(self::DISTRIBUTION_REQUIRED, 'lot_uuid', 'Para cerrar el saldo de un residuo por residuo, su distribución de pesos debe estar confirmada.');
+        }
+
+        if (bccomp($balance['balance_kg'], '0', 3) !== 1) {
+            throw CodedUnprocessable::because(self::NO_BALANCE, 'lot_uuid', 'El residuo ya no tiene saldo por tratar.');
+        }
+
+        if (bccomp($balance['in_progress_kg'], '0', 3) === 1) {
+            throw CodedUnprocessable::because(self::LINE_IN_PROGRESS, 'lot_uuid', 'El residuo tiene cantidad en un tratamiento sin finalizar. Finalícelo o anúlelo antes de cerrar el saldo.');
+        }
+
+        if (bccomp($balance['treated_kg'], '0', 3) !== 1) {
+            throw CodedUnprocessable::because(self::NO_TREATMENT_YET, 'lot_uuid', 'Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.');
+        }
+
+        $quantity = $quantityKg === null ? $balance['balance_kg'] : TreatmentBalance::kg($quantityKg);
+        // Clarification 20: el cierre no cuenta contra el tope del grupo; solo el saldo del lote.
+        $limit = $balance['balance_kg'];
+
+        if (bccomp($quantity, '0', 3) !== 1 || bccomp($quantity, $limit, 3) === 1) {
+            throw CodedUnprocessable::because(
+                self::QUANTITY_EXCEEDS_BALANCE, 'quantity_kg',
+                'La cantidad a cerrar debe ser mayor que 0 y no superar el saldo disponible del residuo ('.$limit.' kg).',
+                ['lot_uuid' => $lotUuid, 'available_kg' => $limit],
+            );
+        }
+
+        $exceedsFreeLimit = $balance['kind'] === ReceivedLot::KIND_GROUPED
+            && bccomp(bcadd($balance['closed_kg'], $quantity, 3), bcdiv(bcmul($balance['cap_kg'], self::GROUPED_CLOSURE_FREE_PERCENT, 6), '100', 3), 3) === 1;
+
+        if ($exceedsFreeLimit && ! $actor->hasRole('ADMINISTRADOR')) {
+            throw CodedUnprocessable::because(self::CLOSURE_REQUIRES_ADMIN, 'quantity_kg', 'Cerrar más del '.self::GROUPED_CLOSURE_FREE_PERCENT.' % del tope de un residuo agrupado lo hace solo el Administrador del gestor, con evidencia.', [
+                'free_limit_kg' => bcdiv(bcmul($balance['cap_kg'], self::GROUPED_CLOSURE_FREE_PERCENT, 6), '100', 3),
+                'closed_kg' => $balance['closed_kg'],
             ]);
+        }
 
-            SecurityEventLogger::log($context, 'TREATMENT_BALANCE_CLOSED', 'SUCCESS', 'Saldo de residuo cerrado con justificación.', $actor, [
-                'weight_distribution_line_id' => $lineId,
-                'quantity_kg' => $balance['balance_kg'],
-                'acting_organization_id' => $organizationId,
+        if ($exceedsFreeLimit && $evidences === []) {
+            throw CodedUnprocessable::because(self::EVIDENCE_REQUIRED, 'evidences', 'Cerrar más del '.self::GROUPED_CLOSURE_FREE_PERCENT.' % del tope de un residuo agrupado exige al menos una evidencia adjunta.');
+        }
+
+        $closure = WasteTreatmentBalanceClosure::query()->create([
+            'received_lot_id' => $lotId,
+            'organization_id' => $organizationId,
+            'quantity_kg' => $quantity,
+            'justification' => trim($justification),
+            'closed_by' => $actor->id,
+        ]);
+
+        $fileIds = [];
+
+        foreach ($evidences as $upload) {
+            $file = StoredFileWriter::store($upload, self::CLOSURE_FILE_ENTITY_TYPE, $closure->id, self::CLOSURE_EVIDENCE_CATEGORY, $organizationId, $actor);
+            $stored[] = $file;
+            $fileIds[] = $file->id;
+            DB::table('waste_treatment_balance_closure_files')->insert([
+                'waste_treatment_balance_closure_id' => $closure->id, 'file_id' => $file->id, 'uploaded_by' => $actor->id, 'created_at' => now(),
             ]);
+        }
 
-            return TreatmentBalance::forLines([$lineId])[$lineId];
-        });
+        SecurityEventLogger::log($context, 'TREATMENT_BALANCE_CLOSED', 'SUCCESS', 'Saldo de residuo cerrado con justificación.', $actor, [
+            'received_lot_id' => $lotId,
+            'quantity_kg' => $quantity,
+            'exceeds_free_limit' => $exceedsFreeLimit,
+            'evidence_file_ids' => $fileIds,
+            'acting_organization_id' => $organizationId,
+        ]);
+
+        return TreatmentBalance::forLots([$lotId])[$lotId];
     }
 
     /** RN-TRT-017: habilitaciones activas y vigentes hoy (tratamiento activo). */
@@ -527,57 +643,120 @@ class TreatmentExecutionService
     }
 
     /**
-     * Las líneas son del gestor, tienen saldo disponible y son del mismo
-     * tratamiento (FR-003, decisión 2).
+     * Los lotes son del gestor, de un descargue cerrado, su grupo admite más
+     * y son del mismo tratamiento (FR-003, FR-004, decisión 2).
      *
-     * @param  list<int>  $lineIds
+     * @param  list<int>  $lotIds
      * @return array<int, object>
      */
-    private static function assertAddable(int $organizationId, array $lineIds, BranchTreatment $branchTreatment, ?int $excludeExecutionId): array
+    private static function assertAddable(int $organizationId, array $lotIds, BranchTreatment $branchTreatment, ?int $excludeExecutionId): array
     {
-        $lines = TreatmentPendingQuery::context($organizationId, $lineIds);
-        $balances = TreatmentBalance::forLines(array_keys($lines), $excludeExecutionId);
-        $notPending = array_values(array_filter($lineIds, fn (int $id) => ! isset($lines[$id]) || bccomp($balances[$id]['available_kg'], '0', 3) !== 1));
+        $lots = TreatmentPendingQuery::context($organizationId, $lotIds);
+        $balances = TreatmentBalance::forLots(array_keys($lots), $excludeExecutionId);
+        $notPending = array_values(array_filter($lotIds, fn (int $id) => ! isset($lots[$id])
+            || bccomp($balances[$id]['available_kg'], '0', 3) !== 1
+            || bccomp($balances[$id]['balance_kg'], '0', 3) !== 1));
 
         if ($notPending !== []) {
-            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'line_ids', 'Algún residuo ya no está pendiente de tratar.', ['line_ids' => $notPending]);
+            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'lot_uuids', 'Algún residuo ya no está pendiente de tratar.', [
+                'lot_uuids' => array_values(array_filter(array_map(fn (int $id) => $lots[$id]->lot_uuid ?? null, $notPending))),
+            ]);
         }
 
         // Decisión 2 (2026-11-27): basta el mismo tratamiento; la sede es la
         // del tratamiento (elegida), no la de la recepción de cada residuo.
-        $different = array_values(array_filter($lineIds, fn (int $id) => (int) $lines[$id]->treatment_id !== $branchTreatment->treatment_id));
+        $different = array_values(array_filter($lotIds, fn (int $id) => (int) $lots[$id]->treatment_id !== $branchTreatment->treatment_id));
 
         if ($different !== []) {
-            throw CodedUnprocessable::because(self::DIFFERENT_TREATMENT_OR_BRANCH, 'line_ids', 'Todos los residuos deben ser del mismo tratamiento.', ['line_ids' => $different]);
+            throw CodedUnprocessable::because(self::DIFFERENT_TREATMENT_OR_BRANCH, 'lot_uuids', 'Todos los residuos deben ser del mismo tratamiento.', [
+                'lot_uuids' => array_map(fn (int $id) => $lots[$id]->lot_uuid, $different),
+            ]);
         }
 
-        return $lines;
+        return $lots;
     }
 
     /**
      * RN-TRT-016: residuos distintos solo se mezclan si la sede lo permite.
+     * Spec 028 (FR-006): un agrupado cuenta como un solo residuo (su propia
+     * clave); Por residuo, el residuo del catálogo.
      *
-     * @param  list<int>  $wasteIds
+     * @param  array<int, object>  $lots
      */
-    private static function assertMixing(BranchTreatment $branchTreatment, array $wasteIds): void
+    private static function assertMixing(BranchTreatment $branchTreatment, array $lots): void
     {
-        if (count(array_unique($wasteIds)) > 1 && ! $branchTreatment->allows_mixed_waste) {
-            throw CodedUnprocessable::because(self::MIXING_NOT_ALLOWED, 'line_ids', 'La sede no permite mezclar residuos distintos en este tratamiento.');
+        $keys = array_map(fn (object $lot) => $lot->kind === ReceivedLot::KIND_GROUPED ? 'G:'.$lot->lot_id : 'W:'.$lot->waste_id, $lots);
+
+        if (count(array_unique($keys)) > 1 && ! $branchTreatment->allows_mixed_waste) {
+            throw CodedUnprocessable::because(self::MIXING_NOT_ALLOWED, 'lot_uuids', 'La sede no permite mezclar residuos distintos en este tratamiento.');
         }
     }
 
-    private static function assertWithinBalance(int $index, int $lineId, string $quantity, string $available): void
+    /**
+     * FR-005 (control duro por grupo): las cantidades de este tratamiento en
+     * los lotes de cada grupo, más lo tratado, cerrado y en curso en otros,
+     * no superan el tope del grupo. 422 `QUANTITY_EXCEEDS_BALANCE` con el
+     * primer lote del grupo que se pasa y lo disponible.
+     */
+    private static function assertWithinGroupCaps(WasteTreatmentExecution $execution): void
     {
-        if (bccomp($quantity, $available, 3) === 1) {
-            throw CodedUnprocessable::because(
-                self::QUANTITY_EXCEEDS_BALANCE, "inputs.{$index}.quantity_kg",
-                'La cantidad supera el saldo disponible del residuo ('.$available.' kg).',
-                ['line_id' => $lineId, 'balance_kg' => $available],
-            );
+        $inputs = $execution->inputs()->orderBy('id')->get();
+        $balances = TreatmentBalance::forLots($inputs->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all(), $execution->id);
+        $used = [];
+
+        foreach ($inputs->values() as $index => $input) {
+            $balance = $balances[(int) $input->received_lot_id];
+            $groupId = $balance['group_id'];
+            $used[$groupId] = bcadd($used[$groupId] ?? '0', TreatmentBalance::kg($input->quantity_kg), 3);
+
+            if (bccomp($used[$groupId], $balance['available_kg'], 3) === 1) {
+                $lotUuid = (string) ReceivedLot::query()->whereKey($input->received_lot_id)->value('uuid');
+                $available = bcsub($balance['available_kg'], bcsub($used[$groupId], TreatmentBalance::kg($input->quantity_kg), 3), 3);
+
+                throw CodedUnprocessable::because(
+                    self::QUANTITY_EXCEEDS_BALANCE, "inputs.{$index}.quantity_kg",
+                    'La cantidad supera el saldo disponible del residuo ('.$available.' kg).',
+                    ['lot_uuid' => $lotUuid, 'available_kg' => $available, 'balance_kg' => $available],
+                );
+            }
         }
     }
 
-    /** @param  array<int, object>  $lines */
+    /**
+     * Cantidades iniciales de lotes que entran a un tratamiento, repartiendo
+     * lo que admite cada grupo en orden.
+     *
+     * @param  list<int>  $lotIds
+     * @return array<int, string>
+     */
+    private static function defaultQuantities(array $lotIds, ?int $executionId): array
+    {
+        $balances = TreatmentBalance::forLots($lotIds, $executionId);
+        // Lo que el propio tratamiento ya tiene en esos grupos (otros lotes).
+        $used = $executionId === null ? [] : DB::table('waste_treatment_execution_inputs as i')
+            ->join('received_lots as l', 'l.id', '=', 'i.received_lot_id')
+            ->where('i.waste_treatment_execution_id', $executionId)
+            ->whereNotIn('i.received_lot_id', $lotIds)
+            ->groupBy('l.unload_reception_group_id')
+            ->selectRaw('l.unload_reception_group_id as group_id, SUM(i.quantity_kg) as kg')
+            ->get()
+            ->mapWithKeys(fn (object $row) => [(int) $row->group_id => TreatmentBalance::kg($row->kg)])
+            ->all();
+        $quantities = [];
+
+        foreach ($lotIds as $lotId) {
+            $balance = $balances[$lotId];
+            $groupId = $balance['group_id'];
+            $left = bcsub($balance['available_kg'], $used[$groupId] ?? '0', 3);
+            $quantity = TreatmentBalance::defaultQuantity($balance, bccomp($left, '0', 3) === -1 ? '0.000' : $left);
+            $used[$groupId] = bcadd($used[$groupId] ?? '0', $quantity, 3);
+            $quantities[$lotId] = $quantity;
+        }
+
+        return $quantities;
+    }
+
+    /** @param  array<int, object>  $lines  lotes con `weighed_at` */
     private static function assertStartDate(string $startedOn, array $lines): void
     {
         $today = Carbon::now(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
@@ -611,19 +790,32 @@ class TreatmentExecutionService
     }
 
     /**
-     * B1: líneas que no son del gestor (o no existen, o no son pendientes de
-     * plataforma) → `LINE_NOT_PENDING` antes de bloquear nada.
+     * B1: lotes por uuid del gestor; alguno ajeno, inexistente o mal formado
+     * → `LINE_NOT_PENDING` antes de bloquear nada.
      *
-     * @param  list<int>  $lineIds
+     * @param  list<string>  $uuids
+     * @return list<int>
      */
-    private static function assertOwned(int $organizationId, array $lineIds): void
+    private static function ownedLotIds(int $organizationId, array $uuids): array
     {
-        $owned = array_keys(TreatmentPendingQuery::context($organizationId, $lineIds));
-        $foreign = array_values(array_diff($lineIds, $owned));
+        return array_values(self::lotIdsByUuid($organizationId, $uuids, strict: true));
+    }
 
-        if ($foreign !== []) {
-            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'line_ids', 'Algún residuo ya no está pendiente de tratar.', ['line_ids' => $foreign]);
+    /**
+     * @param  list<string>  $uuids
+     * @return array<string, int>
+     */
+    private static function lotIdsByUuid(int $organizationId, array $uuids, bool $strict = false): array
+    {
+        $uuids = array_values(array_unique(array_map('strval', $uuids)));
+        $owned = TreatmentPendingQuery::idsByUuid($organizationId, $uuids);
+        $foreign = array_values(array_diff($uuids, array_keys($owned)));
+
+        if ($strict && $foreign !== []) {
+            throw CodedUnprocessable::because(self::LINE_NOT_PENDING, 'lot_uuids', 'Algún residuo ya no está pendiente de tratar.', ['lot_uuids' => $foreign]);
         }
+
+        return array_intersect_key($owned, array_flip($uuids));
     }
 
     /**

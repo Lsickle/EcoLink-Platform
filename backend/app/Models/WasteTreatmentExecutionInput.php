@@ -9,11 +9,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Spec 025 (data-model §3, research R1): un residuo distribuido (línea de
- * distribución de pesos confirmada) dentro de un tratamiento, con la cantidad
- * tratada en kg (FR-004, FR-005).
+ * Spec 025 (data-model §3; FR-004, FR-005): un residuo dentro de un
+ * tratamiento, con la cantidad tratada en kg. Desde la spec 028 (research R3,
+ * FR-004) el residuo es un lote recibido (`received_lots`, agrupado o por
+ * residuo), no una línea de distribución.
  */
-#[Fillable(['waste_treatment_execution_id', 'weight_distribution_line_id', 'quantity_kg'])]
+#[Fillable(['waste_treatment_execution_id', 'received_lot_id', 'quantity_kg'])]
 class WasteTreatmentExecutionInput extends Model
 {
     /** @use HasFactory<WasteTreatmentExecutionInputFactory> */
@@ -29,8 +30,8 @@ class WasteTreatmentExecutionInput extends Model
         return $this->belongsTo(WasteTreatmentExecution::class, 'waste_treatment_execution_id');
     }
 
-    public function line(): BelongsTo
+    public function lot(): BelongsTo
     {
-        return $this->belongsTo(WeightDistributionLine::class, 'weight_distribution_line_id');
+        return $this->belongsTo(ReceivedLot::class, 'received_lot_id');
     }
 }

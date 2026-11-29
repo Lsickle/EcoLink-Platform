@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiValidationError, NotFoundError } from 'app/lib/api-client'
 import { TreatmentPendingScreen } from './TreatmentPendingScreen'
 import { treatmentPendingUrl, treatmentPendingUrlState } from './treatmentFormat'
-import { FILTER_OPTIONS, GESTOR_OPTIONS, page, pendingLine } from './treatmentTestFixtures'
+import { FILTER_OPTIONS, GESTOR_OPTIONS, groupedLot, page, pendingLine } from './treatmentTestFixtures'
 
 const listMock = vi.fn()
 const createMock = vi.fn()
 const closeMock = vi.fn()
+const closuresMock = vi.fn()
 vi.mock('app/features/admin/treatmentExecutionsApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('app/features/admin/treatmentExecutionsApi')>()
   return {
@@ -15,6 +16,7 @@ vi.mock('app/features/admin/treatmentExecutionsApi', async (importOriginal) => {
     listTreatmentPending: (...args: unknown[]) => listMock(...args),
     createTreatmentExecution: (...args: unknown[]) => createMock(...args),
     closeTreatmentBalance: (...args: unknown[]) => closeMock(...args),
+    listLotBalanceClosures: (...args: unknown[]) => closuresMock(...args),
   }
 })
 
@@ -28,7 +30,8 @@ vi.mock('app/provider/auth', () => ({ useRequireAuth: (...args: unknown[]) => us
 const LINES = [
   pendingLine(),
   pendingLine({
-    line_id: 12,
+    lot_uuid: 'lot-12',
+    name: 'Trapos contaminados',
     generator: { id: 12, name: 'Generador Caribe' },
     service_request: { id: 43, code: 'SOL-2026-0043' },
     waste: { id: 6, name: 'Trapos contaminados', code: 'RES-0006' },
@@ -36,15 +39,18 @@ const LINES = [
     branch: { id: 5, name: 'Planta Funza' },
     receiving_branch: { id: 5, name: 'Planta Funza' },
     eligible_branches: [{ id: 5, name: 'Planta Funza' }],
+    cap_kg: '30.000',
     distributed_kg: '30.000',
     treated_kg: '10.000',
-    committed_kg: '5.000',
+    in_progress_kg: '5.000',
     balance_kg: '20.000',
   }),
   pendingLine({
-    line_id: 13,
+    lot_uuid: 'lot-13',
+    name: 'Lodos',
     waste: { id: 7, name: 'Lodos', code: 'RES-0007' },
     treatment: { id: 8, name: 'Coprocesamiento' },
+    cap_kg: '1234.500',
     distributed_kg: '1234.500',
     treated_kg: '0.000',
     balance_kg: '1234.500',
@@ -106,11 +112,13 @@ describe('TreatmentPendingScreen', () => {
       'Tratamiento',
       'Sede de recepción',
       'Recibido el',
+      'Tope',
       'Distribuido',
       'Tratado',
       'En proceso',
       'Cerrado',
       'Saldo',
+      'Diferencia',
       'Acciones',
     ])
     const row = rowOf('Trapos contaminados')
@@ -118,11 +126,11 @@ describe('TreatmentPendingScreen', () => {
     expect(within(row).getByRole('link', { name: 'SOL-2026-0043' })).toHaveAttribute('href', '/admin/service-requests/43')
     expect(within(row).getByText('Planta Funza')).toBeInTheDocument()
     expect(within(row).getByText('20/11/2026')).toBeInTheDocument()
-    expect(within(row).getByText('30 kg')).toBeInTheDocument()
+    expect(within(row).getAllByText('30 kg')).toHaveLength(2)
     expect(within(row).getByText('10 kg')).toBeInTheDocument()
     expect(within(row).getByText('5 kg')).toBeInTheDocument()
     expect(within(row).getByText('20 kg')).toBeInTheDocument()
-    expect(within(rowOf('Lodos')).getAllByText('1.234,5 kg')).toHaveLength(2)
+    expect(within(rowOf('Lodos')).getAllByText('1.234,5 kg')).toHaveLength(3)
     expect(screen.queryByRole('columnheader', { name: 'Gestor' })).not.toBeInTheDocument()
   })
 
@@ -181,7 +189,7 @@ describe('TreatmentPendingScreen', () => {
     expect(screen.getByRole('combobox', { name: 'Sede del tratamiento' })).toHaveTextContent('Planta Funza')
     fireEvent.change(screen.getByLabelText('Fecha de inicio (opcional)'), { target: { value: '2026-11-26' } })
     fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
-    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 5, treatment_id: 7, line_ids: [11, 12], started_on: '2026-11-26' }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 5, treatment_id: 7, lot_uuids: ['lot-11', 'lot-12'], started_on: '2026-11-26' }))
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/admin/treatments/executions/trt-9'))
   })
 
@@ -199,12 +207,12 @@ describe('TreatmentPendingScreen', () => {
       fireEvent.click(option)
     })
     fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
-    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 4, treatment_id: 7, line_ids: [11] }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 4, treatment_id: 7, lot_uuids: ['lot-11'] }))
   })
 
   test('spec 025 FR-003 sin sede elegible común: se avisa y no se puede crear', async () => {
     listMock.mockResolvedValue(
-      page([pendingLine(), pendingLine({ line_id: 14, waste: { id: 8, name: 'Filtros', code: null }, eligible_branches: [{ id: 6, name: 'Planta Cota' }] })], {
+      page([pendingLine(), pendingLine({ lot_uuid: 'lot-14', name: 'Filtros', waste: { id: 8, name: 'Filtros', code: null }, eligible_branches: [{ id: 6, name: 'Planta Cota' }] })], {
         filters: FILTER_OPTIONS,
         permissions: PERMISSIONS,
       })
@@ -228,7 +236,7 @@ describe('TreatmentPendingScreen', () => {
 
   test('spec 025 §3 un 422 con código al crear se muestra con su mensaje', async () => {
     createMock.mockRejectedValue(
-      new ApiValidationError('No se permite mezclar.', { line_ids: ['La sede no permite mezclar residuos distintos en este tratamiento.'] }, { code: 'MIXING_NOT_ALLOWED' })
+      new ApiValidationError('No se permite mezclar.', { lot_uuids: ['La sede no permite mezclar residuos distintos en este tratamiento.'] }, { code: 'MIXING_NOT_ALLOWED' })
     )
     await renderScreen()
     fireEvent.click(checkboxOf('Aceite usado'))
@@ -246,7 +254,7 @@ describe('TreatmentPendingScreen', () => {
     expect(screen.queryByRole('button', { name: /Cerrar saldo/ })).not.toBeInTheDocument()
   })
 
-  test('spec 025 FR-010 §9 "Cerrar saldo" pide la justificación, advierte que no se deshace y recarga', async () => {
+  test('spec 028 FR-010 §2 "Cerrar saldo" pide la justificación, advierte que no se deshace y recarga', async () => {
     closeMock.mockResolvedValue(undefined)
     await renderScreen()
     fireEvent.click(within(rowOf('Aceite usado')).getByRole('button', { name: 'Cerrar saldo de Aceite usado' }))
@@ -259,7 +267,7 @@ describe('TreatmentPendingScreen', () => {
 
     fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: '  Merma por humedad ' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
-    await waitFor(() => expect(closeMock).toHaveBeenCalledWith(11, { justification: 'Merma por humedad' }))
+    await waitFor(() => expect(closeMock).toHaveBeenCalledWith({ lot_uuid: 'lot-11', justification: 'Merma por humedad' }))
     await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
     expect(await screen.findByText('Saldo cerrado: Aceite usado de Generador Andes.')).toBeInTheDocument()
   })
@@ -305,6 +313,138 @@ describe('TreatmentPendingScreen', () => {
     fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Para cerrar el saldo, el residuo debe tener al menos un tratamiento finalizado.')
+  })
+
+  // Spec 028 (T019, US2, FR-002, FR-004, FR-005, SC-005, contracts §2).
+  test('spec 028 FR-002 el agrupado es una sola fila con su nombre, nº de generadores y residuos, tope y "Sin distribución", sin datos de cada generador', async () => {
+    listMock.mockResolvedValue(page([groupedLot(), ...LINES], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    const row = rowOf('Agrupado Incineración · MDE-2026-000001')
+    expect(within(row).getByText('Agrupado')).toBeInTheDocument()
+    expect(within(row).getByText('3 generadores')).toBeInTheDocument()
+    expect(within(row).getByText('3 residuos')).toBeInTheDocument()
+    expect(within(row).getByText('Sin distribución')).toBeInTheDocument()
+    expect(within(row).getByText('1.545 kg')).toBeInTheDocument()
+    expect(within(row).getByText('500 kg')).toBeInTheDocument()
+    expect(within(row).getByText('1.045 kg')).toBeInTheDocument()
+    expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+    expect(within(row).getByRole('checkbox', { name: 'Seleccionar Agrupado Incineración · MDE-2026-000001' })).toBeInTheDocument()
+  })
+
+  test('spec 028 FR-004 un agrupado sin distribución se trata junto con residuos del mismo tratamiento (lot_uuids)', async () => {
+    createMock.mockResolvedValue({ uuid: 'trt-9' })
+    listMock.mockResolvedValue(page([groupedLot(), ...LINES], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    fireEvent.click(checkboxOf('Agrupado Incineración · MDE-2026-000001'))
+    fireEvent.click(checkboxOf('Aceite usado'))
+    await chooseOption('Sede del tratamiento', 'Planta Mosquera')
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith({ branch_id: 4, treatment_id: 7, lot_uuids: ['lot-g1', 'lot-11'] }))
+  })
+
+  test('spec 028 FR-012a la diferencia (tratado sobre lo distribuido) se muestra en su columna', async () => {
+    listMock.mockResolvedValue(
+      page([pendingLine({ distributed_kg: '50.000', treated_kg: '70.000', balance_kg: '-20.000', difference_kg: '20.000' })], { filters: FILTER_OPTIONS, permissions: PERMISSIONS })
+    )
+    await renderScreen()
+    const row = rowOf('Aceite usado')
+    const cells = within(row).getAllByRole('cell')
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent)
+    expect(cells[headers.indexOf('Diferencia')]).toHaveTextContent('20 kg')
+  })
+
+  test('spec 028 Clarification 16 cierre de saldo de un agrupado con cantidad parcial (≤ saldo) y justificación', async () => {
+    closeMock.mockResolvedValue({ lot_uuid: 'lot-g1' })
+    listMock.mockResolvedValue(page([groupedLot()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar saldo de Agrupado Incineración · MDE-2026-000001' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('1.045 kg')
+    const quantity = within(dialog).getByRole('textbox', { name: /Cantidad a cerrar/ })
+    fireEvent.change(quantity, { target: { value: '2000' } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma por humedad' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    expect(within(dialog).getByText('Supera el saldo del residuo (1.045 kg).')).toBeInTheDocument()
+    expect(closeMock).not.toHaveBeenCalled()
+
+    fireEvent.change(quantity, { target: { value: '45' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    await waitFor(() => expect(closeMock).toHaveBeenCalledWith({ lot_uuid: 'lot-g1', quantity_kg: 45, justification: 'Merma por humedad' }))
+    expect(await screen.findByText('Saldo cerrado: Agrupado Incineración · MDE-2026-000001.')).toBeInTheDocument()
+  })
+
+  test('spec 028 Clarification 22 agrupado: avisa el límite del 5 % del tope y manda las evidencias adjuntas', async () => {
+    closeMock.mockResolvedValue({ lot_uuid: 'lot-g1' })
+    // El límite viene del servidor (`free_closure_limit_kg`), no se calcula en la web.
+    listMock.mockResolvedValue(page([groupedLot({ free_closure_limit_kg: '80.000' })], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar saldo de Agrupado Incineración · MDE-2026-000001' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByRole('note')).toHaveTextContent(
+      'Si lo cerrado del agrupado supera el 5 % del tope (80 kg), solo puede cerrar el Administrador y debe adjuntar evidencia.'
+    )
+    expect(within(dialog).getByRole('textbox', { name: /Justificación/ })).toHaveAccessibleDescription(/No incluya datos personales/)
+
+    const acta = new File(['%PDF'], 'acta.pdf', { type: 'application/pdf' })
+    const input = within(dialog).getByLabelText(/Evidencias/)
+    fireEvent.change(input, { target: { files: [new File(['x'], 'nota.txt', { type: 'text/plain' })] } })
+    expect(within(dialog).getByText('La evidencia debe ser un PDF o una imagen JPG o PNG.')).toBeInTheDocument()
+    fireEvent.change(input, { target: { files: [acta] } })
+    expect(within(dialog).getByText('acta.pdf')).toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma por humedad' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    await waitFor(() => expect(closeMock).toHaveBeenCalledWith({ lot_uuid: 'lot-g1', justification: 'Merma por humedad', evidences: [acta] }))
+  })
+
+  test('spec 028 Clarification 22 sin free_closure_limit_kg (Por residuo) no hay aviso del 5 %', async () => {
+    listMock.mockResolvedValue(page([pendingLine({ free_closure_limit_kg: null })], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar saldo de Aceite usado' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).queryByRole('note')).not.toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Evidencias (opcional)')).toBeInTheDocument()
+  })
+
+  test('spec 028 Clarification 22 422 CLOSURE_REQUIRES_ADMIN y EVIDENCE_REQUIRED se explican en el diálogo', async () => {
+    closeMock
+      .mockRejectedValueOnce(
+        new ApiValidationError('x', { quantity_kg: ['Solo el Administrador.'] }, { code: 'CLOSURE_REQUIRES_ADMIN', free_limit_kg: '77.250', closed_kg: '45.000' })
+      )
+      .mockRejectedValueOnce(new ApiValidationError('x', { evidences: ['Adjunte la evidencia del cierre.'] }, { code: 'EVIDENCE_REQUIRED' }))
+    listMock.mockResolvedValue(page([groupedLot()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar saldo de Agrupado Incineración · MDE-2026-000001' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.change(within(dialog).getByRole('textbox', { name: /Justificación/ }), { target: { value: 'Merma' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Este cierre supera el 5 % del tope del agrupado: solo lo puede hacer el Administrador. Sin él se cierran hasta 77,25 kg en total y ya hay 45 kg cerrados.'
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar saldo' }))
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('Adjunte la evidencia del cierre.'))
+  })
+
+  test('spec 028 Clarification 22 lo cerrado (> 0) abre los cierres del lote con sus evidencias', async () => {
+    closuresMock.mockResolvedValue([
+      { uuid: 'clo-1', quantity_kg: '45.000', justification: 'Merma por humedad', closed_at: '2026-11-28T15:00:00Z', closed_by: { name: 'Ana Ruiz' }, evidences: [] },
+    ])
+    listMock.mockResolvedValue(page([groupedLot({ closed_kg: '45.000' }), pendingLine()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    expect(within(rowOf('Aceite usado')).queryByRole('button', { name: /Ver cierres de saldo/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ver cierres de saldo de Agrupado Incineración · MDE-2026-000001' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Cierres de saldo · Agrupado Incineración · MDE-2026-000001' })
+    expect(closuresMock).toHaveBeenCalledWith('lot-g1')
+    expect(await within(dialog).findByText('Merma por humedad')).toBeInTheDocument()
+  })
+
+  test('spec 028 Clarification 17 Por residuo sin distribución no cierra saldo y dice por qué', async () => {
+    listMock.mockResolvedValue(page([pendingLine({ distributed_kg: null, distribution: 'PENDING' })], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+    await renderScreen()
+    const button = screen.getByRole('button', { name: 'Cerrar saldo de Aceite usado' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('Para cerrar el saldo de un residuo Por residuo, primero se confirma la distribución de pesos.')
+    expect(within(rowOf('Aceite usado')).getByText('Sin distribución')).toBeInTheDocument()
   })
 
   // Clarification 10: el staff de EcoLink consulta en solo lectura.

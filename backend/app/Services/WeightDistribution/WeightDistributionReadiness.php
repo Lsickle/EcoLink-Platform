@@ -4,15 +4,17 @@ namespace App\Services\WeightDistribution;
 
 use App\Events\WeightDistributionPending;
 use App\Jobs\PrepareCertificates;
-use App\Models\Organization;
 use App\Models\UnloadReception;
 use App\Models\UnloadReceptionGroup;
 use App\Models\User;
+use App\Models\WasteQuantityEvent;
 use App\Models\WeightDistribution;
 use App\Models\WeightDistributionGroup;
 use App\Models\WeightDistributionLine;
 use App\Models\WeightDistributionStatus;
 use App\Policies\WeightDistributionPolicy;
+use App\Services\Quantities\WasteQuantityLedger;
+use App\Services\ReceivedLots\SubgestorIntermediation;
 use App\Services\SecurityEventLogger;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
@@ -211,15 +213,9 @@ class WeightDistributionReadiness
      */
     private function modeFor(UnloadReception $reception, Collection $lines): string
     {
-        $carrierId = $reception->tenant_organization_id;
-        $carrier = Organization::query()->find($carrierId);
-
-        $isSubgestor = $carrier !== null
-            && in_array('SUBGESTOR', $carrier->activeBusinessRoleCodes(), true)
-            && $carrierId !== $reception->receiving_organization_id
-            && $lines->contains(fn (array $line) => $line['generator_organization_id'] !== $carrierId);
-
-        return $isSubgestor ? WeightDistribution::MODE_SUBGESTOR : WeightDistribution::MODE_AUTOMATIC;
+        // Spec 028 (research R1): el criterio vive en `SubgestorIntermediation`,
+        // que también sugiere el modo Agrupado del grupo recibido.
+        return SubgestorIntermediation::applies($reception, $lines) ? WeightDistribution::MODE_SUBGESTOR : WeightDistribution::MODE_AUTOMATIC;
     }
 
     /**
@@ -297,6 +293,9 @@ class WeightDistributionReadiness
             'unload_reception_id' => $confirmed->unload_reception_id,
             'carrier_organization_id' => $confirmed->carrier_organization_id,
         ]);
+
+        // Spec 028 (FR-021, FR-022): la distribuida = el reparto automático.
+        WasteQuantityLedger::onDistributionChanged($confirmed, WasteQuantityEvent::SOURCE_DISTRIBUTION_CONFIRM, $trigger);
 
         // Spec 021 (R2): los borradores de certificado se preparan en cola, después del commit.
         PrepareCertificates::dispatchAfterCommit($confirmed->id, $trigger?->id);

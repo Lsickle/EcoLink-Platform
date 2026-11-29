@@ -55,7 +55,9 @@ test('spec 021 contracts §2: forma del detalle de un borrador', function () {
     // Spec 025 (T014, contracts §10): cada ítem trae además `treatment_summary` (lo tratado).
     expect($items)->toHaveCount(2)
         ->and(array_keys($w1))->toEqualCanonicalizing(['id', 'waste', 'quantity_kg', 'treatment', 'disposal_method', 'first_received_on', 'treated_from', 'treated_until', 'sources', 'treatment_summary'])
-        ->and($w1['treatment_summary'])->toBe(['treated_from' => null, 'treated_until' => null, 'methods' => [], 'executions' => [], 'balance_kg' => '100.000', 'is_treated' => false])
+        // Spec 028 (contracts §3): por lote de origen, lo necesario, disponible y faltante.
+        ->and(collect($w1['treatment_summary'])->except('lots')->all())->toBe(['ready' => false, 'treated_from' => null, 'treated_until' => null, 'methods' => [], 'executions' => [], 'balance_kg' => '100.000', 'is_treated' => false])
+        ->and(collect($w1['treatment_summary']['lots'])->pluck('missing_kg')->all())->toBe(['60.000', '40.000'])
         ->and(array_keys($w1['waste']))->toEqualCanonicalizing(['id', 'name', 'streams', 'hazard'])
         ->and($w1['quantity_kg'])->toBe('100.000')
         ->and($w1['treatment'])->toBe(['id' => $this->s->treatmentA->id, 'name' => $this->s->treatmentA->name])

@@ -23,7 +23,8 @@ beforeEach(function () {
     Storage::fake('manifests');
     $this->t = TreatmentScenario::make($this);
     $this->c = $this->t->c;
-    $this->l = $this->t->lines;
+    // Spec 028 (research R3): tratamientos sobre lotes recibidos (`lot_uuid`).
+    $this->l = $this->t->lots;
     $this->certificate = app(CertificateReadiness::class)->evaluate($this->c->direct['request']->id, $this->c->gestor->id)['certificate'];
     $this->bogota = fn (int $days) => Carbon::now('America/Bogota')->subDays($days)->toDateString();
 });
@@ -58,7 +59,7 @@ test('spec 025 FR-011 US3-1: con residuos sin tratar, emitir → 422 TREATMENT_P
 test('spec 025 FR-011: un tratamiento en proceso no cuenta como tratado', function () {
     $chain = app(CertificateReadiness::class)->evaluate($this->c->chain['request']->id, $this->c->gestor->id)['certificate'];
     $inProgress = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['A'], $this->c->gestorOperations)->create();
-    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'weight_distribution_line_id' => $this->l['chain']->id, 'quantity_kg' => '50.000']);
+    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $inProgress->id, 'received_lot_id' => $this->l['chain']->id, 'quantity_kg' => '50.000']);
 
     trt25Issue($this, $this->c->gestorAdmin, $chain)->assertUnprocessable()->assertJsonPath('code', 'TREATMENT_PENDING')->assertJsonPath('pending.0.balance_kg', '50.000');
 });
@@ -96,7 +97,7 @@ test('spec 025 FR-012 US3-2 US3-4: emite con fechas mín/máx y métodos unidos 
 test('spec 025 FR-010 FR-011: el saldo cerrado cuenta como tratado', function () {
     $this->t->treat('A', [$this->l['w1Partial']->id => '55.000', $this->l['w1Remainder']->id => '40.000'], ($this->bogota)(2), ($this->bogota)(1));
     WasteTreatmentBalanceClosure::factory()->create([
-        'weight_distribution_line_id' => $this->l['w1Partial']->id, 'organization_id' => $this->c->gestor->id, 'quantity_kg' => '5.000', 'closed_by' => $this->c->gestorOperations->id,
+        'received_lot_id' => $this->l['w1Partial']->id, 'organization_id' => $this->c->gestor->id, 'quantity_kg' => '5.000', 'closed_by' => $this->c->gestorOperations->id,
     ]);
     $this->t->treat('B', [$this->l['w2']->id => '30.000'], ($this->bogota)(2), ($this->bogota)(1));
 
@@ -139,21 +140,21 @@ test('spec 025 FR-014 US3-3: un certificado emitido no cambia con los tratamient
     expect($issued->items()->get()->toArray())->toBe($before);
 });
 
-test('spec 025 FR-013 contracts §11: no se anula una distribución con tratamientos (en proceso, finalizado o saldo cerrado)', function () {
+// Spec 028 (FR-014, contracts §4): reemplaza el FR-013 de la 025; ya no existe `TREATMENT_EXISTS`.
+test('spec 028 FR-014 contracts §4: se anula una distribución con tratamientos si no hay certificados emitidos', function () {
     Queue::fake();
     $distribution = $this->c->chain['distribution'];
-    $annul = fn () => $this->actingAs($this->c->subgestorOperations)->postJson("/api/admin/weight-distributions/{$distribution->uuid}/annul", [
-        'expected_version' => $distribution->fresh()->version,
-        'reason' => 'Error de reparto.',
-    ]);
+
+    $execution = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['A'], $this->c->gestorOperations)->create();
+    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $execution->id, 'received_lot_id' => $this->l['chain']->id, 'quantity_kg' => '10.000']);
 
     $this->actingAs($this->c->subgestorOperations)->getJson("/api/admin/weight-distributions/{$distribution->uuid}")->assertJsonPath('data.permissions.annul', true);
 
-    $execution = WasteTreatmentExecution::factory()->forBranchTreatment($this->c->branchTreatments['A'], $this->c->gestorOperations)->create();
-    WasteTreatmentExecutionInput::factory()->create(['waste_treatment_execution_id' => $execution->id, 'weight_distribution_line_id' => $this->l['chain']->id, 'quantity_kg' => '10.000']);
+    $this->actingAs($this->c->subgestorOperations)->postJson("/api/admin/weight-distributions/{$distribution->uuid}/annul", [
+        'expected_version' => $distribution->fresh()->version,
+        'reason' => 'Error de reparto.',
+    ])->assertOk();
 
-    $annul()->assertUnprocessable()->assertJsonPath('code', 'TREATMENT_EXISTS');
-    $this->actingAs($this->c->subgestorOperations)->getJson("/api/admin/weight-distributions/{$distribution->uuid}")->assertJsonPath('data.permissions.annul', false);
-
-    expect($distribution->fresh()->annulled_at)->toBeNull();
+    expect($distribution->fresh()->annulled_at)->not->toBeNull()
+        ->and($execution->fresh()->inputs()->count())->toBe(1);
 });
