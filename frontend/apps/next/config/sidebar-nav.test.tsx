@@ -128,6 +128,12 @@ describe('sidebar-nav', () => {
     expect(items[index - 1]?.url).toBe('/admin/branches/location-review')
   })
 
+  // Spec 027 (T018): el inventario es operación diaria; va en Operaciones.
+  test('spec 027 FR-016 "Inventario de almacenamiento" en Operaciones, para gestores y subgestores con storage_areas.read', () => {
+    const item = sidebarModuleGroups.find((group) => group.code === 'OPERACIONES')?.items.find((entry) => entry.url === '/admin/storage-inventory')
+    expect(item).toMatchObject({ title: 'Inventario de almacenamiento', permission: 'storage_areas.read', businessRoles: ['GESTOR', 'SUBGESTOR'] })
+  })
+
   // Spec 020 (T044, US4, FR-020): la bandeja de distribución va en Certificados,
   // después de "Conciliación de pesos" (cadena conciliación -> distribución -> certificado).
   test('"Distribución de pesos" está en Certificados con weight_distributions.read, después de la conciliación', () => {

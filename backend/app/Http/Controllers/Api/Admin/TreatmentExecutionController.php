@@ -14,6 +14,7 @@ use App\Models\WasteTreatmentOutput;
 use App\Policies\WasteTreatmentExecutionPolicy;
 use App\Services\PdfDocumentRenderer;
 use App\Services\SecurityEventLogger;
+use App\Services\Storage\StorageTreatmentSources;
 use App\Services\Treatments\TreatmentBalance;
 use App\Services\Treatments\TreatmentExecutionService;
 use App\Services\Treatments\TreatmentPendingQuery;
@@ -21,6 +22,7 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -72,6 +74,10 @@ class TreatmentExecutionController extends Controller
         $eligible = TreatmentPendingQuery::eligibleBranches($page->getCollection()
             ->map(fn (object $lot) => ['gestor' => (int) $lot->gestor_organization_id, 'treatment' => (int) $lot->treatment_id])->unique()->values()->all());
 
+        // Spec 027 (contracts §3): lo almacenado de cada lote y en cuántos espacios.
+        $stored = DB::table('storage_placements')->whereIn('received_lot_id', $page->getCollection()->pluck('lot_id')->all())->where('quantity_kg', '>', 0)
+            ->groupBy('received_lot_id')->selectRaw('received_lot_id, SUM(quantity_kg) as kg, COUNT(*) as spaces')->get()->keyBy('received_lot_id');
+
         // Spec 028 (contracts §2): una fila por lote (agrupado o por residuo).
         $rows = $page->getCollection()->map(fn (object $lot) => [
             ...TreatmentExecutionResource::lotFields($lot),
@@ -83,6 +89,8 @@ class TreatmentExecutionController extends Controller
             // Decisión 2 (2026-11-27): sedes del gestor con el tratamiento vigente.
             'eligible_branches' => $eligible[$lot->gestor_organization_id.'|'.$lot->treatment_id] ?? [],
             ...TreatmentExecutionResource::balanceFields($balances[(int) $lot->lot_id]),
+            'stored_kg' => TreatmentBalance::kg($stored[$lot->lot_id]->kg ?? '0'),
+            'placements_count' => (int) ($stored[$lot->lot_id]->spaces ?? 0),
         ])->values()->all();
 
         return response()->json(['data' => $rows, 'meta' => $this->meta($page, $actor, $organizationId)]);
@@ -137,6 +145,18 @@ class TreatmentExecutionController extends Controller
         return response()->json(['data' => $rows, 'meta' => $this->meta($page, $actor, $organizationId)]);
     }
 
+    /**
+     * Spec 027 (contracts §3, FR-011): de qué estancias sale lo que crece.
+     * Ausente = no se indicó (422 `STORAGE_SOURCES_REQUIRED` si el residuo
+     * está almacenado); `[]` = todo sale de Por ubicar.
+     */
+    private const STORAGE_SOURCES_RULES = [
+        'storage_sources' => ['sometimes', 'array', 'max:100'],
+        'storage_sources.*.placement_uuid' => ['required', 'string', 'uuid', 'distinct'],
+        'storage_sources.*.quantity_kg' => ['required', 'numeric', 'decimal:0,3', 'gt:0', 'max:999999999'],
+        'storage_sources.*.quantity_l' => ['sometimes', 'nullable', 'numeric', 'decimal:0,3', 'gt:0', 'max:999999999'],
+    ];
+
     /** Contracts §3 (FR-003). */
     public function store(Request $request): JsonResponse
     {
@@ -148,11 +168,20 @@ class TreatmentExecutionController extends Controller
             'lot_uuids' => ['required', 'array', 'min:1', 'max:100'],
             'lot_uuids.*' => ['required', 'string', 'uuid', 'distinct'],
             'started_on' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            // Spec 027 (Clarification 22): cantidad inicial de cada residuo; sin ella, todo su saldo.
+            'quantities' => ['sometimes', 'array', 'max:100'],
+            'quantities.*.lot_uuid' => ['required', 'string', 'uuid', 'distinct', Rule::in(array_values(array_filter((array) $request->input('lot_uuids', []), 'is_string')))],
+            'quantities.*.quantity_kg' => ['required', 'numeric', 'decimal:0,3', 'gt:0', 'max:999999999'],
+            ...self::STORAGE_SOURCES_RULES,
         ]);
+
+        if (array_key_exists('quantities', $data)) {
+            $data['quantities'] = collect($data['quantities'])->mapWithKeys(fn (array $row) => [(string) $row['lot_uuid'] => (string) $row['quantity_kg']])->all();
+        }
 
         $execution = TreatmentExecutionService::create($actor, $data, SecurityEventLogger::contextFromRequest($request));
 
-        return $this->detail($execution, $request)->setStatusCode(201);
+        return $this->detail($execution, $request, withStorageReturns: true)->setStatusCode(201);
     }
 
     /** Contracts §4. */
@@ -184,9 +213,10 @@ class TreatmentExecutionController extends Controller
             'outputs.*.quantity' => ['required', 'numeric', 'decimal:0,3', 'gt:0', 'max:999999999'],
             'outputs.*.measurement_unit_id' => ['required', 'integer', Rule::exists('measurement_units', 'id')->where('is_active', true)->whereNull('deleted_at')],
             'outputs.*.destination' => ['sometimes', 'nullable', 'string', 'max:300'],
+            ...self::STORAGE_SOURCES_RULES,
         ]);
 
-        return $this->detail(TreatmentExecutionService::update($found, $request->user(), $data, SecurityEventLogger::contextFromRequest($request)), $request);
+        return $this->detail(TreatmentExecutionService::update($found, $request->user(), $data, SecurityEventLogger::contextFromRequest($request)), $request, withStorageReturns: true);
     }
 
     /** Contracts §6 (FR-007): sube una evidencia (multipart `file`). */
@@ -250,7 +280,7 @@ class TreatmentExecutionController extends Controller
             'reason' => ['required', 'string', 'max:500'],
         ]);
 
-        return $this->detail(TreatmentExecutionService::cancel($found, $request->user(), (int) $data['expected_version'], (string) $data['reason'], SecurityEventLogger::contextFromRequest($request)), $request);
+        return $this->detail(TreatmentExecutionService::cancel($found, $request->user(), (int) $data['expected_version'], (string) $data['reason'], SecurityEventLogger::contextFromRequest($request)), $request, withStorageReturns: true);
     }
 
     /** Contracts §9 (FR-010); spec 028 (contracts §2, Clarifications 16 y 17): cierre por lote. */
@@ -434,8 +464,18 @@ class TreatmentExecutionController extends Controller
         ];
     }
 
-    private function detail(WasteTreatmentExecution $execution, Request $request): JsonResponse
+    /**
+     * Spec 027 (contracts §3): crear, editar y anular traen además
+     * `storage_returns` (lo que regresó al almacenamiento o a Por ubicar).
+     */
+    private function detail(WasteTreatmentExecution $execution, Request $request, bool $withStorageReturns = false): JsonResponse
     {
-        return (new TreatmentExecutionResource(TreatmentExecutionResource::loadFor($execution->fresh())))->response($request);
+        $resource = new TreatmentExecutionResource(TreatmentExecutionResource::loadFor($execution->fresh()));
+
+        if ($withStorageReturns) {
+            $resource->additional(['storage_returns' => StorageTreatmentSources::pullReturns()]);
+        }
+
+        return $resource->response($request);
     }
 }

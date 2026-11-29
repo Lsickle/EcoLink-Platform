@@ -244,6 +244,67 @@ describe('treatmentExecutionsApi (spec 025 T011)', () => {
     expect(treatmentFieldErrorsOf(new Error('x'))).toEqual({})
   })
 
+  test('spec 027 FR-011 Clarification 22 §3 crear manda quantities y storage_sources (plana) y devuelve storage_returns junto a data', async () => {
+    fetchMock.mockResolvedValue(fakeResponse(201, { data: { uuid: 'trt-1' }, storage_returns: [] }))
+
+    const created = await createTreatmentExecution({
+      branch_id: 4,
+      treatment_id: 7,
+      lot_uuids: ['lot-a', 'lot-b'],
+      quantities: [{ lot_uuid: 'lot-a', quantity_kg: 500 }],
+      storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 150, quantity_l: 140 }],
+    })
+    expect(bodyOf(endpointCall().init)).toEqual({
+      branch_id: 4,
+      treatment_id: 7,
+      lot_uuids: ['lot-a', 'lot-b'],
+      quantities: [{ lot_uuid: 'lot-a', quantity_kg: 500 }],
+      storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 150, quantity_l: 140 }],
+    })
+    expect(created).toEqual({ uuid: 'trt-1', storage_returns: [] })
+
+    // `storage_sources: []` viaja tal cual: nada sale de un espacio.
+    await createTreatmentExecution({ branch_id: 4, treatment_id: 7, lot_uuids: ['lot-a'], storage_sources: [] })
+    expect(bodyOf(endpointCall().init)).toEqual({ branch_id: 4, treatment_id: 7, lot_uuids: ['lot-a'], storage_sources: [] })
+  })
+
+  test('spec 027 FR-012a §3 editar y anular devuelven storage_returns; editar manda storage_sources', async () => {
+    const returns = [{ space: { id: 5, name: 'Bodega A' }, quantity_kg: '200.000', quantity_l: null, to_unplaced: false }]
+    fetchMock.mockResolvedValue(fakeResponse(200, { data: { uuid: 'trt-1', version: 4 }, storage_returns: returns }))
+
+    const updated = await updateTreatmentExecution('trt-1', {
+      expected_version: 3,
+      inputs: [{ lot_uuid: 'lot-a', quantity_kg: 900 }],
+      storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 100 }],
+    })
+    expect(bodyOf(endpointCall().init)).toEqual({
+      expected_version: 3,
+      inputs: [{ lot_uuid: 'lot-a', quantity_kg: 900 }],
+      storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 100 }],
+    })
+    expect(updated.storage_returns).toEqual(returns)
+
+    const cancelled = await cancelTreatmentExecution('trt-1', { expected_version: 4, reason: 'Duplicado' })
+    expect(cancelled.storage_returns).toEqual(returns)
+  })
+
+  test('spec 027 FR-011 §3 STORAGE_SOURCES_REQUIRED trae el residuo y sus ubicaciones; STORAGE_SOURCES_EXCEEDED el aumento', () => {
+    const placements = [{ placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, quantity_kg: '150.000', quantity_l: null }]
+    const required = new ApiValidationError('x', { storage_sources: ['Indique de qué espacio sale.'] }, { code: 'STORAGE_SOURCES_REQUIRED', lot_uuid: 'lot-a', placements })
+    expect(treatmentRejectionOf(required)).toMatchObject({ code: 'STORAGE_SOURCES_REQUIRED', lot_uuid: 'lot-a', placements })
+
+    // Revisión de seguridad: `lots` trae todos los residuos almacenados que crecen sin fuentes.
+    const lots = [
+      { lot_uuid: 'lot-a', placements },
+      { lot_uuid: 'lot-b', placements: [{ placement_uuid: 'p-9', space: { id: 6, name: 'Tanque' }, quantity_kg: '40.000', quantity_l: '35.000' }] },
+    ]
+    const all = new ApiValidationError('x', { storage_sources: ['Indique.'] }, { code: 'STORAGE_SOURCES_REQUIRED', lot_uuid: 'lot-a', placements, lots })
+    expect(treatmentRejectionOf(all)).toMatchObject({ lots })
+
+    const exceeded = new ApiValidationError('x', { storage_sources: ['Excede.'] }, { code: 'STORAGE_SOURCES_EXCEEDED', lot_uuid: 'lot-a', increase_kg: '100.000' })
+    expect(treatmentRejectionOf(exceeded)).toMatchObject({ code: 'STORAGE_SOURCES_EXCEEDED', increase_kg: '100.000' })
+  })
+
   test('treatmentStatusCodeOf acepta el código o el objeto {code, name}', () => {
     expect(treatmentStatusCodeOf('IN_PROGRESS')).toBe('IN_PROGRESS')
     expect(treatmentStatusCodeOf({ code: 'FINALIZED', name: 'Finalizado' })).toBe('FINALIZED')

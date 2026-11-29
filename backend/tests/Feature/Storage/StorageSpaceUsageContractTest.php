@@ -1,21 +1,21 @@
 <?php
 
-use App\Services\Storage\EmptyStorageSpaceUsage;
+use App\Services\Storage\PlacementStorageSpaceUsage;
 use App\Services\Storage\StorageSpaceUsage;
 use Tests\Support\FakeStorageSpaceUsage;
 
 // Spec 026 (T007; research R4, FR-009): contrato de la ocupación de los
-// espacios. En esta spec no hay inventario y la implementación registrada
-// reporta todo vacío; la spec 027 la reemplaza leyendo
-// `waste_storage_placements` y debe cumplir este mismo contrato.
+// espacios. Desde la spec 027 (research R4) la implementación registrada lee
+// `storage_placements` y cumple este mismo contrato.
 
 dataset('s26 usages', [
-    'registrada (spec 026, vacía)' => [fn () => app(StorageSpaceUsage::class), []],
+    'registrada (spec 027, sin estancias)' => [fn () => app(StorageSpaceUsage::class), []],
     'falsa con stock' => [fn () => new FakeStorageSpaceUsage([7 => '150.5', 9 => '0']), [7]],
 ]);
 
-test('spec 026 FR-009: la implementación registrada es la vacía', function () {
-    expect(app(StorageSpaceUsage::class))->toBeInstanceOf(EmptyStorageSpaceUsage::class);
+// Spec 027 (T003, research R4): desde el inventario, la registrada lee `storage_placements`.
+test('spec 027 R4: la implementación registrada es la del inventario real', function () {
+    expect(app(StorageSpaceUsage::class))->toBeInstanceOf(PlacementStorageSpaceUsage::class);
 });
 
 test('spec 026 FR-009 contrato: hasStock() devuelve, de los ids pedidos, solo los que tienen residuos', function (Closure $usage, array $expected) {

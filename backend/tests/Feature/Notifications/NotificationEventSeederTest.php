@@ -1,6 +1,9 @@
 <?php
 
 use App\Models\NotificationEvent;
+use App\Models\NotificationTemplate;
+use App\Models\Role;
+use App\Rules\InboxPlainText;
 use Database\Seeders\NotificationEventSeeder;
 
 // Spec 022 (T004, data-model §1 y §3): catálogo de tipos de aviso sembrado por
@@ -17,6 +20,8 @@ const INBOX_EVENT_CODES = [
     'conciliation.agreed', 'reception.scheduled', 'reception.changed', 'reception.cancelled', 'manifest_load.signed',
     'weight_distribution.pending', 'certificate.pending_enablement', 'certificate.available', 'certificate.correction_requested',
     'certificate.correction_answered',
+    // Spec 027 (T004, research R6, FR-021): ocupación de un espacio de almacenamiento.
+    'storage.space_level_reached',
 ];
 
 /**
@@ -27,6 +32,10 @@ const INBOX_ALLOWED_VARIABLES = [
     'request_code', 'request_codes', 'request_number', 'route_code', 'reference_number', 'manifest_number', 'certificate_code', 'waste', 'treatment',
     'generator', 'subgestor', 'counterparty', 'carrier', 'requester', 'gestor', 'recipient', 'organization',
     'capacity', 'role',
+    // Spec 027 (US8, FR-021): espacio, área, piso, sede, nivel y porcentaje. El
+    // nombre de la sede es una excepción explícita de la US8 a la regla "sin
+    // sedes" de la 022 (lo recibe la organización dueña de la sede).
+    'space_name', 'area_name', 'floor_name', 'branch_name', 'level', 'percent',
 ];
 
 test('spec 022 FR-005: siembra todos los tipos de aviso de data-model §3', function () {
@@ -56,7 +65,7 @@ test('spec 022 FR-002 Clarification 16: ningún texto base pide datos personales
             ->and($event->is_active)->toBeTrue()
             ->and(mb_strlen($event->default_title))->toBeLessThanOrEqual(160)
             ->and(mb_strlen($event->default_body))->toBeLessThanOrEqual(400)
-            ->and($event->category)->toBeIn(['service_requests', 'logistics', 'wastes', 'relationships', 'conciliation', 'weight_distribution', 'certificates', 'reception']);
+            ->and($event->category)->toBeIn(['service_requests', 'logistics', 'wastes', 'relationships', 'conciliation', 'weight_distribution', 'certificates', 'reception', 'storage']);
     });
 });
 
@@ -134,7 +143,7 @@ test('spec 023 FR-009: volver a sembrar no pisa la activación, la criticidad, e
     $event->forceFill(['is_active' => false, 'criticality' => 'NORMAL', 'default_title' => 'viejo'])->save();
     $critical->forceFill(['criticality' => 'NORMAL'])->save();
     $event->template->forceFill(['title' => 'Editado', 'body' => 'Cuerpo editado', 'version' => 4])->save();
-    $role = \App\Models\Role::factory()->create();
+    $role = Role::factory()->create();
     $event->template->roles()->attach($role->id);
 
     $this->seed(NotificationEventSeeder::class);
@@ -148,7 +157,7 @@ test('spec 023 FR-009: volver a sembrar no pisa la activación, la criticidad, e
         ->and($event->template->version)->toBe(4)
         ->and($event->template->roles()->pluck('roles.id')->all())->toBe([$role->id])
         ->and($critical->fresh()->criticality)->toBe('NORMAL')
-        ->and(\App\Models\NotificationTemplate::query()->count())->toBe(count(INBOX_EVENT_CODES));
+        ->and(NotificationTemplate::query()->count())->toBe(count(INBOX_EVENT_CODES));
 });
 
 test('spec 023 R2: a un aviso existente sin plantilla el seeder le crea la v1 sin tocar su activación', function () {
@@ -167,11 +176,23 @@ test('spec 023 FR-005 (revisión de seguridad M2): ningún texto por defecto tie
     $this->seed(NotificationEventSeeder::class);
 
     NotificationEvent::query()->get()->each(function (NotificationEvent $event) {
-        expect(\App\Rules\InboxPlainText::violation($event->default_title))->toBeNull("{$event->code} (título)")
-            ->and(\App\Rules\InboxPlainText::violation($event->default_body))->toBeNull("{$event->code} (cuerpo)");
+        expect(InboxPlainText::violation($event->default_title))->toBeNull("{$event->code} (título)")
+            ->and(InboxPlainText::violation($event->default_body))->toBeNull("{$event->code} (cuerpo)");
 
         foreach ($event->exposed_variables as $variable) {
-            expect(\App\Rules\InboxPlainText::violation($variable['example']))->toBeNull("{$event->code}: ejemplo de {$variable['name']}");
+            expect(InboxPlainText::violation($variable['example']))->toBeNull("{$event->code}: ejemplo de {$variable['name']}");
         }
     });
+});
+
+test('spec 027 FR-021 R6: el aviso de ocupación va por permiso a la organización dueña, sin datos de generadores', function () {
+    $this->seed(NotificationEventSeeder::class);
+    $event = NotificationEvent::query()->where('code', 'storage.space_level_reached')->firstOrFail();
+
+    expect($event->only(['category', 'permission_code', 'entity_type', 'recipient_mode', 'is_active', 'criticality']))->toBe([
+        'category' => 'storage', 'permission_code' => 'storage_inventory.operate', 'entity_type' => 'STORAGE_SPACE',
+        'recipient_mode' => 'ORGANIZATION_PERMISSION', 'is_active' => true, 'criticality' => 'NORMAL',
+    ])->and(array_column($event->exposed_variables, 'name'))->toBe(['space_name', 'area_name', 'floor_name', 'branch_name', 'level', 'percent'])
+        ->and($event->default_title.' '.$event->default_body)->not->toContain('{generator}')
+        ->and($event->template->body)->toBe($event->default_body);
 });

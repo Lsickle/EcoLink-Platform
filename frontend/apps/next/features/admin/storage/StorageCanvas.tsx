@@ -9,7 +9,7 @@ import { EllipseAreaShape } from './EllipseAreaShape'
 import { PolygonAreaShape } from './PolygonAreaShape'
 import { RectAreaShape } from './RectAreaShape'
 import { CANVAS_MARGIN_M, PX_PER_M, canvasExtent, type AreaDraft } from './storageGeometry'
-import type { CanvasTarget, DragSpec, MeterPoint, Selection, Tool } from './storageEditorTypes'
+import type { CanvasTarget, DecorateLeaf, DragSpec, MeterPoint, Selection, TargetModifiers, Tool } from './storageEditorTypes'
 
 export function StorageCanvas({
   floorName,
@@ -25,6 +25,7 @@ export function StorageCanvas({
   onNudge,
   onActivate,
   onBackgroundDown,
+  decorateLeaf,
 }: {
   floorName: string
   areas: AreaDraft[]
@@ -34,7 +35,7 @@ export function StorageCanvas({
   zoom: number
   overlaps: Set<number>
   /** Devuelve el arrastre a iniciar (o `null` si el clic solo selecciona o divide). */
-  onTargetDown: (target: CanvasTarget, at: MeterPoint) => DragSpec | null
+  onTargetDown: (target: CanvasTarget, at: MeterPoint, modifiers: TargetModifiers) => DragSpec | null
   onDragMove: (drag: DragSpec, at: MeterPoint) => void
   onDragEnd: (drag: DragSpec) => void
   /** Flechas del teclado sobre una línea, un vértice o un asa: mueve 1 m. */
@@ -42,6 +43,8 @@ export function StorageCanvas({
   /** Enter/espacio sobre un espacio o un área: lo selecciona. */
   onActivate: (target: CanvasTarget) => void
   onBackgroundDown: () => void
+  /** Spec 027: ocupación, selección múltiple y resaltado por espacio. */
+  decorateLeaf?: DecorateLeaf
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const dragRef = useRef<DragSpec | null>(null)
@@ -62,7 +65,7 @@ export function StorageCanvas({
   function handleTargetDown(event: React.PointerEvent<SVGElement>, target: CanvasTarget) {
     if (event.button !== undefined && event.button > 0) return
     event.stopPropagation()
-    const drag = onTargetDown(target, toMeters(event))
+    const drag = onTargetDown(target, toMeters(event), { multi: event.ctrlKey || event.shiftKey || event.metaKey })
     if (!drag) return
     dragRef.current = drag
     try {
@@ -146,6 +149,7 @@ export function StorageCanvas({
           overlapping: overlaps.has(area.id),
           onTargetDown: handleTargetDown,
           onTargetKey: handleTargetKey,
+          decorateLeaf,
         }
         if (area.shape === 'RECT') return <RectAreaShape key={area.id} {...props} />
         if (area.shape === 'ELLIPSE') return <EllipseAreaShape key={area.id} {...props} />

@@ -49,6 +49,7 @@ use App\Http\Controllers\Api\Admin\RespelStatusController;
 use App\Http\Controllers\Api\Admin\RoleController;
 use App\Http\Controllers\Api\Admin\ServiceRequestController;
 use App\Http\Controllers\Api\Admin\SidebarModuleController;
+use App\Http\Controllers\Api\Admin\StorageInventoryController;
 use App\Http\Controllers\Api\Admin\StorageLayoutController;
 use App\Http\Controllers\Api\Admin\SubgestorGestorRelationshipController;
 use App\Http\Controllers\Api\Admin\ThirdPartyCertificateController;
@@ -956,6 +957,20 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api-authenticated'])->gro
         Route::post('storage-floors/{floor}/areas', [StorageLayoutController::class, 'storeArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.store');
         Route::put('storage-areas/{area}', [StorageLayoutController::class, 'updateArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.update');
         Route::delete('storage-areas/{area}', [StorageLayoutController::class, 'destroyArea'])->middleware('throttle:storage-layout-write')->name('storage-areas.destroy');
+
+        // Spec 027 (contracts §1 y §2): inventario de almacenamiento por sede.
+        Route::get('branches/{branch}/storage-inventory', [StorageInventoryController::class, 'show'])->name('storage-inventory.show');
+        Route::get('branches/{branch}/storage-inventory/unplaced', [StorageInventoryController::class, 'unplaced'])->name('storage-inventory.unplaced');
+        Route::get('branches/{branch}/storage-inventory/search', [StorageInventoryController::class, 'search'])->middleware('throttle:storage-inventory-search')->name('storage-inventory.search');
+        Route::get('storage-spaces/{space}/contents', [StorageInventoryController::class, 'contents'])->name('storage-spaces.contents');
+        Route::get('storage-spaces/{space}/movements', [StorageInventoryController::class, 'spaceMovements'])->name('storage-spaces.movements');
+        Route::get('storage-placements/{placement}/movements', [StorageInventoryController::class, 'placementMovements'])->name('storage-placements.movements');
+        Route::get('received-lots/{lot}/storage-movements', [StorageInventoryController::class, 'lotMovements'])->name('received-lots.storage-movements');
+        Route::get('received-lots/{lot}/storage-placements', [StorageInventoryController::class, 'lotPlacements'])->name('received-lots.storage-placements');
+        Route::post('storage-placements', [StorageInventoryController::class, 'place'])->middleware('throttle:storage-inventory-write')->name('storage-placements.store');
+        Route::post('storage-placements/{placement}/transfer', [StorageInventoryController::class, 'transfer'])->middleware('throttle:storage-inventory-write')->name('storage-placements.transfer');
+        Route::post('storage-placements/{placement}/withdraw', [StorageInventoryController::class, 'withdraw'])->middleware('throttle:storage-inventory-write')->name('storage-placements.withdraw');
+        Route::post('storage-placements/{placement}/treat', [StorageInventoryController::class, 'treat'])->middleware('throttle:storage-inventory-write')->name('storage-placements.treat');
 
         // Spec 025 (contracts §1–§9): registro de tratamientos del gestor.
         // Spec 028 (contracts §5): resumen de cantidades, historial y corrección a mano.

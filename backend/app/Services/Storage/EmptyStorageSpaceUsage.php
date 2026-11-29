@@ -14,4 +14,9 @@ final class EmptyStorageSpaceUsage implements StorageSpaceUsage
     {
         return '0.000';
     }
+
+    public function withPendingReturns(array $locationIds): array
+    {
+        return [];
+    }
 }

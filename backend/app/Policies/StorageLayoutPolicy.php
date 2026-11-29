@@ -24,6 +24,8 @@ use Illuminate\Auth\Access\Response;
  *      permiso, 403.
  *   4. Una sede inactiva queda en solo lectura (edge case de la spec): 403 al
  *      diseñar.
+ *   5. Spec 027 (revisión B1): si la organización dueña está inactiva, sus
+ *      miembros reciben el 404 (como en Tratamientos); el staff sigue viendo.
  */
 class StorageLayoutPolicy
 {
@@ -67,11 +69,15 @@ class StorageLayoutPolicy
         }
 
         $attributes = request()->attributes;
-        $key = "storage_layout.eligible.{$branch->organization_id}";
+        $staff = $actor->isPlatformStaff() ? 'staff' : 'member';
+        $key = "storage_layout.eligible.{$branch->organization_id}.{$staff}";
 
         if (! $attributes->has($key)) {
             $organization = $branch->organization;
-            $attributes->set($key, $organization !== null && $organization->canEvaluateTreatments());
+            // Spec 027, revisión B1: los miembros de una organización inactiva no ven ni
+            // operan su almacenamiento (como Tratamientos); el staff sí lo consulta.
+            $attributes->set($key, $organization !== null && $organization->canEvaluateTreatments()
+                && ($actor->isPlatformStaff() || $organization->is_active === true));
         }
 
         return $attributes->get($key);

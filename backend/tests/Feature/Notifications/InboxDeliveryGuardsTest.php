@@ -66,7 +66,8 @@ test('spec 022 FR-005: todas las demás notificaciones de app/Notifications son 
         ->map(fn (string $name) => "App\\Notifications\\{$name}")
         ->filter(fn (string $class) => ! (new ReflectionClass($class))->isAbstract());
 
-    expect($classes)->toHaveCount(23);
+    // 24 desde la spec 027: + StorageSpaceLevelReachedNotification.
+    expect($classes)->toHaveCount(24);
     foreach ($classes as $class) {
         expect(is_subclass_of($class, InboxNotificationContract::class))->toBeTrue("{$class} debe ir a la bandeja");
     }

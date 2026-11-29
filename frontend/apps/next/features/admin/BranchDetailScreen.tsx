@@ -508,9 +508,15 @@ export function BranchDetailScreen({ branchId }: { branchId: number | string }) 
                 visible de la sede (decisión del usuario, 2026-11-02). */}
             <Badge variant={branch.is_active ? 'default' : 'secondary'}>{branch.is_active ? 'Activa' : 'Inactiva'}</Badge>
             {canReadStorageAreas && hasStorageAreas(branch.organization.business_role_codes) && (
-              <Link href={`/admin/branches/${branch.id}/storage`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-                Áreas de almacenamiento
-              </Link>
+              <>
+                <Link href={`/admin/branches/${branch.id}/storage`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                  Áreas de almacenamiento
+                </Link>
+                {/* Spec 027 (T018): inventario de la sede (ubicar, trasladar y sacar residuos). */}
+                <Link href={`/admin/branches/${branch.id}/storage-inventory`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                  Inventario
+                </Link>
+              </>
             )}
             <Button
               variant="outline"

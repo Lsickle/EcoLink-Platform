@@ -15,7 +15,8 @@ use Illuminate\Support\Facades\DB;
  * Textos en español con `{variables}` limitadas a códigos o números del
  * elemento, nombres de organizaciones, nombres de residuos y de tratamientos
  * (Clarification 16) y etiquetas cerradas (FR-002): nunca nombres de
- * personas, notas, motivos, sedes ni placas.
+ * personas, notas, motivos, sedes ni placas. Excepción explícita de la spec
+ * 027 (US8): el aviso de ocupación nombra la sede propia del destinatario.
  *
  * Spec 023 (T002, T004; research R1, R2, R5; FR-006, FR-009): además
  * siembra las VARIABLES expuestas de cada aviso (nombre, descripción y
@@ -108,6 +109,10 @@ class NotificationEventSeeder extends Seeder
             'Corrección de certificado pedida', 'Le pidieron corregir el certificado {certificate_code}.'],
         'certificate.correction_answered' => ['Corrección de certificado respondida', 'certificates', 'certificates.manage', 'CERTIFICATE',
             'Corrección de certificado respondida', '{gestor} respondió la corrección del certificado {certificate_code}.'],
+        // Spec 027 (research R6, FR-021, US8): un espacio de almacenamiento
+        // pasó a amarillo o a rojo. Solo bandeja; sin datos de generadores.
+        'storage.space_level_reached' => ['Espacio de almacenamiento en alerta', 'storage', 'storage_inventory.operate', 'STORAGE_SPACE',
+            'Espacio de almacenamiento en {level}', 'El espacio {space_name} ({area_name}, {floor_name}, sede {branch_name}) llegó al {percent} % de su capacidad.'],
     ];
 
     /**
@@ -138,6 +143,15 @@ class NotificationEventSeeder extends Seeder
         'organization' => ['Razón social de la organización que se vinculó', 'Gestión Ambiental S.A.S.'],
         'capacity' => ['Papel en el recorrido: "conductor" o "auxiliar"', 'conductor'],
         'role' => ['Papel de la organización vinculada: "Gestor" o "Subgestor"', 'Gestor'],
+        // Spec 027 (US8, FR-021): el aviso de ocupación. `branch_name` es una
+        // excepción explícita de la US8 a la regla "sin sedes": el aviso solo
+        // lo recibe la organización dueña de la sede.
+        'space_name' => ['Nombre del espacio de almacenamiento', 'A1'],
+        'area_name' => ['Nombre del área de almacenamiento', 'Bodega A'],
+        'floor_name' => ['Nombre del piso de almacenamiento', 'Piso 1'],
+        'branch_name' => ['Nombre de la sede (propia) del espacio', 'Planta Mosquera'],
+        'level' => ['Nivel de ocupación alcanzado: "amarillo" o "rojo"', 'amarillo'],
+        'percent' => ['Porcentaje de ocupación del espacio', '75.00'],
     ];
 
     /**
@@ -189,6 +203,8 @@ class NotificationEventSeeder extends Seeder
         'certificate.available' => [['certificate_code', 'gestor'], self::ORG],
         'certificate.correction_requested' => [['certificate_code', 'gestor'], self::ORG],
         'certificate.correction_answered' => [['certificate_code', 'gestor'], self::ORG],
+        // Spec 027 (R6): a OPERACIONES y ADMINISTRADOR de la dueña de la sede (`storage_inventory.operate`).
+        'storage.space_level_reached' => [['space_name', 'area_name', 'floor_name', 'branch_name', 'level', 'percent'], self::ORG],
     ];
 
     /** Spec 023 (Clarification 6; decisión del usuario 2026-11-26: de recepción solo `reception.scheduled`): críticos al crear el aviso. */

@@ -26,9 +26,12 @@ import type {
   TreatmentRef,
 } from 'app/features/admin/treatmentExecutionsTypes'
 import { useRequireAuth } from 'app/provider/auth'
+import { listLotStoragePlacements } from 'app/features/admin/storageInventoryApi'
+import type { TreatmentStorageSource } from 'app/features/admin/storageInventoryTypes'
 import { formatDate, todayInBogota } from '../certificates/certificateFormat'
-import { formatKg, toNumber } from '../unload-receptions/receptionFormat'
+import { DECIMAL_INPUT_PROPS, formatKg, kgInputValue, parseDecimalInput, toNumber } from '../unload-receptions/receptionFormat'
 import { BalanceClosuresDialog } from './BalanceClosuresDialog'
+import { StorageSourcesDialog, type StoragePlacementSource, type StorageSourcesLot } from './StorageSourcesDialog'
 import { CloseBalanceDialog } from './CloseBalanceDialog'
 import { ALL, DateFilter, FilterSelect, filterItems, idOrUndefined, mergeOptions } from './TreatmentFilterControls'
 import {
@@ -44,12 +47,14 @@ import {
   NO_COMMON_BRANCH_MESSAGE,
   commonEligibleBranches,
   isCompatibleLine,
+  quantityError,
   serviceRequestHref,
   treatmentExecutionHref,
   treatmentPendingUrl,
 } from './treatmentFormat'
 
 const NOT_FOUND_MESSAGE = 'No se encontraron los pendientes o no tiene acceso a ellos.'
+const PLACEMENTS_LOAD_ERROR = 'No se pudieron cargar las ubicaciones. Cierre e intente de nuevo.'
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, espere un momento.'
 
 function errorText(error: unknown, fallback: string): string {
@@ -104,6 +109,12 @@ function differenceText(value: string): string {
  * residuo sin distribución no cierra (Clarification 17).
  * Sin frame de Figma: mismo lenguaje de tabla que la distribución de pesos.
  */
+/** Spec 027 (T021): ubicaciones vigentes del residuo recibido (`GET received-lots/{uuid}/storage-placements`). */
+async function placementsOf(line: TreatmentPendingLine): Promise<StoragePlacementSource[]> {
+  const rows = await listLotStoragePlacements(line.lot_uuid)
+  return rows.map(({ placement_uuid, space, quantity_kg, quantity_l }) => ({ placement_uuid, space, quantity_kg, quantity_l }))
+}
+
 export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }: { initialFilters?: TreatmentPendingFilters; initialPage?: number } = {}) {
   const { isAuthorized, user } = useRequireAuth('treatments.executions.read')
   const router = useRouter()
@@ -125,6 +136,11 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
   const [notice, setNotice] = useState<string | null>(null)
   const [isWorking, setIsWorking] = useState(false)
   const [closing, setClosing] = useState<TreatmentPendingLine | null>(null)
+  // Spec 027 (Clarification 22): cantidad por residuo al crear (vacío = todo su saldo).
+  const [quantities, setQuantities] = useState<Record<string, string>>({})
+  const [quantityErrors, setQuantityErrors] = useState<Record<string, string>>({})
+  // Spec 027 (FR-011): paso "¿De qué espacio sale?" (`base` = fuentes ya indicadas).
+  const [sources, setSources] = useState<{ lots: StorageSourcesLot[]; base: TreatmentStorageSource[]; quantities: Array<{ lot_uuid: string; quantity_kg: number }> } | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
   // Spec 028 (Clarification 22): cierres del lote con sus evidencias.
   const [closuresOf, setClosuresOf] = useState<{ lot_uuid: string; name: string } | null>(null)
@@ -156,6 +172,8 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
 
   const clearSelection = useCallback(() => {
     setSelected([])
+    setQuantities({})
+    setQuantityErrors({})
     setSelectionWarning(null)
     setCreateError(null)
   }, [])
@@ -189,7 +207,53 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
     setSelected((previous) => [...previous, line])
   }
 
+  /** Cantidad a tratar escrita de un residuo, o su saldo disponible si no se cambió. */
+  function quantityOf(line: TreatmentPendingLine): number {
+    const raw = quantities[line.lot_uuid]
+    const parsed = raw === undefined || raw.trim() === '' ? null : parseDecimalInput(raw)
+    return parsed ?? toNumber(line.available_kg) ?? 0
+  }
+
   async function create() {
+    const first = selected[0]
+    if (!first || !branchId) return
+    // Clarification 22: cada residuo con su cantidad (≤ lo que admite); solo viajan las cambiadas.
+    const errors: Record<string, string> = {}
+    for (const line of selected) {
+      const raw = quantities[line.lot_uuid] ?? ''
+      const problem = quantityError(raw, line.available_kg) ?? (raw.trim() !== '' && parseDecimalInput(raw) === 0 ? 'La cantidad debe ser mayor que 0.' : null)
+      if (problem) errors[line.lot_uuid] = problem
+    }
+    setQuantityErrors(errors)
+    if (Object.keys(errors).length > 0) return
+    const changed = selected
+      .map((line) => ({ lot_uuid: line.lot_uuid, quantity_kg: quantityOf(line) }))
+      .filter((entry, index) => Math.abs(entry.quantity_kg - (toNumber(selected[index].available_kg) ?? 0)) > 1e-9)
+
+    // FR-011: con algo almacenado, primero "¿De qué espacio sale?".
+    const storedLines = selected.filter((line) => (toNumber(line.stored_kg) ?? 0) > 0)
+    if (storedLines.length > 0) {
+      setCreateError(null)
+      setSources({
+        lots: storedLines.map((line) => ({ lot_uuid: line.lot_uuid, label: lotName(line), maxKg: quantityOf(line), placements: null })),
+        base: [],
+        quantities: changed,
+      })
+      // Hallazgo del /code-review: un error al cargar (403, 404, red) no es "sin
+      // ubicaciones" (mandaría `storage_sources: []`): se marca y bloquea Confirmar.
+      const update = (lotUuid: string, patch: Partial<StorageSourcesLot>) =>
+        setSources((current) => (current ? { ...current, lots: current.lots.map((lot) => (lot.lot_uuid === lotUuid ? { ...lot, ...patch } : lot)) } : current))
+      for (const line of storedLines) {
+        placementsOf(line)
+          .then((placements) => update(line.lot_uuid, { placements }))
+          .catch(() => update(line.lot_uuid, { placements: [], loadError: PLACEMENTS_LOAD_ERROR }))
+      }
+      return
+    }
+    await submitCreate(changed, undefined)
+  }
+
+  async function submitCreate(changed: Array<{ lot_uuid: string; quantity_kg: number }>, storageSources: TreatmentStorageSource[] | undefined) {
     const first = selected[0]
     if (!first || !branchId) return
     setIsWorking(true)
@@ -200,10 +264,28 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
         treatment_id: first.treatment.id,
         lot_uuids: selected.map((line) => line.lot_uuid),
         ...(startedOn ? { started_on: startedOn } : {}),
+        ...(changed.length > 0 ? { quantities: changed } : {}),
+        ...(storageSources !== undefined ? { storage_sources: storageSources } : {}),
       })
       router.push(treatmentExecutionHref(detail.uuid))
     } catch (caught) {
-      setCreateError(errorText(caught, 'No se pudo crear el tratamiento.'))
+      const rejection = treatmentRejectionOf(caught)
+      // El servidor pide las fuentes de un residuo que Pendientes no mostraba como almacenado.
+      // Revisión de seguridad: `lots` trae todos los residuos que faltan; se piden de una vez.
+      const required = rejection?.code === 'STORAGE_SOURCES_REQUIRED' ? (rejection.lots ?? (rejection.lot_uuid && rejection.placements ? [{ lot_uuid: rejection.lot_uuid, placements: rejection.placements }] : [])) : []
+      if (required.length > 0) {
+        setSources({
+          lots: required.map((entry) => {
+            const line = selected.find((candidate) => candidate.lot_uuid === entry.lot_uuid)
+            return { lot_uuid: entry.lot_uuid, label: line ? lotName(line) : 'Residuo', maxKg: line ? quantityOf(line) : undefined, placements: entry.placements }
+          }),
+          base: storageSources ?? [],
+          quantities: changed,
+        })
+      } else {
+        // Con el paso abierto el error se ve dentro del diálogo; si no, en la sección.
+        setCreateError(errorText(caught, 'No se pudo crear el tratamiento.'))
+      }
       setIsWorking(false)
     }
   }
@@ -357,6 +439,48 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
               </Button>
             </div>
           </div>
+          {selected.length > 0 && (
+            <ul className="flex flex-col gap-2" aria-label="Cantidad por residuo">
+              {selected.map((line) => {
+                const inputId = `${ids}-qty-${line.lot_uuid}`
+                const name = lotName(line)
+                const storedKg = toNumber(line.stored_kg) ?? 0
+                const qtyError = quantityErrors[line.lot_uuid]
+                return (
+                  <li key={line.lot_uuid} className="flex flex-col gap-1 sm:flex-row sm:items-end sm:gap-3">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={inputId}>Cantidad a tratar de {name} (kg)</Label>
+                      <Input
+                        id={inputId}
+                        {...DECIMAL_INPUT_PROPS}
+                        className="w-40"
+                        value={quantities[line.lot_uuid] ?? kgInputValue(line.available_kg)}
+                        aria-invalid={qtyError ? true : undefined}
+                        aria-describedby={`${inputId}-hint`}
+                        onChange={(event) => {
+                          const value = event.target.value
+                          setQuantities((previous) => ({ ...previous, [line.lot_uuid]: value }))
+                          setQuantityErrors((previous) => {
+                            const next = { ...previous }
+                            delete next[line.lot_uuid]
+                            return next
+                          })
+                        }}
+                      />
+                    </div>
+                    <p id={`${inputId}-hint`} className={`text-xs ${qtyError ? 'text-destructive' : 'text-muted-foreground'}`}>
+                      {qtyError ?? `Admite hasta ${formatKg(line.available_kg)}.`}
+                      {storedKg > 0 && (
+                        <span className="ml-1 text-foreground">
+                          {`Almacenado: ${formatKg(storedKg)} en ${line.placements_count ?? 1} ${(line.placements_count ?? 1) === 1 ? 'espacio' : 'espacios'}.`}
+                        </span>
+                      )}
+                    </p>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
           {selected.length > 0 && commonBranches.length === 0 && (
             <p role="note" className="text-sm text-amber-700 dark:text-amber-400">
               {NO_COMMON_BRANCH_MESSAGE}
@@ -458,6 +582,10 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
                             </span>
                           )}
                           {!grouped && line.waste?.code && <span className="text-xs text-muted-foreground">{line.waste.code}</span>}
+                          {/* Spec 027 (T021): lo almacenado se indica al crear ("¿De qué espacio sale?"). */}
+                          {(toNumber(line.stored_kg) ?? 0) > 0 && (
+                            <Badge variant="outline">{`Almacenado: ${formatKg(line.stored_kg)}`}</Badge>
+                          )}
                         </span>
                       </TableCell>
                       <TableCell className="text-sm">{line.treatment.name ?? '—'}</TableCell>
@@ -531,6 +659,21 @@ export function TreatmentPendingScreen({ initialFilters = {}, initialPage = 1 }:
       )}
 
       <BalanceClosuresDialog lot={closuresOf} onClose={() => setClosuresOf(null)} />
+
+      <StorageSourcesDialog
+        lots={sources?.lots ?? null}
+        isWorking={isWorking}
+        error={sources ? createError : null}
+        onCancel={() => {
+          setSources(null)
+          setCreateError(null)
+        }}
+        onConfirm={(chosen) => {
+          if (!sources) return
+          const placementsHere = new Set(sources.lots.flatMap((lot) => (lot.placements ?? []).map((placement) => placement.placement_uuid)))
+          void submitCreate(sources.quantities, [...sources.base.filter((source) => !placementsHere.has(source.placement_uuid)), ...chosen])
+        }}
+      />
 
       {canCloseBalance && (
         <CloseBalanceDialog

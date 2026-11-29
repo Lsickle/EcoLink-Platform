@@ -7,9 +7,10 @@ import { AreaNameLabel, HANDLE_ACTIVE_CLASS, HANDLE_CLASS, LeafLabel, OverlapOut
 import { areaBounds, formatMeters, formatQuantity, polygonArea, unitLabel } from './storageGeometry'
 import type { ShapeProps } from './storageEditorTypes'
 
-export function PolygonAreaShape({ area, s, X, selection, editable, overlapping, onTargetDown, onTargetKey }: ShapeProps) {
+export function PolygonAreaShape({ area, s, X, selection, editable, overlapping, onTargetDown, onTargetKey, decorateLeaf }: ShapeProps) {
   const leaf = area.root.type === 'leaf' ? area.root : null
-  const selected = selection?.areaId === area.id
+  const decoration = leaf ? decorateLeaf?.(leaf) : undefined
+  const selected = decoration?.selected ?? selection?.areaId === area.id
   // FR-009 (revisión de seguridad): con residuos la forma no cambia; sin asas, solo se traslada el área.
   const shapeEditable = editable && selected && !leaf?.hasStock
   const b = areaBounds(area)
@@ -24,12 +25,14 @@ export function PolygonAreaShape({ area, s, X, selection, editable, overlapping,
       <polygon
         role="button"
         tabIndex={0}
-        aria-label={`Área ${area.name}, forma libre de ${formatMeters(m2)} m²`}
+        aria-label={`Área ${area.name}, forma libre de ${formatMeters(m2)} m²${decoration?.label ? `, ${decoration.label}` : ''}`}
         aria-pressed={selected}
         points={points}
-        strokeWidth={selected ? 3 : 2}
+        strokeWidth={decoration?.highlighted ? 4 : selected ? 3 : 2}
         strokeLinejoin="round"
-        className={`${selected ? 'fill-sky-200 dark:fill-sky-800' : 'fill-emerald-50 dark:fill-emerald-950'} stroke-primary focus:outline-none focus-visible:stroke-sky-600`}
+        data-space-id={leaf?.spaceId ?? undefined}
+        data-highlighted={decoration?.highlighted || undefined}
+        className={`${decoration?.fillClass ?? (selected ? 'fill-sky-200 dark:fill-sky-800' : 'fill-emerald-50 dark:fill-emerald-950')} ${decoration?.highlighted ? 'stroke-sky-600 dark:stroke-sky-400' : 'stroke-primary'} focus:outline-none focus-visible:stroke-sky-600`}
         style={{ cursor: editable ? 'move' : 'pointer' }}
         onPointerDown={(event) => onTargetDown(event, target)}
         onKeyDown={(event) => onTargetKey(event, target)}
@@ -41,7 +44,7 @@ export function PolygonAreaShape({ area, s, X, selection, editable, overlapping,
         cy={X(cy)}
         w={(b.x2 - b.x1) * s}
         h={(b.y2 - b.y1) * s}
-        lines={[area.name, `${formatMeters(m2)} m²`, leaf ? `${formatQuantity(leaf.capacity)} ${unitLabel(leaf.unit)}` : '']}
+        lines={[area.name, ...(decoration?.lines ?? [`${formatMeters(m2)} m²`, leaf ? `${formatQuantity(leaf.capacity)} ${unitLabel(leaf.unit)}` : ''])]}
       />
       {area.points.map(([x, y], i) => {
         const [x2, y2] = area.points[(i + 1) % area.points.length]

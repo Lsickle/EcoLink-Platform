@@ -103,6 +103,10 @@ class RolePermissionSeeder extends Seeder
         // `WasteQuantityCorrection` exige además la organización responsable
         // de la etapa (o staff).
         'waste_quantities.correct',
+
+        // Spec 027 (research R7): operar el inventario de almacenamiento.
+        // `StorageInventoryPolicy` exige además la organización dueña.
+        'storage_inventory.operate',
     ];
 
     /**
@@ -359,6 +363,10 @@ class RolePermissionSeeder extends Seeder
         // Spec 026 (research R5, FR-012): ve el diseño de áreas de
         // almacenamiento en solo lectura (diseña el ADMINISTRADOR).
         'storage_areas.read',
+
+        // Spec 027 (research R7): opera el inventario de almacenamiento
+        // (ubicar, trasladar, tratar, entregar y mermar).
+        'storage_inventory.operate',
     ];
 
     /**

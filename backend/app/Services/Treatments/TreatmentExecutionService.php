@@ -19,6 +19,7 @@ use App\Services\PdfDocumentRenderer;
 use App\Services\Quantities\WasteQuantityLedger;
 use App\Services\ReceivedLots\GroupCap;
 use App\Services\SecurityEventLogger;
+use App\Services\Storage\StorageTreatmentSources;
 use App\Services\StoredFileWriter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
@@ -148,12 +149,15 @@ class TreatmentExecutionService
         );
 
         return DB::transaction(function () use ($actor, $data, $context) {
+            StorageTreatmentSources::resetReturns();
             $organizationId = (int) $actor->tenant_organization_id;
             $branchTreatment = self::enabledBranchTreatment($organizationId, (int) $data['branch_id'], (int) $data['treatment_id']);
             $lotIds = self::ownedLotIds($organizationId, $data['lot_uuids']);
 
             // B1: solo se bloquean los lotes propios; después del bloqueo se revalida.
             TreatmentBalance::lockForLots($lotIds);
+            // Spec 027 (R3): las áreas de almacenamiento de esos lotes, después de los manejos.
+            StorageTreatmentSources::lockFor($lotIds, null);
             $lots = self::assertAddable($organizationId, $lotIds, $branchTreatment, null);
             self::assertMixing($branchTreatment, $lots);
 
@@ -177,13 +181,25 @@ class TreatmentExecutionService
                 'version' => 1,
             ])->save();
 
-            foreach (self::defaultQuantities($lotIds, null) as $lotId => $quantity) {
+            // Spec 027 (tratar desde el mapa): `quantities` (uuid => kg) fija la cantidad inicial de un lote.
+            $overrides = collect(TreatmentPendingQuery::idsByUuid($organizationId, array_keys($data['quantities'] ?? [])))
+                ->mapWithKeys(fn (int $lotId, string $uuid) => [$lotId => TreatmentBalance::kg($data['quantities'][$uuid])])->all();
+            $quantities = array_replace(self::defaultQuantities($lotIds, null), array_intersect_key($overrides, array_flip($lotIds)));
+
+            foreach ($quantities as $lotId => $quantity) {
                 WasteTreatmentExecutionInput::query()->create([
                     'waste_treatment_execution_id' => $execution->id,
                     'received_lot_id' => $lotId,
                     'quantity_kg' => $quantity,
                 ]);
             }
+
+            if ($overrides !== []) {
+                self::assertWithinGroupCaps($execution);
+            }
+
+            // Spec 027 (FR-011): lo que sale del almacenamiento (`storage_sources`).
+            StorageTreatmentSources::apply($actor, $execution, [], $quantities, array_key_exists('storage_sources', $data) ? (array) $data['storage_sources'] : null, $context);
 
             TreatmentWorkflowService::recordCreation($execution, $actor);
 
@@ -212,14 +228,18 @@ class TreatmentExecutionService
     public static function update(WasteTreatmentExecution $execution, User $actor, array $data, array $context = []): WasteTreatmentExecution
     {
         return DB::transaction(function () use ($execution, $actor, $data, $context) {
+            StorageTreatmentSources::resetReturns();
             $organizationId = (int) $execution->organization_id;
             $addIds = array_values(self::lotIdsByUuid($organizationId, $data['add_lot_uuids'] ?? [], strict: true));
             $removeIds = array_values(self::lotIdsByUuid($organizationId, $data['remove_lot_uuids'] ?? []));
 
-            // Orden global: manejos de los grupos (actuales y nuevos) → tratamiento.
+            // Orden global: manejos de los grupos (actuales y nuevos) → áreas de almacenamiento (spec 027) → tratamiento.
             $preread = WasteTreatmentExecutionInput::query()->where('waste_treatment_execution_id', $execution->id)->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
-            TreatmentBalance::lockForLots(array_values(array_unique([...$preread, ...$addIds])));
+            $lockedLotIds = array_values(array_unique([...$preread, ...$addIds]));
+            TreatmentBalance::lockForLots($lockedLotIds);
+            StorageTreatmentSources::lockFor($lockedLotIds, $execution->id);
             $locked = self::lock($execution, (int) $data['expected_version']);
+            $before = self::inputQuantities($locked);
             $branchTreatment = BranchTreatment::query()->withTrashed()->findOrFail($locked->branch_treatment_id);
 
             $currentLotIds = $locked->inputs()->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
@@ -301,6 +321,9 @@ class TreatmentExecutionService
                     ]);
                 }
             }
+
+            // Spec 027 (FR-011, FR-012a): fuentes de almacenamiento de lo que crece y regresos de lo que baja o se quita.
+            StorageTreatmentSources::apply($actor, $locked, $before, self::inputQuantities($locked), array_key_exists('storage_sources', $data) ? (array) $data['storage_sources'] : null, $context);
 
             $locked->version = $locked->version + 1;
 
@@ -456,7 +479,13 @@ class TreatmentExecutionService
     public static function cancel(WasteTreatmentExecution $execution, User $actor, int $expectedVersion, string $reason, array $context = []): WasteTreatmentExecution
     {
         return DB::transaction(function () use ($execution, $actor, $expectedVersion, $reason, $context) {
+            StorageTreatmentSources::resetReturns();
+            // Spec 027 (R3, FR-012a): manejos → áreas de almacenamiento → tratamiento, para los regresos.
+            $lotIds = WasteTreatmentExecutionInput::query()->where('waste_treatment_execution_id', $execution->id)->pluck('received_lot_id')->map(fn ($id) => (int) $id)->all();
+            TreatmentBalance::lockForLots($lotIds);
+            StorageTreatmentSources::lockFor($lotIds, $execution->id);
             $locked = self::lock($execution, $expectedVersion);
+            $before = self::inputQuantities($locked);
             $reason = trim($reason);
 
             $cancelled = TreatmentWorkflowService::transition($locked, $actor, TreatmentExecutionStatus::CANCELLED, [
@@ -465,6 +494,9 @@ class TreatmentExecutionService
                 'cancellation_reason' => $reason,
                 'version' => $locked->version + 1,
             ], $reason);
+
+            // Spec 027 (FR-012a, Clarification 15): lo que salió del almacenamiento regresa.
+            StorageTreatmentSources::apply($actor, $cancelled, $before, [], [], $context);
 
             SecurityEventLogger::log($context, 'TREATMENT_EXECUTION_CANCELLED', 'SUCCESS', 'Tratamiento anulado.', $actor, [
                 'treatment_execution_id' => $cancelled->id,
@@ -882,6 +914,17 @@ class TreatmentExecutionService
     public static function receivedOn(object $line): ?string
     {
         return $line->weighed_at === null ? null : Carbon::parse($line->weighed_at)->setTimezone(PdfDocumentRenderer::DISPLAY_TIMEZONE)->toDateString();
+    }
+
+    /**
+     * Spec 027: lote => kg de las entradas del tratamiento.
+     *
+     * @return array<int, string>
+     */
+    private static function inputQuantities(WasteTreatmentExecution $execution): array
+    {
+        return WasteTreatmentExecutionInput::query()->where('waste_treatment_execution_id', $execution->id)->pluck('quantity_kg', 'received_lot_id')
+            ->mapWithKeys(fn ($kg, $lotId) => [(int) $lotId => TreatmentBalance::kg($kg)])->all();
     }
 
     /** Bloquea y verifica estado y versión. */

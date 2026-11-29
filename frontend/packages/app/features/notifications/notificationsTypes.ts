@@ -11,6 +11,8 @@ export type NotificationCategory =
   | 'weight_distribution'
   | 'certificates'
   | 'reception'
+  /** Spec 027 (contracts §5): ocupación de los espacios de almacenamiento. */
+  | 'storage'
 
 /** Etiquetas en español de cada módulo para la campana y el filtro de la página. */
 export const NOTIFICATION_CATEGORY_LABEL: Record<NotificationCategory, string> = {
@@ -22,6 +24,7 @@ export const NOTIFICATION_CATEGORY_LABEL: Record<NotificationCategory, string> =
   weight_distribution: 'Distribución de pesos',
   certificates: 'Certificados',
   reception: 'Recepción',
+  storage: 'Almacenamiento',
 }
 
 /** Un módulo que el cliente aún no conozca se muestra con su código. */

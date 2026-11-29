@@ -13,14 +13,14 @@ beforeEach(function () {
 
 const NT23_LIST = '/api/admin/notification-events';
 
-test('spec 023 FR-001: lista los 36 avisos ordenados por módulo con estado, criticidad, destinatarios y último cambio', function () {
+test('spec 023 FR-001: lista los 37 avisos (36 + el de ocupación de la spec 027) ordenados por módulo con estado, criticidad, destinatarios y último cambio', function () {
     $logistics = Role::query()->where('code', 'LOGÍSTICA')->firstOrFail();
     $this->actingAs($this->staff)->putJson(NT23_LIST.'/weight_distribution.pending', ['expected_version' => 1, 'role_ids' => [$logistics->id]])->assertOk();
 
     $response = $this->actingAs($this->staff)->getJson(NT23_LIST)->assertOk();
     $data = collect($response->json('data'));
 
-    expect($data)->toHaveCount(36)
+    expect($data)->toHaveCount(37)
         ->and($data->pluck('category')->all())->toBe($data->pluck('category')->sort()->values()->all())
         ->and(array_keys($data->first()))->toBe(['code', 'name', 'category', 'is_active', 'criticality', 'recipient_mode', 'permission_code', 'role_count', 'roles', 'updated_at', 'updated_by'])
         ->and($response->json('meta.categories'))->toBe(NotificationEvent::query()->distinct()->orderBy('category')->pluck('category')->all());
@@ -42,8 +42,8 @@ test('spec 023 FR-001: filtra por módulo, estado y criticidad', function () {
         ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?category=certificates')->json('data'))->toHaveCount(4)
         ->and(collect($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=0')->assertOk()->json('data'))->pluck('code')->all())->toBe(['service_request.submitted'])
         ->and(collect($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=false')->assertOk()->json('data'))->pluck('code')->all())->toBe(['service_request.submitted'])
-        ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=1')->json('data'))->toHaveCount(35)
-        ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=true')->json('data'))->toHaveCount(35)
+        ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=1')->json('data'))->toHaveCount(36)
+        ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?active=true')->json('data'))->toHaveCount(36)
         ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?criticality=CRITICAL')->json('data'))->toHaveCount(7)
         ->and($this->actingAs($this->staff)->getJson(NT23_LIST.'?criticality=CRITICAL&category=reception')->json('data'))->toHaveCount(1);
 

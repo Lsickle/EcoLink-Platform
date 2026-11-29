@@ -74,6 +74,9 @@ class WasteQuantityEvent extends Model
 
     public const SOURCE_BACKFILL = 'BACKFILL';
 
+    /** Spec 027 (FR-012, research R4): entrega a otro gestor desde el almacenamiento. */
+    public const SOURCE_STORAGE = 'STORAGE';
+
     protected function casts(): array
     {
         return [

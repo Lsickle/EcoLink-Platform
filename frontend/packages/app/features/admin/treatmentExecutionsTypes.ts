@@ -5,6 +5,7 @@
 //
 // Cantidades en kg como string con 3 decimales (igual que las specs 015, 019,
 // 020 y 021). Fechas de tratamiento como `YYYY-MM-DD`.
+import type { StorageSourcesRequired, TreatmentStorageReturn, TreatmentStorageSource } from './storageInventoryTypes'
 
 /** FR-008 / research R3: estados del motor de workflow (`TREATMENT_EXECUTION`). */
 export type TreatmentExecutionStatusCode = 'PENDING' | 'IN_PROGRESS' | 'FINALIZED' | 'CANCELLED'
@@ -93,6 +94,9 @@ export type TreatmentPendingLot = TreatmentLotFields &
     receiving_branch: TreatmentRef
     /** Sedes activas del gestor con el tratamiento habilitado y vigente: donde se puede tratar. */
     eligible_branches: TreatmentRef[]
+    /** Spec 027 (contracts §3): lo almacenado del residuo y en cuántos espacios. */
+    stored_kg?: string
+    placements_count?: number
   }
 
 /** Nombre de la 025; la fila ahora es un lote. */
@@ -190,7 +194,20 @@ export type CreateTreatmentExecutionParams = {
   /** Spec 028: reemplaza `line_ids`. */
   lot_uuids: string[]
   started_on?: string | null
+  /** Spec 027 (Clarification 22): cantidad por residuo; el que falte entra con todo su saldo. */
+  quantities?: Array<{ lot_uuid: string; quantity_kg: number }>
+  /**
+   * Spec 027 (contracts §3, FR-011): de qué estancias sale (lista plana). Ausente
+   * con un residuo almacenado → 422 `STORAGE_SOURCES_REQUIRED`; `[]` = nada sale de un espacio.
+   */
+  storage_sources?: TreatmentStorageSource[]
 }
+
+/**
+ * Spec 027 (contracts §3): `POST`, `PUT` y `cancel` traen `storage_returns`
+ * junto a `data`; el cliente los adjunta al detalle.
+ */
+export type TreatmentExecutionWriteResult = TreatmentExecutionDetail & { storage_returns?: TreatmentStorageReturn[] }
 
 // ---- §4 Detalle --------------------------------------------------------------
 
@@ -295,6 +312,8 @@ export type UpdateTreatmentExecutionParams = {
   add_lot_uuids?: string[]
   remove_lot_uuids?: string[]
   outputs?: TreatmentOutputInput[]
+  /** Spec 027 (FR-011): fuentes de lo que crece (lista plana). */
+  storage_sources?: TreatmentStorageSource[]
 }
 
 export type FinalizeTreatmentExecutionParams = { expected_version: number; finished_on: string }
@@ -362,6 +381,11 @@ export type TreatmentRejectionCode =
   | 'DISTRIBUTION_REQUIRED'
   /** Spec 028 (Clarification 22): por encima del 5 % del tope del agrupado solo cierra el Administrador. */
   | 'CLOSURE_REQUIRES_ADMIN'
+  /** Spec 027 (contracts §3): el residuo está almacenado y no se indicó de qué espacio sale. */
+  | 'STORAGE_SOURCES_REQUIRED'
+  | 'STORAGE_SOURCES_EXCEEDED'
+  | 'UNKNOWN_PLACEMENT'
+  | 'UNPLACED_EXCEEDED'
 
 export type TreatmentRejection = {
   status: 409 | 422
@@ -375,6 +399,13 @@ export type TreatmentRejection = {
   /** Clarification 22, `CLOSURE_REQUIRES_ADMIN`: lo que se cierra sin Administrador y lo ya cerrado. */
   free_limit_kg?: string
   closed_kg?: string
+  /** Spec 027: `STORAGE_SOURCES_REQUIRED` trae las ubicaciones del residuo. */
+  placements?: StorageSourcesRequired['placements']
+  /** Revisión de seguridad: todos los residuos almacenados que crecen sin fuentes, con sus ubicaciones. */
+  lots?: StorageSourcesRequired[]
+  /** Spec 027: `STORAGE_SOURCES_EXCEEDED` (lo que crece) y `UNPLACED_EXCEEDED` (lo que falta). */
+  increase_kg?: string
+  excess_kg?: string
   /** Errores por campo que vengan junto al código (`errors`). */
   field_errors?: Record<string, string>
 }

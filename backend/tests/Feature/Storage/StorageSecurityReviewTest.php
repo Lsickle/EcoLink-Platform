@@ -6,10 +6,8 @@ use App\Models\StorageArea;
 use App\Models\StorageFloor;
 use App\Policies\StorageLayoutPolicy;
 use App\Services\Storage\StorageLayoutService;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpKernel\Exception\HttpException;
+use Tests\Support\StorageInventoryScenario;
 use Tests\Support\StorageLayoutScenario;
 
 // Spec 026, revisión de seguridad (R4, R5, R7): entradas acotadas antes de
@@ -97,20 +95,14 @@ test('spec 026 R7(b) (seguridad): los DELETE exigen expected_version', function 
     $this->actingAs($this->admin)->deleteJson("/api/admin/storage-areas/{$area['id']}", ['expected_version' => 1])->assertNoContent();
 });
 
-test('spec 026 R7(d) y /code-review 3: el rollback de la migración 000003 se niega si waste_storage_placements tiene estancias de sus espacios', function () {
-    $space = BranchLocation::factory()->storageSpace()->create();
-    // Tabla mínima de la spec 027 (esquema-bd), solo para este test: el rollback la consulta directo, sin el binding.
-    Schema::create('waste_storage_placements', function (Blueprint $table) {
-        $table->id();
-        $table->foreignId('branch_location_id');
-        $table->string('placement_status', 30)->default('STORED');
-        $table->timestampTz('deleted_at')->nullable();
-    });
-    DB::table('waste_storage_placements')->insert(['branch_location_id' => $space->id]);
+// Spec 027 (T002, research R4): la tabla real es `storage_placements`; el test usa el inventario real.
+test('spec 026 R7(d) y /code-review 3 (spec 027 R4): el rollback de la migración 000003 se niega si storage_placements tiene residuos en sus espacios', function () {
+    $s = StorageInventoryScenario::make($this);
+    $s->stock($s->lot, $s->spaceA, '10.000');
     $migration = require database_path('migrations/2026_11_30_000003_add_storage_space_columns_to_branch_locations_table.php');
 
     expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'residuos');
-    expect(BranchLocation::query()->find($space->id))->not->toBeNull();
+    expect(BranchLocation::query()->find($s->spaceA->id))->not->toBeNull();
 });
 
 test('spec 026 /code-review 4: deleteArea devuelve los espacios que borró bajo el bloqueo', function () {

@@ -20,7 +20,24 @@ import { OrganizationSearchSelect } from '../OrganizationSearchSelect'
 
 const LINK_CLASS = 'font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-400'
 
-export function StorageBranchesScreen() {
+/** `design` = editor de áreas (spec 026); `inventory` = inventario (spec 027). */
+export type StorageBranchesTarget = 'design' | 'inventory'
+
+const TARGETS: Record<StorageBranchesTarget, { title: string; intro: string; path: string }> = {
+  design: {
+    title: 'Áreas de almacenamiento por sede',
+    intro: 'Elige una sede para ver o diseñar sus pisos, áreas y espacios de almacenamiento.',
+    path: 'storage',
+  },
+  inventory: {
+    title: 'Inventario de almacenamiento por sede',
+    intro: 'Elige una sede para ver qué residuos hay en cada espacio, ubicar lo recibido, trasladarlo o sacarlo.',
+    path: 'storage-inventory',
+  },
+}
+
+export function StorageBranchesScreen({ target: screenTarget = 'design' }: { target?: StorageBranchesTarget } = {}) {
+  const copy = TARGETS[screenTarget]
   const { isAuthorized, user } = useRequireAuth('storage_areas.read')
   const isStaff = Boolean(user?.is_platform_staff)
   const ownOrganizationEligible = hasStorageAreas(user?.organization_business_roles)
@@ -61,8 +78,8 @@ export function StorageBranchesScreen() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Áreas de almacenamiento por sede</CardTitle>
-        <p className="text-sm text-muted-foreground">Elige una sede para ver o diseñar sus pisos, áreas y espacios de almacenamiento.</p>
+        <CardTitle className="text-base">{copy.title}</CardTitle>
+        <p className="text-sm text-muted-foreground">{copy.intro}</p>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {isStaff && (
@@ -113,7 +130,7 @@ export function StorageBranchesScreen() {
               {branches.map((item) => (
                 <TableRow key={item.id}>
                   <TableCell>
-                    <Link href={`/admin/branches/${item.id}/storage`} className={LINK_CLASS}>
+                    <Link href={`/admin/branches/${item.id}/${copy.path}`} className={LINK_CLASS}>
                       {item.name}
                     </Link>
                   </TableCell>

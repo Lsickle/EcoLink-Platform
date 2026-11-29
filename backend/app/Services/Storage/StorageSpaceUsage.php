@@ -9,9 +9,9 @@ namespace App\Services\Storage;
  * no se divide, no se une, no se achica, no cambia de unidad, no baja su
  * capacidad por debajo de lo almacenado y no se elimina.
  *
- * En esta spec no hay inventario y se registra {@see EmptyStorageSpaceUsage}.
- * La spec 027 la reemplaza leyendo `waste_storage_placements` (estancias
- * STORED) y debe cumplir `StorageSpaceUsageContractTest`.
+ * En la spec 026 se registraba {@see EmptyStorageSpaceUsage}. Desde la spec
+ * 027 se registra {@see PlacementStorageSpaceUsage}, que lee
+ * `storage_placements` y cumple `StorageSpaceUsageContractTest`.
  *
  * Contrato de bloqueo para la spec 027 (revisión de seguridad 026 R2): todo
  * ingreso, traslado o cambio de capacidad de un espacio toma
@@ -35,4 +35,15 @@ interface StorageSpaceUsage
 
     /** Cantidad almacenada en la unidad del espacio, decimal con 3 cifras ("0.000" si está vacío). */
     public function storedQuantity(int $locationId): string;
+
+    /**
+     * Spec 027 (revisión de seguridad M1(a)): de los ids pedidos, los que
+     * tienen residuo salido hacia un tratamiento sin finalizar que puede
+     * regresar (anular, bajar la cantidad o quitar el residuo). Esos espacios
+     * no cambian de unidad.
+     *
+     * @param  list<int>  $locationIds
+     * @return list<int>
+     */
+    public function withPendingReturns(array $locationIds): array;
 }

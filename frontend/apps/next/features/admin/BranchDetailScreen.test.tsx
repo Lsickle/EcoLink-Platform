@@ -792,6 +792,8 @@ describe('BranchDetailScreen', () => {
         await screen.findByText('Planta Norte')
 
         expect(screen.getByRole('link', { name: 'Áreas de almacenamiento' })).toHaveAttribute('href', '/admin/branches/10/storage')
+        // Spec 027 (T018): el inventario, junto al diseño.
+        expect(screen.getByRole('link', { name: 'Inventario' })).toHaveAttribute('href', '/admin/branches/10/storage-inventory')
         unmount()
       }
     })
@@ -802,6 +804,7 @@ describe('BranchDetailScreen', () => {
       const first = render(<BranchDetailScreen branchId={10} />)
       await screen.findByText('Planta Norte')
       expect(screen.queryByRole('link', { name: 'Áreas de almacenamiento' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Inventario' })).not.toBeInTheDocument()
       first.unmount()
 
       withPermissions([])

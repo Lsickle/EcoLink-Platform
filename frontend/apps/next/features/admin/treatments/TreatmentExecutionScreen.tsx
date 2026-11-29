@@ -58,6 +58,9 @@ import {
   type OutputFieldErrors,
 } from './OutputsEditor'
 import { ReasonDialog } from './ReasonDialog'
+import { StorageSourcesDialog, storageReturnsText, type StorageSourcesLot } from './StorageSourcesDialog'
+import type { TreatmentStorageSource } from 'app/features/admin/storageInventoryTypes'
+import type { TreatmentExecutionWriteResult } from 'app/features/admin/treatmentExecutionsTypes'
 import {
   LINK_CLASS,
   METHOD_MAX,
@@ -165,6 +168,9 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
   const [outputErrors, setOutputErrors] = useState<Record<number, OutputFieldErrors>>({})
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  // Spec 027 (FR-011): "¿De qué espacio sale?" cuando el servidor pide las fuentes de un residuo almacenado.
+  const [sourcesPrompt, setSourcesPrompt] = useState<{ lots: StorageSourcesLot[]; retry: (sources: TreatmentStorageSource[]) => Promise<void> } | null>(null)
+  const [sourcesError, setSourcesError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [isWorking, setIsWorking] = useState(false)
   const [evidenceError, setEvidenceError] = useState<string | null>(null)
@@ -316,7 +322,47 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
     return handled
   }
 
-  async function save() {
+  /** Spec 027 (FR-012a): el aviso de éxito con lo que regresó al almacenamiento. */
+  function withReturns(message: string, result: TreatmentExecutionWriteResult): string {
+    const returned = storageReturnsText(result.storage_returns)
+    return returned ? `${message} ${returned}` : message
+  }
+
+  /**
+   * Spec 027 (FR-011): si el servidor pide de qué espacio sale un residuo
+   * almacenado, abre el paso y reintenta el mismo cambio con `storage_sources`.
+   * `true` si lo manejó.
+   */
+  function promptSources(error: unknown, maxKgOf: (lotUuid: string) => number | undefined, retry: (sources: TreatmentStorageSource[]) => Promise<void>): boolean {
+    const rejection = treatmentRejectionOf(error)
+    if (rejection?.code !== 'STORAGE_SOURCES_REQUIRED') return false
+    // Revisión de seguridad: `lots` trae todos los residuos que crecen sin fuentes.
+    const required = rejection.lots ?? (rejection.lot_uuid && rejection.placements ? [{ lot_uuid: rejection.lot_uuid, placements: rejection.placements }] : [])
+    if (required.length === 0) return false
+    const labelOf = (lotUuid: string) => {
+      const input = current.inputs.find((candidate) => candidate.lot_uuid === lotUuid)
+      const candidate = candidates?.find((line) => line.lot_uuid === lotUuid)
+      return input ? lotName(input) : candidate ? lotName(candidate) : 'Residuo'
+    }
+    setSourcesError(null)
+    setSourcesPrompt({
+      lots: required.map((entry) => ({ lot_uuid: entry.lot_uuid, label: labelOf(entry.lot_uuid), maxKg: maxKgOf(entry.lot_uuid), placements: entry.placements })),
+      retry,
+    })
+    return true
+  }
+
+  /** Error del reintento con fuentes: 409/`NOT_EDITABLE` recargan el detalle y lo dicen en el diálogo. */
+  function promptErrorText(error: unknown): string {
+    const rejection = treatmentRejectionOf(error)
+    if (rejection && RELOAD_CODES.includes(rejection.code)) {
+      void load()
+      return rejection.code === 'EXECUTION_CHANGED' ? CHANGED_MESSAGE : NOT_EDITABLE_MESSAGE
+    }
+    return errorText(error)
+  }
+
+  async function save(storageSources?: TreatmentStorageSource[]) {
     const inputs = current.inputs.map((input) => ({ lot_uuid: input.lot_uuid, quantity_kg: parseDecimalInput(quantities[input.lot_uuid] ?? '') }))
     const params: UpdateTreatmentExecutionParams = {
       expected_version: current.version,
@@ -325,14 +371,30 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
       observations: nullable(form.observations),
       inputs,
       outputs: outputPayload(outputs),
+      ...(storageSources !== undefined ? { storage_sources: storageSources } : {}),
     }
     setIsWorking(true)
     setActionError(null)
     setNotice(null)
     try {
-      show(await updateTreatmentExecution(uuid, params))
-      setNotice('Cambios guardados.')
+      const result = await updateTreatmentExecution(uuid, params)
+      setSourcesPrompt(null)
+      show(result)
+      setNotice(withReturns('Cambios guardados.', result))
     } catch (error) {
+      // Lo que crece = cantidad nueva − la guardada.
+      const increase = (lotUuid: string) => {
+        const next = inputs.find((input) => input.lot_uuid === lotUuid)?.quantity_kg
+        const before = toNumber(current.inputs.find((input) => input.lot_uuid === lotUuid)?.quantity_kg) ?? 0
+        return next !== null && next !== undefined ? Math.max(0, next - before) : undefined
+      }
+      if (promptSources(error, increase, (sources) => save(sources))) return
+      // Hallazgo del /code-review: el reintento viene del diálogo (trae fuentes);
+      // su error se muestra ahí y no en la página detrás del modal.
+      if (storageSources !== undefined) {
+        setSourcesError(promptErrorText(error))
+        return
+      }
       const rejection = treatmentRejectionOf(error)
       const handledByField = handleCommonError(error, inputs.map((input) => input.lot_uuid))
       if (!(rejection && RELOAD_CODES.includes(rejection.code))) setActionError(handledByField ? INVALID_DATA_MESSAGE : errorText(error))
@@ -341,17 +403,29 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
     }
   }
 
-  async function changeLines(params: Pick<UpdateTreatmentExecutionParams, 'add_lot_uuids' | 'remove_lot_uuids'>, successNotice: string) {
+  async function changeLines(
+    params: Pick<UpdateTreatmentExecutionParams, 'add_lot_uuids' | 'remove_lot_uuids' | 'storage_sources'>,
+    successNotice: string
+  ) {
     setIsWorking(true)
     setActionError(null)
     setAddError(null)
     setNotice(null)
     try {
-      show(await updateTreatmentExecution(uuid, { expected_version: current.version, ...params }))
+      const result = await updateTreatmentExecution(uuid, { expected_version: current.version, ...params })
+      setSourcesPrompt(null)
+      show(result)
       setAdding(false)
       setToAdd([])
-      setNotice(successNotice)
+      setNotice(withReturns(successNotice, result))
     } catch (error) {
+      // Al agregar, el residuo entra con todo su saldo (028): lo que crece es lo disponible.
+      const available = (lotUuid: string) => toNumber(candidates?.find((line) => line.lot_uuid === lotUuid)?.available_kg) ?? undefined
+      if (params.add_lot_uuids && promptSources(error, available, (sources) => changeLines({ ...params, storage_sources: sources }, successNotice))) return
+      if (params.storage_sources !== undefined) {
+        setSourcesError(promptErrorText(error))
+        return
+      }
       if (!handleCommonError(error, null)) {
         const message = errorText(error)
         if (params.add_lot_uuids) setAddError(message)
@@ -470,9 +544,10 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
     setIsWorking(true)
     setCancelError(null)
     try {
-      show(await cancelTreatmentExecution(uuid, { expected_version: current.version, reason }))
+      const result = await cancelTreatmentExecution(uuid, { expected_version: current.version, reason })
+      show(result)
       setCancelling(false)
-      setNotice('Tratamiento anulado.')
+      setNotice(withReturns('Tratamiento anulado.', result))
     } catch (error) {
       const rejection = treatmentRejectionOf(error)
       if (rejection && RELOAD_CODES.includes(rejection.code)) handleCommonError(error, null)
@@ -912,6 +987,16 @@ export function TreatmentExecutionScreen({ uuid }: { uuid: string }) {
         </AlertDialog>
       )}
 
+      <StorageSourcesDialog
+        lots={sourcesPrompt?.lots ?? null}
+        isWorking={isWorking}
+        error={sourcesError}
+        onCancel={() => {
+          setSourcesPrompt(null)
+          setSourcesError(null)
+        }}
+        onConfirm={(sources) => void sourcesPrompt?.retry(sources)}
+      />
       {canCancel && (
         <ReasonDialog
           open={cancelling}

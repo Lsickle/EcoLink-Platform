@@ -507,4 +507,124 @@ describe('TreatmentExecutionScreen', () => {
     render(<TreatmentExecutionScreen uuid="trt-x" />)
     expect(await screen.findByRole('alert')).toHaveTextContent('No se encontró el tratamiento o no tiene acceso a él.')
   })
+
+  describe('spec 027 T021: almacenamiento', () => {
+    const returns = [
+      { space: { id: 5, name: 'Bodega A' }, quantity_kg: '200.000', quantity_l: null, to_unplaced: false },
+      { space: { id: 6, name: 'Tanque' }, quantity_kg: '50.000', quantity_l: '45.000', to_unplaced: true },
+    ]
+
+    test('spec 027 FR-012a al anular se informa lo que regresó al almacenamiento', async () => {
+      cancelMock.mockResolvedValue({
+        ...executionDetail({ status: { code: 'CANCELLED', name: 'Anulado' }, cancellation_reason: 'Duplicado', version: 3 }),
+        storage_returns: returns,
+      })
+      await renderScreen()
+      fireEvent.click(screen.getByRole('button', { name: 'Anular…' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Anular el tratamiento' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: /Motivo/ }), { target: { value: 'Duplicado' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Anular' }))
+      expect(await screen.findByText('Tratamiento anulado. Regresó al almacenamiento: 200 kg a Bodega A; 50 kg a Por ubicar (no cabía en Tanque).')).toBeInTheDocument()
+    })
+
+    test('spec 027 FR-012a al bajar una cantidad se informa lo que regresó', async () => {
+      updateMock.mockResolvedValue({ ...executionDetail({ version: 3 }), storage_returns: [returns[0]] })
+      await renderScreen()
+      fireEvent.change(quantityInput('Aceite usado'), { target: { value: '600' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+      expect(await screen.findByText('Cambios guardados. Regresó al almacenamiento: 200 kg a Bodega A.')).toBeInTheDocument()
+    })
+
+    test('spec 027 FR-011 con lots pide todos los residuos que crecen de una vez', async () => {
+      updateMock
+        .mockRejectedValueOnce(
+          new ApiValidationError('x', { storage_sources: ['Indique.'] }, {
+            code: 'STORAGE_SOURCES_REQUIRED',
+            lot_uuid: 'lot-11',
+            placements: [{ placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, quantity_kg: '150.000', quantity_l: null }],
+            lots: [
+              { lot_uuid: 'lot-11', placements: [{ placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, quantity_kg: '150.000', quantity_l: null }] },
+              { lot_uuid: 'lot-12', placements: [{ placement_uuid: 'p-2', space: { id: 6, name: 'Patio' }, quantity_kg: '10.000', quantity_l: null }] },
+            ],
+          })
+        )
+        .mockResolvedValueOnce(executionDetail({ version: 3 }))
+      await renderScreen()
+      fireEvent.change(quantityInput('Aceite usado'), { target: { value: '900' } })
+      fireEvent.change(quantityInput('Trapos contaminados'), { target: { value: '20' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      expect(within(dialog).getByLabelText('Sale de Bodega A (kg)')).toHaveValue('100')
+      expect(within(dialog).getByLabelText('Sale de Patio (kg)')).toHaveValue('10')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(2))
+      expect(updateMock.mock.calls[1][1].storage_sources).toEqual([
+        { placement_uuid: 'p-1', quantity_kg: 100 },
+        { placement_uuid: 'p-2', quantity_kg: 10 },
+      ])
+    })
+
+    test('spec 027 FR-011 US6-1 al aumentar un residuo almacenado pide de qué espacio sale y reenvía con storage_sources', async () => {
+      updateMock
+        .mockRejectedValueOnce(
+          new ApiValidationError('x', { storage_sources: ['Indique de qué espacio sale.'] }, {
+            code: 'STORAGE_SOURCES_REQUIRED',
+            lot_uuid: 'lot-11',
+            placements: [{ placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, quantity_kg: '150.000', quantity_l: null }],
+          })
+        )
+        .mockResolvedValueOnce(executionDetail({ version: 3 }))
+      await renderScreen()
+      fireEvent.change(quantityInput('Aceite usado'), { target: { value: '900' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      // Crece 100 kg (de 800 a 900): se precarga hasta 100.
+      expect(within(dialog).getByLabelText('Sale de Bodega A (kg)')).toHaveValue('100')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(2))
+      expect(updateMock.mock.calls[1][1]).toMatchObject({
+        expected_version: 2,
+        inputs: [
+          { lot_uuid: 'lot-11', quantity_kg: 900 },
+          { lot_uuid: 'lot-12', quantity_kg: null },
+        ],
+        storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 100 }],
+      })
+      expect(await screen.findByText('Cambios guardados.')).toBeInTheDocument()
+    })
+  })
+
+  describe('hallazgos del /code-review (spec 027)', () => {
+    const required = () =>
+      new ApiValidationError('x', { storage_sources: ['Indique.'] }, {
+        code: 'STORAGE_SOURCES_REQUIRED',
+        lot_uuid: 'lot-11',
+        placements: [{ placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, quantity_kg: '150.000', quantity_l: null }],
+      })
+
+    async function openPrompt() {
+      await renderScreen()
+      fireEvent.change(quantityInput('Aceite usado'), { target: { value: '900' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+      return screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+    }
+
+    test('un 422 al reintentar desde "¿De qué espacio sale?" se ve dentro del diálogo', async () => {
+      updateMock
+        .mockRejectedValueOnce(required())
+        .mockRejectedValueOnce(new ApiValidationError('x', { storage_sources: ['En Bodega A solo hay 100 kg de ese residuo.'] }, { code: 'QUANTITY_EXCEEDS_STORED', stored_kg: '100.000' }))
+      const dialog = await openPrompt()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      expect(await within(dialog).findByText('En Bodega A solo hay 100 kg de ese residuo.')).toBeInTheDocument()
+    })
+
+    test('un 409 al reintentar desde "¿De qué espacio sale?" se ve dentro del diálogo', async () => {
+      updateMock.mockRejectedValueOnce(required()).mockRejectedValueOnce(new ConflictError('Cambió.', { code: 'EXECUTION_CHANGED' }))
+      const dialog = await openPrompt()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      expect(await within(dialog).findByText(/Otra persona cambió el tratamiento/)).toBeInTheDocument()
+    })
+  })
 })

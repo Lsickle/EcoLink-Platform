@@ -106,7 +106,8 @@ final class ReceptionGroupHandlingService
     /**
      * FR-003: por qué no se puede cambiar el modo (algún lote del grupo con
      * entradas de tratamiento —también de uno anulado, que conserva sus
-     * filas—, cierres de saldo o compromisos de certificado), o null.
+     * filas—, cierres de saldo, compromisos de certificado o, desde la spec
+     * 027, almacenamiento), o null.
      */
     public static function lockedReason(ReceptionGroupHandling $handling): ?string
     {
@@ -116,6 +117,9 @@ final class ReceptionGroupHandlingService
             DB::table('waste_treatment_execution_inputs')->whereIn('received_lot_id', $lots)->exists() => 'El grupo ya tiene tratamientos registrados; ya no se puede cambiar entre Agrupado y Por residuo.',
             DB::table('waste_treatment_balance_closures')->whereIn('received_lot_id', $lots)->exists() => 'El grupo ya tiene saldo cerrado; ya no se puede cambiar entre Agrupado y Por residuo.',
             DB::table('certificate_lot_commitments')->whereIn('received_lot_id', $lots)->exists() => 'El grupo ya tiene kilos certificados; ya no se puede cambiar entre Agrupado y Por residuo.',
+            // Spec 027 (FR-020, Clarification 17): el almacenamiento también cuenta como movimiento.
+            DB::table('storage_movements')->whereIn('received_lot_id', $lots)->exists()
+                || DB::table('storage_placements')->whereIn('received_lot_id', $lots)->where('quantity_kg', '>', 0)->exists() => 'El grupo tiene residuos en el almacenamiento; ya no se puede cambiar entre Agrupado y Por residuo.',
             default => null,
         };
     }

@@ -274,6 +274,10 @@ describe('StorageDesignerScreen (spec 026 T012–T014, T016)', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('El espacio tiene residuos almacenados.')
     expect(alert).toHaveTextContent('Bodega RESPEL')
+    // Spec 027 (revisión M1): también protege el residuo que salió hacia un tratamiento sin finalizar.
+    expect(alert).toHaveTextContent(
+      'Un espacio queda protegido mientras tenga residuos almacenados o residuo que salió hacia un tratamiento sin finalizar (si el tratamiento se anula, regresa a él).'
+    )
     // El borrador queda para corregirlo o descartarlo.
     expect(screen.getByRole('button', { name: 'Descartar cambios' })).toBeEnabled()
   })

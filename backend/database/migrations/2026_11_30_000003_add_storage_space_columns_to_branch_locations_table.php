@@ -54,18 +54,18 @@ return new class extends Migration
 
     /**
      * Revisión de seguridad 026 (R7(d)) y /code-review 3: el rollback borra
-     * los espacios, así que se niega si alguno tiene estancias en
-     * `waste_storage_placements` (spec 027). Consulta la tabla directamente,
-     * sin resolver `StorageSpaceUsage`: si la tabla no existe, no hay stock.
-     * La spec 027 debe mantener esta guarda acorde a su modelo.
+     * los espacios, así que se niega si alguno tiene residuos almacenados.
+     * Spec 027 (research R4): el inventario vive en `storage_placements`
+     * (saldo por residuo recibido y espacio); se consulta la tabla
+     * directamente, sin resolver `StorageSpaceUsage`. Si no existe, no hay
+     * stock.
      */
     public function down(): void
     {
-        if (Schema::hasTable('waste_storage_placements')) {
-            $stocked = DB::table('waste_storage_placements')
+        if (Schema::hasTable('storage_placements')) {
+            $stocked = DB::table('storage_placements')
                 ->whereIn('branch_location_id', DB::table('branch_locations')->select('id')->where('location_type', 'STORAGE'))
-                ->when(Schema::hasColumn('waste_storage_placements', 'placement_status'), fn ($query) => $query->where('placement_status', 'STORED'))
-                ->when(Schema::hasColumn('waste_storage_placements', 'deleted_at'), fn ($query) => $query->whereNull('deleted_at'))
+                ->where(fn ($query) => $query->where('quantity_kg', '>', 0)->orWhere('quantity_l', '>', 0))
                 ->exists();
 
             if ($stocked) {

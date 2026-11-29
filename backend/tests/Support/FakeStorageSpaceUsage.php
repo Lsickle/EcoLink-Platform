@@ -23,4 +23,9 @@ final class FakeStorageSpaceUsage implements StorageSpaceUsage
     {
         return bcadd($this->stored[$locationId] ?? '0', '0', 3);
     }
+
+    public function withPendingReturns(array $locationIds): array
+    {
+        return [];
+    }
 }

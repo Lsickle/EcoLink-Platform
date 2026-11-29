@@ -16,7 +16,7 @@ use App\Services\Geo\NullRouteOptimizer;
 use App\Services\Geo\NullRoutingService;
 use App\Services\Geo\OpenRouteServiceOptimizer;
 use App\Services\Geo\OpenRouteServiceRouting;
-use App\Services\Storage\EmptyStorageSpaceUsage;
+use App\Services\Storage\PlacementStorageSpaceUsage;
 use App\Services\Storage\StorageSpaceUsage;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
@@ -37,7 +37,8 @@ class AppServiceProvider extends ServiceProvider
         $this->registerGeoProviders();
 
         // Spec 026 (research R4): sin inventario todavía; la spec 027 registra la real.
-        $this->app->bind(StorageSpaceUsage::class, EmptyStorageSpaceUsage::class);
+        // Spec 027 (research R4): la ocupación real del inventario (antes, `EmptyStorageSpaceUsage`).
+        $this->app->bind(StorageSpaceUsage::class, PlacementStorageSpaceUsage::class);
     }
 
     /**
@@ -482,6 +483,14 @@ class AppServiceProvider extends ServiceProvider
         // de almacenamiento, 60 por minuto por usuario.
         RateLimiter::for('storage-layout-write', fn (Request $request) => Limit::perMinute(60)
             ->by('storage-layout-write:'.($request->user()?->id ?? $request->ip())));
+
+        // Spec 027 (contracts): movimientos del inventario, como el diseño de la 026.
+        RateLimiter::for('storage-inventory-write', fn (Request $request) => Limit::perMinute(60)
+            ->by('storage-inventory-write:'.($request->user()?->id ?? $request->ip())));
+
+        // Spec 027 (revisión B2): el buscador del inventario.
+        RateLimiter::for('storage-inventory-search', fn (Request $request) => Limit::perMinute(30)
+            ->by('storage-inventory-search:'.($request->user()?->id ?? $request->ip())));
 
         RateLimiter::for('manifest-resend', fn (Request $request) => Limit::perMinute(6)
             ->by('manifest-resend:'.($request->user()?->id ?? $request->ip()))

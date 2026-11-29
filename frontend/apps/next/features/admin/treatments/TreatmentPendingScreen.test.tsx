@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { ApiValidationError, NotFoundError } from 'app/lib/api-client'
+import { ApiValidationError, ForbiddenError, NotFoundError } from 'app/lib/api-client'
 import { TreatmentPendingScreen } from './TreatmentPendingScreen'
 import { treatmentPendingUrl, treatmentPendingUrlState } from './treatmentFormat'
 import { FILTER_OPTIONS, GESTOR_OPTIONS, groupedLot, page, pendingLine } from './treatmentTestFixtures'
@@ -18,6 +18,13 @@ vi.mock('app/features/admin/treatmentExecutionsApi', async (importOriginal) => {
     closeTreatmentBalance: (...args: unknown[]) => closeMock(...args),
     listLotBalanceClosures: (...args: unknown[]) => closuresMock(...args),
   }
+})
+
+// Spec 027 (T021): ubicaciones vigentes del residuo recibido (`GET received-lots/{uuid}/storage-placements`).
+const placementsMock = vi.fn()
+vi.mock('app/features/admin/storageInventoryApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('app/features/admin/storageInventoryApi')>()
+  return { ...actual, listLotStoragePlacements: (...args: unknown[]) => placementsMock(...args) }
 })
 
 const replaceMock = vi.fn()
@@ -487,5 +494,144 @@ describe('filtros de URL de Pendientes (T012)', () => {
     expect(treatmentPendingUrl({ branch_id: 4, generator_organization_id: 9 }, 3)).toBe('/admin/treatments/pending?branch_id=4&generator_organization_id=9&page=3')
     expect(treatmentPendingUrlState({ gestor_organization_id: '21' }).filters).toEqual({ gestor_organization_id: 21 })
     expect(treatmentPendingUrl({})).toBe('/admin/treatments/pending')
+  })
+
+  describe('spec 027 T021: residuos almacenados y cantidad por residuo', () => {
+    beforeEach(() => {
+      createMock.mockReset()
+      pushMock.mockReset()
+      placementsMock.mockReset()
+      useRequireAuthMock.mockReset().mockReturnValue({ isAuthorized: true, user: { id: 1 }, isLoading: false })
+    })
+
+    const stored = () =>
+      pendingLine({ stored_kg: '150.000', placements_count: 1, available_kg: '1000.000', eligible_branches: [{ id: 4, name: 'Planta Mosquera' }] })
+    const placement = { placement_uuid: 'p-1', space: { id: 5, name: 'Bodega A' }, area: { id: 7, name: 'Bodega' }, floor: { id: 1, name: 'Piso 1' }, quantity_kg: '150.000', quantity_l: null }
+
+    test('spec 027 FR-011 US6-1 pide de qué espacio sale, precargado con lo almacenado', async () => {
+      createMock.mockResolvedValue({ uuid: 'trt-9' })
+      placementsMock.mockResolvedValue([placement])
+      listMock.mockResolvedValue(page([stored()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+      await renderScreen()
+      fireEvent.click(checkboxOf('Aceite usado'))
+      expect(screen.getByRole('region', { name: 'Crear tratamiento' })).toHaveTextContent('Almacenado: 150 kg en 1 espacio')
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      expect(placementsMock).toHaveBeenCalledWith('lot-11')
+      expect(await within(dialog).findByLabelText('Sale de Bodega A (kg)')).toHaveValue('150')
+      expect(createMock).not.toHaveBeenCalled()
+      fireEvent.change(within(dialog).getByLabelText('Sale de Bodega A (kg)'), { target: { value: '100' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+
+      await waitFor(() =>
+        expect(createMock).toHaveBeenCalledWith({ branch_id: 4, treatment_id: 7, lot_uuids: ['lot-11'], storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 100 }] })
+      )
+      expect(pushMock).toHaveBeenCalledWith('/admin/treatments/executions/trt-9')
+    })
+
+    test('spec 027 Clarification 22 la cantidad por residuo viaja en quantities y limita lo que sale de los espacios', async () => {
+      createMock.mockResolvedValue({ uuid: 'trt-9' })
+      placementsMock.mockResolvedValue([placement])
+      listMock.mockResolvedValue(page([stored()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+      await renderScreen()
+      fireEvent.click(checkboxOf('Aceite usado'))
+      const quantity = screen.getByLabelText('Cantidad a tratar de Aceite usado (kg)')
+      expect(quantity).toHaveValue('1000')
+      fireEvent.change(quantity, { target: { value: '2000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+      expect(screen.getByText('Supera el saldo disponible del residuo.')).toBeInTheDocument()
+      expect(createMock).not.toHaveBeenCalled()
+
+      fireEvent.change(quantity, { target: { value: '120' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      // Precarga hasta la cantidad a tratar.
+      expect(await within(dialog).findByLabelText('Sale de Bodega A (kg)')).toHaveValue('120')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      await waitFor(() =>
+        expect(createMock).toHaveBeenCalledWith({
+          branch_id: 4,
+          treatment_id: 7,
+          lot_uuids: ['lot-11'],
+          quantities: [{ lot_uuid: 'lot-11', quantity_kg: 120 }],
+          storage_sources: [{ placement_uuid: 'p-1', quantity_kg: 120 }],
+        })
+      )
+    })
+
+    test('hallazgo del /code-review: si no cargan las ubicaciones no se confirma (no se manda storage_sources vacío)', async () => {
+      placementsMock.mockRejectedValue(new ForbiddenError('No.'))
+      listMock.mockResolvedValue(page([stored()], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+      await renderScreen()
+      fireEvent.click(checkboxOf('Aceite usado'))
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      expect(await within(dialog).findByText('No se pudieron cargar las ubicaciones. Cierre e intente de nuevo.')).toBeInTheDocument()
+      expect(within(dialog).queryByText(/No se encontraron ubicaciones/)).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Confirmar' })).toBeDisabled()
+      expect(createMock).not.toHaveBeenCalled()
+    })
+
+    test('spec 027 FR-011 STORAGE_SOURCES_REQUIRED con lots pide todos los residuos de una vez', async () => {
+      const second = pendingLine({ lot_uuid: 'lot-14', name: 'Grasas', waste: { id: 8, name: 'Grasas', code: 'RES-0008' }, eligible_branches: [{ id: 4, name: 'Planta Mosquera' }] })
+      createMock
+        .mockRejectedValueOnce(
+          new ApiValidationError('x', { storage_sources: ['Indique de qué espacio(s) sale.'] }, {
+            code: 'STORAGE_SOURCES_REQUIRED',
+            lot_uuid: 'lot-11',
+            placements: [{ placement_uuid: 'p-7', space: { id: 9, name: 'Patio' }, quantity_kg: '40.000', quantity_l: null }],
+            lots: [
+              { lot_uuid: 'lot-11', placements: [{ placement_uuid: 'p-7', space: { id: 9, name: 'Patio' }, quantity_kg: '40.000', quantity_l: null }] },
+              { lot_uuid: 'lot-14', placements: [{ placement_uuid: 'p-8', space: { id: 10, name: 'Tanque' }, quantity_kg: '20.000', quantity_l: '18.000' }] },
+            ],
+          })
+        )
+        .mockResolvedValueOnce({ uuid: 'trt-9' })
+      listMock.mockResolvedValue(page([pendingLine({ eligible_branches: [{ id: 4, name: 'Planta Mosquera' }] }), second], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+      await renderScreen()
+      fireEvent.click(checkboxOf('Aceite usado'))
+      fireEvent.click(checkboxOf('Grasas'))
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      expect(within(dialog).getByRole('region', { name: 'Aceite usado' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('region', { name: 'Grasas' })).toBeInTheDocument()
+      expect(within(dialog).getByLabelText('Litros que salen de Tanque')).toHaveValue('18')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      await waitFor(() =>
+        expect(createMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            storage_sources: [
+              { placement_uuid: 'p-7', quantity_kg: 40 },
+              { placement_uuid: 'p-8', quantity_kg: 20, quantity_l: 18 },
+            ],
+          })
+        )
+      )
+    })
+
+    test('spec 027 FR-011 si el servidor pide las fuentes (STORAGE_SOURCES_REQUIRED) se muestran sus ubicaciones', async () => {
+      createMock
+        .mockRejectedValueOnce(
+          new ApiValidationError(
+            'x',
+            { storage_sources: ['El residuo tiene cantidad almacenada: indique de qué espacio(s) sale.'] },
+            { code: 'STORAGE_SOURCES_REQUIRED', lot_uuid: 'lot-11', placements: [{ placement_uuid: 'p-7', space: { id: 9, name: 'Patio' }, quantity_kg: '40.000', quantity_l: null }] }
+          )
+        )
+        .mockResolvedValueOnce({ uuid: 'trt-9' })
+      // Pendientes aún no sabía que estaba almacenado.
+      listMock.mockResolvedValue(page([pendingLine({ eligible_branches: [{ id: 4, name: 'Planta Mosquera' }] })], { filters: FILTER_OPTIONS, permissions: PERMISSIONS }))
+      await renderScreen()
+      fireEvent.click(checkboxOf('Aceite usado'))
+      fireEvent.click(screen.getByRole('button', { name: 'Crear tratamiento' }))
+
+      const dialog = await screen.findByRole('dialog', { name: '¿De qué espacio sale?' })
+      expect(within(dialog).getByLabelText('Sale de Patio (kg)')).toHaveValue('40')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Confirmar' }))
+      await waitFor(() => expect(createMock).toHaveBeenLastCalledWith(expect.objectContaining({ storage_sources: [{ placement_uuid: 'p-7', quantity_kg: 40 }] })))
+    })
   })
 })

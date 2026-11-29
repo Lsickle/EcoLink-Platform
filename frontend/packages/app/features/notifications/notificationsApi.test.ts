@@ -125,8 +125,10 @@ describe('notificationsApi (spec 022 T014)', () => {
 
   test('etiquetas en español de los módulos (data-model §1) y respaldo para uno desconocido', () => {
     expect(Object.keys(NOTIFICATION_CATEGORY_LABEL).sort()).toEqual(
-      ['certificates', 'conciliation', 'logistics', 'reception', 'relationships', 'service_requests', 'wastes', 'weight_distribution'].sort()
+      ['certificates', 'conciliation', 'logistics', 'reception', 'relationships', 'service_requests', 'storage', 'wastes', 'weight_distribution'].sort()
     )
+    // Spec 027 (contracts §5): aviso de ocupación del almacenamiento.
+    expect(notificationCategoryLabel('storage')).toBe('Almacenamiento')
     expect(notificationCategoryLabel('certificates')).toBe('Certificados')
     expect(notificationCategoryLabel('weight_distribution')).toBe('Distribución de pesos')
     expect(notificationCategoryLabel('nuevo_modulo')).toBe('nuevo_modulo')

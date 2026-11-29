@@ -18,7 +18,7 @@ import {
 } from './storageGeometry'
 import type { ShapeProps } from './storageEditorTypes'
 
-export function RectAreaShape({ area, s, X, selection, editable, tool, overlapping, onTargetDown, onTargetKey }: ShapeProps) {
+export function RectAreaShape({ area, s, X, selection, editable, tool, overlapping, onTargetDown, onTargetKey, decorateLeaf }: ShapeProps) {
   const rect = { x: 0, y: 0, w: area.length, h: area.width }
   const areaSelected = selection?.areaId === area.id
   const cells = layoutLeaves(area.root, rect)
@@ -33,22 +33,26 @@ export function RectAreaShape({ area, s, X, selection, editable, tool, overlappi
   return (
     <g data-area={area.id}>
       {cells.map(({ leaf, r }) => {
-        const selected = areaSelected && selection?.leafUid === leaf.uid
+        const decoration = decorateLeaf?.(leaf)
+        const selected = decoration?.selected ?? (areaSelected && selection?.leafUid === leaf.uid)
         const target = { kind: 'leaf' as const, areaId: area.id, leafUid: leaf.uid }
         const dims = `${formatMeters(r.w)} × ${formatMeters(r.h)} m`
+        const fill = decoration?.fillClass ?? (selected ? 'fill-sky-200 dark:fill-sky-800' : 'fill-sky-50 dark:fill-sky-950')
         return (
           <g key={leaf.uid}>
             <rect
               role="button"
               tabIndex={0}
-              aria-label={`Espacio ${leaf.name}, ${dims}`}
+              aria-label={`Espacio ${leaf.name}, ${dims}${decoration?.label ? `, ${decoration.label}` : ''}`}
               aria-pressed={selected}
+              data-space-id={leaf.spaceId ?? undefined}
+              data-highlighted={decoration?.highlighted || undefined}
               x={X(area.x + r.x)}
               y={X(area.y + r.y)}
               width={r.w * s}
               height={r.h * s}
-              strokeWidth={1}
-              className={`${selected ? 'fill-sky-200 dark:fill-sky-800' : 'fill-sky-50 dark:fill-sky-950'} stroke-primary focus:outline-none focus-visible:stroke-sky-600 focus-visible:stroke-[3]`}
+              strokeWidth={decoration?.highlighted ? 4 : decoration?.selected ? 3 : 1}
+              className={`${fill} ${decoration?.highlighted ? 'stroke-sky-600 dark:stroke-sky-400' : decoration?.selected ? 'stroke-sky-700 dark:stroke-sky-300' : 'stroke-primary'} focus:outline-none focus-visible:stroke-sky-600 focus-visible:stroke-[3]`}
               style={{ cursor }}
               onPointerDown={(event) => onTargetDown(event, target)}
               onKeyDown={(event) => onTargetKey(event, target)}
@@ -61,7 +65,7 @@ export function RectAreaShape({ area, s, X, selection, editable, tool, overlappi
               cy={X(area.y + r.y + r.h / 2)}
               w={r.w * s}
               h={r.h * s}
-              lines={[leaf.name, dims, `${formatQuantity(leaf.capacity)} ${unitLabel(leaf.unit)}`]}
+              lines={[leaf.name, ...(decoration?.lines ?? [dims, `${formatQuantity(leaf.capacity)} ${unitLabel(leaf.unit)}`])]}
             />
           </g>
         )

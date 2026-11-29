@@ -91,6 +91,8 @@ const FLOOR_LIMIT_MESSAGE = 'La sede ya tiene el máximo de 50 pisos.'
 const AREA_LIMIT_MESSAGE = 'El piso ya tiene el máximo de 200 áreas.'
 const rateLimitMessage = (seconds: number) => `Demasiados cambios seguidos: espera ${seconds} segundos e inténtalo de nuevo.`
 const NOT_DIVISIBLE_MESSAGE = 'Las formas libres y las elipses no se dividen.'
+const SPACE_PROTECTED_NOTE =
+  'Un espacio queda protegido mientras tenga residuos almacenados o residuo que salió hacia un tratamiento sin finalizar (si el tratamiento se anula, regresa a él).'
 
 const rectOf = (area: AreaDraft) => ({ x: 0, y: 0, w: area.length, h: area.width })
 
@@ -229,7 +231,8 @@ export function StorageDesignerScreen({ branchId }: { branchId: string }) {
     const rejection = storageRejectionOf(err)
     if (rejection?.code === 'SPACE_HAS_STOCK') {
       const names = (rejection.space_ids ?? []).map((spaceId) => serverSpaceNames.current.get(spaceId) ?? `#${spaceId}`)
-      return `${rejection.message}${names.length ? ` Espacios: ${names.join(', ')}.` : ''}`
+      // Spec 027 (revisión M1): el bloqueo también cubre lo que salió hacia un tratamiento sin finalizar.
+      return `${rejection.message}${names.length ? ` Espacios: ${names.join(', ')}.` : ''} ${SPACE_PROTECTED_NOTE}`
     }
     if (rejection && (rejection.code === 'INVALID_GEOMETRY' || rejection.code === 'INVALID_THRESHOLDS')) {
       const details = Object.values(rejection.field_errors ?? {}).filter((text) => text !== rejection.message)

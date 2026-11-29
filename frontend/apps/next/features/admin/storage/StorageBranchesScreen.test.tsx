@@ -75,4 +75,14 @@ describe('StorageBranchesScreen (spec 026 FR-013)', () => {
     await waitFor(() => expect(fetchBranchesMock).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 5, page: 1, perPage: 100 })))
     expect(await screen.findByRole('link', { name: 'Planta Mosquera' })).toHaveAttribute('href', '/admin/branches/10/storage')
   })
+
+  test('spec 027 FR-016 en modo inventario cada sede enlaza a su inventario', async () => {
+    auth({ is_platform_staff: false, organization_business_roles: ['SUBGESTOR'] })
+    fetchBranchesMock.mockResolvedValue(page([branch(10, 'Planta Mosquera')]))
+
+    render(<StorageBranchesScreen target="inventory" />)
+
+    expect(await screen.findByRole('link', { name: 'Planta Mosquera' })).toHaveAttribute('href', '/admin/branches/10/storage-inventory')
+    expect(screen.getByText('Inventario de almacenamiento por sede')).toBeInTheDocument()
+  })
 })

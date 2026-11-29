@@ -403,6 +403,15 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
     label: "Operaciones",
     colorVar: "--sidebar-group-operaciones",
     items: [
+      // Spec 027 (T018): inventario de almacenamiento (ubicar, trasladar y
+      // sacar residuos). La página lista las sedes con enlace a su inventario.
+      {
+        title: "Inventario de almacenamiento",
+        url: "/admin/storage-inventory",
+        icon: <PackageIcon />,
+        permission: "storage_areas.read",
+        businessRoles: ["GESTOR", "SUBGESTOR"],
+      },
       // Módulo Tratamiento (RN-063/D-R02) -- "Tratamientos de Sucursal",
       // acceso DUAL.
       {

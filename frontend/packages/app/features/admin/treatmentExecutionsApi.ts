@@ -26,6 +26,7 @@ import type {
   TreatmentExecutionPage,
   TreatmentExecutionStatus,
   TreatmentExecutionStatusCode,
+  TreatmentExecutionWriteResult,
   TreatmentPendingQueryParams,
   TreatmentPendingPage,
   TreatmentRejection,
@@ -97,12 +98,20 @@ export async function listTreatmentExecutions(params: ListTreatmentExecutionsPar
   return apiFetch<TreatmentExecutionPage>(withQuery(BASE, treatmentExecutionsQuery(filters), page))
 }
 
-// §3 (US2, FR-003): 201 con el detalle.
-export async function createTreatmentExecution(params: CreateTreatmentExecutionParams): Promise<TreatmentExecutionDetail> {
+type WriteBody = { data: TreatmentExecutionDetail; storage_returns?: TreatmentExecutionWriteResult['storage_returns'] }
+
+/** Spec 027 (contracts §3): `storage_returns` llega junto a `data`; se adjunta al detalle si viene. */
+function withReturns(body: WriteBody): TreatmentExecutionWriteResult {
+  return body.storage_returns !== undefined ? { ...body.data, storage_returns: body.storage_returns } : body.data
+}
+
+// §3 (US2, FR-003): 201 con el detalle. Spec 027: `quantities` y `storage_sources` solo si vienen.
+export async function createTreatmentExecution(params: CreateTreatmentExecutionParams): Promise<TreatmentExecutionWriteResult> {
   const payload: Record<string, unknown> = { branch_id: params.branch_id, treatment_id: params.treatment_id, lot_uuids: params.lot_uuids }
   if (params.started_on) payload.started_on = params.started_on
-  const body = await apiFetch<{ data: TreatmentExecutionDetail }>(BASE, { method: 'POST', body: JSON.stringify(payload) })
-  return body.data
+  if (params.quantities && params.quantities.length > 0) payload.quantities = params.quantities
+  if (params.storage_sources !== undefined) payload.storage_sources = params.storage_sources
+  return withReturns(await apiFetch<WriteBody>(BASE, { method: 'POST', body: JSON.stringify(payload) }))
 }
 
 // §4.
@@ -112,9 +121,8 @@ export async function getTreatmentExecution(uuid: string): Promise<TreatmentExec
 }
 
 // §5 (FR-004–FR-006): solo viajan los campos dados.
-export async function updateTreatmentExecution(uuid: string, params: UpdateTreatmentExecutionParams): Promise<TreatmentExecutionDetail> {
-  const body = await apiFetch<{ data: TreatmentExecutionDetail }>(executionPath(uuid), { method: 'PUT', body: JSON.stringify(params) })
-  return body.data
+export async function updateTreatmentExecution(uuid: string, params: UpdateTreatmentExecutionParams): Promise<TreatmentExecutionWriteResult> {
+  return withReturns(await apiFetch<WriteBody>(executionPath(uuid), { method: 'PUT', body: JSON.stringify(params) }))
 }
 
 // §6 (FR-007): multipart con `file` (PDF/JPG/PNG ≤ 10 MB, máx. 20: 422
@@ -142,12 +150,12 @@ export async function finalizeTreatmentExecution(uuid: string, params: FinalizeT
 }
 
 // §8 (FR-008, RN-199): anular con motivo.
-export async function cancelTreatmentExecution(uuid: string, params: CancelTreatmentExecutionParams): Promise<TreatmentExecutionDetail> {
-  const body = await apiFetch<{ data: TreatmentExecutionDetail }>(executionPath(uuid, 'cancel'), {
+export async function cancelTreatmentExecution(uuid: string, params: CancelTreatmentExecutionParams): Promise<TreatmentExecutionWriteResult> {
+  const body = await apiFetch<WriteBody>(executionPath(uuid, 'cancel'), {
     method: 'POST',
     body: JSON.stringify({ expected_version: params.expected_version, reason: params.reason }),
   })
-  return body.data
+  return withReturns(body)
 }
 
 // Spec 028 (contracts §2, Clarification 16 y 17; `.close_balance`): cierre
@@ -254,6 +262,10 @@ export function treatmentRejectionOf(error: unknown): TreatmentRejection | null 
       ...(balance !== null ? { balance_kg: balance } : {}),
       ...(kgOf(error.body?.free_limit_kg) !== null ? { free_limit_kg: kgOf(error.body?.free_limit_kg)! } : {}),
       ...(kgOf(error.body?.closed_kg) !== null ? { closed_kg: kgOf(error.body?.closed_kg)! } : {}),
+      ...(Array.isArray(error.body?.placements) ? { placements: error.body.placements as TreatmentRejection['placements'] } : {}),
+      ...(Array.isArray(error.body?.lots) ? { lots: error.body.lots as TreatmentRejection['lots'] } : {}),
+      ...(kgOf(error.body?.increase_kg) !== null ? { increase_kg: kgOf(error.body?.increase_kg)! } : {}),
+      ...(kgOf(error.body?.excess_kg) !== null ? { excess_kg: kgOf(error.body?.excess_kg)! } : {}),
       ...(Object.keys(fieldErrors).length > 0 ? { field_errors: fieldErrors } : {}),
     }
   }

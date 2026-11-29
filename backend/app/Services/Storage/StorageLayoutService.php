@@ -513,14 +513,23 @@ class StorageLayoutService
      */
     private function assertStockedSpacesPreserved(StorageArea $area, array $geometry, array $cells, Collection $current): void
     {
-        $stocked = $this->stockedSpaceIds($current->keys()->map(fn ($id) => (int) $id)->all());
-
-        if ($stocked === []) {
-            return;
-        }
-
+        $ids = $current->keys()->map(fn ($id) => (int) $id)->all();
+        $stocked = $this->stockedSpaceIds($ids);
         $cellsById = collect($cells)->filter(fn (array $cell) => $cell['space_id'] !== null)->keyBy('space_id');
         $violations = [];
+
+        // Spec 027 (revisión M1(a)): con residuo en un tratamiento sin finalizar que puede regresar, no cambia de unidad.
+        foreach ($ids === [] ? [] : $this->usage->withPendingReturns($ids) as $spaceId) {
+            $cell = $cellsById->get($spaceId);
+
+            if ($cell !== null && $cell['properties']['capacity_unit'] !== $current[$spaceId]->capacity_unit) {
+                $violations[] = $spaceId;
+            }
+        }
+
+        if ($stocked === [] && $violations === []) {
+            return;
+        }
 
         foreach ($stocked as $spaceId) {
             $old = $current[$spaceId];
@@ -536,7 +545,7 @@ class StorageLayoutService
         }
 
         if ($violations !== []) {
-            throw self::stockViolation($violations);
+            throw self::stockViolation(array_values(array_unique($violations)));
         }
     }
 

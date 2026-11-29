@@ -48,7 +48,8 @@ use Illuminate\Support\Facades\DB;
  *   - certificada: Σ fuentes de certificados emitidos vigentes.
  *   - Lote: descargada = lo pesado del grupo (agrupado) o la parte del ítem;
  *     conciliada = el tope del grupo (agrupado) o la del ítem; tratada = Σ
- *     entradas finalizadas; certificada = Σ compromisos vigentes.
+ *     entradas finalizadas; certificada = Σ compromisos vigentes; entregada
+ *     a otro gestor = Σ entregas desde el almacenamiento (spec 027).
  * Vacía (NULL) mientras la etapa no ocurra.
  *
  * Bloqueo: el último del proceso, después del orden global de la spec 028
@@ -176,6 +177,20 @@ final class WasteQuantityLedger
             WasteQuantityEvent::STAGE_TREATED => fn (array $ids) => self::treatedValues($ids),
             WasteQuantityEvent::STAGE_CERTIFIED => fn (array $ids) => self::certifiedValues($ids),
         ], $source, $ref, $actor);
+    }
+
+    /**
+     * Spec 027 (FR-012, Clarification 16, research R4): la entregada a otro
+     * gestor del lote = Σ entregas desde el almacenamiento (DELIVERY), origen
+     * STORAGE. No toca la tratada ni el saldo.
+     *
+     * @param  array<string, mixed>  $sourceRef
+     */
+    public static function onStorageDelivered(ReceivedLot $lot, ?User $actor = null, array $sourceRef = []): void
+    {
+        self::apply(WasteQuantityEvent::SUBJECT_RECEIVED_LOT, [$lot->id], [
+            WasteQuantityEvent::STAGE_DELIVERED => fn (array $ids) => self::lotDeliveredValues($ids),
+        ], WasteQuantityEvent::SOURCE_STORAGE, $sourceRef, $actor);
     }
 
     /**
@@ -573,6 +588,19 @@ final class WasteQuantityLedger
             ->whereNotNull('e.finalized_at')
             ->groupBy('i.received_lot_id')
             ->selectRaw('i.received_lot_id as id, SUM(i.quantity_kg) as kg')
+            ->get()
+            ->mapWithKeys(fn (object $row) => [(int) $row->id => self::kg($row->kg)])
+            ->all();
+    }
+
+    /** @return array<int, string> */
+    private static function lotDeliveredValues(array $lotIds): array
+    {
+        return DB::table('storage_movements')
+            ->whereIn('received_lot_id', $lotIds)
+            ->where('type', 'DELIVERY')
+            ->groupBy('received_lot_id')
+            ->selectRaw('received_lot_id as id, SUM(quantity_kg) as kg')
             ->get()
             ->mapWithKeys(fn (object $row) => [(int) $row->id => self::kg($row->kg)])
             ->all();

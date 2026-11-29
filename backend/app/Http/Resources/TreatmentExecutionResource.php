@@ -135,6 +135,8 @@ class TreatmentExecutionResource extends JsonResource
             'generator' => $perWaste && $lot->generator_id !== null ? ['id' => (int) $lot->generator_id, 'name' => $lot->generator_name] : null,
             'service_request' => $perWaste && $lot->service_request_id !== null ? ['id' => (int) $lot->service_request_id, 'uuid' => $lot->service_request_uuid, 'code' => $lot->service_request_code] : null,
             'waste' => $perWaste && $lot->waste_id !== null ? ['id' => (int) $lot->waste_id, 'name' => $lot->waste_name, 'code' => $lot->waste_code] : null,
+            // Spec 027 (pedido de la web): el tratamiento del residuo recibido.
+            'treatment' => $lot === null ? null : ['id' => (int) $lot->treatment_id, 'name' => (string) $lot->treatment_name],
             'generators_count' => $grouped ? (int) $lot->generator_count : null,
             'wastes_count' => $grouped ? (int) $lot->waste_count : null,
             'weighed_at' => $weighedAt,
