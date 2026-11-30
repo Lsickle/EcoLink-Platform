@@ -97,7 +97,7 @@ beforeEach(function () {
     $this->seed(RolePermissionSeeder::class);
 });
 
-test('siembra exactamente 158 permisos con los códigos exactos del catálogo', function () {
+test('siembra exactamente 162 permisos con los códigos exactos del catálogo', function () {
     // 136 desde la spec 014: + transport_routes.execute/.read_assigned/.void_checkpoint.
     // 137 desde la spec 015: + unload_receptions.weigh; 138: + organizations.update_unload_tolerance (US5; T029 lo renombró desde organizations.update).
     // 140 desde la spec 019: + conciliations.read/.manage.
@@ -107,7 +107,8 @@ test('siembra exactamente 158 permisos con los códigos exactos del catálogo', 
     // 151 desde la spec 024 (T005, R7): + notifications.history.read/.resend/.export.
     // 154 desde la spec 025 (T005, R5): + treatments.executions.read/.manage/.close_balance.
     // 156 desde la spec 026 (T005, R5): + storage_areas.read/.manage; 157 desde la 028 (+ waste_quantities.correct); 158 desde la 027 (+ storage_inventory.operate).
-    expect(Permission::query()->count())->toBe(158);
+    // 161 desde la 029 (+ certificates.sign_operations/.sign_plant_direction/.sign_logistics); 162 (+ unload_receptions.read).
+    expect(Permission::query()->count())->toBe(162);
 
     $expectedCodes = [
         'users.create', 'users.read', 'users.update', 'users.delete', 'users.activate', 'users.deactivate', 'users.reset-password',
@@ -166,6 +167,10 @@ test('siembra exactamente 158 permisos con los códigos exactos del catálogo', 
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
         // Spec 021 (R10): certificados.
         'certificates.read', 'certificates.manage', 'certificates.revoke',
+        // Spec 029 (FR-001): firmar por casilla.
+        'certificates.sign_operations', 'certificates.sign_plant_direction', 'certificates.sign_logistics',
+        // Spec 029 (Clarification 13): ver recepciones del lado de la planta.
+        'unload_receptions.read',
         // Spec 023 (R8): administración de la bandeja de notificaciones.
         'notifications.templates.read', 'notifications.templates.manage',
         // Spec 024 (R7): historial de correos.
@@ -194,8 +199,8 @@ test('governance.view y security.view NUNCA se siembran (D-U12)', function () {
     expect(Permission::query()->whereIn('code', ['governance.view', 'security.view'])->exists())->toBeFalse();
 });
 
-test('siembra ADMINISTRADOR, LOGÍSTICA, TECNICO_AMBIENTAL, OPERACIONES y CONDUCTOR_AUXILIAR (spec 014)', function () {
-    expect(Role::query()->count())->toBe(5);
+test('siembra ADMINISTRADOR, LOGÍSTICA, TECNICO_AMBIENTAL, OPERACIONES, CONDUCTOR_AUXILIAR (spec 014) y DIRECCION_PLANTA (spec 029)', function () {
+    expect(Role::query()->count())->toBe(6);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->first();
     expect($administrador)->not->toBeNull()
@@ -265,6 +270,10 @@ test('OPERACIONES queda con wastes.*/treatment_approvals.read+create/relaciones 
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
         // Spec 021 (R10): certificados, sin `.revoke` (Clarification 18).
         'certificates.read', 'certificates.manage',
+        // Spec 029 (FR-002): firma como Operaciones.
+        'certificates.sign_operations',
+        // Spec 029 (Clarification 13): lectura de recepciones (ya pesaba).
+        'unload_receptions.read',
         // Spec 025 (R5, Clarification 5): registra y finaliza tratamientos.
         'treatments.executions.read', 'treatments.executions.manage', 'treatments.executions.close_balance',
         // Spec 026 (R5): ve el diseño de áreas de almacenamiento (solo lectura).
@@ -365,6 +374,10 @@ test('ADMINISTRADOR queda con todos los permisos de Usuarios, Roles, Permisos, A
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
         // Spec 021 (R10): certificados.
         'certificates.read', 'certificates.manage', 'certificates.revoke',
+        // Spec 029 (FR-001): firmar por casilla.
+        'certificates.sign_operations', 'certificates.sign_plant_direction', 'certificates.sign_logistics',
+        // Spec 029 (Clarification 13): ver recepciones del lado de la planta.
+        'unload_receptions.read',
         // Spec 023 (R8): administración de la bandeja de notificaciones.
         'notifications.templates.read', 'notifications.templates.manage',
         // Spec 024 (R7): historial de correos.
@@ -425,6 +438,8 @@ test('LOGÍSTICA queda con el lado TRANSPORTADOR: vehicles.read + contacts.read 
         'weight_distributions.read', 'weight_distributions.manage', 'weight_distributions.annul',
         // Spec 021 (R10): certificados, sin `.revoke` (Clarification 18).
         'certificates.read', 'certificates.manage',
+        // Spec 029 (FR-002): firma como Logística.
+        'certificates.sign_logistics',
     ])->sort()->values()->all());
 });
 
@@ -471,19 +486,20 @@ test('re-ejecutar el seeder sobre una base con el reparto VIEJO desactiva (sin b
     // Lo que LOGÍSTICA conserva sigue activo, y ADMINISTRADOR no pierde nada.
     expect($actor->hasPermission('unload_requests.create'))->toBeTrue()
         ->and($actor->hasPermission('manifest_unloads.sign'))->toBeTrue()
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(36);
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(37);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
 
     // 135 desde la spec 014: todo el catálogo menos transport_routes.read_assigned; 136 desde la 015 (+ unload_receptions.weigh); 137 (+ organizations.update_unload_tolerance).
     // 139 desde la spec 019 (+ conciliations.*); 142 desde la spec 020 (+ weight_distributions.read/.manage/.annul); 145 desde la 021 (+ certificates.*); 147 desde la 023 (+ notifications.templates.*); 150 desde la 024 (+ notifications.history.*); 153 desde la 025 (+ treatments.executions.*); 155 desde la 026 (+ storage_areas.*); 156 desde la 028 (+ waste_quantities.correct); 157 desde la 027 (+ storage_inventory.operate).
-    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(157);
+    // 161 desde la 029 (+ certificates.sign_*, unload_receptions.read).
+    expect(RolePermission::query()->where('role_id', $administrador->id)->where('is_active', true)->count())->toBe(161);
 
     // Idempotente: otra corrida no reactiva ni duplica nada.
     $this->seed(RolePermissionSeeder::class);
 
-    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(40)
-        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(36);
+    expect(RolePermission::query()->where('role_id', $logistica->id)->count())->toBe(41)
+        ->and(RolePermission::query()->where('role_id', $logistica->id)->where('is_active', true)->count())->toBe(37);
 });
 
 /**
@@ -534,12 +550,12 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
 
     // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`; 31 desde la 015: + `unload_receptions.weigh`.
     // 36 desde la spec 020: + `weight_distributions.read`/`.manage`/`.annul`; 38 desde la 021: + `certificates.read`/`.manage`; 41 desde la 025: + `treatments.executions.*`; 42 desde la 026: + `storage_areas.read`; 43 desde la 027: + `storage_inventory.operate`.
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(43);
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(45);
 
     $administrador = Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail();
     $administradorCodes = $administrador->permissions()->wherePivot('is_active', true)->pluck('code')->all();
 
-    expect($administradorCodes)->toHaveCount(157)
+    expect($administradorCodes)->toHaveCount(161)
         ->and($administradorCodes)->toContain('generator_subgestor_relationships.create')
         ->and($administradorCodes)->toContain('generator_gestor_relationships.create');
 
@@ -548,8 +564,8 @@ test('re-ejecutar el seeder sobre una base ya sembrada desactiva (sin borrar) lo
 
     // 32 filas / 30 activas desde la spec 009 (2026-11-07): + `branch_locations.read`; 33 / 31 desde la 015.
     // 38 / 36 desde la spec 020; 40 / 38 desde la 021; 43 / 41 desde la 025; 44 / 42 desde la 026; 45 / 43 desde la 027.
-    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(45)
-        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(43);
+    expect(RolePermission::query()->where('role_id', $operaciones->id)->count())->toBe(47)
+        ->and(RolePermission::query()->where('role_id', $operaciones->id)->where('is_active', true)->count())->toBe(45);
 });
 
 test('ADMINISTRADOR queda con los permisos de auditoría (audit.read/audit.export) -- confirmado explícitamente por el usuario 2026-07-14', function () {
@@ -573,7 +589,7 @@ test('marca is_critical=true solo en los 5 permisos confirmados por el usuario (
     expect(Permission::query()->where('is_critical', true)->pluck('code')->sort()->values()->all())
         ->toBe(collect($expectedCritical)->sort()->values()->all());
 
-    expect(Permission::query()->where('is_critical', false)->count())->toBe(158 - count($expectedCritical));
+    expect(Permission::query()->where('is_critical', false)->count())->toBe(162 - count($expectedCritical));
 });
 
 test('los seeders son idempotentes (correr dos veces no duplica filas)', function () {
@@ -581,15 +597,15 @@ test('los seeders son idempotentes (correr dos veces no duplica filas)', functio
     $this->seed(RoleSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    expect(Permission::query()->count())->toBe(158)
-        ->and(Role::query()->count())->toBe(5)
-        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(157)
+    expect(Permission::query()->count())->toBe(162)
+        ->and(Role::query()->count())->toBe(6)
+        ->and(Role::query()->where('code', 'ADMINISTRADOR')->firstOrFail()->permissions()->count())->toBe(161)
         // 27 desde 2026-11-09: + `service_requests.read`/`branches.read`/`geography.read` (Calendario viejo).
         // 29 desde la spec 014: + `transport_routes.execute`/`.void_checkpoint`; 31 desde la 019: + `conciliations.*`; 34 desde la 020: + `weight_distributions.*`; 36 desde la 021: + `certificates.read`/`.manage`.
-        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(36)
+        ->and(Role::query()->where('code', 'LOGÍSTICA')->firstOrFail()->permissions()->count())->toBe(37)
         ->and(Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail()->permissions()->count())->toBe(4)
         // 30 desde la spec 009 (2026-11-07): + `branch_locations.read`; 31 desde la 015: + `unload_receptions.weigh`; 33 desde la 019: + `conciliations.*`; 36 desde la 020: + `weight_distributions.*`; 38 desde la 021: + `certificates.read`/`.manage`; 41 desde la 025: + `treatments.executions.*`; 43 desde la 027: + `storage_areas.read` (026) y `storage_inventory.operate`.
-        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(43)
+        ->and(Role::query()->where('code', 'OPERACIONES')->firstOrFail()->permissions()->count())->toBe(45)
         // 10 desde la spec 021: + `certificates.read`/`.manage`; 13 desde la 025: + `treatments.executions.*`; 14 desde la 026: + `storage_areas.read`.
         ->and(Role::query()->where('code', 'TECNICO_AMBIENTAL')->firstOrFail()->permissions()->count())->toBe(14);
 });

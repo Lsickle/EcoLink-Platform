@@ -13,6 +13,7 @@ use App\Models\WeightDistribution;
 use App\Models\WeightDistributionGroup;
 use App\Models\WeightDistributionLine;
 use App\Models\WeightDistributionStatus;
+use Database\Factories\CertificateSignatureFactory;
 use Database\Factories\WeightDistributionFactory;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -97,6 +98,8 @@ function cer21Issued(array $overrides = []): int
 {
     $id = cer21Draft();
     cer21Item($id);
+    // Spec 029 (B5, N4): emitir exige las tres casillas firmadas.
+    CertificateSignatureFactory::completeSlots($id);
     DB::table('certificates')->where('id', $id)->update(cer21IssuedColumns($overrides));
 
     return $id;
@@ -162,7 +165,10 @@ test('spec 021 data-model: las ocho tablas existen con sus columnas', function (
 test('spec 021 FR-009: un emitido exige número, fechas, PDF y token; un borrador no los tiene', function () {
     $issued = cer21IssuedColumns();
 
-    foreach (['certificate_code', 'expires_at', 'retain_until', 'pdf_file_id', 'verification_token_hash'] as $column) {
+    // Spec 029 (FR-009): `expires_at` ya no es obligatorio en un emitido.
+    expect(DB::table('certificates')->insertGetId(cer21CertificateRow([...$issued, 'expires_at' => null, 'certificate_code' => 'CER-2026-000099', 'verification_token_hash' => str_repeat('c', 64)])))->toBeInt();
+
+    foreach (['certificate_code', 'retain_until', 'pdf_file_id', 'verification_token_hash'] as $column) {
         cer21Fails(fn () => DB::table('certificates')->insert(cer21CertificateRow([...$issued, $column => null])), 'certificates_issued_check');
     }
 
@@ -285,6 +291,7 @@ test('spec 021 FR-009: los ítems y fuentes de un emitido no se agregan, cambian
         'weight_distribution_status_id' => WeightDistributionFactory::statusId(WeightDistributionStatus::CONFIRMED),
         'confirmed_at' => now(),
     ])->save();
+    CertificateSignatureFactory::completeSlots($draft);
     DB::table('certificates')->where('id', $draft)->update(cer21IssuedColumns());
 
     cer21Fails(fn () => DB::table('certificate_items')->where('id', $item)->update(['quantity_kg' => '11.000']), 'certificate_items: el certificado está emitido');
@@ -429,6 +436,7 @@ describe('spec 021 FR-022 ECO-441 R13: trigger weight_distributions_not_certifie
         [$distribution, $line] = cer21ConfirmedDistribution();
         $certificate = cer21Draft();
         cer21Source(cer21Item($certificate), $line);
+        CertificateSignatureFactory::completeSlots($certificate);
         DB::table('certificates')->where('id', $certificate)->update(cer21IssuedColumns());
 
         cer21Fails(fn () => cer21Annul($distribution), 'weight_distributions: la distribución respalda un certificado emitido vigente');
@@ -442,6 +450,7 @@ describe('spec 021 FR-022 ECO-441 R13: trigger weight_distributions_not_certifie
         cer21Source(cer21Item($certificate), $line);
 
         if ($issuedThenRevoked) {
+            CertificateSignatureFactory::completeSlots($certificate);
             DB::table('certificates')->where('id', $certificate)->update(cer21IssuedColumns());
             DB::table('certificates')->where('id', $certificate)->update([
                 'certificate_status_id' => cer21StatusId('REVOKED'),

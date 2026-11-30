@@ -314,4 +314,39 @@ describe('UnloadReceptionDetailScreen: kg con coma y corrección precargada (T03
     expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Manejo de los residuos recibidos' })).not.toBeInTheDocument()
   })
+
+  describe('spec 029: lectura de planta (unload_receptions.read)', () => {
+    test('sin unload_receptions.weigh no se ofrece pesar ni corregir, aunque el servidor mande can_weigh', async () => {
+      const previous = permissions
+      permissions = ['unload_receptions.read']
+      try {
+        fetchMock.mockResolvedValue({ reception: plantReception() })
+        const { unmount } = render(<UnloadReceptionDetailScreen receptionId="5" />)
+        expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Registrar peso recibido' })).not.toBeInTheDocument()
+        unmount()
+
+        fetchMock.mockResolvedValue({ reception: weighed })
+        render(<UnloadReceptionDetailScreen receptionId="5" />)
+        expect(await screen.findByText('REC-2026-0007')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Corregir peso' })).not.toBeInTheDocument()
+        // §6 (code-review 6): con la lectura de planta se ve el enlace al MDE.
+        expect(screen.getByRole('link', { name: weighed.manifest_unload?.manifest_number ?? 'MDE' })).toHaveAttribute('href', `/admin/manifest-unloads/${weighed.manifest_unload?.id}`)
+      } finally {
+        permissions = previous
+      }
+    })
+
+    test('con unload_receptions.weigh sí se ofrece pesar', async () => {
+      const previous = permissions
+      permissions = ['unload_receptions.weigh']
+      try {
+        fetchMock.mockResolvedValue({ reception: plantReception() })
+        render(<UnloadReceptionDetailScreen receptionId="5" />)
+        expect(await screen.findByRole('button', { name: 'Registrar peso recibido' })).toBeInTheDocument()
+      } finally {
+        permissions = previous
+      }
+    })
+  })
 })

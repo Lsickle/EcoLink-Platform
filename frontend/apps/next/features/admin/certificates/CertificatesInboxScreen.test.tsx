@@ -141,8 +141,8 @@ describe('CertificatesInboxScreen', () => {
   test('columnas de la fila (§1): número enlazado, estado, solicitud, generador/sede, gestor, Subgestor, residuos, total, fechas', async () => {
     listMock.mockResolvedValue(
       certificatePage([
-        certificateRow({ is_expired: true, subgestor: { id: 30, name: 'Subgestor Caribe' } }),
-        certificateRow({ uuid: 'cer-2', certificate_code: null, status: { code: 'DRAFT', name: 'Borrador' }, delivery_status: null, issued_at: null, expires_at: null, version_number: 2 }),
+        certificateRow({ subgestor: { id: 30, name: 'Subgestor Caribe' } }),
+        certificateRow({ uuid: 'cer-2', certificate_code: null, status: { code: 'DRAFT', name: 'Borrador' }, delivery_status: null, issued_at: null, version_number: 2, signed_slots: ['OPERATIONS'] }),
       ])
     )
     render(<CertificatesInboxScreen />)
@@ -157,21 +157,23 @@ describe('CertificatesInboxScreen', () => {
       'Residuos',
       'Total',
       'Emitido',
-      'Vence',
+      // Spec 029 (§3): sin vigencia; los borradores muestran cuántas firmas tienen.
+      'Firmas',
     ])
     const issued = within(table).getByRole('row', { name: /CER-2026-000001/ })
     expect(within(issued).getByRole('link', { name: 'CER-2026-000001' })).toHaveAttribute('href', '/admin/certificates/cer-1')
     expect(issued).toHaveTextContent('Emitido')
     expect(issued).toHaveTextContent('Disponible para el generador')
-    expect(issued).toHaveTextContent('Vencido')
+    expect(issued).not.toHaveTextContent('Vencido')
     expect(issued).toHaveTextContent('SOL-2026-0042')
     expect(issued).toHaveTextContent('Generador Andes')
     expect(issued).toHaveTextContent('Sede Norte')
     expect(issued).toHaveTextContent('Subgestor Caribe')
     expect(issued).toHaveTextContent('150,5 kg')
-    expect(issued).toHaveTextContent('23/11/2031')
+    expect(issued).not.toHaveTextContent('23/11/2031')
     const draft = within(table).getByRole('row', { name: /Borrador.*Versión 2/ })
     expect(within(draft).getByRole('link', { name: /Borrador/ })).toHaveAttribute('href', '/admin/certificates/cer-2')
+    expect(within(draft).getByText('1/3')).toHaveAccessibleName('1 de 3 firmas')
   })
 
   test('estado vacío por pestaña', async () => {
@@ -338,7 +340,7 @@ describe('CertificatesInboxScreen', () => {
 // Spec 028 (T020, FR-012, US3, contracts §1 y §3): "Listos para emitir".
 describe('CertificatesInboxScreen — listos para emitir (spec 028)', () => {
   const draft = (overrides: Parameters<typeof certificateRow>[0] = {}) =>
-    certificateRow({ certificate_code: null, status: { code: 'DRAFT', name: 'Borrador' }, delivery_status: null, issued_at: null, expires_at: null, ...overrides })
+    certificateRow({ certificate_code: null, status: { code: 'DRAFT', name: 'Borrador' }, delivery_status: null, issued_at: null, ...overrides })
 
   beforeEach(() => {
     listMock.mockReset()

@@ -143,7 +143,7 @@ describe('agrupado del ejemplo de referencia', function () {
 
         expect(s28Quantities($this->g->items['A'])['treated_kg'])->toBeNull();
 
-        $issued = CertificateService::issue($draft, $this->g->c->gestorTechnician, [
+        $issued = CertificateService::issue($draft, $this->g->c->gestorAdmin, [
             'expected_version' => $draft->version, 'signature' => ManifestLoadScenario::signaturePng(),
             'signer_name' => 'Laura Técnica', 'signer_document_type' => 'CC', 'signer_document_number' => '1020304050',
         ]);

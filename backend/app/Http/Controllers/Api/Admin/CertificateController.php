@@ -83,7 +83,9 @@ class CertificateController extends Controller
                 $page = CertificateInboxQuery::order(CertificateInboxQuery::withRowColumns(CertificateInboxQuery::tab($actor, $perspectives, $tab, $filters)))
                     ->with(CertificateRowResource::RELATIONS)
                     ->paginate($perPage);
-                $rows = $page->getCollection()->map(fn (Certificate $certificate) => (new CertificateRowResource($certificate))->resolve($request))->values()->all();
+                // Spec 029 (code-review 7): la huella de los borradores firmados, de una vez para la página.
+                $hashes = CertificateService::draftContentHashes($page->getCollection()->filter(fn (Certificate $certificate) => $certificate->isDraft() && $certificate->signatures->isNotEmpty())->pluck('id')->all());
+                $rows = $page->getCollection()->map(fn (Certificate $certificate) => (new CertificateRowResource($certificate))->withDraftContentHash($hashes[$certificate->id] ?? null)->resolve($request))->values()->all();
 
                 // Spec 028 (FR-012): en borradores, si hoy se puede emitir.
                 if ($tab === 'drafts') {
@@ -146,18 +148,23 @@ class CertificateController extends Controller
         return $this->detail($saved, $request);
     }
 
-    /** Contracts §4 (FR-007 a FR-010): firmar y emitir. */
+    /**
+     * Contracts §4 (FR-007 a FR-010) y spec 029 (FR-003 a FR-005): firmar una
+     * casilla; la última emite. Sin el permiso de la casilla, 403; casilla ya
+     * firmada, 422 `SLOT_ALREADY_SIGNED` (servicio).
+     */
     public function issue(IssueCertificateRequest $request, string $certificate): JsonResponse
     {
         $actor = $request->user();
         $found = $this->draftFor($certificate, $actor, 'issue', CertificatePolicy::mayIssueIgnoringState(...));
+        $slot = (string) $request->validated('slot');
+        Gate::forUser($actor)->authorize('signSlot', [$found, $slot]);
 
-        $issued = CertificateService::issue($found, $actor, [
+        $issued = CertificateService::sign($found, $actor, [
             'expected_version' => $request->integer('expected_version'),
+            'slot' => $slot,
             'signature' => (string) $request->validated('signature'),
-            'signer_name' => (string) $request->validated('signer_name'),
-            'signer_document_type' => (string) $request->validated('signer_document_type'),
-            'signer_document_number' => (string) $request->validated('signer_document_number'),
+            'content_hash' => $request->validated('content_hash'),
         ], SecurityEventLogger::contextFromRequest($request));
 
         return $this->detail($issued, $request);
@@ -205,7 +212,7 @@ class CertificateController extends Controller
      * Contracts §7 (FR-020, FR-021, D-CER-04): revocar con motivo; nace el
      * borrador de la nueva versión en la misma transacción. Sin
      * `certificates.revoke`, 403 (el FormRequest); no visible, 404; quien
-     * podría revocar salvo por el estado, 422 `NOT_ISSUED`/`EXPIRED` del
+     * podría revocar salvo por el estado, 422 `NOT_ISSUED` del
      * servicio; los demás, 403 de la policy.
      */
     public function revoke(RevokeCertificateRequest $request, string $certificate): JsonResponse

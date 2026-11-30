@@ -426,7 +426,8 @@ export const sidebarModuleGroups: SidebarNavGroup[] = [
         title: "Recepciones por registrar",
         url: "/admin/unload-receptions",
         icon: <ScaleIcon />,
-        permission: "unload_receptions.weigh",
+        // Spec 029: lectura del lado de planta o registrar el peso (cualquiera).
+        permission: ["unload_receptions.read", "unload_receptions.weigh"],
         audience: "tenant",
       },
       // Catálogo GLOBAL de tipos de tratamiento ambiental (RN-063/D-R02).

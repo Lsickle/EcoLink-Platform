@@ -16,7 +16,8 @@ use Throwable;
  * documentos de EcoLink, extraído de `ManifestLoadPdfRenderer` (spec 013) para
  * que el manifiesto de descargue use la misma base sin duplicarla:
  *
- *   - `renderPdf()`: dompdf endurecido (`config/dompdf.php`), hoja carta y el
+ *   - `renderPdf()`: dompdf endurecido (`config/dompdf.php`), hoja carta
+ *     (vertical, o apaisada para el certificado de la spec 029) y el
  *     "Página X de Y" con `page_text`;
  *   - la marca de agua en mosaico la pone la plantilla con el parcial
  *     `pdf.partials.watermark` (`PdfWatermark`), antes de llegar aquí;
@@ -37,14 +38,18 @@ final class PdfDocumentRenderer
      * CSS para dompdf (counter(pages) sale en 0); `page_text` lo sustituye
      * cuando ya están todas las páginas. Va a la derecha de la segunda línea
      * del pie (márgenes del @page: 14 mm a los lados, 22 mm abajo; pie a
-     * 16 mm bajo el contenido, 12 mm de alto).
+     * 16 mm bajo el contenido, 12 mm de alto), medido sobre el tamaño real
+     * de la hoja.
+     *
+     * Spec 029 (Clarification 9): `$orientation = 'landscape'` para el
+     * certificado (carta horizontal); los demás documentos, `portrait`.
      */
-    public static function renderPdf(string $html): string
+    public static function renderPdf(string $html, string $orientation = 'portrait'): string
     {
         Filesystem::ensureDirectoryExists(storage_path('fonts'));
         Filesystem::ensureDirectoryExists(storage_path('app/dompdf-tmp'));
 
-        $pdf = Pdf::loadHTML($html)->setPaper('letter');
+        $pdf = Pdf::loadHTML($html)->setPaper('letter', $orientation);
         $pdf->render();
 
         $dompdf = $pdf->getDomPDF();

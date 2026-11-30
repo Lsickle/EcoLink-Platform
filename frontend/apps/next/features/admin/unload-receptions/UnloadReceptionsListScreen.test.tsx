@@ -28,7 +28,8 @@ describe('UnloadReceptionsListScreen (spec 015, T032)', () => {
 
   test('lista las recepciones por pesar de la planta, con enlace y conciliación', async () => {
     render(<UnloadReceptionsListScreen />)
-    expect(requireAuthMock).toHaveBeenCalledWith('unload_receptions.weigh')
+    // Spec 029: basta la lectura del lado de planta o registrar el peso.
+    expect(requireAuthMock).toHaveBeenCalledWith(['unload_receptions.read', 'unload_receptions.weigh'])
     await waitFor(() => expect(fetchReceptionsMock).toHaveBeenCalledWith({ side: 'plant', status: 'DECLARED', requiresConciliation: undefined, page: 1, perPage: 15 }))
     const link = await screen.findByRole('link', { name: 'REC-2026-0007' })
     expect(link).toHaveAttribute('href', '/admin/unload-receptions/5')

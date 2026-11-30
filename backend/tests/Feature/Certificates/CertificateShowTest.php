@@ -30,7 +30,6 @@ test('spec 021 contracts §2: forma del detalle de un borrador', function () {
         ->assertJsonPath('data.certificate_code', null)
         ->assertJsonPath('data.status', ['code' => 'DRAFT', 'name' => 'Borrador'])
         ->assertJsonPath('data.delivery_status', null)
-        ->assertJsonPath('data.is_expired', false)
         ->assertJsonPath('data.version', 1)
         ->assertJsonPath('data.version_number', 1)
         ->assertJsonPath('data.service_request', ['uuid' => $request->uuid, 'code' => $request->request_code])
@@ -39,8 +38,11 @@ test('spec 021 contracts §2: forma del detalle de un borrador', function () {
         ->assertJsonPath('data.gestor', ['id' => $this->s->gestor->id, 'name' => $this->s->gestor->legal_name])
         ->assertJsonPath('data.subgestor', null)
         ->assertJsonPath('data.issued_at', null)
-        ->assertJsonPath('data.expires_at', null)
         ->assertJsonPath('data.signer', null)
+        // Spec 029 (FR-003, FR-004): las tres casillas, sin firmar; sin `expires_at` ni `is_expired`.
+        ->assertJsonPath('data.signatures.*.slot', ['OPERATIONS', 'PLANT_DIRECTION', 'LOGISTICS'])
+        ->assertJsonPath('data.signatures.*.signed', [false, false, false])
+        ->assertJsonPath('data.signatures.*.can_sign', [true, true, true])
         ->assertJsonPath('data.replaces', null)
         ->assertJsonPath('data.replaced_by', null)
         ->assertJsonPath('data.timeline.0.type', 'DRAFT_CREATED')
@@ -67,8 +69,12 @@ test('spec 021 contracts §2: forma del detalle de un borrador', function () {
         ->and(collect($w1['sources'])->pluck('reception_uuid')->all())->toEqualCanonicalizing([$this->s->direct['partial']->uuid, $this->s->direct['remainder']->uuid]);
 });
 
-test('spec 021 Clarification 29: LOGÍSTICA ve el borrador con edit y sin sign; staff solo lectura', function () {
+// Spec 029 (FR-002): LOGÍSTICA firma la casilla de Logística; el Técnico edita y no firma.
+test('spec 021 Clarification 29 spec 029: LOGÍSTICA edita y firma su casilla; el Técnico edita sin firmar; staff solo lectura', function () {
     cer21Show($this, $this->s->gestorLogistics, $this->draft)->assertOk()
+        ->assertJsonPath('data.permissions.edit', true)->assertJsonPath('data.permissions.sign', true)
+        ->assertJsonPath('data.signatures.*.can_sign', [false, false, true]);
+    cer21Show($this, $this->s->gestorTechnician, $this->draft)->assertOk()
         ->assertJsonPath('data.permissions.edit', true)->assertJsonPath('data.permissions.sign', false);
     cer21Show($this, $this->s->staff, $this->draft)->assertOk()
         ->assertJsonPath('data.permissions.edit', false)->assertJsonPath('data.permissions.sign', false);
@@ -158,5 +164,6 @@ test('spec 021 contracts §2: consultas acotadas (sin N+1 por residuo)', functio
     $again = count(DB::getQueryLog());
     DB::disableQueryLog();
 
-    expect($few)->toBeLessThan(45)->and($again)->toBe($few);
+    // Spec 029: + las firmas y la huella del borrador (casillas por la policy, con memo).
+    expect($few)->toBeLessThan(55)->and($again)->toBe($few);
 });

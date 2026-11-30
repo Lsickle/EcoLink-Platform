@@ -3,11 +3,15 @@
 namespace App\Services\Certificates;
 
 use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Models\File;
+use App\Models\Organization;
 use App\Services\PdfDocumentRenderer;
 use App\Services\PdfWatermark;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Spec 021 (T016; research R8; FR-009, FR-010, D-CER-05): PDF del
@@ -33,13 +37,28 @@ class CertificatePdfRenderer
 
     public const CATEGORY_SIGNATURE = 'SIGNATURE';
 
+    /** B7: el logo del gestor se decodifica solo hasta este tamaño (bytes)… */
+    public const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+
+    /** …y estas dimensiones (píxeles por lado); si se pasa, va la razón social. */
+    public const LOGO_MAX_DIMENSION_PX = 2000;
+
     /**
+     * Spec 029 (FR-006 a FR-008; Clarifications 5 a 10): página horizontal,
+     * encabezado con el logo del gestor (o su razón social) y EcoLink
+     * pequeño, cabecera en grilla (gestor; generador y sede; solicitud;
+     * transportador; número, emisión con hora y QR), residuos a todo el
+     * ancho y las tres firmas lado a lado.
+     *
      * @param  array<string, mixed>  $snapshot
+     * @param  array<string, string>  $signatureDataUris  casilla => data-URI PNG del trazo
      */
-    public function html(array $snapshot, string $signatureDataUri, string $verificationUrl, string $contentHash): string
+    public function html(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null): string
     {
-        if (! preg_match('#^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$#', $signatureDataUri)) {
-            throw new InvalidArgumentException('La imagen de la firma debe ser un data-URI PNG generado por el servidor.');
+        foreach ([...array_values($signatureDataUris), ...($gestorLogoDataUri === null ? [] : [$gestorLogoDataUri])] as $uri) {
+            if (! preg_match('#^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$#', $uri)) {
+                throw new InvalidArgumentException('Las imágenes del PDF deben ser data-URI PNG generados por el servidor.');
+            }
         }
 
         $qrDataUri = app(CertificateQrCode::class)->dataUri($verificationUrl);
@@ -50,22 +69,97 @@ class CertificatePdfRenderer
 
         return view('pdf.certificate', [
             'snapshot' => $snapshot,
-            'signatureDataUri' => $signatureDataUri,
+            'signatureDataUris' => $signatureDataUris,
+            'gestorLogoDataUri' => $gestorLogoDataUri,
             'qrDataUri' => $qrDataUri,
             'verificationUrl' => $verificationUrl,
             'groupedHash' => trim(chunk_split($contentHash, 8, ' ')),
+            // Clarification 10: dd/mm/aaaa hh:mm en hora de Bogotá.
             'issuedAt' => PdfDocumentRenderer::local($snapshot['issued_at'] ?? null),
-            'expiresOn' => self::date($snapshot['expires_at'] ?? null),
             'logoPath' => 'file://'.PdfWatermark::logoPath(),
         ])->render();
     }
 
     /**
      * @param  array<string, mixed>  $snapshot
+     * @param  array<string, string>  $signatureDataUris
      */
-    public function render(array $snapshot, string $signatureDataUri, string $verificationUrl, string $contentHash): string
+    public function render(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null): string
     {
-        return PdfDocumentRenderer::renderPdf($this->html($snapshot, $signatureDataUri, $verificationUrl, $contentHash));
+        return PdfDocumentRenderer::renderPdf($this->html($snapshot, $signatureDataUris, $verificationUrl, $contentHash, $gestorLogoDataUri), 'landscape');
+    }
+
+    /**
+     * Spec 029 (FR-008, Clarification 8): logo del gestor
+     * (`organizations.logo_file_id`) como PNG recodificado por el servidor
+     * (GD, sin metadatos); null si no tiene, no se lee, no es una imagen o
+     * se pasa de {@see self::LOGO_MAX_BYTES} o {@see self::LOGO_MAX_DIMENSION_PX}
+     * (B7: se mide con `getimagesizefromstring` antes de decodificar).
+     */
+    public static function gestorLogoDataUri(int $organizationId): ?string
+    {
+        $fileId = Organization::query()->whereKey($organizationId)->value('logo_file_id');
+        $file = $fileId === null ? null : File::query()->find($fileId);
+
+        if ($file === null || ! in_array($file->mime_type, ['image/png', 'image/jpeg'], true)) {
+            return null;
+        }
+
+        try {
+            $bytes = Storage::disk($file->storage_provider)->get($file->storage_path);
+            $size = $bytes === null || strlen($bytes) > self::LOGO_MAX_BYTES ? false : @getimagesizefromstring($bytes);
+            $fits = $size !== false && $size[0] > 0 && $size[1] > 0
+                && $size[0] <= self::LOGO_MAX_DIMENSION_PX && $size[1] <= self::LOGO_MAX_DIMENSION_PX
+                && in_array($size[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG], true);
+            $image = $fits ? @imagecreatefromstring($bytes) : false;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        if ($image === false) {
+            return null;
+        }
+
+        imagesavealpha($image, true);
+        ob_start();
+        imagepng($image);
+        $png = (string) ob_get_clean();
+        imagedestroy($image);
+
+        return 'data:image/png;base64,'.base64_encode($png);
+    }
+
+    /**
+     * Spec 029 (code-review 5, B4; N2): bytes del trazo guardado de una
+     * firma, o null si no se pudieron leer (sin archivo, archivo ausente o
+     * error del disco). Si los bytes son los firmados lo decide quien llama
+     * ({@see self::traceMatches()}).
+     */
+    public static function signatureBytes(CertificateSignature $signature): ?string
+    {
+        $file = $signature->signatureFile;
+
+        if ($file === null) {
+            return null;
+        }
+
+        try {
+            $bytes = Storage::disk($file->storage_provider)->get($file->storage_path);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return null;
+        }
+
+        return $bytes;
+    }
+
+    /** B4: el trazo leído es el firmado (`signature_sha256`, con `hash_equals`). */
+    public static function traceMatches(CertificateSignature $signature, string $bytes): bool
+    {
+        return hash_equals((string) $signature->signature_sha256, hash('sha256', $bytes));
     }
 
     /** Kg con 3 decimales a la colombiana ("1.234,500"). */
@@ -97,9 +191,10 @@ class CertificatePdfRenderer
         return self::store($certificate, self::CATEGORY_PDF, $bytes, 'certificado', 'pdf', 'application/pdf', "{$code}.pdf", $metadata);
     }
 
-    public static function storeSignature(Certificate $certificate, string $code, string $pngBytes): File
+    /** Spec 029: trazo de la firma de una casilla. */
+    public static function storeSignature(Certificate $certificate, string $slot, string $pngBytes): File
     {
-        return self::store($certificate, self::CATEGORY_SIGNATURE, $pngBytes, 'firma', 'png', 'image/png', "firma-{$code}.png", ['signer_role' => 'TECHNICAL_RESPONSIBLE']);
+        return self::store($certificate, self::CATEGORY_SIGNATURE, $pngBytes, 'firma', 'png', 'image/png', 'firma-'.strtolower($slot).'.png', ['slot' => $slot]);
     }
 
     public static function verifiedBytes(Certificate $certificate): ?string

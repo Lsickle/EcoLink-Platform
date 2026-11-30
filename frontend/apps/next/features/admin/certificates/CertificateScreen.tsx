@@ -15,19 +15,26 @@ import {
   issueCertificate,
   revokeCertificate,
 } from 'app/features/admin/certificateApi'
-import type { CertificateDetail, CertificateLotNeed, CertificatePendingTreatment, CertificateTimelineEvent } from 'app/features/admin/certificateTypes'
+import { CERTIFICATE_SIGNATURE_SLOT_LABEL } from 'app/features/admin/certificateTypes'
+import type {
+  CertificateDetail,
+  CertificateSignatureSlot,
+  CertificateLotNeed,
+  CertificatePendingTreatment,
+  CertificateSlotSignature,
+  CertificateTimelineEvent,
+} from 'app/features/admin/certificateTypes'
 import { useRequireAuth } from 'app/provider/auth'
 import { formatDateTime } from '../collection-routes/collectionRouteFormat'
 import { InfoField } from '../conciliations/ConciliationComparison'
 import { CertificateItemsForm } from './CertificateItemsForm'
-import { CertificateSignDialog, type CertificateSignature } from './CertificateSignDialog'
+import { CertificateSignDialog, SIGNER_IDENTITY_MESSAGE, type CertificateSignature } from './CertificateSignDialog'
 import { RevokeDialog } from './RevokeDialog'
 import { ThirdPartyCertificatePanel } from './ThirdPartyCertificatePanel'
 import { CERTIFICATE_CHANGED_MESSAGE, DeliveryActions } from './DeliveryActions'
 import {
   CERTIFICATE_TIMELINE_LABEL,
   certificateHref,
-  formatDate,
   TREATMENT_PENDING_LOTS_MESSAGE,
   incompleteItemsMessage,
   issueBlockerText,
@@ -55,7 +62,80 @@ const REVOKED_PENDING_NOTICE = 'Certificado revocado.'
  * no la ve (p. ej. el generador mientras es borrador): texto neutro.
  */
 const NEW_VERSION_PENDING = 'La nueva versión aparecerá aquí cuando esté disponible.'
-const EXPIRED_MESSAGE = 'El certificado está vencido y ya no se puede revocar.'
+// Spec 029 (Clarifications 1–2): tres casillas de firma; la última emite.
+const DISCARD_NOTE = 'Si cambian los datos del borrador, se descartan las firmas ya hechas.'
+
+const SIGNED_CONTENT_CHANGED_MESSAGE = 'El contenido del certificado cambió (fechas o método de tratamiento); revise y vuelva a firmar.'
+
+/** "A", "A y B", "A, B y C". */
+function joinLabels(labels: string[]): string {
+  return labels.length <= 1 ? (labels[0] ?? '') : `${labels.slice(0, -1).join(', ')} y ${labels[labels.length - 1]}`
+}
+
+const slotLabels = (slots: CertificateSignatureSlot[] | undefined) => (slots ?? []).map((slot) => CERTIFICATE_SIGNATURE_SLOT_LABEL[slot])
+
+/** "Faltan las firmas de A y B." / "Falta la firma de A." / '' si no falta ninguna. */
+export function missingSignaturesText(labels: string[]): string {
+  if (labels.length === 0) return ''
+  if (labels.length === 1) return `Falta la firma de ${labels[0]}.`
+  return `Faltan las firmas de ${labels.slice(0, -1).join(', ')} y ${labels[labels.length - 1]}.`
+}
+
+/** Spec 029 (contracts §2): las tres casillas con su estado; en el borrador, el botón de las que el actor puede firmar. */
+function SignaturesSection({
+  signatures,
+  isDraft,
+  canSign,
+  isWorking,
+  describedBy,
+  onSign,
+  children,
+}: {
+  signatures: CertificateSlotSignature[]
+  isDraft: boolean
+  canSign: boolean
+  isWorking: boolean
+  describedBy?: string
+  onSign: (slot: CertificateSlotSignature) => void
+  children?: React.ReactNode
+}) {
+  const missing = missingSignaturesText(signatures.filter((slot) => !slot.signed).map((slot) => slot.label))
+  return (
+    <section aria-labelledby="certificate-signatures-title" className="flex flex-col gap-3 rounded-lg border border-border p-4">
+      <h2 id="certificate-signatures-title" className="text-base font-semibold">
+        Firmas
+      </h2>
+      <ul className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {signatures.map((slot) => (
+          <li key={slot.slot} className={`flex flex-col gap-1.5 rounded-md border p-3 text-sm ${slot.signed ? 'border-emerald-600/50 bg-emerald-600/5' : 'border-dashed border-border'}`}>
+            <h3 className="font-medium">{slot.label}</h3>
+            {slot.signed ? (
+              <>
+                <span>{`Firmada por ${slot.signer?.name ?? '—'}`}</span>
+                {slot.signer?.document && <span className="text-muted-foreground">{slot.signer.document}</span>}
+                <span className="text-muted-foreground">{formatDateTime(slot.signed_at)}</span>
+              </>
+            ) : (
+              <span className="text-muted-foreground">Pendiente</span>
+            )}
+            {isDraft && canSign && !slot.signed && slot.can_sign && (
+              <Button type="button" size="sm" className="self-start" disabled={isWorking} aria-describedby={describedBy} onClick={() => onSign(slot)}>
+                {`Firmar como ${slot.label}`}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {isDraft && missing && (
+        <p className="text-sm text-amber-700 dark:text-amber-400" role="note">
+          {missing}
+        </p>
+      )}
+      {isDraft && <p className="text-xs text-muted-foreground">{DISCARD_NOTE}</p>}
+      {children}
+    </section>
+  )
+}
 const NOT_ISSUED_MESSAGE = 'El certificado ya no está emitido (pudo haber sido revocado). Se cargó la versión vigente.'
 
 /**
@@ -150,7 +230,11 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [signing, setSigning] = useState(false)
+  // Spec 029: la casilla que se está firmando (null = diálogo cerrado).
+  const [signingSlot, setSigningSlot] = useState<CertificateSlotSignature | null>(null)
+  const setSigning = (open: false) => {
+    if (!open) setSigningSlot(null)
+  }
   const [signatureError, setSignatureError] = useState<string | null>(null)
   const [signError, setSignError] = useState<string | null>(null)
   const [isWorking, setIsWorking] = useState(false)
@@ -192,7 +276,9 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
   const isDraft = current.status.code === 'DRAFT'
   const isIssued = current.status.code === 'ISSUED'
   const isRevoked = current.status.code === 'REVOKED'
-  const canSign = isDraft && current.permissions.sign
+  const signatures = current.signatures ?? []
+  // `can_sign` por casilla, y además `permissions.sign` (alguna casilla) por si el servidor no los alinea.
+  const signAllowed = isDraft && current.permissions.sign
   const title = current.certificate_code ?? 'Borrador'
   const issueBlocker = isDraft ? issueBlockerText(current.items) : null
 
@@ -243,7 +329,7 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
 
   // Spec 025 (FR-011): si faltan tratamientos lo decide el servidor al emitir
   // (422 `TREATMENT_PENDING`); ya no hay fechas que completar antes de firmar.
-  function startSigning() {
+  function startSigning(slot: CertificateSlotSignature) {
     setActionError(null)
     setNotice(null)
     setPendingTreatments(null)
@@ -251,22 +337,62 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
     setMissingMethodMessage(null)
     setSignatureError(null)
     setSignError(null)
-    setSigning(true)
+    setSigningSlot(slot)
   }
 
+  // Spec 029 (contracts §1): firma una casilla; con la tercera el certificado queda emitido.
   async function sign(signature: CertificateSignature) {
+    const slot = signingSlot
+    if (!slot) return
     setIsWorking(true)
     setSignatureError(null)
     setSignError(null)
     try {
-      const detail = await issueCertificate(uuid, { expected_version: current.version, ...signature })
+      // Code-review 4: cada firma parcial devuelve una versión nueva (`show` la toma del detalle).
+      const detail = await issueCertificate(uuid, {
+        expected_version: current.version,
+        slot: slot.slot,
+        signature: signature.signature,
+        ...(current.content_hash ? { content_hash: current.content_hash } : {}),
+      })
       show(detail)
-      setSigning(false)
-      setNotice(detail.certificate_code ? `Certificado emitido con el número ${detail.certificate_code}.` : 'Certificado emitido.')
+      setSigningSlot(null)
+      if (detail.status.code === 'DRAFT') {
+        const missing = missingSignaturesText((detail.signatures ?? []).filter((entry) => !entry.signed).map((entry) => entry.label))
+        setNotice(`Firma registrada como ${slot.label}.${missing ? ` ${missing}` : ''}`)
+      } else {
+        setNotice(detail.certificate_code ? `Certificado emitido con el número ${detail.certificate_code}.` : 'Certificado emitido.')
+      }
     } catch (error) {
       const rejection = certificateRejectionOf(error)
       if (rejection?.code === 'INVALID_SIGNATURE') {
         setSignatureError(rejection.message)
+      } else if (rejection?.code === 'SIGNED_CONTENT_CHANGED') {
+        // Clarification 14: las firmas de otro contenido se descartaron; hay que volver a firmar.
+        const discarded = slotLabels(rejection.slots)
+        setSigningSlot(null)
+        setNotice(`${SIGNED_CONTENT_CHANGED_MESSAGE}${discarded.length ? ` Se descartaron las firmas de ${joinLabels(discarded)}.` : ''}`)
+        void load()
+      } else if (rejection?.code === 'SIGNER_IDENTITY_REQUIRED') {
+        setSignError(SIGNER_IDENTITY_MESSAGE)
+      } else if (rejection?.code === 'SIGNATURE_TRACE_INVALID') {
+        const freed = slotLabels(rejection.slots)
+        setSigningSlot(null)
+        setNotice(
+          freed.length > 1
+            ? `Las firmas de ${joinLabels(freed)} quedaron libres: hay que volver a firmarlas.`
+            : `La firma de ${freed[0] ?? 'una casilla'} quedó libre: hay que volver a firmarla.`
+        )
+        void load()
+      } else if (error instanceof ForbiddenError) {
+        setSignError(`No tiene permiso para firmar como ${slot.label}.`)
+      } else if (rejection?.code === 'SLOT_ALREADY_SIGNED') {
+        setSigningSlot(null)
+        setNotice(`Otra persona ya firmó como ${slot.label}. Se cargó el certificado vigente.`)
+        void load()
+      } else if (rejection?.code === 'SOURCES_NOT_CONFIRMED') {
+        setSigningSlot(null)
+        setActionError(rejection.message)
       } else if (!handleCommonError(error)) {
         setSignError(errorText(error))
       }
@@ -299,15 +425,10 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
       setNotice(revoked.replaced_by ? REVOKED_NOTICE : REVOKED_PENDING_NOTICE)
     } catch (error) {
       const rejection = certificateRejectionOf(error)
-      if (rejection && ['CERTIFICATE_CHANGED', 'NOT_ISSUED', 'EXPIRED'].includes(rejection.code)) {
+      // Spec 029 (§4): ya no existe el 422 EXPIRED.
+      if (rejection && ['CERTIFICATE_CHANGED', 'NOT_ISSUED'].includes(rejection.code)) {
         setRevoking(false)
-        setNotice(
-          rejection.code === 'CERTIFICATE_CHANGED'
-            ? CERTIFICATE_CHANGED_MESSAGE
-            : rejection.code === 'EXPIRED'
-              ? EXPIRED_MESSAGE
-              : NOT_ISSUED_MESSAGE
-        )
+        setNotice(rejection.code === 'CERTIFICATE_CHANGED' ? CERTIFICATE_CHANGED_MESSAGE : NOT_ISSUED_MESSAGE)
         void load()
       } else {
         setRevokeError(error instanceof ApiValidationError ? (error.firstError('reason') ?? errorText(error)) : errorText(error))
@@ -355,7 +476,6 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
             <div className="flex flex-wrap gap-2">
               <Badge variant={isRevoked ? 'destructive' : isIssued ? 'default' : 'outline'}>{current.status.name}</Badge>
               <Badge variant="secondary">{`Versión ${current.version_number}`}</Badge>
-              {current.is_expired && <Badge variant="destructive">Vencido</Badge>}
               {canRevoke && (
                 <Button
                   type="button"
@@ -379,7 +499,6 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
               <InfoField label="Gestor emisor">{current.gestor.name ?? '—'}</InfoField>
               <InfoField label="Subgestor">{current.subgestor?.name ?? 'Sin Subgestor'}</InfoField>
               <InfoField label="Emitido el">{formatDateTime(current.issued_at)}</InfoField>
-              <InfoField label="Vence el">{formatDate(current.expires_at)}</InfoField>
             </div>
             {current.replaces && (
               <p className="text-sm">
@@ -407,7 +526,37 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
         />
       )}
 
-      {!isDraft && (signer || current.permissions.download) && (
+      {/* Spec 029: tres firmas (borrador y emitidos nuevos). Los emitidos antes de la 029 traen `signatures: []` y la firma única. */}
+      {signatures.length > 0 && (
+        <SignaturesSection
+          signatures={signatures}
+          isDraft={isDraft}
+          canSign={signAllowed}
+          isWorking={isWorking}
+          describedBy={issueBlocker ? 'certificate-issue-blocker' : undefined}
+          onSign={startSigning}
+        >
+          {isDraft && issueBlocker && (
+            <p id="certificate-issue-blocker" className="text-sm text-amber-700 dark:text-amber-400">
+              {issueBlocker}
+            </p>
+          )}
+          {!isDraft && current.permissions.download && (
+            <div>
+              <Button type="button" onClick={() => void download()}>
+                Descargar PDF
+              </Button>
+            </div>
+          )}
+          {!isDraft && downloadError && (
+            <p className="text-sm text-destructive" role="alert">
+              {downloadError}
+            </p>
+          )}
+        </SignaturesSection>
+      )}
+
+      {!isDraft && signatures.length === 0 && (signer || current.permissions.download) && (
         <section aria-labelledby="certificate-signer-title" className="flex flex-col gap-3 rounded-lg border border-border p-4">
           <h2 id="certificate-signer-title" className="text-base font-semibold">
             Firma del responsable técnico
@@ -492,19 +641,7 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
             </p>
           )}
 
-          {canSign && (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-              {/* Spec 028 (US3): el botón explica qué falta; el servidor decide al emitir (FR-009). */}
-              {issueBlocker && (
-                <p id="certificate-issue-blocker" className="text-sm text-amber-700 sm:mr-auto dark:text-amber-400">
-                  {issueBlocker}
-                </p>
-              )}
-              <Button type="button" disabled={isWorking} aria-describedby={issueBlocker ? 'certificate-issue-blocker' : undefined} onClick={startSigning}>
-                Firmar y emitir…
-              </Button>
-            </div>
-          )}
+
         </CardContent>
       </Card>
 
@@ -555,14 +692,24 @@ export function CertificateScreen({ uuid }: { uuid: string }) {
         />
       )}
 
-      {canSign && (
+      {signingSlot && (
         <CertificateSignDialog
-          open={signing}
+          key={signingSlot.slot}
+          open
           isWorking={isWorking}
-          defaultSignerName={user?.person?.full_name ?? ''}
+          signerName={user?.person?.full_name ?? user?.username ?? ''}
+          signerDocument={[user?.person?.document_type, user?.person?.document_number].filter(Boolean).join(' ') || null}
           signatureError={signatureError}
           error={signError}
-          onCancel={() => setSigning(false)}
+          title={`Firmar como ${signingSlot.label}`}
+          description={
+            signatures.filter((slot) => !slot.signed).length <= 1
+              ? 'Es la última firma: al firmar se emite el certificado con su número de la serie CER, su PDF y su QR, y ya no se podrá modificar.'
+              : `Firma en la casilla ${signingSlot.label}. El certificado se emite cuando estén las tres firmas (Operaciones, Dirección de planta y Logística).`
+          }
+          submitLabel={signatures.filter((slot) => !slot.signed).length <= 1 ? 'Firmar y emitir' : 'Firmar'}
+          roleLabel={signingSlot.label}
+          onCancel={() => setSigningSlot(null)}
           onSubmit={(signature) => void sign(signature)}
         />
       )}

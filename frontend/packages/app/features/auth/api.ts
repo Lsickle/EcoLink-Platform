@@ -94,6 +94,12 @@ export type AuthPerson = {
   last_name: string
   second_last_name: string | null
   full_name: string
+  /**
+   * Spec 029 (Clarification 15): el documento de quien firma el certificado
+   * sale de su persona; `me()` carga la persona completa. Opcionales por si no llegan.
+   */
+  document_type?: string | null
+  document_number?: string | null
 }
 
 // RBAC (revisión de seguridad del lote admin/*): permisos efectivos del

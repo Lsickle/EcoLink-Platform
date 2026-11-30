@@ -69,7 +69,10 @@ function InfoField({ label, children }: { label: string; children: React.ReactNo
  * Solo datos de su planta (FR-018): sin "sigue a bordo" ni Generadores.
  */
 export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: string }) {
-  const { isAuthorized, user } = useRequireAuth('unload_receptions.weigh')
+  // Spec 029: se abre con la lectura del lado de planta (`.read`) o con `.weigh`.
+  const { isAuthorized, user } = useRequireAuth(['unload_receptions.read', 'unload_receptions.weigh'])
+  // Pesar, corregir el peso y cerrar solo con `.weigh` (además de lo que diga el servidor).
+  const hasWeighPermission = (user?.permissions ?? []).includes('unload_receptions.weigh')
   // H7 (spec 019): "Por conciliar" enlaza al grupo solo con `conciliations.read`.
   const canReadConciliations = (user?.permissions ?? []).includes('conciliations.read')
   const [reception, setReception] = useState<PlantUnloadReception | null>(null)
@@ -105,8 +108,8 @@ export function UnloadReceptionDetailScreen({ receptionId }: { receptionId: stri
   }
 
   const current = reception
-  const canWeigh = current.status === 'DECLARED' && Boolean(current.permissions.can_weigh)
-  const canReweigh = current.status === 'WEIGHED' && Boolean(current.permissions.can_reweigh)
+  const canWeigh = hasWeighPermission && current.status === 'DECLARED' && Boolean(current.permissions.can_weigh)
+  const canReweigh = hasWeighPermission && current.status === 'WEIGHED' && Boolean(current.permissions.can_reweigh)
   const editing = canWeigh || (canReweigh && reweighing)
 
   function collectGroups() {

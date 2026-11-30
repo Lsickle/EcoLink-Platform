@@ -18,8 +18,8 @@ use Illuminate\Contracts\Encryption\DecryptException;
  *     (solicitud, gestor) → REPLACED, con el enlace a la verificación de esa
  *     versión (su token descifrado, R9) solo si ya está disponible al
  *     generador (T042 H2; si no, o si no se descifra, T042 H4, sin enlace);
- *     revocado sin ella → REVOKED; vencido
- *     → EXPIRED; si no, VALID. Prueba autenticidad, no la entrega (US4-6): el
+ *     revocado sin ella → REVOKED; si no, VALID (spec 029, FR-009: sin
+ *     vencimiento; EXPIRED ya no se responde). Prueba autenticidad, no la entrega (US4-6): el
  *     estado de entrega al generador no importa.
  *   - Cada consulta queda en `certificate_verifications` con su resultado,
  *     sin IP ni user agent (Clarification 17).
@@ -51,7 +51,6 @@ final class CertificateVerificationService
         $status = match (true) {
             $replacement !== null => CertificateVerification::RESULT_REPLACED,
             $certificate->isRevoked() => CertificateVerification::RESULT_REVOKED,
-            $certificate->isExpired() => CertificateVerification::RESULT_EXPIRED,
             default => CertificateVerification::RESULT_VALID,
         };
 

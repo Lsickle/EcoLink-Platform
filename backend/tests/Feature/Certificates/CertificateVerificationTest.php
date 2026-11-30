@@ -39,7 +39,8 @@ function cer21VerifySign(CertificateScenario $s, Certificate $draft): Certificat
     // método salen de los tratamientos (antes se escribían a mano en el borrador).
     TreatmentScenario::treatCertificate($draft);
 
-    return CertificateService::issue($draft->fresh(), $s->gestorTechnician, [
+    // Spec 029: el ADMINISTRADOR firma las tres casillas (antes, el Técnico).
+    return CertificateService::issue($draft->fresh(), $s->gestorAdmin, [
         'expected_version' => $draft->fresh()->version,
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica Firmante',
@@ -57,11 +58,11 @@ test('spec 021 FR-024: sin sesión, un emitido responde VALID con los datos mín
     $response = cer21Verify($this, $this->token)->assertOk();
     $items = $this->issued->items()->with('waste')->orderBy('id')->get();
 
-    expect(array_keys($response->json()))->toBe(['certificate_code', 'status', 'issued_at', 'expires_at', 'generator_name', 'gestor_name', 'items', 'replaced_by_url'])
+    expect(array_keys($response->json()))->toBe(['certificate_code', 'status', 'issued_at', 'issued_at_label', 'generator_name', 'gestor_name', 'items', 'replaced_by_url'])
         ->and($response->json('certificate_code'))->toBe($this->issued->certificate_code)
         ->and($response->json('status'))->toBe('VALID')
         ->and($response->json('issued_at'))->toBe($this->issued->issued_at->toIso8601ZuluString())
-        ->and($response->json('expires_at'))->toBe($this->issued->expires_at->toIso8601ZuluString())
+        ->and($response->json('issued_at_label'))->toMatch('#^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$#')
         ->and($response->json('generator_name'))->toBe($this->s->generator->legal_name)
         ->and($response->json('gestor_name'))->toBe($this->s->gestor->legal_name)
         ->and($response->json('replaced_by_url'))->toBeNull()
@@ -121,10 +122,11 @@ test('spec 021 US4-3: revocado sin nueva versión emitida → REVOKED; con ella 
     cer21Verify($this, $newVersion->verificationToken())->assertOk()->assertJsonPath('status', 'VALID');
 });
 
-test('spec 021 Clarification 19: vencido → EXPIRED', function () {
+// Spec 029 (FR-009): ya no vence; años después sigue VALID.
+test('spec 021 spec 029 FR-009: emitido hace más de 5 años → VALID', function () {
     $this->travelTo(now()->addYears(5)->addDay());
 
-    cer21Verify($this, $this->token)->assertOk()->assertJsonPath('status', 'EXPIRED');
+    cer21Verify($this, $this->token)->assertOk()->assertJsonPath('status', 'VALID');
 });
 
 test('spec 021 US4-6: con Subgestor aún no habilitado al generador, se muestra vigente', function () {

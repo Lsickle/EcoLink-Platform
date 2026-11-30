@@ -3,7 +3,9 @@
 namespace App\Http\Resources;
 
 use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Policies\CertificatePolicy;
+use App\Services\Certificates\CertificateService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -20,12 +22,24 @@ class CertificateRowResource extends JsonResource
     /** @var list<string> */
     public const RELATIONS = [
         'status:id,code,name',
+        // Spec 029 (FR-004): casillas firmadas del borrador (con la huella, code-review 7).
+        'signatures:id,certificate_id,slot,signed_content_hash',
         'serviceRequest:id,uuid,request_code',
         'generatorOrganization:id,legal_name,parent_organization_id',
         'generatorBranch:id,name',
         'gestorOrganization:id,legal_name',
         'subgestorOrganization:id,legal_name',
     ];
+
+    /** Huella vigente del borrador, calculada para toda la página (`draftContentHashes`). */
+    private ?string $draftContentHash = null;
+
+    public function withDraftContentHash(?string $hash): static
+    {
+        $this->draftContentHash = $hash;
+
+        return $this;
+    }
 
     /**
      * @return array<string, mixed>
@@ -42,7 +56,6 @@ class CertificateRowResource extends JsonResource
             'certificate_code' => $certificate->certificate_code,
             'status' => $certificate->status === null ? null : ['code' => $certificate->status->code, 'name' => $certificate->status->name],
             'delivery_status' => $certificate->delivery_status,
-            'is_expired' => $certificate->isExpired(),
             'version_number' => $certificate->version_number,
             'service_request' => [
                 'id' => $certificate->service_request_id,
@@ -56,8 +69,23 @@ class CertificateRowResource extends JsonResource
             'waste_count' => (int) ($certificate->waste_count ?? 0),
             'total_kg' => bcadd((string) ($certificate->total_kg ?? '0'), '0', 3),
             'issued_at' => $certificate->issued_at?->toIso8601ZuluString(),
-            'expires_at' => $certificate->expires_at?->toIso8601ZuluString(),
+            // Spec 029 (FR-004; code-review 7): en un borrador, las casillas firmadas
+            // sobre el contenido vigente (el mismo filtro de huella del detalle).
+            'signed_slots' => $certificate->isDraft() ? $this->signedSlots($certificate) : [],
             'perspective' => $actor === null ? null : CertificatePolicy::perspectiveOf($actor, $certificate),
         ];
+    }
+
+    /** @return list<string> */
+    private function signedSlots(Certificate $certificate): array
+    {
+        if ($certificate->signatures->isEmpty()) {
+            return [];
+        }
+
+        $hash = $this->draftContentHash ?? CertificateService::draftContentHash($certificate);
+
+        return $certificate->signatures->where('signed_content_hash', $hash)->pluck('slot')
+            ->sortBy(fn (string $slot) => array_search($slot, array_keys(CertificateSignature::SLOTS), true))->values()->all();
     }
 }

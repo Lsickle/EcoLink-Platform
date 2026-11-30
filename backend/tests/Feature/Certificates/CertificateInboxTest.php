@@ -52,8 +52,9 @@ test('spec 021 contracts §1: forma de la fila', function () {
     $request = $this->s->chain['request'];
 
     expect(array_keys($row))->toEqualCanonicalizing([
-        'uuid', 'certificate_code', 'status', 'delivery_status', 'is_expired', 'version_number', 'service_request', 'generator', 'branch',
-        'gestor', 'subgestor', 'waste_count', 'total_kg', 'issued_at', 'expires_at', 'perspective',
+        // Spec 029: sin `is_expired` ni `expires_at`; con `signed_slots`.
+        'uuid', 'certificate_code', 'status', 'delivery_status', 'version_number', 'service_request', 'generator', 'branch',
+        'gestor', 'subgestor', 'waste_count', 'total_kg', 'issued_at', 'signed_slots', 'perspective',
     ])
         ->and($row['service_request'])->toBe(['id' => $request->id, 'uuid' => $request->uuid, 'code' => $request->request_code])
         ->and($row['status'])->toBe(['code' => 'ISSUED', 'name' => 'Emitido'])

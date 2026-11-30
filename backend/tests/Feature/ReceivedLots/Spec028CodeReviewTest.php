@@ -36,8 +36,9 @@ test('spec 028 code-review 1: sin método en los tratamientos ni en el ítem, la
     $draft = $this->g->drafts()['B'];
     DB::table('certificate_items')->where('certificate_id', $draft->id)->update(['disposal_method' => '']);
 
-    $this->actingAs($this->g->c->gestorTechnician)->postJson("/api/admin/certificates/{$draft->uuid}/issue", [
-        'expected_version' => $draft->fresh()->version, 'signature' => ManifestLoadScenario::signaturePng(),
+    // Spec 029 (FR-003): tres casillas; el ADMINISTRADOR firma las tres (antes, una firma del Técnico).
+    certificateSignAllHttp($this, $this->g->c->gestorAdmin, $draft, [
+        'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica', 'signer_document_type' => 'CC', 'signer_document_number' => '1020304050',
     ])->assertUnprocessable()
         ->assertJsonPath('code', 'TREATMENT_PENDING')

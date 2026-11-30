@@ -7,6 +7,8 @@ import type {
   CertificateLotNeed,
   CertificatePermissions,
   CertificateRow,
+  CertificateSignatureSlot,
+  CertificateSlotSignature,
   CertificateTreatmentSummary,
   ThirdPartyCertificate,
   ThirdPartyInboxRow,
@@ -67,13 +69,33 @@ export function certificateItem(overrides: Partial<CertificateItem> = {}): Certi
   }
 }
 
+const SLOT_LABEL: Record<CertificateSignatureSlot, string> = { OPERATIONS: 'Operaciones', PLANT_DIRECTION: 'Dirección de planta', LOGISTICS: 'Logística' }
+
+/** Spec 029 (contracts §2): una casilla; pendiente y firmable salvo que se indique. */
+export function slotSignature(slot: CertificateSignatureSlot, overrides: Partial<CertificateSlotSignature> = {}): CertificateSlotSignature {
+  return { slot, label: SLOT_LABEL[slot], signed: false, signer: null, signed_at: null, can_sign: true, ...overrides }
+}
+
+/** Casilla firmada. */
+export function signedSlot(slot: CertificateSignatureSlot, name = 'Ana Ruiz', document = 'CC 52123456'): CertificateSlotSignature {
+  return slotSignature(slot, { signed: true, signer: { name, document }, signed_at: '2026-11-23T15:30:00Z', can_sign: false })
+}
+
+/** Spec 029: emitido con las tres firmas (sin firma única). */
+export function issuedWithSignatures(overrides: Partial<CertificateDetail> = {}): CertificateDetail {
+  return issuedCertificate({
+    signer: null,
+    signatures: [signedSlot('OPERATIONS'), signedSlot('PLANT_DIRECTION', 'Luis Mora', 'CC 80111222'), signedSlot('LOGISTICS', 'Eva Díaz', 'CE 99887766')],
+    ...overrides,
+  })
+}
+
 export function certificateDetail(overrides: Partial<CertificateDetail> = {}): CertificateDetail {
   return {
     uuid: 'cer-1',
     certificate_code: null,
     status: { code: 'DRAFT', name: 'Borrador' },
     delivery_status: null,
-    is_expired: false,
     version: 2,
     version_number: 1,
     service_request: { uuid: 'sr-1', code: 'SOL-2026-0042' },
@@ -91,8 +113,9 @@ export function certificateDetail(overrides: Partial<CertificateDetail> = {}): C
       }),
     ],
     issued_at: null,
-    expires_at: null,
     signer: null,
+    // Spec 029: las tres casillas pendientes; el actor puede firmarlas (Administrador).
+    signatures: [slotSignature('OPERATIONS'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS')],
     replaces: null,
     replaced_by: null,
     timeline: [
@@ -121,8 +144,9 @@ export function issuedCertificate(overrides: Partial<CertificateDetail> = {}): C
       }),
     ],
     issued_at: '2026-11-23T15:30:00Z',
-    expires_at: '2031-11-23',
+    // Emitido antes de la 029: firma única en `signer` y `signatures` vacío.
     signer: { name: 'Ana Ruiz', document_type: 'CC', document_number: '52123456', signed_at: '2026-11-23T15:30:00Z' },
+    signatures: [],
     timeline: [
       { type: 'DRAFT_CREATED', at: '2026-11-22T14:00:00Z', user: null, organization: { name: 'Veolia' }, detail: {} },
       { type: 'ISSUED', at: '2026-11-23T15:30:00Z', user: { name: 'Ana Ruiz' }, organization: { name: 'Veolia' }, detail: {} },
@@ -138,7 +162,6 @@ export function certificateRow(overrides: Partial<CertificateRow> = {}): Certifi
     certificate_code: 'CER-2026-000001',
     status: { code: 'ISSUED', name: 'Emitido' },
     delivery_status: 'AVAILABLE',
-    is_expired: false,
     version_number: 1,
     service_request: { id: 42, uuid: 'sr-1', code: 'SOL-2026-0042' },
     generator: { id: 10, name: 'Generador Andes' },
@@ -148,8 +171,8 @@ export function certificateRow(overrides: Partial<CertificateRow> = {}): Certifi
     waste_count: 2,
     total_kg: '150.500',
     issued_at: '2026-11-23T15:30:00Z',
-    expires_at: '2031-11-23',
     perspective: 'GESTOR',
+    signed_slots: [],
     ...overrides,
   }
 }

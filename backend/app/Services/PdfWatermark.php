@@ -7,14 +7,15 @@ use RuntimeException;
 /**
  * Marca de agua en mosaico para los PDF de EcoLink (manifiestos y, a futuro,
  * certificados): el logo pequeño, girado 30°, repetido con filas intercaladas
- * sobre toda la hoja carta.
+ * sobre toda la hoja carta: vertical por defecto (215,9 × 279,4 mm) o
+ * apaisada (279,4 × 215,9 mm, el certificado de la spec 029, code-review 3).
  *
  * La imagen sale ya aclarada sobre blanco y opaca (sin canal alfa): dompdf
  * procesa píxel a píxel los PNG con transparencia, y una hoja completa con alfa
  * haría cada PDF varios segundos más lento. Como va detrás del contenido de una
  * hoja blanca, el resultado se ve igual.
  *
- * Se genera con GD (~70 ms, ~21 KB) una vez por proceso y se reutiliza (el
+ * Se genera con GD (~70 ms, ~21 KB) una vez por proceso y tamaño de hoja y se reutiliza (el
  * worker de la cola atiende muchos PDF con la misma imagen). Va como data-URI:
  * el chroot endurecido de dompdf solo deja leer `resources/pdf` y no se abre.
  */
@@ -26,7 +27,12 @@ final class PdfWatermark
     /** Intensidad del logo sobre el blanco (0 = invisible, 1 = logo pleno). */
     public const OPACITY = 0.08;
 
-    /** Resolución de la imagen: hoja carta (8,5 × 11 in) a 100 ppp. */
+    /** Hoja carta vertical, en milímetros. */
+    public const LETTER_WIDTH_MM = 215.9;
+
+    public const LETTER_HEIGHT_MM = 279.4;
+
+    /** Resolución de la imagen: 100 ppp. */
     private const DPI = 100;
 
     /** Ancho de cada logo en la hoja, en milímetros. */
@@ -37,24 +43,25 @@ final class PdfWatermark
 
     private const SPACING_Y_MM = 40;
 
-    private static ?string $dataUri = null;
+    /** @var array<string, string> data-URI por tamaño de hoja */
+    private static array $dataUris = [];
 
     public static function logoPath(): string
     {
         return resource_path('pdf/ecolink-360-logo.png');
     }
 
-    /** `data:image/png;base64,…` de la hoja en mosaico, generada una vez por proceso. */
-    public static function dataUri(): string
+    /** `data:image/png;base64,…` de la hoja en mosaico, generada una vez por proceso y tamaño. */
+    public static function dataUri(float $widthMm = self::LETTER_WIDTH_MM, float $heightMm = self::LETTER_HEIGHT_MM): string
     {
-        return self::$dataUri ??= 'data:image/png;base64,'.base64_encode(self::render());
+        return self::$dataUris[$widthMm.'x'.$heightMm] ??= 'data:image/png;base64,'.base64_encode(self::render($widthMm, $heightMm));
     }
 
-    /** Bytes del PNG en mosaico. */
-    public static function render(): string
+    /** Bytes del PNG en mosaico para una hoja de `$widthMm` × `$heightMm`. */
+    public static function render(float $widthMm = self::LETTER_WIDTH_MM, float $heightMm = self::LETTER_HEIGHT_MM): string
     {
-        $width = (int) round(8.5 * self::DPI);
-        $height = (int) round(11 * self::DPI);
+        $width = (int) round($widthMm / 25.4 * self::DPI);
+        $height = (int) round($heightMm / 25.4 * self::DPI);
         $millimetre = self::DPI / 25.4;
 
         $source = imagecreatefrompng(self::logoPath());

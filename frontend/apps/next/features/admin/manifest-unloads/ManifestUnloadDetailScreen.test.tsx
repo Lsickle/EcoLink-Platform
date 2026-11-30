@@ -484,5 +484,7 @@ describe('ManifestUnloadDetailScreen -- Evidencias Fotográficas', () => {
     expect(requireAuthArgs.at(-1)?.[0]).toEqual(
       expect.arrayContaining(['manifest_unloads.read', 'unload_receptions.weigh', 'transport_routes.execute', 'transport_schedules.read'])
     )
+    // Spec 029 (§6, code-review 6): la lectura del lado de planta (Dirección de planta) también abre el MDE.
+    expect(requireAuthArgs.at(-1)?.[0]).toEqual(expect.arrayContaining(['unload_receptions.read']))
   })
 })

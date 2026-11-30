@@ -45,7 +45,8 @@ function declaredTotal(reception: PlantUnloadReception): number {
  * "Recepciones por registrar" de Inicio, que manda el valor por defecto).
  */
 export function UnloadReceptionsListScreen({ initialStatus }: { initialStatus?: UnloadReceptionUrlStatus } = {}) {
-  const { isAuthorized } = useRequireAuth('unload_receptions.weigh')
+  // Spec 029: basta la lectura del lado de planta (`.read`) o registrar el peso (`.weigh`).
+  const { isAuthorized } = useRequireAuth(['unload_receptions.read', 'unload_receptions.weigh'])
   const [status, setStatus] = useState<StatusFilter>(initialStatus ?? 'DECLARED')
   const [onlyConciliation, setOnlyConciliation] = useState(false)
   const [page, setPage] = useState(1)

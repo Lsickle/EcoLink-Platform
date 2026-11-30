@@ -9,7 +9,8 @@ use Illuminate\Foundation\Http\FormRequest;
 /**
  * Spec 021 (T026; contracts §6, FR-014, FR-015): `POST certificates/{uuid}/
  * retain | request-correction | answer-correction` con `{expected_version,
- * note}`. Sin `certificates.manage`, 403 antes de validar. La nota es
+ * note}`. Sin `certificates.manage` (o, para responder la corrección,
+ * sin un permiso de firma, spec 029 Clarification 12), 403 antes de validar. La nota es
  * obligatoria, de 1 a 2000 caracteres (una nota en blanco llega como null por
  * `TrimStrings`/`ConvertEmptyStringsToNull` y falla `required`). Puede traer
  * datos personales: vive solo en `certificate_delivery_events`, nunca en la
@@ -21,7 +22,18 @@ class CertificateNoteRequest extends FormRequest
 
     public function authorize(): bool
     {
-        return $this->user()?->hasPermission(CertificatePolicy::MANAGE_PERMISSION) === true;
+        $user = $this->user();
+
+        if ($user === null) {
+            return false;
+        }
+
+        // Spec 029 (Clarification 12): responder una corrección lo hace quien puede firmar alguna casilla.
+        if ($this->routeIs('admin.certificates.answer-correction')) {
+            return collect(CertificatePolicy::SLOT_PERMISSIONS)->contains(fn (string $permission) => $user->hasPermission($permission));
+        }
+
+        return $user->hasPermission(CertificatePolicy::MANAGE_PERMISSION);
     }
 
     /**

@@ -108,13 +108,15 @@ test('spec 021 FR-005 Clarification 29: editar el borrador lo hacen ADMINISTRADO
     }
 });
 
-test('spec 021 FR-007 Clarification 29: firmar el borrador lo hacen ADMINISTRADOR, OPERACIONES y TECNICO_AMBIENTAL del gestor', function () {
-    foreach (['gestorAdmin', 'gestorOperations', 'gestorTechnician'] as $actorKey) {
+// Spec 029 (FR-002): firman quienes tienen el permiso de alguna casilla (ADMINISTRADOR, OPERACIONES, LOGÍSTICA,
+// DIRECCION_PLANTA); el Técnico ambiental ya no.
+test('spec 021 FR-007 spec 029 FR-002: firmar el borrador lo hacen ADMINISTRADOR, OPERACIONES y LOGÍSTICA del gestor; el Técnico no', function () {
+    foreach (['gestorAdmin', 'gestorOperations', 'gestorLogistics'] as $actorKey) {
         expect(cer21Inspect($this->s->{$actorKey}, 'issue', $this->draft))->toBeNull($actorKey);
     }
 
-    // Ven el borrador y no pueden: 403. LOGÍSTICA (prepara, no firma), CONDUCTOR (sin permiso) y staff.
-    foreach (['gestorLogistics', 'gestorDriver', 'staff'] as $actorKey) {
+    // Ven el borrador y no pueden: 403. TÉCNICO (sin permiso de casilla), CONDUCTOR (sin permiso) y staff.
+    foreach (['gestorTechnician', 'gestorDriver', 'staff'] as $actorKey) {
         expect(cer21Inspect($this->s->{$actorKey}, 'issue', $this->draft))->toBe(403, $actorKey);
     }
 
@@ -129,19 +131,20 @@ test('spec 021 FR-009: un emitido no se edita ni se firma (403), aunque el actor
         ->and(CertificatePolicy::mayEditIgnoringState($this->s->gestorAdmin, $this->available))->toBeTrue()
         ->and(CertificatePolicy::mayEditIgnoringState($this->s->gestorLogistics, $this->available))->toBeTrue()
         ->and(CertificatePolicy::mayIssueIgnoringState($this->s->gestorAdmin, $this->available))->toBeTrue()
-        ->and(CertificatePolicy::mayIssueIgnoringState($this->s->gestorLogistics, $this->available))->toBeFalse();
+        ->and(CertificatePolicy::mayIssueIgnoringState($this->s->gestorTechnician, $this->available))->toBeFalse();
 })->with(['edit', 'issue']);
 
-test('spec 021 FR-015 Clarification 29: responder la corrección lo hacen los mismos roles que firman', function () {
+// Spec 029: quienes firman alguna casilla y gestionan certificados.
+test('spec 021 FR-015 Clarification 29 spec 029: responder la corrección lo hacen quienes firman (ADMINISTRADOR, OPERACIONES, LOGÍSTICA)', function () {
     $correction = $this->s->certificate($this->s->chainCase(), ['pendingEnablement']);
     $correction->forceFill(['delivery_status' => Certificate::DELIVERY_CORRECTION_REQUESTED])->save();
     $correction = $correction->fresh();
 
-    foreach (['gestorAdmin', 'gestorOperations', 'gestorTechnician'] as $actorKey) {
+    foreach (['gestorAdmin', 'gestorOperations', 'gestorLogistics'] as $actorKey) {
         expect(cer21Inspect($this->s->{$actorKey}, 'answerCorrection', $correction))->toBeNull($actorKey);
     }
 
-    expect(cer21Inspect($this->s->gestorLogistics, 'answerCorrection', $correction))->toBe(403);
+    expect(cer21Inspect($this->s->gestorTechnician, 'answerCorrection', $correction))->toBe(403);
 });
 
 test('spec 021 R10: una organización inactiva no actúa, aunque siga viendo', function () {
@@ -213,7 +216,7 @@ test('spec 021 FR-015 Clarification 26: el gestor responde una corrección pedid
     $this->pending->forceFill(['delivery_status' => Certificate::DELIVERY_CORRECTION_REQUESTED])->save();
     $pending = $this->pending->fresh();
 
-    foreach (['gestorAdmin', 'gestorOperations', 'gestorTechnician'] as $actorKey) {
+    foreach (['gestorAdmin', 'gestorOperations', 'gestorLogistics'] as $actorKey) {
         expect(cer21Inspect($this->s->{$actorKey}, 'answerCorrection', $pending))->toBeNull($actorKey);
     }
 
@@ -239,7 +242,8 @@ test('spec 021 FR-020 D-CER-04: revoca el ADMINISTRADOR del gestor emisor y el A
         ->and(cer21Inspect($this->s->strangerAdmin, 'revoke', $this->available))->toBe(404);
 });
 
-test('spec 021 FR-020 Clarification 27: no se revoca un borrador, un revocado ni un vencido (403; el servicio responde NOT_ISSUED / EXPIRED)', function () {
+// Spec 029 (FR-009): ya no hay vencidos; uno emitido hace años se revoca.
+test('spec 021 FR-020 spec 029 FR-009: no se revoca un borrador ni un revocado (403; el servicio responde NOT_ISSUED); uno emitido hace años sí', function () {
     $revoked = $this->s->certificate($this->s->zeroKgCase(), ['revoked']);
 
     expect(cer21Inspect($this->s->gestorAdmin, 'revoke', $this->draft))->toBe(403)
@@ -249,8 +253,7 @@ test('spec 021 FR-020 Clarification 27: no se revoca un borrador, un revocado ni
     $this->travel(1)->days();
     $expired = $this->available->fresh();
 
-    expect($expired->isExpired())->toBeTrue()
-        ->and(cer21Inspect($this->s->gestorAdmin->fresh(), 'revoke', $expired))->toBe(403)
+    expect(cer21Inspect($this->s->gestorAdmin->fresh(), 'revoke', $expired))->toBeNull()
         ->and(CertificatePolicy::mayRevokeIgnoringState($this->s->gestorAdmin, $expired))->toBeTrue()
         ->and(CertificatePolicy::mayRevokeIgnoringState($this->s->gestorOperations, $expired))->toBeFalse();
 });

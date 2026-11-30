@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Models\CertificateStatus;
 use App\Models\File;
 use App\Models\SecurityLog;
@@ -31,6 +32,8 @@ beforeEach(function () {
     $this->s = CertificateScenario::make($this);
     $this->certificate = app(CertificateReadiness::class)->evaluate($this->s->direct['request']->id, $this->s->gestor->id)['certificate'];
     $this->today = Carbon::now('America/Bogota')->startOfDay();
+    // Spec 029 (Clarification 15): el firmante es la persona del usuario.
+    $this->s->gestorAdmin->person->update(['first_name' => 'Laura', 'last_name' => 'Técnica', 'document_type' => 'CC', 'document_number' => '1020304050']);
 });
 
 /**
@@ -49,6 +52,7 @@ function cer21IssueBody(Certificate $certificate, array $overrides = []): array
 {
     return [
         'expected_version' => $certificate->fresh()->version,
+        'content_hash' => CertificateService::draftContentHash($certificate->fresh()),
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica',
         'signer_document_type' => 'CC',
@@ -57,9 +61,14 @@ function cer21IssueBody(Certificate $certificate, array $overrides = []): array
     ];
 }
 
+/** Spec 029 (FR-003): firma las tres casillas con el actor (o solo `slot` si viene en `$overrides`). */
 function cer21IssueHttp($test, $actor, Certificate $certificate, array $overrides = [])
 {
-    return $test->actingAs($actor)->postJson("/api/admin/certificates/{$certificate->uuid}/issue", cer21IssueBody($certificate, $overrides));
+    if (array_key_exists('expected_version', $overrides)) {
+        return $test->actingAs($actor)->postJson("/api/admin/certificates/{$certificate->uuid}/issue", cer21IssueBody($certificate, ['slot' => 'OPERATIONS', ...$overrides]));
+    }
+
+    return certificateSignAllHttp($test, $actor, $certificate, array_diff_key(cer21IssueBody($certificate, $overrides), ['expected_version' => true]));
 }
 
 // Spec 025 (T014): este test pedía fechas completas (INCOMPLETE_DATES). Desde
@@ -80,7 +89,7 @@ test('spec 021 FR-006 spec 025 FR-011: con un residuo sin tratar → 422 TREATME
         'finished_on' => $this->today->toDateString(), 'finalized_at' => now(), 'finalized_by' => $this->s->gestorOperations->id,
     ]);
 
-    cer21IssueHttp($this, $this->s->gestorTechnician, $this->certificate)
+    cer21IssueHttp($this, $this->s->gestorAdmin, $this->certificate)
         ->assertUnprocessable()
         ->assertJsonPath('code', 'TREATMENT_PENDING')
         ->assertJsonCount(1, 'pending')
@@ -119,28 +128,27 @@ test('spec 021 FR-007: una firma inválida → 422 INVALID_SIGNATURE', function 
     expect($certificate->fresh()->isDraft())->toBeTrue();
 });
 
-test('spec 021 FR-008 FR-009 R7: emite con CER-{año}-000001, fechas a 5 años, PDF, firma y token', function () {
+// Spec 029 (FR-003, FR-009): sin vigencia (retención de 5 años) y tres firmas en `signatures`.
+test('spec 021 FR-008 FR-009 R7 spec 029: emite con CER-{año}-000001, retención a 5 años, PDF, tres firmas y token', function () {
     $certificate = cer21Dated($this, $this->certificate);
     $year = Carbon::now('America/Bogota')->year;
 
-    $response = cer21IssueHttp($this, $this->s->gestorTechnician, $certificate)->assertOk();
+    $response = cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertOk();
     $issued = $certificate->fresh();
 
     expect($response->json('data.certificate_code'))->toBe(sprintf('CER-%d-000001', $year))
         ->and($response->json('data.status.code'))->toBe('ISSUED')
         ->and($response->json('data.delivery_status'))->toBe('AVAILABLE')
-        ->and($response->json('data.signer'))->toBe([
-            'name' => 'Laura Técnica', 'document_type' => 'CC', 'document_number' => '1020304050',
-            'signed_at' => $issued->issued_at->toIso8601ZuluString(),
-        ])
+        ->and($response->json('data.signer'))->toBeNull()
+        ->and(collect($response->json('data.signatures'))->pluck('signer.name')->all())->toBe(['Laura Técnica', 'Laura Técnica', 'Laura Técnica'])
         ->and($issued->statusCode())->toBe(CertificateStatus::ISSUED)
         ->and($issued->issued_at)->not->toBeNull()
-        ->and($issued->expires_at->toIso8601String())->toBe($issued->issued_at->copy()->addYears(5)->toIso8601String())
+        ->and($issued->expires_at)->toBeNull()
         ->and($issued->retain_until->toIso8601String())->toBe($issued->issued_at->copy()->addYears(5)->toIso8601String())
-        ->and($issued->signed_by_user_id)->toBe($this->s->gestorTechnician->id)
+        ->and($issued->signed_by_user_id)->toBe($this->s->gestorAdmin->id)
         ->and($issued->signed_content_hash)->toMatch('/^[0-9a-f]{64}$/')
         ->and($issued->made_available_at)->not->toBeNull()
-        ->and($issued->made_available_by)->toBe($this->s->gestorTechnician->id);
+        ->and($issued->made_available_by)->toBe($this->s->gestorAdmin->id);
 
     $pdf = File::query()->findOrFail($issued->pdf_file_id);
     $bytes = Storage::disk('manifests')->get($pdf->storage_path);
@@ -150,8 +158,10 @@ test('spec 021 FR-008 FR-009 R7: emite con CER-{año}-000001, fechas a 5 años, 
         ->and($pdf->entity_type)->toBe('CERTIFICATE')
         ->and($pdf->entity_id)->toBe($issued->id);
 
-    $signature = File::query()->findOrFail($issued->signature_file_id);
-    expect(hash('sha256', Storage::disk('manifests')->get($signature->storage_path)))->toBe($issued->signature_sha256);
+    foreach ($issued->signatures as $row) {
+        $signature = File::query()->findOrFail($row->signature_file_id);
+        expect(hash('sha256', Storage::disk('manifests')->get($signature->storage_path)))->toBe($row->signature_sha256);
+    }
 
     $token = Crypt::decryptString($issued->verification_token_encrypted);
     expect(strlen($token))->toBe(43)
@@ -187,9 +197,12 @@ test('spec 021 FR-008: un fallo al renderizar el PDF no consume número ni emite
     } catch (RuntimeException) {
     }
 
+    // Spec 029 (FR-005): las dos primeras firmas quedan (con sus trazos); la emisión no.
     expect($certificate->fresh()->isDraft())->toBeTrue()
         ->and(DB::table('document_sequences')->where('sequence_code', DocumentSequence::CERTIFICATE)->exists())->toBeFalse()
-        ->and(Storage::disk('manifests')->allFiles())->toBe([]);
+        ->and($certificate->signatures()->count())->toBe(2)
+        ->and(File::query()->where('entity_type', 'CERTIFICATE')->where('file_category', CertificatePdfRenderer::CATEGORY_PDF)->count())->toBe(0)
+        ->and(count(Storage::disk('manifests')->allFiles()))->toBe(2);
 
     $this->app->forgetInstance(CertificatePdfRenderer::class);
     $this->app->offsetUnset(CertificatePdfRenderer::class);
@@ -215,7 +228,8 @@ test('spec 021 R8: el QR del PDF lleva la URL pública de verificación con el t
     expect($captured)->toBe(rtrim((string) config('app.frontend_url'), '/').'/verificar/'.$token);
 });
 
-test('spec 021 R8: el HTML del PDF muestra número, residuos con corriente y peligrosidad, fechas, firmante y huella', function () {
+// Spec 029 (FR-006): sin corriente ni peligrosidad (ver Spec029PdfTest).
+test('spec 021 R8: el HTML del PDF muestra número, residuos, fechas, firmante y huella', function () {
     $certificate = cer21Dated($this, $this->certificate);
     $html = null;
     $this->partialMock(CertificatePdfRenderer::class, function ($mock) use (&$html) {
@@ -239,7 +253,7 @@ test('spec 021 R8: el HTML del PDF muestra número, residuos con corriente y pel
 });
 
 test('spec 021 R6: la transición DRAFT -> ISSUED queda en WorkflowLog con el gestor como tenant', function () {
-    cer21IssueHttp($this, $this->s->gestorOperations, cer21Dated($this, $this->certificate))->assertOk();
+    cer21IssueHttp($this, $this->s->gestorAdmin, cer21Dated($this, $this->certificate))->assertOk();
 
     $log = WorkflowLog::query()->where('process_type', 'CERTIFICATE')->where('process_id', $this->certificate->id)->sole();
 
@@ -247,10 +261,11 @@ test('spec 021 R6: la transición DRAFT -> ISSUED queda en WorkflowLog con el ge
         ->and($log->tenant_organization_id)->toBe($this->s->gestor->id);
 });
 
-test('spec 021 FR-007 Clarification 29: LOGÍSTICA del gestor no firma (403); staff 403; ajena 404', function () {
+// Spec 029 (FR-002): el Técnico ambiental ya no firma; LOGÍSTICA firma su casilla (Spec029SigningTest).
+test('spec 021 FR-007 spec 029 FR-002: el Técnico ambiental no firma (403); staff 403; ajena 404', function () {
     $certificate = cer21Dated($this, $this->certificate);
 
-    cer21IssueHttp($this, $this->s->gestorLogistics, $certificate)->assertForbidden();
+    cer21IssueHttp($this, $this->s->gestorTechnician, $certificate)->assertForbidden();
     cer21IssueHttp($this, $this->s->staff, $certificate)->assertForbidden();
     cer21IssueHttp($this, $this->s->strangerAdmin, $certificate)->assertNotFound();
 
@@ -268,7 +283,7 @@ test('spec 021 FR-009: emitido, es inmutable: PUT y una segunda firma responden 
 
     $this->actingAs($this->s->gestorAdmin)->putJson("/api/admin/certificates/{$certificate->uuid}", ['expected_version' => $certificate->fresh()->version, 'items' => []])
         ->assertUnprocessable()->assertJsonPath('code', 'NOT_DRAFT');
-    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertUnprocessable()->assertJsonPath('code', 'NOT_DRAFT');
+    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate, ['slot' => 'OPERATIONS'])->assertUnprocessable()->assertJsonPath('code', 'NOT_DRAFT');
 });
 
 test('spec 021 FR-013: con Subgestor queda PENDING_ENABLEMENT, sin habilitar para el generador', function () {
@@ -279,12 +294,15 @@ test('spec 021 FR-013: con Subgestor queda PENDING_ENABLEMENT, sin habilitar par
         ->and($certificate->fresh()->made_available_at)->toBeNull();
 });
 
-test('spec 021 contracts §4: validación del cuerpo (tipo de documento de MANIFEST_SIGNER_DOCUMENT_TYPES)', function () {
+// Spec 029 (Clarification 15): el cuerpo ya no valida nombre ni documento (se ignoran; salen de la persona).
+test('spec 021 contracts §4 spec 029 Clarification 15: validación del cuerpo; nombre y documento del cuerpo se ignoran', function () {
     $certificate = cer21Dated($this, $this->certificate);
 
-    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate, ['signer_document_type' => 'XX'])->assertUnprocessable()->assertJsonValidationErrors(['signer_document_type']);
-    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate, ['signer_name' => ''])->assertUnprocessable()->assertJsonValidationErrors(['signer_name']);
     cer21IssueHttp($this, $this->s->gestorAdmin, $certificate, ['signature' => null])->assertUnprocessable()->assertJsonValidationErrors(['signature']);
+    cer21IssueHttp($this, $this->s->gestorAdmin, $certificate, ['expected_version' => $certificate->fresh()->version, 'signer_document_type' => 'XX', 'signer_name' => ''])
+        ->assertOk()->assertJsonMissingValidationErrors(['signer_document_type', 'signer_name']);
+
+    expect(CertificateSignature::query()->where('certificate_id', $certificate->id)->sole()->only(['signer_name', 'signer_document_type']))->toBe(['signer_name' => 'Laura Técnica', 'signer_document_type' => 'CC']);
 });
 
 test('spec 021 R11: audita CERTIFICATE_ISSUED', function () {
@@ -314,7 +332,7 @@ test('spec 021 FR-009: un residuo borrado (soft delete) conserva su nombre en la
     $name = DB::table('wastes')->where('id', $item->waste_id)->value('name');
     DB::table('wastes')->where('id', $item->waste_id)->update(['deleted_at' => now()]);
 
-    $response = cer21IssueHttp($this, $this->s->gestorTechnician, $certificate)->assertOk();
+    $response = cer21IssueHttp($this, $this->s->gestorAdmin, $certificate)->assertOk();
 
     expect(collect($response->json('data.items'))->firstWhere('id', $item->id)['waste']['name'])->toBe($name)
         ->and($name)->not->toBeNull();

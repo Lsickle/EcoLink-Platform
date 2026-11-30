@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useState } from 'react'
-import { CheckCircle2, CircleAlert, Clock, SearchX, XCircle } from 'lucide-react'
+import { CheckCircle2, CircleAlert, SearchX, XCircle } from 'lucide-react'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
@@ -36,12 +36,6 @@ const STATUS: Record<StatusKey, { title: string; description: string; className:
     description: 'Este certificado fue revocado y reemplazado por una versión nueva, que es la válida.',
     className: 'border-amber-500/70 bg-amber-50 text-amber-900 dark:border-amber-500/60 dark:bg-amber-950/40 dark:text-amber-100',
     Icon: CircleAlert,
-  },
-  EXPIRED: {
-    title: 'Certificado vencido',
-    description: 'El certificado fue emitido, pero ya pasó su fecha de vencimiento.',
-    className: 'border-amber-500/70 bg-amber-50 text-amber-900 dark:border-amber-500/60 dark:bg-amber-950/40 dark:text-amber-100',
-    Icon: Clock,
   },
   NOT_FOUND: {
     title: 'Certificado no encontrado',
@@ -100,7 +94,7 @@ type State =
  * Spec 021 (T037, US4, FR-023–FR-025, contracts §9): verificación pública del
  * QR de un certificado. Sin sesión: solo `verifyCertificate` (GET público con
  * `credentials: 'omit'`); no usa `useAuth`/`useRequireAuth`. Estados Vigente,
- * Revocado, Reemplazado (con enlace a la versión vigente), Vencido y No
+ * Revocado, Reemplazado (con enlace a la versión vigente) y No
  * encontrado (mismo mensaje para cualquier token inválido o borrador); 429 con
  * mensaje de esperar. Solo los datos mínimos del contrato (sin NIT,
  * direcciones ni personas). Sin frame de Figma.
@@ -172,8 +166,8 @@ function VerificationResult({ data }: { data: PublicCertificateVerification }) {
           <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Generador">{data.generator_name}</Field>
             <Field label="Gestor que emite">{data.gestor_name}</Field>
-            <Field label="Emitido el">{formatDate(data.issued_at)}</Field>
-            <Field label="Vence el">{formatDate(data.expires_at)}</Field>
+            {/* Spec 029 (Clarification 10): emisión con hora de Bogotá; los certificados no vencen. */}
+            <Field label="Emitido el">{data.issued_at_label ?? formatDate(data.issued_at)}</Field>
           </dl>
 
           <div className="overflow-x-auto rounded-lg border border-border">

@@ -68,6 +68,37 @@ final class InboxNotifier
     }
 
     /**
+     * Spec 029 (avisos repetidos): como `deliverToOrganization()` para quienes
+     * tienen ALGUNO de los permisos, con UNA entrega por usuario: cada uno
+     * queda con el primer permiso de la lista que tiene (la fila de la bandeja
+     * se ve mientras lo conserve). El filtro por roles se aplica una vez sobre
+     * todos.
+     *
+     * @param  list<string>  $permissionCodes  en orden de preferencia
+     */
+    public static function deliverToOrganizationAny(int $organizationId, array $permissionCodes, InboxNotification $notification): void
+    {
+        self::safely(function () use ($organizationId, $permissionCodes, $notification) {
+            $permissionByUser = [];
+
+            foreach (array_values(array_unique($permissionCodes)) as $permissionCode) {
+                foreach (User::activeUsersInOrganizationWithPermission($organizationId, $permissionCode)->pluck('id') as $userId) {
+                    $permissionByUser[(int) $userId] ??= $permissionCode;
+                }
+            }
+
+            self::queue(
+                $notification,
+                array_keys($permissionByUser),
+                null,
+                expectedOrganizationIds: [$organizationId],
+                narrowByRoles: true,
+                permissionByUser: $permissionByUser,
+            );
+        });
+    }
+
+    /**
      * @param  iterable<int, User|int>  $users
      * @param  list<int>|Closure(): list<int>|null  $expectedOrganizationIds
      */
@@ -105,8 +136,9 @@ final class InboxNotifier
 
     /**
      * @param  list<int>  $userIds
+     * @param  array<int, string>  $permissionByUser  si viene, el permiso de cada usuario (un trabajo por permiso)
      */
-    private static function queue(InboxNotification $notification, array $userIds, ?string $permissionCode, array|Closure|null $expectedOrganizationIds = null, bool $narrowByRoles = false): void
+    private static function queue(InboxNotification $notification, array $userIds, ?string $permissionCode, array|Closure|null $expectedOrganizationIds = null, bool $narrowByRoles = false, array $permissionByUser = []): void
     {
         if ($userIds === []) {
             return;
@@ -141,28 +173,35 @@ final class InboxNotifier
         // respaldo al texto por defecto. Una carga por evento, no por destinatario.
         $text = TemplateRenderer::renderWithFallback($template, $event, $message);
 
-        $job = new WriteInboxNotifications(
-            notificationEventId: $event->id,
-            eventCode: $event->code,
-            eventKey: $message->eventKey,
-            title: $text['title'],
-            body: $text['body'],
-            entityType: $message->entityType,
-            entityUuid: $message->entityUuid,
-            href: $message->href,
-            permissionCode: $permissionCode,
-            recipients: $recipients->all(),
-        );
+        $groups = $permissionByUser === []
+            ? [[$permissionCode, $recipients->all()]]
+            : $recipients->groupBy(fn (array $recipient) => $permissionByUser[$recipient['user_id']] ?? '')
+                ->map(fn ($group, string $code) => [$code === '' ? null : $code, $group->values()->all()])->values()->all();
 
-        // Después del commit de la acción y fuera de ella: si encolar falla, se
-        // reporta y la acción ya confirmada no se entera (FR-004). `dispatch()`
-        // devuelve un `PendingDispatch` que encola en su destructor: se descarta
-        // DENTRO del `rescue()` para que un fallo al encolar no escape de él.
-        DB::afterCommit(function () use ($job): void {
-            rescue(function () use ($job): void {
-                dispatch($job);
+        foreach ($groups as [$groupPermission, $groupRecipients]) {
+            $job = new WriteInboxNotifications(
+                notificationEventId: $event->id,
+                eventCode: $event->code,
+                eventKey: $message->eventKey,
+                title: $text['title'],
+                body: $text['body'],
+                entityType: $message->entityType,
+                entityUuid: $message->entityUuid,
+                href: $message->href,
+                permissionCode: $groupPermission,
+                recipients: $groupRecipients,
+            );
+
+            // Después del commit de la acción y fuera de ella: si encolar falla, se
+            // reporta y la acción ya confirmada no se entera (FR-004). `dispatch()`
+            // devuelve un `PendingDispatch` que encola en su destructor: se descarta
+            // DENTRO del `rescue()` para que un fallo al encolar no escape de él.
+            DB::afterCommit(function () use ($job): void {
+                rescue(function () use ($job): void {
+                    dispatch($job);
+                });
             });
-        });
+        }
     }
 
     /**

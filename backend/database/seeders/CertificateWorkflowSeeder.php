@@ -16,8 +16,9 @@ use Illuminate\Database\Seeder;
  * Copia de `WeightDistributionWorkflowSeeder`.
  *
  * Dos transiciones humanas:
- *   - DRAFT -> ISSUED (firmar y emitir): ADMINISTRADOR, OPERACIONES y
- *     TECNICO_AMBIENTAL (Clarification 9, FR-007).
+ *   - DRAFT -> ISSUED (firmar y emitir): sin roles desde la spec 029
+ *     (Clarification 11): cada casilla la firma quien tiene su permiso; la
+ *     última firma hace la transición.
  *   - ISSUED -> REVOKED: ADMINISTRADOR (Clarification 18, FR-020, D-CER-04).
  *
  * El ADMINISTRADOR de EcoLink pasa la misma transición (el motor deja pasar
@@ -34,7 +35,8 @@ class CertificateWorkflowSeeder extends Seeder
 {
     /** @var array<int, array{0: string, 1: string, 2: list<string>}> from, to, roles */
     private const TRANSITIONS = [
-        ['DRAFT', 'ISSUED', ['ADMINISTRADOR', 'OPERACIONES', 'TECNICO_AMBIENTAL']],
+        // Spec 029 (Clarification 11): sin roles; quién firma cada casilla lo decide su permiso.
+        ['DRAFT', 'ISSUED', []],
         ['ISSUED', 'REVOKED', ['ADMINISTRADOR']],
     ];
 
@@ -69,6 +71,11 @@ class CertificateWorkflowSeeder extends Seeder
                 ['workflow_version_id' => $version->id, 'from_status_code' => $from, 'to_status_code' => $to],
                 ['is_automatic' => false, 'requires_approval' => false],
             );
+
+            // Spec 029 (Clarification 11): DRAFT -> ISSUED queda sin roles aunque se hayan agregado antes.
+            if ($from === 'DRAFT' && $to === 'ISSUED') {
+                WorkflowTransitionRole::query()->where('workflow_transition_id', $transition->id)->delete();
+            }
 
             foreach (Role::query()->whereIn('code', $roleCodes)->pluck('id') as $roleId) {
                 WorkflowTransitionRole::query()->firstOrCreate([

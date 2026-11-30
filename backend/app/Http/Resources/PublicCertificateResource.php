@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Models\Certificate;
 use App\Models\CertificateItem;
+use App\Services\PdfDocumentRenderer;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -51,7 +52,8 @@ class PublicCertificateResource extends JsonResource
             'certificate_code' => $certificate->certificate_code,
             'status' => $this->status,
             'issued_at' => $certificate->issued_at?->toIso8601ZuluString(),
-            'expires_at' => $certificate->expires_at?->toIso8601ZuluString(),
+            // Spec 029 (Clarification 10): dd/mm/aaaa hh:mm en hora de Bogotá; sin vencimiento (FR-009).
+            'issued_at_label' => $certificate->issued_at === null ? null : PdfDocumentRenderer::local($certificate->issued_at),
             'generator_name' => $certificate->generatorOrganization?->legal_name,
             'gestor_name' => $certificate->gestorOrganization?->legal_name,
             'items' => $certificate->items->map(fn (CertificateItem $item) => [

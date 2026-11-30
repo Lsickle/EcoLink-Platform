@@ -46,7 +46,7 @@ describe('findPageModule con query (spec 017)', () => {
   test('expone la clave de la sección y el ítem del menú que encontró', () => {
     expect(findPageModule('/admin/unload-receptions?status=DECLARED')).toMatchObject({
       sectionKey: 'OPERACIONES',
-      item: { url: '/admin/unload-receptions', permission: 'unload_receptions.weigh' },
+      item: { url: '/admin/unload-receptions', permission: ['unload_receptions.read', 'unload_receptions.weigh'] },
     })
     expect(findPageModule('/admin/organizations')?.sectionKey).toBe('PLATAFORMA')
   })

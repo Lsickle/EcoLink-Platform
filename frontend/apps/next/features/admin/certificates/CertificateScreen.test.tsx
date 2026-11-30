@@ -1,8 +1,19 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { ApiValidationError, ConflictError, NotFoundError } from 'app/lib/api-client'
+import { ApiValidationError, ConflictError, ForbiddenError, NotFoundError } from 'app/lib/api-client'
 import { CertificateScreen } from './CertificateScreen'
-import { NO_PERMISSIONS, certificateDetail, certificateItem, issuedCertificate, lotNeed, thirdPartyCertificate, treatmentSummary } from './certificateTestFixtures'
+import {
+  NO_PERMISSIONS,
+  certificateDetail,
+  certificateItem,
+  issuedCertificate,
+  issuedWithSignatures,
+  lotNeed,
+  signedSlot,
+  slotSignature,
+  thirdPartyCertificate,
+  treatmentSummary,
+} from './certificateTestFixtures'
 
 const getMock = vi.fn()
 const saveMock = vi.fn()
@@ -35,7 +46,8 @@ vi.mock('app/provider/auth', () => ({
       is_platform_staff: false,
       tenant_organization_id: authOrganizationId,
       permissions: ['certificates.read'],
-      person: { full_name: 'Ana Ruiz' },
+      // Spec 029 (Clarification 15): nombre y documento de la persona del usuario.
+      person: { full_name: 'Ana Ruiz', document_type: 'CC', document_number: '52123456' },
     },
     isLoading: false,
   }),
@@ -66,15 +78,11 @@ const complete = certificateDetail({
   ],
 })
 
-async function openSignDialogAndSign() {
-  fireEvent.click(await screen.findByRole('button', { name: 'Firmar y emitir…' }))
-  const dialog = await screen.findByRole('dialog', { name: 'Firmar y emitir el certificado' })
-  fireEvent.click(within(dialog).getByRole('combobox', { name: 'Tipo de documento' }))
-  const option = within(await screen.findByRole('listbox')).getByRole('option', { name: 'CC' })
-  fireEvent.pointerDown(option)
-  fireEvent.click(option)
-  fireEvent.change(within(dialog).getByLabelText('Número de documento'), { target: { value: '52123456' } })
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Firmar y emitir' }))
+/** Spec 029: firma una casilla (por defecto, Operaciones) desde su botón. */
+async function openSignDialogAndSign(slotLabel = 'Operaciones') {
+  fireEvent.click(await screen.findByRole('button', { name: `Firmar como ${slotLabel}` }))
+  const dialog = await screen.findByRole('dialog', { name: `Firmar como ${slotLabel}` })
+  fireEvent.click(within(dialog).getByRole('button', { name: /^Firmar/ }))
   return dialog
 }
 
@@ -100,7 +108,7 @@ describe('CertificateScreen (T021)', () => {
     expect(within(header).getByText('Subgestor Caribe')).toBeInTheDocument()
     // Spec 025 (T016, FR-012): el borrador ya no se guarda a mano; solo se firma.
     expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Firmar y emitir…' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Firmar como Operaciones' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Línea de tiempo' })).toHaveTextContent('Borrador generado')
   })
 
@@ -108,7 +116,7 @@ describe('CertificateScreen (T021)', () => {
     getMock.mockResolvedValue(certificateDetail({ permissions: NO_PERMISSIONS }))
     render(<CertificateScreen uuid="cer-1" />)
     await screen.findByRole('heading', { name: 'Borrador' })
-    expect(screen.queryByRole('button', { name: 'Firmar y emitir…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Firmar como Operaciones' })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
@@ -134,7 +142,7 @@ describe('CertificateScreen (T021)', () => {
     await screen.findByRole('heading', { name: 'Borrador' })
     expect(screen.queryByRole('button', { name: 'Guardar' })).not.toBeInTheDocument()
     expect(screen.queryByText('Hay cambios sin guardar.')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Firmar y emitir…' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Firmar como Operaciones' })).toBeEnabled()
   })
 
   // Antes: "un error local de fecha impide guardar".
@@ -231,7 +239,7 @@ describe('CertificateScreen (T021)', () => {
       })
     )
     render(<CertificateScreen uuid="cer-1" />)
-    const button = await screen.findByRole('button', { name: 'Firmar y emitir…' })
+    const button = await screen.findByRole('button', { name: 'Firmar como Operaciones' })
     expect(button).toBeEnabled()
     expect(button).toHaveAccessibleDescription('Aún no alcanza lo tratado: Agrupado Incineración · MDE-2026-000001 necesita 700 kg y tiene 500 kg disponibles (faltan 200 kg).')
   })
@@ -257,8 +265,8 @@ describe('CertificateScreen (T021)', () => {
   test('spec 025 FR-011 Firmar abre el diálogo aunque falten tratamientos: lo decide el servidor al emitir', async () => {
     getMock.mockResolvedValue(certificateDetail())
     render(<CertificateScreen uuid="cer-1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Firmar y emitir…' }))
-    expect(await screen.findByRole('dialog', { name: 'Firmar y emitir el certificado' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Firmar como Operaciones' }))
+    expect(await screen.findByRole('dialog', { name: 'Firmar como Operaciones' })).toBeInTheDocument()
   })
 
   test('firmar y emitir: payload completo, nombre precargado y pantalla en solo lectura con número', async () => {
@@ -267,13 +275,7 @@ describe('CertificateScreen (T021)', () => {
     render(<CertificateScreen uuid="cer-1" />)
     await openSignDialogAndSign()
     await waitFor(() =>
-      expect(issueMock).toHaveBeenCalledWith('cer-1', {
-        expected_version: 2,
-        signature: 'data:image/png;base64,TRAZO',
-        signer_name: 'Ana Ruiz',
-        signer_document_type: 'CC',
-        signer_document_number: '52123456',
-      })
+      expect(issueMock).toHaveBeenCalledWith('cer-1', { expected_version: 2, slot: 'OPERATIONS', signature: 'data:image/png;base64,TRAZO' })
     )
     expect(await screen.findByRole('heading', { name: 'CER-2026-000001' })).toBeInTheDocument()
     expect(screen.getByText('Certificado emitido con el número CER-2026-000001.')).toBeInTheDocument()
@@ -320,8 +322,8 @@ describe('CertificateScreen (T021)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No se encontró el certificado o no tiene acceso a él.')
   })
 
-  test('emitido: solo lectura, fechas, firmante, "Vencido" y Descargar PDF', async () => {
-    getMock.mockResolvedValue(issuedCertificate({ is_expired: true }))
+  test('emitido antes de la 029: solo lectura, firmante único, sin vencimiento y Descargar PDF', async () => {
+    getMock.mockResolvedValue(issuedCertificate())
     downloadMock.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'CER-2026-000001.pdf' })
     const createObjectURL = vi.fn(() => 'blob:cer')
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
@@ -329,8 +331,9 @@ describe('CertificateScreen (T021)', () => {
     render(<CertificateScreen uuid="cer-1" />)
     const header = await screen.findByRole('region', { name: 'CER-2026-000001' })
     expect(within(header).getByText('Emitido')).toBeInTheDocument()
-    expect(within(header).getByText('Vencido')).toBeInTheDocument()
-    expect(within(header).getByText('23/11/2031')).toBeInTheDocument()
+    // Spec 029 (US3): sin vigencia.
+    expect(within(header).queryByText('Vencido')).not.toBeInTheDocument()
+    expect(within(header).queryByText('Vence el')).not.toBeInTheDocument()
     const signer = screen.getByRole('region', { name: 'Firma del responsable técnico' })
     expect(within(signer).getByText('Ana Ruiz')).toBeInTheDocument()
     expect(within(signer).getByText('CC 52123456')).toBeInTheDocument()
@@ -434,18 +437,6 @@ describe('CertificateScreen: revocación (T034)', () => {
     expect(note).toHaveTextContent('La nueva versión aparecerá aquí cuando esté disponible.')
     expect(note).not.toHaveTextContent(/solicitud vuelva a estar lista/)
     expect(within(note).queryByRole('link', { name: 'Ver la nueva versión' })).not.toBeInTheDocument()
-  })
-
-  test('422 EXPIRED: avisa que el vencido no se puede revocar y recarga', async () => {
-    getMock
-      .mockResolvedValueOnce(issuedCertificate({ permissions: { ...NO_PERMISSIONS, revoke: true } }))
-      .mockResolvedValue(issuedCertificate({ is_expired: true }))
-    revokeMock.mockRejectedValue(new ApiValidationError('Vencido.', { certificate: ['Vencido.'] }, { code: 'EXPIRED' }))
-    render(<CertificateScreen uuid="cer-1" />)
-    await revokeWith()
-    expect(await screen.findByText('El certificado está vencido y ya no se puede revocar.')).toBeInTheDocument()
-    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
   test('422 NOT_ISSUED: avisa que ya no está emitido y recarga', async () => {
@@ -557,5 +548,157 @@ describe('CertificateScreen: certificado del tercero (T040)', () => {
     render(<CertificateScreen uuid="cer-1" />)
     await screen.findByRole('heading', { name: 'Borrador' })
     expect(thirdPartyListMock).not.toHaveBeenCalled()
+  })
+
+  describe('spec 029: tres firmas', () => {
+    beforeEach(() => {
+      for (const mock of [getMock, issueMock, downloadMock, thirdPartyListMock]) mock.mockReset()
+      thirdPartyListMock.mockResolvedValue([])
+    })
+
+    test('spec 029 FR-001 US1-1 las tres casillas con su estado, el botón de la que puede firmar y lo que falta', async () => {
+      getMock.mockResolvedValue(
+        certificateDetail({
+          signatures: [signedSlot('OPERATIONS'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS', { can_sign: false })],
+        })
+      )
+      render(<CertificateScreen uuid="cer-1" />)
+      const signatures = await screen.findByRole('region', { name: 'Firmas' })
+      const slots = within(signatures).getAllByRole('listitem')
+      expect(slots.map((slot) => within(slot).getByRole('heading').textContent)).toEqual(['Operaciones', 'Dirección de planta', 'Logística'])
+      expect(slots[0]).toHaveTextContent('Firmada por Ana Ruiz')
+      expect(slots[0]).toHaveTextContent('CC 52123456')
+      expect(within(slots[0]).queryByRole('button')).not.toBeInTheDocument()
+      expect(slots[1]).toHaveTextContent('Pendiente')
+      expect(within(slots[1]).getByRole('button', { name: 'Firmar como Dirección de planta' })).toBeInTheDocument()
+      expect(slots[2]).toHaveTextContent('Pendiente')
+      expect(within(slots[2]).queryByRole('button')).not.toBeInTheDocument()
+      expect(signatures).toHaveTextContent('Faltan las firmas de Dirección de planta y Logística.')
+      expect(signatures).toHaveTextContent('Si cambian los datos del borrador, se descartan las firmas ya hechas.')
+    })
+
+    test('spec 029 US1-1 una firma parcial deja el borrador y dice qué falta', async () => {
+      getMock.mockResolvedValue(certificateDetail())
+      issueMock.mockResolvedValue(certificateDetail({ signatures: [signedSlot('OPERATIONS'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS')] }))
+      render(<CertificateScreen uuid="cer-1" />)
+      const dialog = await openSignDialogAndSign()
+      // No es la última: el botón dice solo "Firmar".
+      expect(within(dialog).getByRole('button', { name: 'Firmar' })).toBeInTheDocument()
+      await waitFor(() => expect(issueMock).toHaveBeenCalledWith('cer-1', expect.objectContaining({ slot: 'OPERATIONS' })))
+      expect(await screen.findByText('Firma registrada como Operaciones. Faltan las firmas de Dirección de planta y Logística.')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Borrador' })).toBeInTheDocument()
+    })
+
+    test('spec 029 US1-2 la tercera firma emite: número, PDF y las tres firmas en solo lectura', async () => {
+      getMock.mockResolvedValue(certificateDetail({ signatures: [signedSlot('OPERATIONS'), signedSlot('PLANT_DIRECTION', 'Luis Mora', 'CC 80111222'), slotSignature('LOGISTICS')] }))
+      issueMock.mockResolvedValue(issuedWithSignatures())
+      render(<CertificateScreen uuid="cer-1" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Firmar como Logística' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Firmar como Logística' })
+      expect(dialog).toHaveTextContent('Es la última firma: al firmar se emite el certificado')
+      expect(within(dialog).getByRole('button', { name: 'Firmar y emitir' })).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Firmar y emitir' }))
+
+      expect(await screen.findByRole('heading', { name: 'CER-2026-000001' })).toBeInTheDocument()
+      expect(screen.getByText('Certificado emitido con el número CER-2026-000001.')).toBeInTheDocument()
+      const signatures = screen.getByRole('region', { name: 'Firmas' })
+      expect(signatures).toHaveTextContent('Firmada por Eva Díaz')
+      expect(within(signatures).queryByRole('button', { name: /^Firmar como/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Firma del responsable técnico' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Descargar PDF' })).toBeInTheDocument()
+    })
+
+    test('spec 029 US1-4 un 403 queda en el diálogo', async () => {
+      getMock.mockResolvedValue(certificateDetail())
+      issueMock.mockRejectedValue(new ForbiddenError('No tiene permiso.'))
+      render(<CertificateScreen uuid="cer-1" />)
+      const dialog = await openSignDialogAndSign()
+      expect(await within(dialog).findByText('No tiene permiso para firmar como Operaciones.')).toBeInTheDocument()
+    })
+
+    test('spec 029 US1-5 422 SLOT_ALREADY_SIGNED avisa y recarga', async () => {
+      getMock.mockResolvedValueOnce(certificateDetail()).mockResolvedValue(certificateDetail({ signatures: [signedSlot('OPERATIONS', 'Otra Persona'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS')] }))
+      issueMock.mockRejectedValue(new ApiValidationError('Ya firmada.', { slot: ['La casilla ya está firmada.'] }, { code: 'SLOT_ALREADY_SIGNED' }))
+      render(<CertificateScreen uuid="cer-1" />)
+      await openSignDialogAndSign()
+      expect(await screen.findByText('Otra persona ya firmó como Operaciones. Se cargó el certificado vigente.')).toBeInTheDocument()
+      await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(await screen.findByText('Firmada por Otra Persona')).toBeInTheDocument()
+    })
+
+    test('spec 029 SOURCES_NOT_CONFIRMED en una firma parcial se explica', async () => {
+      getMock.mockResolvedValue(certificateDetail())
+      issueMock.mockRejectedValue(new ApiValidationError('x', { certificate: ['Hay fuentes anuladas o sin confirmar.'] }, { code: 'SOURCES_NOT_CONFIRMED' }))
+      render(<CertificateScreen uuid="cer-1" />)
+      await openSignDialogAndSign()
+      expect(await screen.findByText('Hay fuentes anuladas o sin confirmar.')).toBeInTheDocument()
+    })
+  })
+
+  describe('spec 029: contrato de firma actualizado', () => {
+    beforeEach(() => {
+      for (const mock of [getMock, issueMock, downloadMock, thirdPartyListMock]) mock.mockReset()
+      thirdPartyListMock.mockResolvedValue([])
+    })
+
+    test('Clarification 15 el diálogo muestra quién firma; se envía casilla, trazo y content_hash', async () => {
+      getMock.mockResolvedValue(certificateDetail({ content_hash: 'h-123' }))
+      issueMock.mockResolvedValue(certificateDetail({ version: 3, signatures: [signedSlot('OPERATIONS'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS')] }))
+      render(<CertificateScreen uuid="cer-1" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Firmar como Operaciones' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Firmar como Operaciones' })
+      expect(within(dialog).getByText('Firma como: Ana Ruiz · CC 52123456')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Firmar' }))
+      await waitFor(() =>
+        expect(issueMock).toHaveBeenCalledWith('cer-1', { expected_version: 2, slot: 'OPERATIONS', signature: 'data:image/png;base64,TRAZO', content_hash: 'h-123' })
+      )
+    })
+
+    test('code-review 4 cada firma parcial devuelve una versión nueva y la siguiente firma la usa', async () => {
+      getMock.mockResolvedValue(certificateDetail())
+      issueMock
+        .mockResolvedValueOnce(certificateDetail({ version: 3, signatures: [signedSlot('OPERATIONS'), slotSignature('PLANT_DIRECTION'), slotSignature('LOGISTICS')] }))
+        .mockResolvedValueOnce(certificateDetail({ version: 4, signatures: [signedSlot('OPERATIONS'), signedSlot('PLANT_DIRECTION'), slotSignature('LOGISTICS')] }))
+      render(<CertificateScreen uuid="cer-1" />)
+      await openSignDialogAndSign('Operaciones')
+      await screen.findByText(/Firma registrada como Operaciones/)
+      await openSignDialogAndSign('Dirección de planta')
+      await waitFor(() => expect(issueMock).toHaveBeenCalledTimes(2))
+      expect(issueMock.mock.calls[1][1]).toMatchObject({ expected_version: 3, slot: 'PLANT_DIRECTION' })
+    })
+
+    test('409 SIGNED_CONTENT_CHANGED avisa, recarga y dice qué firmas se descartaron', async () => {
+      getMock.mockResolvedValueOnce(certificateDetail()).mockResolvedValue(certificateDetail({ version: 5 }))
+      issueMock.mockRejectedValue(new ConflictError('Cambió.', { code: 'SIGNED_CONTENT_CHANGED', slots: ['OPERATIONS', 'LOGISTICS'] }))
+      render(<CertificateScreen uuid="cer-1" />)
+      await openSignDialogAndSign()
+      expect(
+        await screen.findByText(
+          'El contenido del certificado cambió (fechas o método de tratamiento); revise y vuelva a firmar. Se descartaron las firmas de Operaciones y Logística.'
+        )
+      ).toBeInTheDocument()
+      await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    test('422 SIGNER_IDENTITY_REQUIRED pide completar la ficha de persona', async () => {
+      getMock.mockResolvedValue(certificateDetail())
+      issueMock.mockRejectedValue(new ApiValidationError('x', { signature: ['Sin documento.'] }, { code: 'SIGNER_IDENTITY_REQUIRED' }))
+      render(<CertificateScreen uuid="cer-1" />)
+      const dialog = await openSignDialogAndSign()
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Complete su ficha de persona con su documento para poder firmar.')
+    })
+
+    test('422 SIGNATURE_TRACE_INVALID avisa qué casillas quedaron libres y recarga', async () => {
+      getMock.mockResolvedValueOnce(certificateDetail()).mockResolvedValue(certificateDetail({ version: 6 }))
+      issueMock.mockRejectedValue(new ApiValidationError('x', { signature: ['Trazo.'] }, { code: 'SIGNATURE_TRACE_INVALID', slots: ['LOGISTICS'] }))
+      render(<CertificateScreen uuid="cer-1" />)
+      await openSignDialogAndSign()
+      expect(await screen.findByText('La firma de Logística quedó libre: hay que volver a firmarla.')).toBeInTheDocument()
+      await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
+    })
   })
 })

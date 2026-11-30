@@ -34,7 +34,8 @@ function cer21RevokeIssue(CertificateScenario $s, array $case): Certificate
     // método salen de los tratamientos (antes se escribían a mano en el borrador).
     TreatmentScenario::treatCertificate($draft);
 
-    return CertificateService::issue($draft->fresh(), $s->gestorTechnician, [
+    // Spec 029: el ADMINISTRADOR firma las tres casillas (antes, el Técnico).
+    return CertificateService::issue($draft->fresh(), $s->gestorAdmin, [
         'expected_version' => $draft->fresh()->version,
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica',
@@ -120,10 +121,8 @@ test('spec 021 FR-020 RN-133: el motivo es obligatorio (1–2000)', function () 
     expect($this->issued->fresh()->isRevoked())->toBeFalse();
 });
 
-test('spec 021 Clarification 27: vencido → 422 EXPIRED; borrador → 422 NOT_ISSUED; ya revocado → NOT_ISSUED; versión vieja → 409', function () {
-    $this->travelTo(now()->addYears(5)->addDay());
-    cer21Revoke($this, $this->s->gestorAdmin, $this->issued)->assertUnprocessable()->assertJsonPath('code', 'EXPIRED');
-    $this->travelBack();
+// Spec 029 (FR-009): sin vencimiento; ya no existe el 422 EXPIRED.
+test('spec 021 spec 029: borrador → 422 NOT_ISSUED; ya revocado → NOT_ISSUED; versión vieja → 409', function () {
 
     cer21Revoke($this, $this->s->gestorAdmin, $this->issued, ['expected_version' => $this->issued->version + 7])
         ->assertStatus(409)->assertJsonPath('code', 'CERTIFICATE_CHANGED');
@@ -139,8 +138,7 @@ test('spec 021 FR-021 RN-131: la nueva versión, al emitirse, recibe un número 
     cer21Revoke($this, $this->s->gestorAdmin, $this->issued)->assertOk();
     $draft = Certificate::query()->where('replaces_certificate_id', $this->issued->id)->sole();
 
-    $this->actingAs($this->s->gestorTechnician)->postJson("/api/admin/certificates/{$draft->uuid}/issue", [
-        'expected_version' => $draft->version,
+    certificateSignAllHttp($this, $this->s->gestorAdmin, $draft, [
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica',
         'signer_document_type' => 'CC',

@@ -57,7 +57,7 @@ test('spec 023 contracts §2: el detalle trae texto vigente, textos por defecto,
         ->assertJsonPath('data.permissions.manage', true);
 
     expect(collect($response->json('data.available_roles'))->pluck('code')->sort()->values()->all())
-        ->toBe(collect(['ADMINISTRADOR', 'CONDUCTOR_AUXILIAR', 'LOGÍSTICA', 'OPERACIONES', 'TECNICO_AMBIENTAL'])->sort()->values()->all())
+        ->toBe(collect(['ADMINISTRADOR', 'CONDUCTOR_AUXILIAR', 'DIRECCION_PLANTA', 'LOGÍSTICA', 'OPERACIONES', 'TECNICO_AMBIENTAL'])->sort()->values()->all())
         ->and(array_keys($response->json('data.available_roles.0')))->toBe(['id', 'code', 'name']);
 });
 

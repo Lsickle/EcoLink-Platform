@@ -31,8 +31,8 @@ beforeEach(function () {
 
 function trt25Issue($test, $actor, Certificate $certificate)
 {
-    return $test->actingAs($actor)->postJson("/api/admin/certificates/{$certificate->uuid}/issue", [
-        'expected_version' => $certificate->fresh()->version,
+    // Spec 029 (FR-003): tres casillas; el ADMINISTRADOR firma las tres (antes, una firma del Técnico).
+    return certificateSignAllHttp($test, $test->c->gestorAdmin, $certificate, [
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica',
         'signer_document_type' => 'CC',

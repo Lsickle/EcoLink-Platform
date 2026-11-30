@@ -10,7 +10,8 @@ const verification = {
   certificate_code: 'CER-2026-000001',
   status: 'VALID',
   issued_at: '2026-11-22T10:00:00-05:00',
-  expires_at: '2031-11-22T10:00:00-05:00',
+  // Spec 029 (contracts §5): sin vencimiento; emisión con hora de Bogotá.
+  issued_at_label: '22/11/2026 10:00',
   generator_name: 'Generador SAS',
   gestor_name: 'Gestor SAS',
   items: [{ waste_name: 'Aceite usado', quantity_kg: '120.500', treated_from: '2026-11-21', treated_until: '2026-11-22' }],

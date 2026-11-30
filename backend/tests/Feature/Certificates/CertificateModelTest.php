@@ -30,7 +30,6 @@ test('spec 021 R6: el borrador de la factory es DRAFT, vigente, sin número ni e
     expect($certificate->statusCode())->toBe(CertificateStatus::DRAFT)
         ->and($certificate->isIssued())->toBeFalse()
         ->and($certificate->isRevoked())->toBeFalse()
-        ->and($certificate->isExpired())->toBeFalse()
         ->and($certificate->is_current)->toBeTrue()
         ->and($certificate->version)->toBe(1)
         ->and($certificate->version_number)->toBe(1)
@@ -52,7 +51,8 @@ test('spec 021 FR-009 FR-012: issued() emite con número, fechas a 5 años, PDF,
     expect($certificate->statusCode())->toBe(CertificateStatus::ISSUED)
         ->and($certificate->isIssued())->toBeTrue()
         ->and($certificate->certificate_code)->toMatch('/^CER-\d{4}-\d{6}$/')
-        ->and($certificate->expires_at->equalTo($certificate->issued_at->copy()->addYears(5)))->toBeTrue()
+        // Spec 029 (FR-009): sin vigencia.
+        ->and($certificate->expires_at)->toBeNull()
         ->and($certificate->retain_until->equalTo($certificate->issued_at->copy()->addYears(5)))->toBeTrue()
         ->and($certificate->pdfFile)->not->toBeNull()
         ->and($certificate->signedBy)->not->toBeNull()
@@ -101,15 +101,14 @@ test('spec 021 FR-020: revoked() queda REVOKED, no vigente, con quién, cuándo 
         ->and($next->replaces?->id)->toBe($revoked->id);
 });
 
-test('spec 021 FR-019: vencido es calculado (expires_at en el pasado), no un estado', function () {
+// Spec 029 (FR-009): ya no existe "vencido"; pasados 5 años sigue emitido.
+test('spec 021 FR-019 spec 029 FR-009: no hay vencimiento, pasados 5 años sigue emitido', function () {
     $certificate = Certificate::factory()->issued()->create();
-
-    expect($certificate->isExpired())->toBeFalse();
 
     $this->travel(5)->years();
     $this->travel(1)->days();
 
-    expect($certificate->fresh()->isExpired())->toBeTrue()
+    expect(method_exists($certificate, 'isExpired'))->toBeFalse()
         ->and($certificate->fresh()->statusCode())->toBe(CertificateStatus::ISSUED);
 });
 

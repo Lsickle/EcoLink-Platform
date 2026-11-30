@@ -26,7 +26,8 @@ function verification(overrides: Partial<PublicCertificateVerification> = {}): P
     certificate_code: 'CER-2026-000001',
     status: 'VALID',
     issued_at: '2026-11-23T15:30:00Z',
-    expires_at: '2031-11-23',
+    // Spec 029 (contracts §5, Clarification 10): emisión con hora de Bogotá; sin vencimiento.
+    issued_at_label: '23/11/2026 10:30',
     generator_name: 'Generador Andes S.A.S.',
     gestor_name: 'Veolia',
     items: [
@@ -54,8 +55,8 @@ describe('CertificateVerificationScreen (T037)', () => {
     expect(screen.getByRole('heading', { name: 'CER-2026-000001' })).toBeInTheDocument()
     expect(screen.getByText('Generador Andes S.A.S.')).toBeInTheDocument()
     expect(screen.getByText('Veolia')).toBeInTheDocument()
-    expect(screen.getByText('23/11/2026')).toBeInTheDocument()
-    expect(screen.getByText('23/11/2031')).toBeInTheDocument()
+    expect(screen.getByText('23/11/2026 10:30')).toBeInTheDocument()
+    expect(screen.queryByText('Vence el')).not.toBeInTheDocument()
     const table = screen.getByRole('table', { name: 'Residuos certificados' })
     expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Residuo', 'Cantidad', 'Tratado desde', 'Tratado hasta'])
     const first = within(table).getByRole('row', { name: /Aceite usado/ })
@@ -87,10 +88,11 @@ describe('CertificateVerificationScreen (T037)', () => {
     expect(screen.queryByRole('link', { name: 'Ver el certificado vigente' })).not.toBeInTheDocument()
   })
 
-  test('vencido', async () => {
-    verifyMock.mockResolvedValue(verification({ status: 'EXPIRED' }))
+  test('spec 029 sin issued_at_label (respuesta anterior) usa la fecha de emisión', async () => {
+    verifyMock.mockResolvedValue(verification({ issued_at_label: undefined }))
     render(<CertificateVerificationScreen token="tok" />)
-    expect(await screen.findByRole('status', { name: /^Certificado / })).toHaveTextContent('Certificado vencido')
+    await screen.findByRole('status', { name: /^Certificado / })
+    expect(screen.getByText('23/11/2026')).toBeInTheDocument()
   })
 
   test('no encontrado: mismo mensaje para cualquier token inválido, sin datos', async () => {

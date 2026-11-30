@@ -24,11 +24,14 @@ use Illuminate\Validation\ValidationException;
  *     (`resolveFor('CERTIFICATE', null)`); un clon ligado a una organización
  *     se ignora y `WorkflowController::clone()` lo rechaza.
  *   - `transition()` valida el rol del actor contra la transición
- *     (`actorMatchesTransitionRoles`); la perspectiva (gestor emisor, staff),
- *     la organización activa y el vencimiento los valida `CertificatePolicy`
- *     antes de llegar aquí (doble control). El staff pasa aquí, como en la
- *     020: el ADMINISTRADOR de EcoLink revoca cualquiera (D-CER-04) y la
- *     policy le niega firmar.
+ *     (`actorMatchesTransitionRoles`), salvo en DRAFT -> ISSUED (spec 029,
+ *     Clarification 11; `isPermissionDriven()`): ahí no hay roles, decide el
+ *     permiso de cada casilla (`CertificatePolicy::signSlot()`). La
+ *     perspectiva (gestor emisor, staff) y la organización activa las valida
+ *     `CertificatePolicy` antes de llegar aquí (doble control; sin
+ *     vencimiento desde la spec 029). El staff pasa aquí, como en la 020: el
+ *     ADMINISTRADOR de EcoLink revoca cualquiera (D-CER-04) y la policy le
+ *     niega firmar.
  *   - Escribe el estado y los atributos en una sola escritura, con el
  *     `WorkflowLog` (`process_type = CERTIFICATE`, tenant = gestor emisor)
  *     en la misma transacción.
@@ -61,7 +64,8 @@ class CertificateWorkflowService
             ]);
         }
 
-        abort_unless(self::actorMatchesTransitionRoles($actor, $transition), 403, 'El actor no tiene el rol requerido por el workflow configurado para esta transición.');
+        // Spec 029 (Clarification 11): emitir no depende de roles del motor; lo decide el permiso de cada casilla.
+        abort_unless(self::isPermissionDriven($fromCode, $toCode) || self::actorMatchesTransitionRoles($actor, $transition), 403, 'El actor no tiene el rol requerido por el workflow configurado para esta transición.');
 
         $statusId = CertificateStatus::idFor($toCode);
 
@@ -87,10 +91,20 @@ class CertificateWorkflowService
         });
     }
 
-    /** FR-007 (Clarification 9): si el actor tiene un rol de DRAFT -> ISSUED. */
+    /**
+     * Spec 029 (Clarification 11): DRAFT -> ISSUED no exige roles del motor
+     * (las casillas las autoriza `CertificatePolicy` por permiso); solo que la
+     * transición exista.
+     */
     public static function actorMayIssue(User $actor): bool
     {
-        return self::actorMayTransition($actor, CertificateStatus::DRAFT, CertificateStatus::ISSUED);
+        return self::transitionBetween(CertificateStatus::DRAFT, CertificateStatus::ISSUED) !== null;
+    }
+
+    /** Spec 029 (Clarification 11): transiciones que decide el permiso, no el rol del motor. */
+    private static function isPermissionDriven(?string $from, string $to): bool
+    {
+        return $from === CertificateStatus::DRAFT && $to === CertificateStatus::ISSUED;
     }
 
     /** FR-020 (Clarification 18): si el actor tiene un rol de ISSUED -> REVOKED. */

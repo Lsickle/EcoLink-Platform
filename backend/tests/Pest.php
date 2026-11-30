@@ -2,6 +2,8 @@
 
 use App\Models\Branch;
 use App\Models\BusinessRole;
+use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Models\GeneratorGestorRelationship;
 use App\Models\GeneratorSubgestorRelationship;
 use App\Models\MeasurementUnit;
@@ -22,10 +24,12 @@ use App\Models\WasteServiceRequest;
 use App\Models\WasteTreatmentApproval;
 use App\Notifications\Contracts\InboxNotification as InboxNotificationContract;
 use App\Notifications\Inbox\InboxMessage;
+use App\Services\Certificates\CertificateService;
 use App\Services\CollectionRouteCrew;
 use Database\Seeders\BusinessRoleSeeder;
 use Database\Seeders\CancellationReasonSeeder;
 use Database\Seeders\CarteraStatusSeeder;
+use Database\Seeders\NotificationEventSeeder;
 use Database\Seeders\OrganizationStatusSeeder;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\PlatformOrganizationSeeder;
@@ -468,7 +472,7 @@ function nt23Seed(): void
     test()->seed(PermissionSeeder::class);
     test()->seed(RoleSeeder::class);
     test()->seed(RolePermissionSeeder::class);
-    test()->seed(\Database\Seeders\NotificationEventSeeder::class);
+    test()->seed(NotificationEventSeeder::class);
 }
 
 /** La organización de la plataforma del seeder real (compatible con `scrSeedCatalogs()`). */
@@ -492,4 +496,38 @@ function nt23Staff(array $roleCodes = ['ADMINISTRADOR']): User
 function nt23ClientAdmin(): User
 {
     return actorWithSeededRoles(['ADMINISTRADOR'], Organization::factory()->create()->id);
+}
+
+/**
+ * Spec 029 (FR-003): firma por la API las tres casillas del certificado con
+ * el mismo actor (Clarification 3; el ADMINISTRADOR tiene las tres), en orden,
+ * saltando las ya firmadas, y devuelve la última respuesta (o la primera que no sea 200).
+ *
+ * @param  array<string, mixed>  $body  sin `slot` ni `expected_version`
+ */
+function certificateSignAllHttp($test, User $actor, Certificate $certificate, array $body)
+{
+    $response = null;
+
+    foreach (array_keys(CertificateSignature::SLOTS) as $slot) {
+        // Las casillas ya firmadas sobre el contenido vigente (p. ej. tras un
+        // reintento) no se vuelven a firmar; las de otro contenido sí (Clarification 14).
+        if (! isset($body['slot']) && CertificateSignature::query()->where('certificate_id', $certificate->id)->where('slot', $slot)
+            ->where('signed_content_hash', CertificateService::draftContentHash($certificate->fresh()))->exists()) {
+            continue;
+        }
+
+        $response = $test->actingAs($actor)->postJson("/api/admin/certificates/{$certificate->uuid}/issue", [
+            'expected_version' => $certificate->fresh()->version,
+            // Spec 029 (N1): la huella del detalle que vio el firmante.
+            'content_hash' => CertificateService::draftContentHash($certificate->fresh()),
+            ...$body, 'slot' => $body['slot'] ?? $slot,
+        ]);
+
+        if ($response->status() !== 200 || $response->json('data.status.code') !== 'DRAFT' || isset($body['slot'])) {
+            return $response;
+        }
+    }
+
+    return $response;
 }

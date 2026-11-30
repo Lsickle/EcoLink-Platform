@@ -13,7 +13,8 @@
 // depende del cuerpo); 429 -> `RateLimitError`.
 import { RateLimitError, apiUrl } from '../../lib/api-client'
 
-export type PublicCertificateStatus = 'VALID' | 'REVOKED' | 'REPLACED' | 'EXPIRED'
+/** Spec 029 (contracts §5): ya no existe `EXPIRED`. */
+export type PublicCertificateStatus = 'VALID' | 'REVOKED' | 'REPLACED'
 
 export type PublicCertificateItem = {
   waste_name: string
@@ -27,7 +28,8 @@ export type PublicCertificateVerification = {
   certificate_code: string
   status: PublicCertificateStatus
   issued_at: string
-  expires_at: string
+  /** Spec 029 (Clarification 10): emisión `dd/mm/aaaa hh:mm` en hora de Bogotá. */
+  issued_at_label?: string
   generator_name: string
   gestor_name: string
   items: PublicCertificateItem[]

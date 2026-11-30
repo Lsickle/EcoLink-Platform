@@ -27,7 +27,7 @@ class CertificateVerification extends Model
 
     public const RESULT_REPLACED = 'REPLACED';
 
-    public const RESULT_EXPIRED = 'EXPIRED';
+    // Spec 029 (FR-009): EXPIRED ya no se responde; solo lo conservan filas históricas.
 
     public const RESULT_NOT_FOUND = 'NOT_FOUND';
 

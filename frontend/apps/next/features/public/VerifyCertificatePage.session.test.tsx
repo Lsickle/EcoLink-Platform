@@ -30,7 +30,7 @@ describe('/verificar/[token]: sin consulta de sesión', () => {
       certificate_code: 'CER-2026-000001',
       status: 'VALID',
       issued_at: '2026-11-23T15:30:00Z',
-      expires_at: '2031-11-23',
+      issued_at_label: '23/11/2026 10:30',
       generator_name: 'Generador Andes S.A.S.',
       gestor_name: 'Veolia',
       items: [],

@@ -107,6 +107,12 @@ class RolePermissionSeeder extends Seeder
         // Spec 027 (research R7): operar el inventario de almacenamiento.
         // `StorageInventoryPolicy` exige además la organización dueña.
         'storage_inventory.operate',
+
+        // Spec 029 (FR-002, Clarification 4): el Administrador firma las tres casillas.
+        'certificates.sign_operations', 'certificates.sign_plant_direction', 'certificates.sign_logistics',
+
+        // Spec 029 (Clarification 13): lectura de recepciones en planta (ya pesaba).
+        'unload_receptions.read',
     ];
 
     /**
@@ -238,6 +244,8 @@ class RolePermissionSeeder extends Seeder
         // Spec 021 (research R10): certificados (sin `.revoke`,
         // Clarification 18). Firmar lo restringe el motor (DRAFT -> ISSUED).
         'certificates.read', 'certificates.manage',
+        // Spec 029 (FR-002): firma la casilla de Logística.
+        'certificates.sign_logistics',
     ];
 
     /**
@@ -367,6 +375,12 @@ class RolePermissionSeeder extends Seeder
         // Spec 027 (research R7): opera el inventario de almacenamiento
         // (ubicar, trasladar, tratar, entregar y mermar).
         'storage_inventory.operate',
+
+        // Spec 029 (FR-002): firma la casilla de Operaciones.
+        'certificates.sign_operations',
+
+        // Spec 029 (Clarification 13): lectura de recepciones en planta (ya pesaba).
+        'unload_receptions.read',
     ];
 
     /**
@@ -428,6 +442,23 @@ class RolePermissionSeeder extends Seeder
     ];
 
     /**
+     * Spec 029 (FR-001, FR-002; Clarifications 1, 4 y 13; code-review 6):
+     * Dirección de planta consulta los certificados, firma su casilla, lee
+     * tratamientos y almacenamiento, y ve las recepciones de su planta y el
+     * MDE de su recorrido (`unload_receptions.read`), sin pesar. Le llega el
+     * aviso de corrección pedida (I2).
+     */
+    private const DIRECCION_PLANTA_PERMISSION_CODES = [
+        'certificates.read', 'certificates.sign_plant_direction',
+        // Clarification 13: solo lectura de tratamientos y pendientes y del
+        // inventario de almacenamiento; `branches.read` para la lista de sedes
+        // del inventario. Nada de escritura.
+        'treatments.executions.read', 'storage_areas.read', 'branches.read',
+        // Y recepciones en planta: listado y detalle, sin pesar.
+        'unload_receptions.read',
+    ];
+
+    /**
      * Spec 014 (data-model §5, research R6/R7): `CONDUCTOR_AUXILIAR` ejecuta
      * y ve solo los recorridos donde su ficha ligada es conductor o auxiliar
      * (`CollectionRoutePolicy::execute()`/`view()`), y firma o lee los
@@ -459,6 +490,9 @@ class RolePermissionSeeder extends Seeder
 
         $conductorAuxiliar = Role::query()->where('code', 'CONDUCTOR_AUXILIAR')->firstOrFail();
         $this->assignPermissions($conductorAuxiliar, self::CONDUCTOR_AUXILIAR_PERMISSION_CODES);
+
+        $direccionPlanta = Role::query()->where('code', 'DIRECCION_PLANTA')->firstOrFail();
+        $this->assignPermissions($direccionPlanta, self::DIRECCION_PLANTA_PERMISSION_CODES);
     }
 
     /**

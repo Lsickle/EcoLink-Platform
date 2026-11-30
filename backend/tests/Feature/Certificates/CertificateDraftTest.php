@@ -73,11 +73,15 @@ test('spec 021 FR-005 spec 025 FR-012: fechas y método a mano → 422 TREATMENT
         ->and($response->json('data.permissions.edit'))->toBeTrue();
 });
 
-test('spec 021 FR-005 Clarification 29: LOGÍSTICA del gestor prepara el borrador (guarda) aunque no firme', function () {
+// Spec 029 (FR-002): LOGÍSTICA ahora firma su casilla; el Técnico prepara sin firmar.
+test('spec 021 FR-005 Clarification 29 spec 029: LOGÍSTICA prepara el borrador y firma su casilla; el Técnico prepara sin firmar', function () {
     $response = cer21Put($this, $this->s->gestorLogistics, cer21DraftPayload($this))->assertOk();
 
     expect($response->json('data.permissions.edit'))->toBeTrue()
-        ->and($response->json('data.permissions.sign'))->toBeFalse();
+        ->and($response->json('data.permissions.sign'))->toBeTrue();
+
+    $technician = cer21Put($this, $this->s->gestorTechnician, cer21DraftPayload($this))->assertOk();
+    expect($technician->json('data.permissions.sign'))->toBeFalse();
 });
 
 // Spec 025 (T014, FR-012): antes se guardaba una parte de los ítems con fechas

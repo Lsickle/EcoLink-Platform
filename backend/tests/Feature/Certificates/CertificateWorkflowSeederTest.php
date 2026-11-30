@@ -60,22 +60,23 @@ test('spec 021 R6: Workflow::resolveFor resuelve el workflow de certificados', f
         ->and(Workflow::resolveFor('CERTIFICATE', $organization->id, 'certificates')?->id)->toBe(cer21Workflow()->id);
 });
 
-test('spec 021 FR-007 FR-020: DRAFT -> ISSUED con ADMINISTRADOR, OPERACIONES y TECNICO_AMBIENTAL; ISSUED -> REVOKED solo con ADMINISTRADOR', function () {
+test('spec 021 FR-020 spec 029 Clarification 11: DRAFT -> ISSUED sin roles (decide el permiso de cada casilla); ISSUED -> REVOKED solo con ADMINISTRADOR', function () {
     $transitions = cer21Workflow()->currentVersion->transitions()->with('roles.role')->orderBy('id')->get();
 
     expect($transitions->map(fn (WorkflowTransition $transition) => [$transition->from_status_code, $transition->to_status_code])->all())
         ->toBe([['DRAFT', 'ISSUED'], ['ISSUED', 'REVOKED']]);
 
     expect($transitions[0]->is_automatic)->toBeFalse()
-        ->and(cer21SortedCodes($transitions[0]->roles->pluck('role.code')->all()))->toBe(cer21SortedCodes(['ADMINISTRADOR', 'OPERACIONES', 'TECNICO_AMBIENTAL']))
+        ->and(cer21SortedCodes($transitions[0]->roles->pluck('role.code')->all()))->toBe([])
         ->and($transitions[1]->is_automatic)->toBeFalse()
         ->and($transitions[1]->roles->pluck('role.code')->all())->toBe(['ADMINISTRADOR'])
         ->and(WorkflowTransitionRole::query()->whereNotNull('business_role_id')->exists())->toBeFalse();
 });
 
-test('spec 021 FR-007: LOGÍSTICA y CONDUCTOR_AUXILIAR no firman ni revocan', function () {
+// Spec 029 (FR-002): LOGÍSTICA firma su casilla; CONDUCTOR_AUXILIAR sigue sin firmar ni revocar.
+test('spec 021 FR-007 spec 029: CONDUCTOR_AUXILIAR no firma ni revoca', function () {
     $transitionIds = cer21Workflow()->currentVersion->transitions()->pluck('id');
-    $excluded = Role::query()->whereIn('code', ['LOGÍSTICA', 'CONDUCTOR_AUXILIAR'])->pluck('id');
+    $excluded = Role::query()->whereIn('code', ['CONDUCTOR_AUXILIAR'])->pluck('id');
 
     expect(WorkflowTransitionRole::query()->whereIn('workflow_transition_id', $transitionIds)->whereIn('role_id', $excluded)->exists())->toBeFalse();
 });
@@ -93,7 +94,7 @@ test('spec 021 R6: el seeder es idempotente', function () {
 
     expect(Workflow::query()->where('code', 'CERTIFICATE')->count())->toBe(1)
         ->and(WorkflowTransition::query()->count())->toBe(2)
-        ->and(WorkflowTransitionRole::query()->count())->toBe(4)
+        ->and(WorkflowTransitionRole::query()->count())->toBe(1)
         ->and(WorkflowEntityBinding::query()->where('entity_table', 'certificates')->count())->toBe(1);
 });
 

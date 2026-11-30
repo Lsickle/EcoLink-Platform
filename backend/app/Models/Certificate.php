@@ -53,8 +53,8 @@ class Certificate extends Model
         self::DELIVERY_AVAILABLE, self::DELIVERY_PENDING_ENABLEMENT, self::DELIVERY_RETAINED, self::DELIVERY_CORRECTION_REQUESTED,
     ];
 
-    /** FR-009, FR-030: vigencia y retención mínima desde la emisión. */
-    public const VALIDITY_YEARS = 5;
+    /** FR-030: retención mínima desde la emisión. Spec 029 (FR-009): ya no hay vigencia. */
+    public const RETENTION_YEARS = 5;
 
     /** Research R10: mismo 404 para un uuid inexistente, mal formado o no visible. */
     public const NOT_FOUND_MESSAGE = 'No se encontró el certificado.';
@@ -126,12 +126,6 @@ class Certificate extends Model
     public function isRevoked(): bool
     {
         return $this->revoked_at !== null;
-    }
-
-    /** Clarification 19: vencido es calculado, no un estado del motor. */
-    public function isExpired(): bool
-    {
-        return $this->expires_at !== null && $this->expires_at->isPast();
     }
 
     /** FR-012, FR-013: si la entrega pasa por un Subgestor. */
@@ -222,6 +216,12 @@ class Certificate extends Model
     public function revokedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'revoked_by_user_id');
+    }
+
+    /** Spec 029 (FR-003): firmas por casilla. */
+    public function signatures(): HasMany
+    {
+        return $this->hasMany(CertificateSignature::class)->orderBy('id');
     }
 
     public function items(): HasMany

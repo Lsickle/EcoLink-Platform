@@ -11,6 +11,7 @@ use App\Models\WorkflowTransition;
 use App\Models\WorkflowTransitionRole;
 use App\Models\WorkflowVersion;
 use App\Services\Certificates\CertificateWorkflowService;
+use Database\Factories\CertificateSignatureFactory;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Support\CertificateScenario;
@@ -29,6 +30,8 @@ beforeEach(function () {
 function cer21IssuePayload(Certificate $certificate, User $signer): array
 {
     $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+    // Spec 029 (B5): el trigger exige las tres casillas firmadas.
+    CertificateSignatureFactory::completeSlots($certificate->id);
 
     return [
         'certificate_code' => 'CER-2026-000001',
@@ -77,15 +80,15 @@ test('spec 021 FR-007: DRAFT -> ISSUED escribe el estado y la emisión y deja el
         ->and($log->source)->toBe('api');
 })->with(['gestorAdmin', 'gestorOperations', 'gestorTechnician']);
 
-test('spec 021 FR-007: LOGÍSTICA y CONDUCTOR_AUXILIAR no pasan DRAFT -> ISSUED (403) y nada cambia', function (string $actorKey) {
-    $actor = $this->s->{$actorKey};
+// Spec 029 (Clarification 11): DRAFT -> ISSUED no restringe roles; quién firma lo decide CertificatePolicy por permiso.
+test('spec 029 Clarification 11: el motor no exige rol para DRAFT -> ISSUED', function () {
+    $actor = $this->s->gestorDriver;
 
-    expect(fn () => CertificateWorkflowService::transition($this->draft, $actor, CertificateStatus::ISSUED, cer21IssuePayload($this->draft, $actor)))
-        ->toThrow(HttpException::class);
+    expect(CertificateWorkflowService::actorMayIssue($actor))->toBeTrue();
 
-    expect($this->draft->fresh()->statusCode())->toBe(CertificateStatus::DRAFT)
-        ->and(WorkflowLog::query()->where('process_type', 'CERTIFICATE')->exists())->toBeFalse();
-})->with(['gestorLogistics', 'gestorDriver']);
+    CertificateWorkflowService::transition($this->draft, $actor, CertificateStatus::ISSUED, cer21IssuePayload($this->draft, $actor));
+    expect($this->draft->fresh()->statusCode())->toBe(CertificateStatus::ISSUED);
+});
 
 test('spec 021 FR-020: ISSUED -> REVOKED solo con ADMINISTRADOR', function () {
     $issued = $this->s->certificate($this->s->twoGestors, ['issued']);
@@ -135,11 +138,13 @@ test('spec 021 R6 (flujo único): un clon del workflow ligado al gestor se ignor
     ]);
     $version = WorkflowVersion::query()->create(['workflow_id' => $clone->id, 'version_number' => 1, 'status' => 'PUBLISHED', 'published_at' => now()]);
     $clone->forceFill(['current_version_id' => $version->id])->save();
-    $transition = WorkflowTransition::query()->create(['workflow_version_id' => $version->id, 'from_status_code' => 'DRAFT', 'to_status_code' => 'ISSUED', 'is_automatic' => false, 'requires_approval' => false]);
-    WorkflowTransitionRole::query()->create(['workflow_transition_id' => $transition->id, 'role_id' => Role::query()->where('code', 'LOGÍSTICA')->value('id')]);
+    // Spec 029 (Clarification 11): DRAFT -> ISSUED ya no mira roles; el clon se prueba con ISSUED -> REVOKED.
+    $transition = WorkflowTransition::query()->create(['workflow_version_id' => $version->id, 'from_status_code' => 'ISSUED', 'to_status_code' => 'REVOKED', 'is_automatic' => false, 'requires_approval' => false]);
+    WorkflowTransitionRole::query()->create(['workflow_transition_id' => $transition->id, 'role_id' => Role::query()->where('code', 'OPERACIONES')->value('id')]);
+    $issued = $this->s->certificate($this->s->twoGestors, ['issued']);
 
-    expect(CertificateWorkflowService::actorMayIssue($this->s->gestorLogistics))->toBeFalse()
-        ->and(fn () => CertificateWorkflowService::transition($this->draft, $this->s->gestorLogistics, CertificateStatus::ISSUED, cer21IssuePayload($this->draft, $this->s->gestorLogistics)))
+    expect(CertificateWorkflowService::actorMayRevoke($this->s->gestorOperations))->toBeFalse()
+        ->and(fn () => CertificateWorkflowService::transition($issued, $this->s->gestorOperations, CertificateStatus::REVOKED, cer21RevokePayload($issued, $this->s->gestorOperations)))
         ->toThrow(HttpException::class);
 });
 
@@ -147,8 +152,9 @@ test('spec 021 R6: actorMayIssue y actorMayRevoke anticipan el motor para la pol
     expect(CertificateWorkflowService::actorMayIssue($this->s->gestorAdmin))->toBeTrue()
         ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorOperations))->toBeTrue()
         ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorTechnician))->toBeTrue()
-        ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorLogistics))->toBeFalse()
-        ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorDriver))->toBeFalse()
+        ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorLogistics))->toBeTrue()
+        // Spec 029 (Clarification 11): emitir no depende del rol.
+        ->and(CertificateWorkflowService::actorMayIssue($this->s->gestorDriver))->toBeTrue()
         ->and(CertificateWorkflowService::actorMayRevoke($this->s->gestorAdmin))->toBeTrue()
         ->and(CertificateWorkflowService::actorMayRevoke($this->s->gestorOperations))->toBeFalse()
         ->and(CertificateWorkflowService::actorMayRevoke($this->s->gestorTechnician))->toBeFalse();

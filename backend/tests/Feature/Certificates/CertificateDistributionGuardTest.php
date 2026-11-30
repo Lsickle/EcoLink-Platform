@@ -58,7 +58,7 @@ test('spec 021 FR-022 ECO-441: con un certificado emitido vigente, anular → 42
     $this->actingAs($this->s->subgestorOperations)->getJson("/api/admin/weight-distributions/{$this->distribution->uuid}")
         ->assertOk()->assertJsonPath('data.permissions.annul', true);
 
-    cer21GuardIssue($this->draft, $this->s->gestorTechnician);
+    cer21GuardIssue($this->draft, $this->s->gestorAdmin);
 
     cer21GuardAnnul($this, $this->s->subgestorOperations, $this->distribution)
         ->assertUnprocessable()
@@ -98,7 +98,7 @@ test('spec 021 FR-022 R6: con solo un borrador, la anulación pasa, el borrador 
 // de la distribución; tras revocar (sin emitidos vigentes) se anula y el
 // borrador de la nueva versión se descarta, como en la spec 021.
 test('spec 021 FR-022 spec 028 FR-014: después de revocar, la distribución tratada se anula y el borrador nuevo se descarta', function () {
-    $issued = cer21GuardIssue($this->draft, $this->s->gestorTechnician);
+    $issued = cer21GuardIssue($this->draft, $this->s->gestorAdmin);
     CertificateService::revoke($issued, $this->s->gestorAdmin, $issued->version, 'Fecha errada.');
     $newVersion = Certificate::query()->where('replaces_certificate_id', $issued->id)->sole();
 
@@ -112,7 +112,7 @@ test('spec 021 FR-022 spec 028 FR-014: después de revocar, la distribución tra
 });
 
 test('spec 021 R13: el trigger impide anular por SQL directo con un emitido vigente', function () {
-    cer21GuardIssue($this->draft, $this->s->gestorTechnician);
+    cer21GuardIssue($this->draft, $this->s->gestorAdmin);
 
     expect(fn () => DB::transaction(fn () => DB::table('weight_distributions')->where('id', $this->distribution->id)->update([
         'weight_distribution_status_id' => WeightDistributionStatus::idFor(WeightDistributionStatus::ANNULLED),

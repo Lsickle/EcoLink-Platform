@@ -33,7 +33,7 @@ test('spec 028 FR-015 US6-1 US6-2 SC-005: en un agrupado, el generador ve el est
     $this->g->treat('400.000', G::daysAgo(5), G::daysAgo(4));
     $this->g->distribute(['A' => '700.000', 'B' => '300.000', 'C' => '500.000']);
     $drafts = $this->g->drafts();
-    CertificateService::issue($drafts['B'], $this->g->c->gestorTechnician, [
+    CertificateService::issue($drafts['B'], $this->g->c->gestorAdmin, [
         'expected_version' => $drafts['B']->version, 'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica', 'signer_document_type' => 'CC', 'signer_document_number' => '1020304050',
     ]);

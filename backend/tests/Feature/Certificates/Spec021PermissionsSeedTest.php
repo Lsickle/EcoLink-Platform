@@ -62,5 +62,6 @@ test('spec 021 R10: los seeders son idempotentes', function () {
     $this->seed(PermissionSeeder::class);
     $this->seed(RolePermissionSeeder::class);
 
-    expect(Permission::query()->where('module', 'certificates')->count())->toBe(3);
+    // Spec 029: + los tres permisos de firma por casilla.
+    expect(Permission::query()->where('module', 'certificates')->count())->toBe(6);
 });

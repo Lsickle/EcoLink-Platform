@@ -3,6 +3,7 @@
 namespace App\Policies;
 
 use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Models\User;
 use App\Services\Certificates\CertificateWorkflowService;
 use Illuminate\Auth\Access\Response;
@@ -32,21 +33,24 @@ use Illuminate\Database\Eloquent\Builder;
  *     TECNICO_AMBIENTAL o LOGÍSTICA, que prepara el borrador sin firmar);
  *     en borrador. No depende del motor: un rol nuevo en DRAFT -> ISSUED
  *     no edita.
- *   - `issue`: como `edit`, pero solo con un rol de DRAFT -> ISSUED que
- *     además sea ADMINISTRADOR, OPERACIONES o TECNICO_AMBIENTAL
- *     (`SIGNER_ROLE_CODES`, T042 H9). El motor vuelve a validar el rol al
- *     firmar.
+ *   - `issue` / `signSlot` (spec 029, FR-001 a FR-003): firmar una casilla
+ *     (Operaciones, Dirección de planta, Logística) exige ser del gestor
+ *     emisor y el permiso de esa casilla (`SLOT_PERMISSIONS`); sin roles del
+ *     motor (Clarification 11; la última firma hace la transición). Ya no hay
+ *     roles fijos de firma (reemplaza
+ *     `SIGNER_ROLE_CODES` de la 021, T042 H9): el permiso decide, y cada
+ *     organización lo reasigna. `issue` = puede firmar alguna casilla.
  *   - `enable`/`retain`/`requestCorrection`: el Subgestor,
  *     `certificates.manage`, rol ADMINISTRADOR, OPERACIONES o LOGÍSTICA
  *     (R10), emitido no revocado por habilitar o retenido.
  *   - `answerCorrection`: gestor emisor con los roles de `issue`
  *     (Clarification 29), con la corrección pedida.
  *   - `revoke`: `certificates.revoke` y un rol de ISSUED -> REVOKED, y ser
- *     ADMINISTRADOR del gestor emisor o ADMINISTRADOR de EcoLink; emitido,
- *     no revocado y no vencido (Clarification 27).
+ *     ADMINISTRADOR del gestor emisor o ADMINISTRADOR de EcoLink; emitido y
+ *     no revocado (spec 029: sin vencimiento, ya no aplica la Clarification 27).
  *   - `download`: quien ve un emitido; un borrador responde 404.
  * Los `may…IgnoringState()` dicen todo salvo el estado, para responder 422
- * (`NOT_DRAFT`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`, `EXPIRED`) y no 403
+ * (`NOT_DRAFT`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`) y no 403
  * a quien sí podría con el certificado en otro estado.
  */
 class CertificatePolicy
@@ -61,16 +65,22 @@ class CertificatePolicy
     public const DRAFT_PREPARER_ROLE_CODE = 'LOGÍSTICA';
 
     /**
-     * FR-007 (Clarification 9; T042 H9): los ÚNICOS roles que firman
-     * (DRAFT -> ISSUED), aunque el motor de Workflow se configure con otros.
+     * Spec 029 (FR-001, Clarification 1): permiso de cada casilla de firma.
+     *
+     * @var array<string, string>
      */
-    public const SIGNER_ROLE_CODES = ['ADMINISTRADOR', 'OPERACIONES', 'TECNICO_AMBIENTAL'];
+    public const SLOT_PERMISSIONS = [
+        CertificateSignature::OPERATIONS => 'certificates.sign_operations',
+        CertificateSignature::PLANT_DIRECTION => 'certificates.sign_plant_direction',
+        CertificateSignature::LOGISTICS => 'certificates.sign_logistics',
+    ];
 
     /**
      * Clarification 29 (FR-005): los ÚNICOS roles del gestor emisor que editan
-     * el borrador: los de firma más LOGÍSTICA. Independiente del motor.
+     * el borrador. Independiente del motor y de las casillas de firma (spec
+     * 029: quien firma lo decide el permiso de la casilla).
      */
-    public const EDITOR_ROLE_CODES = [...self::SIGNER_ROLE_CODES, self::DRAFT_PREPARER_ROLE_CODE];
+    public const EDITOR_ROLE_CODES = ['ADMINISTRADOR', 'OPERACIONES', 'TECNICO_AMBIENTAL', self::DRAFT_PREPARER_ROLE_CODE];
 
     /** Research R10: roles del Subgestor que habilitan, retienen y piden corrección. */
     public const DELIVERY_ROLE_CODES = ['ADMINISTRADOR', 'OPERACIONES', 'LOGÍSTICA'];
@@ -89,10 +99,16 @@ class CertificatePolicy
         return self::decide($actor, $certificate, $certificate->isDraft() && self::mayEditIgnoringState($actor, $certificate));
     }
 
-    /** FR-007: firmar y emitir. */
+    /** FR-007; spec 029: puede firmar alguna casilla del borrador. */
     public function issue(User $actor, Certificate $certificate): Response
     {
         return self::decide($actor, $certificate, $certificate->isDraft() && self::mayIssueIgnoringState($actor, $certificate));
+    }
+
+    /** Spec 029 (FR-002, FR-003): firmar la casilla `$slot` del borrador. */
+    public function signSlot(User $actor, Certificate $certificate, string $slot): Response
+    {
+        return self::decide($actor, $certificate, $certificate->isDraft() && self::maySignSlotIgnoringState($actor, $certificate, $slot));
     }
 
     /** FR-014: habilitar para el generador. */
@@ -136,7 +152,6 @@ class CertificatePolicy
     {
         $allowed = $certificate->isIssued()
             && ! $certificate->isRevoked()
-            && ! $certificate->isExpired()
             && self::mayRevokeIgnoringState($actor, $certificate);
 
         return self::decide($actor, $certificate, $allowed);
@@ -163,23 +178,27 @@ class CertificatePolicy
             && self::hasAnyRole($actor, self::EDITOR_ROLE_CODES);
     }
 
-    /**
-     * Todo lo de `issue` salvo el estado (422 `NOT_DRAFT`): un rol de
-     * DRAFT -> ISSUED en el motor Y uno de {@see self::SIGNER_ROLE_CODES}
-     * (T042 H9: el motor no amplía quién firma).
-     */
+    /** Todo lo de `issue` salvo el estado (422 `NOT_DRAFT`): alguna casilla. */
     public static function mayIssueIgnoringState(User $actor, Certificate $certificate): bool
     {
-        return self::isActiveMemberOf($actor, $certificate->gestor_organization_id)
-            && $actor->hasPermission(self::MANAGE_PERMISSION)
-            && self::hasSignerRole($actor)
-            && CertificateWorkflowService::actorMayIssue($actor);
+        foreach (array_keys(self::SLOT_PERMISSIONS) as $slot) {
+            if (self::maySignSlotIgnoringState($actor, $certificate, $slot)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    /** T042 H9: si el actor tiene uno de los roles de firma (FR-007). */
-    public static function hasSignerRole(User $actor): bool
+    /**
+     * Spec 029: todo lo de `signSlot` salvo el estado: gestor emisor activo y
+     * el permiso de la casilla (Clarification 11: sin roles del motor).
+     */
+    public static function maySignSlotIgnoringState(User $actor, Certificate $certificate, string $slot): bool
     {
-        return self::hasAnyRole($actor, self::SIGNER_ROLE_CODES);
+        return isset(self::SLOT_PERMISSIONS[$slot])
+            && self::isActiveMemberOf($actor, $certificate->gestor_organization_id)
+            && $actor->hasPermission(self::SLOT_PERMISSIONS[$slot]);
     }
 
     /** @param  list<string>  $roleCodes */
@@ -203,13 +222,18 @@ class CertificatePolicy
             && self::hasAnyRole($actor, self::DELIVERY_ROLE_CODES);
     }
 
-    /** Todo lo de `answerCorrection` salvo el estado (422 `INVALID_DELIVERY_STATE`). */
+    /**
+     * Todo lo de `answerCorrection` salvo el estado (422
+     * `INVALID_DELIVERY_STATE`). Spec 029 (Clarification 12): el gestor emisor
+     * activo con alguno de los tres permisos de firma ("quien pueda firmar");
+     * sin `certificates.manage` ni roles del motor.
+     */
     public static function mayAnswerCorrectionIgnoringState(User $actor, Certificate $certificate): bool
     {
         return self::mayIssueIgnoringState($actor, $certificate);
     }
 
-    /** Todo lo de `revoke` salvo el estado (422 `NOT_ISSUED`, `EXPIRED`). */
+    /** Todo lo de `revoke` salvo el estado (422 `NOT_ISSUED`). Spec 029: sin vencimiento. */
     public static function mayRevokeIgnoringState(User $actor, Certificate $certificate): bool
     {
         if (! $actor->hasPermission(self::REVOKE_PERMISSION) || ! CertificateWorkflowService::actorMayRevoke($actor)) {

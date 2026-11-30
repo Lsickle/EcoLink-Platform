@@ -7,6 +7,7 @@ use App\Exceptions\CodedUnprocessable;
 use App\Jobs\PrepareCertificates;
 use App\Jobs\PrepareWeightDistribution;
 use App\Models\Certificate;
+use App\Models\CertificateSignature;
 use App\Models\User;
 use App\Models\WasteQuantityEvent;
 use App\Models\WeightDistribution;
@@ -353,10 +354,14 @@ class WeightDistributionService
             ->get(['id', 'service_request_id', 'gestor_organization_id', 'replaces_certificate_id']);
 
         foreach ($drafts as $draft) {
+            // Spec 029 (B3): sus firmas parciales caen en cascada; quedan en la auditoría.
+            $signatures = CertificateSignature::query()->where('certificate_id', $draft->id)->orderBy('id')->get(['id', 'slot']);
             $draft->delete();
 
             SecurityEventLogger::log($context, 'CERTIFICATE_DRAFT_DISCARDED', 'SUCCESS', 'Borrador de certificado descartado por la anulación de su distribución.', $actor, [
                 'certificate_id' => $draft->id,
+                'slots' => $signatures->pluck('slot')->sort()->values()->all(),
+                'signature_ids' => $signatures->pluck('id')->values()->all(),
                 'weight_distribution_id' => $distribution->id,
                 'service_request_id' => $draft->service_request_id,
                 'gestor_organization_id' => $draft->gestor_organization_id,

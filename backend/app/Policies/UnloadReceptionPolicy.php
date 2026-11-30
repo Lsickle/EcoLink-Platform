@@ -45,13 +45,17 @@ class UnloadReceptionPolicy
         return $this->execute($actor, $reception);
     }
 
+    /** Spec 029 (Clarification 13): leer el lado de la planta. */
+    public const PLANT_READ_PERMISSIONS = ['unload_receptions.read', 'unload_receptions.weigh'];
+
     /**
      * Contracts §2: la planta (`unload_receptions.weigh` de la receptora, por
-     * su Solicitud de Descargue). Solo en PLATFORM; nunca el staff.
+     * su Solicitud de Descargue). Solo en PLATFORM; nunca el staff. Spec 029
+     * (Clarification 13): `$forReading` acepta también `unload_receptions.read`.
      */
-    public function plantSide(User $actor, UnloadReception $reception): bool
+    public function plantSide(User $actor, UnloadReception $reception, bool $forReading = false): bool
     {
-        if ($actor->isPlatformStaff() || ! $reception->isPlatform() || ! $actor->hasPermission('unload_receptions.weigh')
+        if ($actor->isPlatformStaff() || ! $reception->isPlatform() || ! ($forReading ? self::mayReadPlantSide($actor) : $actor->hasPermission('unload_receptions.weigh'))
             || $actor->tenant_organization_id === null
             || (int) $actor->tenant_organization_id !== (int) $reception->receiving_organization_id) {
             return false;
@@ -62,10 +66,22 @@ class UnloadReceptionPolicy
         return $request !== null && $request->isAccessibleBy($actor);
     }
 
-    /** Contracts §2 (detalle de la planta): además, la recepción ya se declaró. */
+    /** Contracts §2 (detalle de la planta): además, la recepción ya se declaró. Spec 029: `read` o `weigh`. */
     public function viewAsPlant(User $actor, UnloadReception $reception): bool
     {
-        return $reception->status !== UnloadReception::STATUS_OPEN && $this->plantSide($actor, $reception);
+        return $reception->status !== UnloadReception::STATUS_OPEN && $this->plantSide($actor, $reception, forReading: true);
+    }
+
+    /** Spec 029 (Clarification 13): `unload_receptions.read` o `unload_receptions.weigh`. */
+    public static function mayReadPlantSide(User $actor): bool
+    {
+        foreach (self::PLANT_READ_PERMISSIONS as $permission) {
+            if ($actor->hasPermission($permission)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** FR-005: en PLATFORM pesa la planta; el transportador no (salvo que sea la misma organización receptora). */

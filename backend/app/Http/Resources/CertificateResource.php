@@ -5,6 +5,7 @@ namespace App\Http\Resources;
 use App\Models\Certificate;
 use App\Models\CertificateDeliveryEvent;
 use App\Models\CertificateItem;
+use App\Models\CertificateSignature;
 use App\Models\SecurityLog;
 use App\Models\User;
 use App\Policies\CertificatePolicy;
@@ -56,6 +57,7 @@ class CertificateResource extends JsonResource
         'replaces.generatorOrganization:id,parent_organization_id',
         'replacedBy',
         'replacedBy.generatorOrganization:id,parent_organization_id',
+        'signatures',
         'signedBy:id,username,person_id',
         'signedBy.person:id,full_name',
         'revokedBy:id,username,person_id',
@@ -96,6 +98,8 @@ class CertificateResource extends JsonResource
         // Spec 025 (contracts §10, FR-012, FR-016): lo tratado por residuo; los
         // tratamientos solo para el gestor emisor y el staff (decisión 1, 2026-11-27).
         $treatments = CertificateTreatmentSummary::forCertificate($certificate);
+        // Spec 029 (Clarification 14): huella vigente del borrador; la firma la reenvía.
+        $contentHash = $certificate->isDraft() ? CertificateService::draftContentHashWith($certificate, $treatments) : null;
         $showsExecutions = in_array($perspective, [CertificatePolicy::PERSPECTIVE_GESTOR, CertificatePolicy::PERSPECTIVE_STAFF], true);
 
         return [
@@ -103,7 +107,6 @@ class CertificateResource extends JsonResource
             'certificate_code' => $certificate->certificate_code,
             'status' => $certificate->status === null ? null : ['code' => $certificate->status->code, 'name' => $certificate->status->name],
             'delivery_status' => $certificate->delivery_status,
-            'is_expired' => $certificate->isExpired(),
             'version' => $certificate->version,
             'version_number' => $certificate->version_number,
             'service_request' => ['uuid' => $certificate->serviceRequest?->uuid, 'code' => $certificate->serviceRequest?->request_code],
@@ -129,8 +132,11 @@ class CertificateResource extends JsonResource
                 'treatment_summary' => self::treatmentSummary($treatments[$item->id] ?? null, $showsExecutions),
             ])->values()->all(),
             'issued_at' => $certificate->issued_at?->toIso8601ZuluString(),
-            'expires_at' => $certificate->expires_at?->toIso8601ZuluString(),
-            'signer' => $certificate->isIssued() ? [
+            // Spec 029 (FR-003, FR-004): las tres casillas; vacío en los emitidos antes (firma única en `signer`).
+            'signatures' => self::signatures($certificate, $actor, $contentHash),
+            // Spec 029 (Clarification 14): lo que se firma (null en un emitido).
+            'content_hash' => $contentHash,
+            'signer' => $certificate->isIssued() && $certificate->signer_name !== null ? [
                 'name' => $certificate->signer_name,
                 'document_type' => $certificate->signer_document_type,
                 'document_number' => $certificate->signer_document_number,
@@ -163,6 +169,36 @@ class CertificateResource extends JsonResource
             'lots' => $showsExecutions ? $summary['lots'] : [],
             'executions' => $showsExecutions ? $summary['executions'] : [],
         ];
+    }
+
+    /**
+     * Spec 029: `[{slot, label, signed, signer:{name, document}, signed_at,
+     * can_sign}]`. En un borrador, una firma cuyo contenido firmado ya no es
+     * el del borrador cuenta como no firmada (se descarta al firmar o
+     * guardar). Un emitido antes de la 029 (sin filas) responde `[]`.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function signatures(Certificate $certificate, ?User $actor, ?string $hash): array
+    {
+        if ($certificate->isIssued() && $certificate->signatures->isEmpty()) {
+            return [];
+        }
+
+        $bySlot = $certificate->signatures->filter(fn (CertificateSignature $signature) => $hash === null || $signature->signed_content_hash === $hash)->keyBy('slot');
+
+        return collect(CertificateSignature::SLOTS)->map(function (string $label, string $slot) use ($bySlot, $certificate, $actor) {
+            $signature = $bySlot->get($slot);
+
+            return [
+                'slot' => $slot,
+                'label' => $label,
+                'signed' => $signature !== null,
+                'signer' => $signature === null ? null : ['name' => $signature->signer_name, 'document' => trim($signature->signer_document_type.' '.$signature->signer_document_number)],
+                'signed_at' => $signature?->signed_at?->toIso8601ZuluString(),
+                'can_sign' => $signature === null && $actor !== null && Gate::forUser($actor)->allows('signSlot', [$certificate, $slot]),
+            ];
+        })->values()->all();
     }
 
     /**

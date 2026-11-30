@@ -20,7 +20,8 @@ use App\Services\ManifestUnloadSignatureService;
  *
  * Spec 015 (US2, T022, contracts §2): el MDE de un recorrido
  * (`transport_route_stop_id`) se ve con `viewRouteManifest()` -- receptora
- * (`manifest_unloads.read` o `unload_receptions.weigh`), transportador
+ * (`manifest_unloads.read`, `unload_receptions.weigh` o, spec 029,
+ * `unload_receptions.read`), transportador
  * (`CollectionRoutePolicy::view`: Logística de su organización o la
  * tripulación asignada en su ventana de la 014) y el staff -- y se firma con
  * `recordSignature()`. Spec 016 (T020, M1, aclaración 20): quien salió del
@@ -51,7 +52,8 @@ class ManifestUnloadPolicy
 
         if ($actor->tenant_organization_id !== null
             && (int) $actor->tenant_organization_id === (int) $manifestUnload->receiving_organization_id
-            && ($actor->hasPermission('manifest_unloads.read') || $actor->hasPermission('unload_receptions.weigh'))) {
+            // Spec 029 (code-review 6): también quien lee la recepción de la planta (Dirección de planta).
+            && ($actor->hasPermission('manifest_unloads.read') || $actor->hasPermission('unload_receptions.weigh') || $actor->hasPermission('unload_receptions.read'))) {
             return true;
         }
 

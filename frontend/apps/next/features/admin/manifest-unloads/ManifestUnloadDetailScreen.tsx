@@ -32,6 +32,8 @@ import { RouteManifestUnloadDetail } from './RouteManifestUnloadDetail'
 const MANIFEST_UNLOAD_VIEW_PERMISSIONS = [
   'manifest_unloads.read',
   'unload_receptions.weigh',
+  // Spec 029 (§6, code-review 6): lectura del lado de planta (p. ej. Dirección de planta) abre el MDE del recorrido.
+  'unload_receptions.read',
   'transport_routes.execute',
   'transport_routes.read_assigned',
   'transport_schedules.read',

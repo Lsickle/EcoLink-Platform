@@ -10,7 +10,8 @@
 // Errores (api-client.ts): 422 con `code` -> `ApiValidationError`
 // (`NOT_DRAFT`, `UNKNOWN_ITEM`, `INCOMPLETE_DATES` con `items`,
 // `TREATMENT_PENDING` con `pending` (spec 025) y `missing` por lote (spec 028),
-// `INVALID_SIGNATURE`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`, `EXPIRED`);
+// `INVALID_SIGNATURE`, `INVALID_DELIVERY_STATE`, `NOT_ISSUED`; spec 029:
+// `SLOT_ALREADY_SIGNED`, `SOURCES_NOT_CONFIRMED`; ya no existe `EXPIRED`);
 // 422 sin código con `errors["items.N.campo"]`; 409 -> `ConflictError`
 // (`CERTIFICATE_CHANGED`); 403 -> `ForbiddenError`; 404 -> `NotFoundError`;
 // 429 -> `RateLimitError`.
@@ -25,6 +26,7 @@ import {
 } from '../../lib/api-client'
 import type {
   CertificateDetail,
+  CertificateSignatureSlot,
   CertificateFile,
   CertificateFilterOptions,
   CertificateInboxPage,
@@ -80,12 +82,13 @@ export async function saveCertificateDraft(uuid: string, params: SaveCertificate
 // §4 (FR-007–FR-010): firma y emite. Devuelve el detalle ISSUED con número,
 // fechas y `delivery_status`.
 export function issueCertificate(uuid: string, params: IssueCertificateParams): Promise<CertificateDetail> {
+  // Spec 029 (contracts §1, Clarification 15): firma una casilla con el trazo;
+  // el nombre y el documento los pone el servidor. La tercera emite.
   return postAction(uuid, 'issue', {
     expected_version: params.expected_version,
+    slot: params.slot,
     signature: params.signature,
-    signer_name: params.signer_name,
-    signer_document_type: params.signer_document_type,
-    signer_document_number: params.signer_document_number,
+    ...(params.content_hash ? { content_hash: params.content_hash } : {}),
   })
 }
 
@@ -128,10 +131,12 @@ export function certificateRejectionOf(error: unknown): CertificateRejection | n
     const pending = code === 'TREATMENT_PENDING' ? (Array.isArray(error.body?.pending) ? (error.body.pending as CertificatePendingTreatment[]) : []) : null
     // Spec 028 (FR-008, contracts §3): lotes sin disponible suficiente.
     const missing = code === 'TREATMENT_PENDING' ? (Array.isArray(error.body?.missing) ? (error.body.missing as CertificateLotNeed[]) : []) : null
+    const slots = slotsOf(error.body?.slots)
     return {
       status: 422,
       code,
       message: Object.values(error.errors)[0]?.[0] ?? error.message,
+      ...(slots ? { slots } : {}),
       ...(incompleteItems ? { incomplete_items: incompleteItems } : {}),
       ...(pending ? { pending } : {}),
       ...(missing ? { missing } : {}),
@@ -141,9 +146,16 @@ export function certificateRejectionOf(error: unknown): CertificateRejection | n
   if (error instanceof ConflictError) {
     const code = error.code
     if (!code) return null
-    return { status: 409, code, message: error.message }
+    const slots = slotsOf(error.body?.slots)
+    return { status: 409, code, message: error.message, ...(slots ? { slots } : {}) }
   }
   return null
+}
+
+/** Spec 029: casillas de `SIGNED_CONTENT_CHANGED` / `SIGNATURE_TRACE_INVALID`. */
+function slotsOf(value: unknown): CertificateSignatureSlot[] | null {
+  if (!Array.isArray(value)) return null
+  return value.filter((slot): slot is CertificateSignatureSlot => slot === 'OPERATIONS' || slot === 'PLANT_DIRECTION' || slot === 'LOGISTICS')
 }
 
 // ---- T028 (US2): bandeja, entrega y PDF -------------------------------------

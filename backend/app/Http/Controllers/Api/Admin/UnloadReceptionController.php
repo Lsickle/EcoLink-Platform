@@ -153,7 +153,8 @@ class UnloadReceptionController extends Controller
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
-        $side = $data['side'] ?? ($actor->hasPermission('unload_receptions.weigh') ? 'plant' : 'carrier');
+        // Spec 029 (Clarification 13): la planta lee con `unload_receptions.read` o `.weigh`.
+        $side = $data['side'] ?? (UnloadReceptionPolicy::mayReadPlantSide($actor) ? 'plant' : 'carrier');
 
         // Revisión T036a: la ventana de conciliación es del transportador.
         if ($side === 'plant' && array_key_exists('since', $data)) {
@@ -164,7 +165,7 @@ class UnloadReceptionController extends Controller
             return $this->carrierIndex($actor, $data);
         }
 
-        abort_unless($actor->hasPermission('unload_receptions.weigh') && $actor->tenant_organization_id !== null && ! $actor->isPlatformStaff(), 403, 'No tiene permiso para consultar las recepciones de su planta.');
+        abort_unless(UnloadReceptionPolicy::mayReadPlantSide($actor) && $actor->tenant_organization_id !== null && ! $actor->isPlatformStaff(), 403, 'No tiene permiso para consultar las recepciones de su planta.');
 
         // Revisión de código spec 015 (hallazgo 4): el resto de
         // `UnloadReceptionPolicy::viewAsPlant()` (la Solicitud de Descargue
@@ -321,7 +322,7 @@ class UnloadReceptionController extends Controller
     /** Una recepción OPEN no existe todavía para la planta (404); fuera de su planta, 403. */
     private function authorizeAsPlant(User $actor, UnloadReception $reception): void
     {
-        if ($reception->status === UnloadReception::STATUS_OPEN && $this->policy->plantSide($actor, $reception)) {
+        if ($reception->status === UnloadReception::STATUS_OPEN && $this->policy->plantSide($actor, $reception, forReading: true)) {
             abort(404);
         }
 

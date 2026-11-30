@@ -1,48 +1,69 @@
 {{--
-    Spec 021 (T016, research R8, FR-010, D-CER-05) -- certificado de
-    tratamiento y disposición final, sobre la base de los manifiestos (spec
-    013/015): marca de agua en mosaico, "Página X de Y" (lo escribe
-    PdfDocumentRenderer::renderPdf() con page_text), horas en hora de Bogotá,
-    firma sin partir entre páginas y la huella de contenido en el pie.
-    Todo texto pasa por {{ }}. Las únicas salidas sin escapar son los data-URI
-    de la firma (PNG recodificado con GD) y del QR, que arma el servidor.
+    Spec 021 (T016, research R8, FR-010, D-CER-05), con el formato de la spec
+    029 (FR-006 a FR-008; Clarifications 5 a 10): certificado de tratamiento y
+    disposición final en carta horizontal. Encabezado con el logo del gestor
+    (o su razón social) y EcoLink pequeño; cabecera en grilla (gestor,
+    generador y sede, número/emisión/QR, solicitud, transportador); residuos
+    a todo el ancho sin corriente, peligrosidad ni método; las tres firmas
+    lado a lado. Sin vigencia. Marca de agua en mosaico, "Página X de Y" (lo
+    escribe PdfDocumentRenderer::renderPdf()), horas en hora de Bogotá y la
+    huella de contenido en el pie. Todo texto pasa por {{ }}. Las únicas
+    salidas sin escapar son los data-URI PNG (trazos recodificados con GD,
+    logo del gestor recodificado con GD y QR) que arma el servidor.
 --}}
 @php($kg = fn ($value) => \App\Services\Certificates\CertificatePdfRenderer::kg($value))
 @php($date = fn ($value) => \App\Services\Certificates\CertificatePdfRenderer::date($value))
+@php($local = fn ($value) => \App\Services\PdfDocumentRenderer::local($value))
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <title>Certificado {{ $snapshot['certificate_code'] ?? '' }}</title>
     <style>
-        @page { margin: 28mm 14mm 22mm 14mm; }
-        body { font-family: 'DejaVu Sans', sans-serif; font-size: 9pt; color: #1f2937; }
-        header { position: fixed; top: -22mm; left: 0; right: 0; height: 18mm; border-bottom: 2px solid #15803d; }
-        header img { height: 12mm; }
+        @page { margin: 26mm 14mm 22mm 14mm; }
+        body { font-family: 'DejaVu Sans', sans-serif; font-size: 8.5pt; color: #1f2937; }
+        header { position: fixed; top: -21mm; left: 0; right: 0; height: 18mm; border-bottom: 2px solid #15803d; }
+        header .brand { position: absolute; left: 0; top: 0; }
+        header .brand img.gestor { max-height: 12mm; max-width: 70mm; }
+        header .brand .gestor-name { font-size: 13pt; font-weight: bold; color: #111827; }
+        header .brand .via { font-size: 6.5pt; color: #6b7280; margin-top: 1mm; }
+        header .brand .via img { height: 3.2mm; vertical-align: middle; }
         header .title { position: absolute; right: 0; top: 0; text-align: right; }
         header .title .name { font-size: 12pt; font-weight: bold; color: #15803d; }
         header .title .number { font-size: 11pt; font-weight: bold; }
-        footer { position: fixed; bottom: -16mm; left: 0; right: 0; height: 12mm; border-top: 1px solid #9ca3af; font-size: 7.5pt; color: #4b5563; }
-        h2 { font-size: 10pt; color: #15803d; margin: 10px 0 4px 0; border-bottom: 1px solid #d1d5db; }
+        footer { position: fixed; bottom: -16mm; left: 0; right: 0; height: 12mm; border-top: 1px solid #9ca3af; font-size: 7pt; color: #4b5563; }
         table { width: 100%; border-collapse: collapse; }
-        table.data td { padding: 2px 4px; vertical-align: top; }
-        table.data td.label { width: 34%; color: #4b5563; }
-        table.lines th { background: #ecfdf5; text-align: left; padding: 3px; border: 1px solid #d1d5db; font-size: 8pt; }
-        table.lines td { padding: 3px; border: 1px solid #d1d5db; font-size: 8pt; }
-        table.lines td.number { text-align: right; }
+        table.grid > tbody > tr > td { width: 33.33%; vertical-align: top; border: 1px solid #d1d5db; padding: 4px 6px; }
+        .cell-title { font-size: 7.5pt; font-weight: bold; color: #15803d; text-transform: uppercase; letter-spacing: 0.3pt; margin-bottom: 2px; }
+        .label { color: #6b7280; }
+        .strong { font-weight: bold; }
+        table.issue td { padding: 0; vertical-align: top; }
+        .qr img { width: 24mm; height: 24mm; }
+        h2 { font-size: 9pt; color: #15803d; margin: 8px 0 3px 0; }
+        table.lines th { background: #ecfdf5; text-align: left; padding: 3px 4px; border: 1px solid #d1d5db; font-size: 8pt; }
+        table.lines td { padding: 3px 4px; border: 1px solid #d1d5db; font-size: 8pt; }
+        table.lines td.number, table.lines th.number { text-align: right; }
         table.lines tr.totals td { font-weight: bold; background: #f3f4f6; border-top: 2px solid #9ca3af; }
-        .signature-block { page-break-inside: avoid; }
-        table.signature td { vertical-align: top; padding: 4px; border: 1px solid #d1d5db; }
-        .signature-image img { max-height: 22mm; max-width: 80mm; }
-        .qr img { width: 34mm; height: 34mm; }
+        .signatures { page-break-inside: avoid; margin-top: 4px; }
+        table.signatures td { width: 33.33%; vertical-align: top; border: 1px solid #d1d5db; padding: 4px 6px; }
+        .signature-image { height: 13mm; }
+        .signature-image img { max-height: 12mm; max-width: 60mm; }
         .muted { color: #6b7280; }
-        .hash { font-size: 8pt; letter-spacing: 0.3pt; }
+        .hash { font-size: 7.5pt; letter-spacing: 0.3pt; }
     </style>
 </head>
 <body>
-@include('pdf.partials.watermark', ['marginTop' => '28mm', 'marginLeft' => '14mm'])
+{{-- Code-review 3: carta horizontal; la marca de agua se genera apaisada. --}}
+@include('pdf.partials.watermark', ['marginTop' => '26mm', 'marginLeft' => '14mm', 'pageWidth' => '279.4mm', 'pageHeight' => '215.9mm'])
 <header>
-    <img src="{{ $logoPath }}" alt="EcoLink 360">
+    <div class="brand">
+        @if ($gestorLogoDataUri !== null)
+            <img class="gestor" src="{!! $gestorLogoDataUri !!}" alt="{{ $snapshot['gestor']['legal_name'] ?? '' }}">
+        @else
+            <div class="gestor-name">{{ $snapshot['gestor']['legal_name'] ?? '' }}</div>
+        @endif
+        <div class="via">Emitido a través de EcoLink <img src="{{ $logoPath }}" alt="EcoLink"></div>
+    </div>
     <div class="title">
         <div class="name">Certificado de tratamiento y disposición final</div>
         <div class="number">{{ $snapshot['certificate_code'] ?? '' }}</div>
@@ -55,74 +76,103 @@
 </footer>
 
 <main>
-    <h2>Certificado</h2>
-    <table class="data">
-        <tr><td class="label">Número</td><td>{{ $snapshot['certificate_code'] ?? '' }}</td></tr>
-        <tr><td class="label">Fecha de emisión</td><td>{{ $issuedAt }}</td></tr>
-        <tr><td class="label">Vigente hasta</td><td>{{ $expiresOn }}</td></tr>
-        @if (! empty($snapshot['replaces_code']))
-            <tr><td class="label">Reemplaza a</td><td>{{ $snapshot['replaces_code'] }}</td></tr>
-        @endif
-        <tr><td class="label">Solicitud de servicio</td><td>{{ $snapshot['service_request']['code'] ?? '—' }}</td></tr>
-    </table>
-
-    <h2>Gestor que emite</h2>
-    <table class="data">
-        <tr><td class="label">Razón social</td><td>{{ $snapshot['gestor']['legal_name'] ?? '' }}</td></tr>
-        <tr><td class="label">NIT</td><td>{{ $snapshot['gestor']['tax_id'] ?? '—' }}</td></tr>
-    </table>
-
-    <h2>Generador</h2>
-    <table class="data">
-        <tr><td class="label">Razón social</td><td>{{ $snapshot['generator']['legal_name'] ?? '' }}</td></tr>
-        <tr><td class="label">NIT</td><td>{{ $snapshot['generator']['tax_id'] ?? '—' }}</td></tr>
-        <tr><td class="label">Sede</td><td>{{ $snapshot['branch']['name'] ?? '' }}</td></tr>
-        <tr><td class="label">Dirección de la sede</td><td>{{ $snapshot['branch']['address'] ?? '—' }}</td></tr>
+    <table class="grid">
+        <tr>
+            <td>
+                <div class="cell-title">Gestor que emite</div>
+                <div class="strong">{{ $snapshot['gestor']['legal_name'] ?? '' }}</div>
+                <div><span class="label">NIT</span> {{ $snapshot['gestor']['tax_id'] ?? '—' }}</div>
+            </td>
+            <td>
+                <div class="cell-title">Generador y sede</div>
+                <div class="strong">{{ $snapshot['generator']['legal_name'] ?? '' }}</div>
+                <div><span class="label">NIT</span> {{ $snapshot['generator']['tax_id'] ?? '—' }}</div>
+                <div><span class="label">Sede</span> {{ $snapshot['branch']['name'] ?? '' }}</div>
+                <div><span class="label">Dirección</span> {{ $snapshot['branch']['address'] ?? '—' }}</div>
+            </td>
+            <td>
+                <table class="issue">
+                    <tr>
+                        <td>
+                            <div class="cell-title">Certificado</div>
+                            <div><span class="label">Número</span> <span class="strong">{{ $snapshot['certificate_code'] ?? '' }}</span></div>
+                            <div><span class="label">Emisión</span> {{ $issuedAt }}</div>
+                            <div><span class="label">Versión</span> {{ $snapshot['version_number'] ?? 1 }}</div>
+                            @if (! empty($snapshot['replaces_code']))
+                                <div><span class="label">Reemplaza a</span> {{ $snapshot['replaces_code'] }}</div>
+                            @endif
+                        </td>
+                        <td class="qr" style="width: 26mm; text-align: right;">
+                            <img src="{!! $qrDataUri !!}" alt="Código QR de verificación">
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+        <tr>
+            <td>
+                <div class="cell-title">Solicitud de servicio</div>
+                <div class="strong">{{ $snapshot['service_request']['code'] ?? '—' }}</div>
+                <div class="muted">Escanee el QR para verificar la autenticidad y el estado del certificado.</div>
+            </td>
+            <td colspan="2" style="width: 66.66%;">
+                <div class="cell-title">Transportador</div>
+                @forelse ($snapshot['carriers'] ?? [] as $carrier)
+                    <div>
+                        <span class="strong">{{ $carrier['legal_name'] ?? '' }}</span>
+                        · <span class="label">NIT</span> {{ $carrier['tax_id'] ?? '—' }}
+                        · <span class="label">{{ count($carrier['plates'] ?? []) === 1 ? 'Placa' : 'Placas' }}</span> {{ implode(', ', $carrier['plates'] ?? []) }}
+                    </div>
+                @empty
+                    <div>—</div>
+                @endforelse
+            </td>
+        </tr>
     </table>
 
     <h2>Residuos tratados</h2>
     <table class="lines">
         <thead>
-            <tr><th>Residuo</th><th>Corriente</th><th>Peligrosidad</th><th>Cantidad (kg)</th><th>Tratado desde</th><th>Tratado hasta</th><th>Tratamiento</th><th>Método de disposición final</th></tr>
+            <tr><th style="width: 31%;">Residuo</th><th class="number" style="width: 11%;">Cantidad (kg)</th><th style="width: 11%;">Tratado desde</th><th style="width: 11%;">Tratado hasta</th><th style="width: 36%;">Tratamiento</th></tr>
         </thead>
         <tbody>
             @foreach ($snapshot['items'] ?? [] as $item)
                 <tr>
                     <td>{{ $item['waste_name'] ?? '' }}</td>
-                    <td>{{ $item['streams'] ?? '—' }}</td>
-                    <td>{{ $item['hazard'] ?? '—' }}</td>
                     <td class="number">{{ $kg($item['quantity_kg'] ?? null) }}</td>
                     <td>{{ $date($item['treated_from'] ?? null) }}</td>
                     <td>{{ $date($item['treated_until'] ?? null) }}</td>
                     <td>{{ $item['treatment_name'] ?? '' }}</td>
-                    <td>{{ $item['disposal_method'] ?? '' }}</td>
                 </tr>
             @endforeach
             <tr class="totals">
-                <td colspan="3">Total ({{ count($snapshot['items'] ?? []) }} {{ count($snapshot['items'] ?? []) === 1 ? 'residuo' : 'residuos' }})</td>
+                <td>Total ({{ count($snapshot['items'] ?? []) }} {{ count($snapshot['items'] ?? []) === 1 ? 'residuo' : 'residuos' }})</td>
                 <td class="number">{{ $kg($snapshot['total_kg'] ?? null) }}</td>
-                <td colspan="4"></td>
+                <td colspan="3"></td>
             </tr>
         </tbody>
     </table>
 
-    <div class="signature-block">
-        <h2>Responsable técnico</h2>
-        <table class="signature">
+    <div class="signatures">
+        <h2>Firmas</h2>
+        <table class="signatures">
             <tr>
-                <td style="width: 62%;">
-                    <div class="signature-image"><img src="{!! $signatureDataUri !!}" alt="Firma"></div>
-                    {{ $snapshot['signer']['name'] ?? '' }}<br>
-                    {{ $snapshot['signer']['document_type'] ?? '' }} {{ $snapshot['signer']['document_number'] ?? '' }}<br>
-                    Firmó: {{ $issuedAt }}
-                </td>
-                <td class="qr" style="width: 38%; text-align: center;">
-                    <img src="{!! $qrDataUri !!}" alt="Código QR de verificación"><br>
-                    <span class="muted">Escanee para verificar la autenticidad y el estado del certificado.</span>
-                </td>
+                @foreach ($snapshot['signatures'] ?? [] as $signature)
+                    <td>
+                        <div class="cell-title">{{ $signature['label'] ?? '' }}</div>
+                        <div class="signature-image">
+                            @if (isset($signatureDataUris[$signature['slot']]))
+                                <img src="{!! $signatureDataUris[$signature['slot']] !!}" alt="Firma de {{ $signature['label'] ?? '' }}">
+                            @endif
+                        </div>
+                        <div class="strong">{{ $signature['name'] ?? '' }}</div>
+                        <div>{{ $signature['document_type'] ?? '' }} {{ $signature['document_number'] ?? '' }}</div>
+                        <div class="muted">Firmó: {{ $local($signature['signed_at'] ?? null) }}</div>
+                    </td>
+                @endforeach
             </tr>
         </table>
-        <p class="muted">Huella de contenido: <span class="hash">{{ $groupedHash }}</span>. Firma electrónica simple: trazo, identidad, hora del servidor y huella del contenido.</p>
+        <p class="muted" style="margin: 2px 0 0 0;">Firma electrónica simple: trazo, identidad, hora del servidor y huella del contenido de cada casilla (huella en el pie).</p>
     </div>
 </main>
 </body>

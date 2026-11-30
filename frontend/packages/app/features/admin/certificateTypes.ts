@@ -60,7 +60,16 @@ export type CertificateRejectionCode =
   | 'INVALID_SIGNATURE'
   | 'INVALID_DELIVERY_STATE'
   | 'NOT_ISSUED'
-  | 'EXPIRED'
+  /** Spec 029 (contracts §1): la casilla ya está firmada. */
+  | 'SLOT_ALREADY_SIGNED'
+  /** Spec 029: fuentes anuladas o sin confirmar (también en una firma parcial). */
+  | 'SOURCES_NOT_CONFIRMED'
+  /** Spec 029 (Clarification 14): 409, cambiaron fechas o método; las firmas de otro contenido se descartaron. */
+  | 'SIGNED_CONTENT_CHANGED'
+  /** Spec 029 (Clarification 15): la persona del usuario no tiene nombre y documento. */
+  | 'SIGNER_IDENTITY_REQUIRED'
+  /** Spec 029: el trazo guardado de una casilla falta o no coincide (`slots` quedan libres). */
+  | 'SIGNATURE_TRACE_INVALID'
 
 /** §8: códigos de la carga del certificado del tercero. */
 export type ThirdPartyCertificateRejectionCode = 'NOT_EXTERNAL' | 'NOT_READY' | 'REASON_REQUIRED'
@@ -189,13 +198,35 @@ export type CertificateSigner = {
   signed_at?: string | null
 }
 
+/** Spec 029 (Clarification 1): casillas de firma del gestor, en este orden. */
+export type CertificateSignatureSlot = 'OPERATIONS' | 'PLANT_DIRECTION' | 'LOGISTICS'
+
+export const CERTIFICATE_SIGNATURE_SLOTS: CertificateSignatureSlot[] = ['OPERATIONS', 'PLANT_DIRECTION', 'LOGISTICS']
+
+export const CERTIFICATE_SIGNATURE_SLOT_LABEL: Record<CertificateSignatureSlot, string> = {
+  OPERATIONS: 'Operaciones',
+  PLANT_DIRECTION: 'Dirección de planta',
+  LOGISTICS: 'Logística',
+}
+
+/** Spec 029 (contracts §2): una casilla de firma del certificado. */
+export type CertificateSlotSignature = {
+  slot: CertificateSignatureSlot
+  label: string
+  signed: boolean
+  /** `document` = tipo y número ("CC 1020304050"). */
+  signer: { name: string | null; document: string | null } | null
+  signed_at: string | null
+  /** El actor puede firmar esa casilla ahora. */
+  can_sign: boolean
+}
+
 /** §2: detalle. */
 export type CertificateDetail = {
   uuid: string
   certificate_code: string | null
   status: { code: CertificateStatusCode; name: string }
   delivery_status: CertificateDeliveryStatus | null
-  is_expired: boolean
   /** Bloqueo optimista (`expected_version`). */
   version: number
   /** Versión del certificado (1, 2… tras revocar). */
@@ -207,8 +238,16 @@ export type CertificateDetail = {
   subgestor: CertificateRef | null
   items: CertificateItem[]
   issued_at: string | null
-  expires_at: string | null
+  /** Spec 029: firma única solo en los emitidos antes de la 029 (en los nuevos, `null`). */
   signer: CertificateSigner | null
+  /** Spec 029: huella del contenido del borrador; se manda al firmar (`content_hash`). */
+  content_hash?: string | null
+  /**
+   * Spec 029 (contracts §2): las tres casillas, en orden Operaciones,
+   * Dirección de planta y Logística. `[]` en los emitidos antes de la 029.
+   * Opcional para respuestas anteriores.
+   */
+  signatures?: CertificateSlotSignature[]
   replaces: { uuid: string; certificate_code: string | null } | null
   /**
    * §7: el borrador nuevo tras revocar. Null si la solicitud aún no está
@@ -225,7 +264,6 @@ export type CertificateRow = {
   certificate_code: string | null
   status: { code: CertificateStatusCode; name: string }
   delivery_status: CertificateDeliveryStatus | null
-  is_expired: boolean
   version_number: number
   service_request: CertificateServiceRequestRef & { id: number }
   generator: CertificateRef
@@ -235,8 +273,9 @@ export type CertificateRow = {
   waste_count: number
   total_kg: string
   issued_at: string | null
-  expires_at: string | null
   perspective: CertificatePerspective
+  /** Spec 029 (contracts §3): casillas ya firmadas de un borrador (`[]` en emitidos). */
+  signed_slots?: CertificateSignatureSlot[]
   /** Spec 028 (FR-012): solo en `drafts`, el borrador ya se puede emitir. */
   ready_to_issue?: boolean
 }
@@ -328,10 +367,14 @@ export type SaveCertificateDraftParams = {
 /** §4: firma en pantalla como data URL PNG. */
 export type IssueCertificateParams = {
   expected_version: number
+  /** Spec 029 (contracts §1): la casilla que se firma. */
+  slot: CertificateSignatureSlot
   signature: string
-  signer_name: string
-  signer_document_type: string
-  signer_document_number: string
+  /**
+   * Spec 029: huella del contenido que se ve al firmar (viene en el detalle del
+   * borrador). Aún no documentada en el contrato: solo viaja si llega.
+   */
+  content_hash?: string
 }
 
 /** §6. */
@@ -356,6 +399,8 @@ export type CertificateRejection = {
   pending?: CertificatePendingTreatment[]
   /** Spec 028 (FR-008): solo en 422 `TREATMENT_PENDING`, los lotes que no alcanzan. */
   missing?: CertificateLotNeed[]
+  /** Spec 029: casillas afectadas (`SIGNED_CONTENT_CHANGED`, `SIGNATURE_TRACE_INVALID`). */
+  slots?: CertificateSignatureSlot[]
 }
 
 /** §5 y §8: binario y su nombre (Content-Disposition). */

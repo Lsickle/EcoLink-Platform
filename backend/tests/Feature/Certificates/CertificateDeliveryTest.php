@@ -59,7 +59,7 @@ test('spec 021 FR-014 FR-015 Clarification 26: pedir corrección y la respuesta 
 
     $this->actingAs($this->s->generator2Admin)->getJson("/api/admin/certificates/{$this->pending->uuid}")->assertNotFound();
 
-    cer21Deliver($this, $this->s->gestorTechnician, $this->pending, 'answer-correction', ['note' => 'La fecha es correcta'])
+    cer21Deliver($this, $this->s->gestorOperations, $this->pending, 'answer-correction', ['note' => 'La fecha es correcta'])
         ->assertOk()->assertJsonPath('data.delivery_status', 'PENDING_ENABLEMENT');
 
     expect(CertificateDeliveryEvent::query()->where('certificate_id', $this->pending->id)->orderBy('id')->pluck('event_type')->all())
@@ -120,10 +120,11 @@ test('spec 021 Clarification 30: solo ADMINISTRADOR, OPERACIONES y LOGÍSTICA de
     cer21Deliver($this, $this->s->carrierAdmin, $this->pending, 'enable')->assertNotFound();
 });
 
-test('spec 021 FR-015 Clarification 29: responden la corrección ADMINISTRADOR, OPERACIONES y TECNICO_AMBIENTAL del gestor; no LOGÍSTICA ni el Subgestor', function () {
+// Spec 029: responden quienes firman alguna casilla (el Técnico ya no firma).
+test('spec 021 FR-015 Clarification 29 spec 029: responden la corrección quienes firman del gestor; no el Técnico ni el Subgestor', function () {
     $this->pending->forceFill(['delivery_status' => Certificate::DELIVERY_CORRECTION_REQUESTED])->save();
 
-    cer21Deliver($this, $this->s->gestorLogistics, $this->pending, 'answer-correction', ['note' => 'x'])->assertForbidden();
+    cer21Deliver($this, $this->s->gestorTechnician, $this->pending, 'answer-correction', ['note' => 'x'])->assertForbidden();
     cer21Deliver($this, $this->s->subgestorAdmin, $this->pending, 'answer-correction', ['note' => 'x'])->assertForbidden();
     cer21Deliver($this, $this->s->gestorOperations, $this->pending, 'answer-correction', ['note' => 'x'])->assertOk();
 });

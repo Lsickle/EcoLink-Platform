@@ -93,21 +93,30 @@ describe('cliente de certificados (spec 021)', () => {
     expect(JSON.parse(String(init.body))).toEqual({ expected_version: 2, items })
   })
 
-  test('§4 emitir: POST issue con firma y datos del firmante', async () => {
+  test('spec 029 FR-001 §1 firmar una casilla: POST issue con la casilla, la firma y los datos del firmante', async () => {
     const issued = { ...detail, version: 4, status: { code: 'ISSUED', name: 'Emitido' }, certificate_code: 'CER-2026-000001' }
     respond(fakeResponse(200, { data: issued }))
-    const params = {
-      expected_version: 3,
-      signature: 'data:image/png;base64,AAAA',
-      signer_name: 'Ana Pérez',
-      signer_document_type: 'CC',
-      signer_document_number: '123',
-    }
+    // Clarification 15: sin nombre ni documento (salen de la persona en el servidor).
+    const params = { expected_version: 3, slot: 'PLANT_DIRECTION' as const, signature: 'data:image/png;base64,AAAA', content_hash: 'abc123' }
     await expect(issueCertificate('cer-1', params)).resolves.toEqual(issued)
     const { path, init } = endpointCall()
     expect(path).toBe('/api/admin/certificates/cer-1/issue')
     expect(init.method).toBe('POST')
     expect(JSON.parse(String(init.body))).toEqual(params)
+
+    // Sin `content_hash` (aún no documentado en el detalle) no viaja.
+    await issueCertificate('cer-1', { expected_version: 3, slot: 'OPERATIONS', signature: 'data:image/png;base64,AAAA' })
+    expect(JSON.parse(String(endpointCall().init.body))).toEqual({ expected_version: 3, slot: 'OPERATIONS', signature: 'data:image/png;base64,AAAA' })
+  })
+
+  test('spec 029 409 SIGNED_CONTENT_CHANGED y 422 SIGNATURE_TRACE_INVALID traen las casillas (`slots`)', async () => {
+    respondOnce(fakeResponse(409, { message: 'Cambió el contenido.', code: 'SIGNED_CONTENT_CHANGED', slots: ['OPERATIONS', 'LOGISTICS'], errors: {} }))
+    const changed = await issueCertificate('cer-1', { expected_version: 3, slot: 'PLANT_DIRECTION', signature: 'x' }).catch((e: unknown) => e)
+    expect(certificateRejectionOf(changed)).toEqual({ status: 409, code: 'SIGNED_CONTENT_CHANGED', message: 'Cambió el contenido.', slots: ['OPERATIONS', 'LOGISTICS'] })
+
+    respondOnce(fakeResponse(422, { message: 'x', code: 'SIGNATURE_TRACE_INVALID', slots: ['LOGISTICS'], errors: { signature: ['Trazo inválido.'] } }))
+    const trace = await issueCertificate('cer-1', { expected_version: 3, slot: 'PLANT_DIRECTION', signature: 'x' }).catch((e: unknown) => e)
+    expect(certificateRejectionOf(trace)).toMatchObject({ status: 422, code: 'SIGNATURE_TRACE_INVALID', slots: ['LOGISTICS'] })
   })
 
   test('409 CERTIFICATE_CHANGED -> ConflictError normalizado', async () => {
@@ -126,13 +135,7 @@ describe('cliente de certificados (spec 021)', () => {
         items: [1, 3],
       })
     )
-    const error = await issueCertificate('cer-1', {
-      expected_version: 3,
-      signature: 'data:image/png;base64,AAAA',
-      signer_name: 'A',
-      signer_document_type: 'CC',
-      signer_document_number: '1',
-    }).catch((e: unknown) => e)
+    const error = await issueCertificate('cer-1', { expected_version: 3, slot: 'OPERATIONS', signature: 'data:image/png;base64,AAAA' }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiValidationError)
     expect(certificateRejectionOf(error)).toEqual({
       status: 422,
@@ -285,14 +288,14 @@ describe('cliente de certificados (spec 021)', () => {
     expect(JSON.parse(String(init.body))).toEqual(body)
   })
 
-  test('§6 INVALID_DELIVERY_STATE y §7 NOT_ISSUED / EXPIRED normalizados', async () => {
+  test('§6 INVALID_DELIVERY_STATE y §7 NOT_ISSUED normalizados (spec 029: ya no existe EXPIRED)', async () => {
     respondOnce(
       fakeResponse(422, { message: 'x', code: 'INVALID_DELIVERY_STATE', errors: { delivery_status: ['Ya está disponible.'] } })
     )
     const delivery = await enableCertificate('cer-1', { expected_version: 4 }).catch((e: unknown) => e)
     expect(certificateRejectionOf(delivery)).toEqual({ status: 422, code: 'INVALID_DELIVERY_STATE', message: 'Ya está disponible.' })
 
-    for (const code of ['NOT_ISSUED', 'EXPIRED']) {
+    for (const code of ['NOT_ISSUED', 'SLOT_ALREADY_SIGNED', 'SOURCES_NOT_CONFIRMED']) {
       respondOnce(fakeResponse(422, { message: 'x', code, errors: { certificate: [code] } }))
       const error = await revokeCertificate('cer-1', { expected_version: 6, reason: 'r' }).catch((e: unknown) => e)
       expect(certificateRejectionOf(error)?.code).toBe(code)

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { CertificateSignDialog } from './CertificateSignDialog'
 
@@ -16,49 +16,28 @@ vi.mock('../manifest-loads/SignaturePad', () => ({
   ),
 }))
 
-async function chooseDocumentType(code: string) {
-  fireEvent.click(screen.getByRole('combobox', { name: 'Tipo de documento' }))
-  const listbox = await screen.findByRole('listbox')
-  const option = within(listbox).getByRole('option', { name: code })
-  await act(async () => {
-    fireEvent.pointerDown(option)
-    fireEvent.click(option)
-  })
-}
-
-// Spec 021 (T020, US1 escenario 5, FR-007, FR-009, Clarification 8).
-describe('CertificateSignDialog (T020)', () => {
-  test('aviso de inmutabilidad, nombre precargado y campos obligatorios', async () => {
-    const onSubmit = vi.fn()
-    render(<CertificateSignDialog open isWorking={false} defaultSignerName="Ana Ruiz" onCancel={vi.fn()} onSubmit={onSubmit} />)
+// Spec 021 (T020, US1 escenario 5, FR-007, FR-009) y spec 029 (Clarification 15):
+// el nombre y el documento salen de la persona del usuario; ya no se escriben.
+describe('CertificateSignDialog', () => {
+  test('spec 029 Clarification 15 muestra quién firma en solo lectura, sin campos de nombre ni documento', () => {
+    render(<CertificateSignDialog open isWorking={false} signerName="Ana Ruiz" signerDocument="CC 52123456" onCancel={vi.fn()} onSubmit={vi.fn()} />)
     const dialog = screen.getByRole('dialog', { name: 'Firmar y emitir el certificado' })
-    expect(within(dialog).getByText(/queda emitido, con su número de la serie CER y su PDF, y no se podrá modificar/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Nombre de quien firma')).toHaveValue('Ana Ruiz')
-    expect(screen.getByText('Nombre de quien firma', { selector: 'label' })).toHaveAttribute('data-required')
-    expect(screen.getByText('Tipo de documento', { selector: 'label' })).toHaveAttribute('data-required')
-    expect(screen.getByText('Número de documento', { selector: 'label' })).toHaveAttribute('data-required')
-
-    fireEvent.change(screen.getByLabelText('Nombre de quien firma'), { target: { value: '  ' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Firmar y emitir' }))
-    expect(await screen.findByText('Escriba el nombre de quien firma.')).toBeInTheDocument()
-    expect(screen.getByText('Indique el tipo de documento.')).toBeInTheDocument()
-    expect(screen.getByText('Escriba el número de documento.')).toBeInTheDocument()
-    expect(onSubmit).not.toHaveBeenCalled()
+    expect(within(dialog).getByText('Firma como: Ana Ruiz · CC 52123456')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
   })
 
-  test('con todo completo envía la firma y los datos recortados', async () => {
+  test('spec 029 sin documento en la ficha lo advierte (el servidor responde SIGNER_IDENTITY_REQUIRED)', () => {
+    render(<CertificateSignDialog open isWorking={false} signerName="Ana Ruiz" signerDocument={null} onCancel={vi.fn()} onSubmit={vi.fn()} />)
+    expect(screen.getByText('Firma como: Ana Ruiz · sin documento')).toBeInTheDocument()
+    expect(screen.getByText('Complete su ficha de persona con su documento para poder firmar.')).toBeInTheDocument()
+  })
+
+  test('spec 029 envía solo el trazo', () => {
     const onSubmit = vi.fn()
-    render(<CertificateSignDialog open isWorking={false} defaultSignerName="" onCancel={vi.fn()} onSubmit={onSubmit} />)
-    fireEvent.change(screen.getByLabelText('Nombre de quien firma'), { target: { value: ' Ana Ruiz ' } })
-    await chooseDocumentType('CC')
-    fireEvent.change(screen.getByLabelText('Número de documento'), { target: { value: ' 52123456 ' } })
+    render(<CertificateSignDialog open isWorking={false} signerName="Ana Ruiz" signerDocument="CC 52123456" onCancel={vi.fn()} onSubmit={onSubmit} />)
     fireEvent.click(screen.getByRole('button', { name: 'Firmar y emitir' }))
-    expect(onSubmit).toHaveBeenCalledWith({
-      signature: 'data:image/png;base64,TRAZO',
-      signer_name: 'Ana Ruiz',
-      signer_document_type: 'CC',
-      signer_document_number: '52123456',
-    })
+    expect(onSubmit).toHaveBeenCalledWith({ signature: 'data:image/png;base64,TRAZO' })
   })
 
   test('muestra el error de la firma (INVALID_SIGNATURE) junto al lienzo y el error general', () => {
@@ -66,7 +45,8 @@ describe('CertificateSignDialog (T020)', () => {
       <CertificateSignDialog
         open
         isWorking={false}
-        defaultSignerName="Ana"
+        signerName="Ana"
+        signerDocument="CC 1"
         signatureError="La firma no es válida. Vuelva a firmar."
         error="No tiene permiso para firmar."
         onCancel={vi.fn()}

@@ -34,7 +34,6 @@ import {
   CERTIFICATE_TAB_EMPTY,
   CERTIFICATE_TAB_LABEL,
   certificateHref,
-  formatDate,
   tabUsesWasteAndDates,
   tabsFromCounts,
   tabsFromPerspectives,
@@ -65,7 +64,6 @@ function statusCell(row: CertificateRow) {
           {CERTIFICATE_DELIVERY_LABEL[row.delivery_status]}
         </Badge>
       )}
-      {row.is_expired && <Badge variant="destructive">Vencido</Badge>}
       {readiness === true && (
         <Badge variant="outline" className={READY_CLASS}>
           Listo para emitir
@@ -540,7 +538,7 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
                 <TableHead className="text-right">Residuos</TableHead>
                 <TableHead className="text-right">Total</TableHead>
                 <TableHead>Emitido</TableHead>
-                <TableHead>Vence</TableHead>
+                <TableHead>Firmas</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -567,7 +565,14 @@ export function CertificatesInboxScreen({ initialTab }: { initialTab?: Certifica
                   <TableCell className="text-right tabular-nums">{row.waste_count}</TableCell>
                   <TableCell className="text-right tabular-nums whitespace-nowrap">{formatKg(row.total_kg)}</TableCell>
                   <TableCell className="whitespace-nowrap">{formatDateTime(row.issued_at)}</TableCell>
-                  <TableCell className="whitespace-nowrap">{formatDate(row.expires_at)}</TableCell>
+                  {/* Spec 029 (§3): sin vigencia; en los borradores, las casillas ya firmadas de las tres. */}
+                  <TableCell className="whitespace-nowrap tabular-nums">
+                    {row.status.code === 'DRAFT' ? (
+                      <span aria-label={`${row.signed_slots?.length ?? 0} de 3 firmas`}>{`${row.signed_slots?.length ?? 0}/3`}</span>
+                    ) : (
+                      '—'
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

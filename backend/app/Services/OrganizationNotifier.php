@@ -44,12 +44,34 @@ class OrganizationNotifier
 {
     public static function notify(int $organizationId, string $permissionCode, Notification $notification, bool $inbox = true): void
     {
+        self::notifyAny($organizationId, [$permissionCode], $notification, $inbox);
+    }
+
+    /**
+     * Spec 029 (I2; avisos repetidos): como `notify()`, a quienes tienen
+     * ALGUNO de los permisos, una sola vez por usuario: un correo y una
+     * entrega de bandeja (con el primer permiso de la lista que tiene).
+     * Al correo de la organización solo si ninguno es alcanzable.
+     *
+     * @param  list<string>  $permissionCodes
+     */
+    public static function notifyAny(int $organizationId, array $permissionCodes, Notification $notification, bool $inbox = true): void
+    {
+        $permissionCodes = array_values(array_unique($permissionCodes));
+
         if ($inbox && $notification instanceof InboxNotification) {
-            InboxNotifier::deliverToOrganization($organizationId, $permissionCode, $notification);
+            if (count($permissionCodes) === 1) {
+                InboxNotifier::deliverToOrganization($organizationId, $permissionCodes[0], $notification);
+            } else {
+                InboxNotifier::deliverToOrganizationAny($organizationId, $permissionCodes, $notification);
+            }
         }
 
-        $recipients = User::activeUsersInOrganizationWithPermission($organizationId, $permissionCode)
-            ->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user));
+        $recipients = collect($permissionCodes)
+            ->flatMap(fn (string $permissionCode) => User::activeUsersInOrganizationWithPermission($organizationId, $permissionCode))
+            ->unique('id')
+            ->reject(fn (User $user) => UserProvisioningService::hasPlaceholderEmail($user))
+            ->values();
 
         if ($recipients->isNotEmpty()) {
             NotificationFacade::send($recipients, $notification);

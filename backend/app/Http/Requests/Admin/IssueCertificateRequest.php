@@ -3,19 +3,22 @@
 namespace App\Http\Requests\Admin;
 
 use App\Http\Requests\Concerns\FailsAuthorizationInSpanish;
-use App\Http\Requests\StoreManifestLoadSignatureRequest;
+use App\Models\CertificateSignature;
 use App\Policies\CertificatePolicy;
 use App\Services\SignatureImageValidator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 /**
- * Spec 021 (T018; contracts §4, FR-007): `POST certificates/{uuid}/issue`
- * con `{expected_version, signature, signer_name, signer_document_type,
- * signer_document_number}`. Sin `certificates.manage`, 403 antes de validar.
- * El tipo de documento es uno de los del firmante de los manifiestos
- * (`MANIFEST_SIGNER_DOCUMENT_TYPES` del frontend =
- * `StoreManifestLoadSignatureRequest::DOCUMENT_TYPES`). La imagen la valida
+ * Spec 029 (contracts; FR-001 a FR-003; Clarifications 14 y 15): `POST
+ * certificates/{uuid}/issue` con `{expected_version, slot, signature,
+ * content_hash}` (`content_hash`: la huella del detalle, obligatoria): firma
+ * una casilla (la última emite). Sin ninguno de los permisos de firma por
+ * casilla, 403 antes de validar; el de la casilla lo exige después
+ * `CertificatePolicy::signSlot()`. El nombre y el documento del firmante
+ * salen de la persona del usuario, en el servidor: si el cuerpo trae
+ * `signer_name`, `signer_document_type` o `signer_document_number`, se
+ * ignoran (no se validan ni se usan). La imagen la valida
  * `SignatureImageValidator` en el servicio (422 `INVALID_SIGNATURE`).
  */
 class IssueCertificateRequest extends FormRequest
@@ -24,7 +27,10 @@ class IssueCertificateRequest extends FormRequest
 
     public function authorize(): bool
     {
-        return $this->user()?->hasPermission(CertificatePolicy::MANAGE_PERMISSION) === true;
+        // Spec 029 (FR-001): alguno de los permisos de firma por casilla.
+        $user = $this->user();
+
+        return $user !== null && collect(CertificatePolicy::SLOT_PERMISSIONS)->contains(fn (string $permission) => $user->hasPermission($permission));
     }
 
     /**
@@ -34,10 +40,11 @@ class IssueCertificateRequest extends FormRequest
     {
         return [
             'expected_version' => ['required', 'integer', 'min:1'],
+            // Spec 029: la casilla que se firma.
+            'slot' => ['required', 'string', Rule::in(array_keys(CertificateSignature::SLOTS))],
             'signature' => ['required', 'string', 'max:'.SignatureImageValidator::MAX_DATA_URI_LENGTH],
-            'signer_name' => ['required', 'string', 'max:200'],
-            'signer_document_type' => ['required', 'string', Rule::in(StoreManifestLoadSignatureRequest::DOCUMENT_TYPES)],
-            'signer_document_number' => ['required', 'string', 'max:50', 'regex:/^[A-Za-z0-9.\-]+$/'],
+            // Spec 029 (Clarification 14, N1): la huella del detalle que vio el firmante.
+            'content_hash' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/'],
         ];
     }
 
@@ -48,10 +55,9 @@ class IssueCertificateRequest extends FormRequest
     {
         return [
             'expected_version' => 'versión',
+            'slot' => 'casilla',
             'signature' => 'firma',
-            'signer_name' => 'nombre del firmante',
-            'signer_document_type' => 'tipo de documento',
-            'signer_document_number' => 'número de documento',
+            'content_hash' => 'huella del contenido',
         ];
     }
 }

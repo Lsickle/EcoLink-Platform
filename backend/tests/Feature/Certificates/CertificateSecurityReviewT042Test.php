@@ -17,6 +17,7 @@ use App\Models\WorkflowTransitionRole;
 use App\Policies\CertificatePolicy;
 use App\Services\Certificates\CertificateReadiness;
 use App\Services\Certificates\CertificateService;
+use Database\Factories\CertificateSignatureFactory;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
@@ -52,6 +53,7 @@ function t042IssueBody(Certificate $certificate): array
 {
     return [
         'expected_version' => $certificate->fresh()->version,
+        'content_hash' => CertificateService::draftContentHash($certificate->fresh()),
         'signature' => ManifestLoadScenario::signaturePng(),
         'signer_name' => 'Laura Técnica',
         'signer_document_type' => 'CC',
@@ -65,7 +67,8 @@ function t042Sign(CertificateScenario $s, Certificate $draft): Certificate
     // método salen de los tratamientos (antes se escribían a mano en el borrador).
     TreatmentScenario::treatCertificate($draft);
 
-    return CertificateService::issue($draft->fresh(), $s->gestorTechnician, t042IssueBody($draft));
+    // Spec 029: el ADMINISTRADOR firma las tres casillas (antes, el Técnico).
+    return CertificateService::issue($draft->fresh(), $s->gestorAdmin, t042IssueBody($draft));
 }
 
 /** Anula por SQL directo (sin el servicio): con solo un borrador el trigger de ECO-441 la deja pasar. */
@@ -85,6 +88,8 @@ function t042AnnulBySql(WeightDistribution $distribution, User $actor): void
 function t042IssueBySql(Certificate $certificate): void
 {
     $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+    // Spec 029 (B5): el trigger exige las tres casillas firmadas.
+    CertificateSignatureFactory::completeSlots($certificate->id);
 
     DB::table('certificates')->where('id', $certificate->id)->update([
         'certificate_status_id' => CertificateStatus::idFor(CertificateStatus::ISSUED),
@@ -107,7 +112,7 @@ test('spec 021 T042 H1 ECO-441: borrador con fuentes en una distribución anulad
     $draft = t042Draft($this->s, $this->s->direct);
     t042AnnulBySql($this->s->direct['distributions'][0], $this->s->subgestorAdmin);
 
-    $this->actingAs($this->s->gestorTechnician)->postJson("/api/admin/certificates/{$draft->uuid}/issue", t042IssueBody($draft))
+    certificateSignAllHttp($this, $this->s->gestorAdmin, $draft, array_diff_key(t042IssueBody($draft), ['expected_version' => true]))
         ->assertUnprocessable()
         ->assertJsonPath('code', 'SOURCES_NOT_CONFIRMED');
 
@@ -201,21 +206,18 @@ test('spec 021 T042 H4: si el token de la versión nueva no se descifra (APP_KEY
 
 // --- H9: roles de firma ----------------------------------------------------
 
-test('spec 021 T042 H9 FR-007: aunque el motor sume LOGÍSTICA a DRAFT -> ISSUED, la policy no la deja firmar', function () {
+// Spec 029 (FR-001, FR-002): ya no hay roles fijos de firma; el permiso de la casilla decide.
+test('spec 021 T042 H9 spec 029 FR-002: aunque el motor incluya al Técnico, sin permiso de casilla no firma; LOGÍSTICA firma la suya', function () {
     $draft = t042Draft($this->s, $this->s->direct);
-    $transition = Workflow::query()->where('code', 'CERTIFICATE')->sole()->currentVersion->transitions()
-        ->where('from_status_code', 'DRAFT')->where('to_status_code', 'ISSUED')->sole();
-    WorkflowTransitionRole::query()->create(['workflow_transition_id' => $transition->id, 'role_id' => Role::query()->where('code', 'LOGÍSTICA')->value('id')]);
 
-    expect(CertificatePolicy::mayIssueIgnoringState($this->s->gestorLogistics, $draft))->toBeFalse();
-
-    $this->actingAs($this->s->gestorLogistics)->postJson("/api/admin/certificates/{$draft->uuid}/issue", t042IssueBody($draft))->assertForbidden();
-    expect($draft->fresh()->isDraft())->toBeTrue();
-
-    // Los tres roles de firma siguen firmando.
-    expect(CertificatePolicy::mayIssueIgnoringState($this->s->gestorTechnician, $draft))->toBeTrue()
-        ->and(CertificatePolicy::mayIssueIgnoringState($this->s->gestorOperations, $draft))->toBeTrue()
+    expect(CertificatePolicy::mayIssueIgnoringState($this->s->gestorTechnician, $draft))->toBeFalse()
+        ->and(CertificatePolicy::maySignSlotIgnoringState($this->s->gestorLogistics, $draft, 'LOGISTICS'))->toBeTrue()
+        ->and(CertificatePolicy::maySignSlotIgnoringState($this->s->gestorLogistics, $draft, 'OPERATIONS'))->toBeFalse()
+        ->and(CertificatePolicy::maySignSlotIgnoringState($this->s->gestorOperations, $draft, 'OPERATIONS'))->toBeTrue()
         ->and(CertificatePolicy::mayIssueIgnoringState($this->s->gestorAdmin, $draft))->toBeTrue();
+
+    $this->actingAs($this->s->gestorTechnician)->postJson("/api/admin/certificates/{$draft->uuid}/issue", [...t042IssueBody($draft), 'slot' => 'OPERATIONS'])->assertForbidden();
+    expect($draft->fresh()->isDraft())->toBeTrue();
 });
 
 test('spec 021 T042 Clarification 29 FR-005: si el motor suma un rol nuevo a DRAFT -> ISSUED, ese rol no edita el borrador; LOGÍSTICA sí', function () {

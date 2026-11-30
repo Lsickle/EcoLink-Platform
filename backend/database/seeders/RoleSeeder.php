@@ -108,6 +108,20 @@ class RoleSeeder extends Seeder
             ],
         );
 
+        // Spec 029 (FR-001, Clarification 1): firma la casilla Dirección de planta de los certificados.
+        Role::query()->updateOrCreate(
+            ['code' => 'DIRECCION_PLANTA'],
+            [
+                'tenant_organization_id' => null,
+                'name' => 'Dirección de planta',
+                'description' => 'Dirección de la planta del gestor: consulta los certificados y firma como Dirección de planta.',
+                'is_system' => true,
+                'is_editable' => false,
+                'priority_level' => 4,
+                'is_active' => true,
+            ],
+        );
+
         Role::query()->updateOrCreate(
             ['code' => 'CONDUCTOR_AUXILIAR'],
             [

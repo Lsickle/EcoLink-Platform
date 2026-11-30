@@ -98,7 +98,8 @@ describe('sidebar-nav', () => {
   // Spec 015 (T032, T035): la planta registra el peso; Logística sigue sus descargues.
   test('"Recepciones por registrar" (planta) y "Descargues por resolver" (Logística), solo tenants', () => {
     const plant = sidebarModuleGroups.find((group) => group.code === 'OPERACIONES')?.items.find((item) => item.url === '/admin/unload-receptions')
-    expect(plant).toMatchObject({ title: 'Recepciones por registrar', permission: 'unload_receptions.weigh', audience: 'tenant' })
+    // Spec 029: lectura del lado de planta (`.read`) o registrar el peso (`.weigh`), cualquiera de los dos.
+    expect(plant).toMatchObject({ title: 'Recepciones por registrar', permission: ['unload_receptions.read', 'unload_receptions.weigh'], audience: 'tenant' })
     const carrier = sidebarModuleGroups.find((group) => group.code === 'LOGISTICA')?.items.find((item) => item.url === '/admin/unload-receptions/carrier')
     expect(carrier).toMatchObject({ title: 'Descargues por resolver', permission: 'transport_schedules.read', audience: 'tenant' })
   })

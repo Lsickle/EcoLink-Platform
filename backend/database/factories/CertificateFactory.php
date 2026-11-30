@@ -110,7 +110,7 @@ class CertificateFactory extends Factory
             ])->id;
     }
 
-    /** Emisión por UPDATE sobre el borrador (no hace nada si ya está emitido). */
+    /** Emisión por UPDATE sobre el borrador (no hace nada si ya está emitido), con las tres casillas firmadas (spec 029, B5). */
     private static function issue(Certificate $certificate): void
     {
         if ($certificate->isIssued()) {
@@ -119,6 +119,11 @@ class CertificateFactory extends Factory
 
         $issuedAt = now();
         $signer = User::factory()->create(['tenant_organization_id' => $certificate->gestor_organization_id]);
+
+        // Spec 029 (B5, N4): el trigger exige las tres casillas firmadas para emitir
+        // (se completan las que falten, con un solo trazo de relleno).
+        CertificateSignatureFactory::completeSlots($certificate->id, $signer->id);
+
         $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
         $available = $certificate->subgestor_organization_id === null;
 
@@ -126,8 +131,9 @@ class CertificateFactory extends Factory
             'certificate_status_id' => self::statusId(CertificateStatus::ISSUED),
             'certificate_code' => sprintf('CER-%d-%06d', $issuedAt->year, fake()->unique()->numberBetween(1, 999999)),
             'issued_at' => $issuedAt,
-            'expires_at' => $issuedAt->copy()->addYears(Certificate::VALIDITY_YEARS),
-            'retain_until' => $issuedAt->copy()->addYears(Certificate::VALIDITY_YEARS),
+            // Spec 029 (FR-009): sin vigencia; retención mínima.
+            'expires_at' => null,
+            'retain_until' => $issuedAt->copy()->addYears(Certificate::RETENTION_YEARS),
             'signed_by_user_id' => $signer->id,
             'signer_name' => $signer->name ?? 'Responsable técnico',
             'signer_document_type' => 'CC',
