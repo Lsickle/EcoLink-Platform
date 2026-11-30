@@ -14,7 +14,7 @@
 // resto solo consulta (FR-022). Sede inactiva: solo salidas (Clarification 21).
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Minus, Plus } from 'lucide-react'
+import { Flame, Minus, Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { EcoLinkSpinner } from '@/components/ecolink-spinner'
 import { NotFoundError } from 'app/lib/api-client'
@@ -37,6 +37,8 @@ import { WithdrawDialog, type WithdrawRequest } from './WithdrawDialog'
 
 const NOT_FOUND_MESSAGE = 'No se encontró la sede o no tiene acceso a su almacenamiento.'
 const INACTIVE_MESSAGE = 'La sede está inactiva: solo se permiten salidas (tratar, entregar o registrar merma); no se ubica ni se traslada.'
+const TREAT_ZONE_HINT =
+  'Arrastre un residuo almacenado desde la columna de contenido de un espacio y suéltelo aquí para sacarlo a tratamiento. También puede usar el botón "Tratar…" de cada residuo.'
 const TREAT_FROM_UNPLACED = 'Para tratar lo que está por ubicar use Tratamientos → Pendientes. Al mapa se arrastra a "Tratar" lo que está en un espacio.'
 const MAX_SELECTED = 2
 
@@ -287,10 +289,12 @@ export function StorageInventoryScreen({ branchId }: { branchId: string }) {
                 <div
                   role="region"
                   aria-label="Tratar: suelte aquí un residuo almacenado"
+                  title={TREAT_ZONE_HINT}
                   data-drop-treat=""
-                  className={`rounded-lg border-2 border-dashed px-3 py-1 text-sm font-medium ${dragging ? 'border-sky-500 bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'border-border text-muted-foreground'}`}
+                  className={`inline-flex cursor-default items-center gap-1.5 rounded-lg border-2 border-dashed px-3 py-1 text-sm font-medium ${dragging ? 'border-sky-500 bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'border-emerald-600/50 bg-emerald-500/5 text-emerald-800 dark:text-emerald-300'}`}
                 >
-                  Tratar
+                  <Flame className="size-3.5" aria-hidden="true" />
+                  {dragging ? 'Suelte aquí para tratar' : 'Arrastre aquí para tratar'}
                 </div>
               )}
               <div role="group" aria-label="Zoom" className="inline-flex items-center overflow-hidden rounded-lg border border-border">

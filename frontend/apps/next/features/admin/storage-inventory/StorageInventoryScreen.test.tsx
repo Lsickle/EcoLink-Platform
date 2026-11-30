@@ -338,6 +338,14 @@ describe('StorageInventoryScreen (spec 027 T018–T020)', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  test('spec 027 FR-010 la zona "Tratar" se explica sola: no parece un botón deshabilitado', async () => {
+    await renderScreen()
+    const zone = screen.getByRole('region', { name: /Tratar/ })
+    expect(zone).toHaveTextContent('Arrastre aquí para tratar')
+    expect(zone).toHaveAttribute('title', expect.stringMatching(/Arrastre un residuo almacenado[\s\S]*Tratar…/))
+    expect(within(zone).queryByRole('button')).not.toBeInTheDocument()
+  })
+
   test('spec 027 FR-010 US5-1 US5-2 arrastrar a "Tratar": tratamiento nuevo o uno en proceso de la misma sede y tratamiento', async () => {
     await renderScreen()
     listExecutionsMock.mockImplementation(async (params: { status: string }) => ({
