@@ -29,6 +29,7 @@ beforeEach(function () {
     $this->bytes = null;
     $this->partialMock(CertificatePdfRenderer::class, function ($mock) {
         $mock->shouldReceive('render')->andReturnUsing(function (...$args) {
+            $this->renderArgs = $args;
             $this->html = (new CertificatePdfRenderer)->html(...$args);
 
             return $this->bytes = (new CertificatePdfRenderer)->render(...$args);
@@ -66,7 +67,7 @@ test('spec 029 FR-006 FR-008 US2-2 US2-5 Clarification 10: sin logo, la razón s
         ->and($this->html)->toContain('NIT</span> '.e($this->s->generator->fresh()->tax_id))
         ->and($this->html)->toContain('Tratado desde')
         ->and($this->html)->toContain('Tratamiento')
-        ->and($this->html)->toContain('Emisión</span> '.PdfDocumentRenderer::local($issued->issued_at))
+        ->and($this->html)->toContain('Emisión</span> <span class="nowrap">'.PdfDocumentRenderer::local($issued->issued_at))
         ->and(PdfDocumentRenderer::local($issued->issued_at))->toMatch('#^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$#');
 
     foreach (['Operaciones' => 'Olga Operaciones', 'Dirección de planta' => 'Diego Director', 'Logística' => 'Luis Logística'] as $label => $name) {
@@ -74,9 +75,9 @@ test('spec 029 FR-006 FR-008 US2-2 US2-5 Clarification 10: sin logo, la razón s
     }
 
     expect(substr_count($this->html, 'alt="Firma de'))->toBe(3)
-        // Carta horizontal: 792 × 612 puntos.
+        // Carta vertical (Clarification 16): 612 × 792 puntos.
         ->and(preg_match('#/MediaBox \[0\.?0* 0\.?0* ([0-9.]+) ([0-9.]+)\]#', $this->bytes, $box))->toBe(1)
-        ->and((float) $box[1])->toBeGreaterThan((float) $box[2]);
+        ->and((float) $box[1])->toBeLessThan((float) $box[2]);
 
     if (getenv('SPEC029_PDF_DUMP')) {
         file_put_contents(storage_path('framework/testing/spec029-certificate.pdf'), $this->bytes);
@@ -127,4 +128,25 @@ test('spec 029 FR-010: los PDF ya emitidos no cambian (el guardado sigue verific
     $issued = ($this->issue)($this->s->direct);
 
     expect(CertificatePdfRenderer::verifiedBytes($issued->loadMissing('pdfFile')))->toBe($this->bytes);
+});
+
+test('spec 029 variante vertical: el PDF admite carta vertical con la marca de agua vertical; la orientación por defecto sigue horizontal', function () {
+    ($this->issue)($this->s->direct);
+    $args = $this->renderArgs;
+
+    // Clarification 16 (usuario, 2026-11-30): el certificado se emite en vertical.
+    $html = (new CertificatePdfRenderer)->html(...$args, orientation: 'portrait');
+    $bytes = (new CertificatePdfRenderer)->render(...$args, orientation: 'portrait');
+    $landscape = (new CertificatePdfRenderer)->html(...$args, orientation: 'landscape');
+
+    expect(CertificatePdfRenderer::ORIENTATION)->toBe('portrait')
+        ->and($this->html)->toContain('width: 215.9mm; height: 279.4mm')
+        ->and($landscape)->toContain('width: 279.4mm; height: 215.9mm')
+        ->and($html)->toContain('width: 215.9mm; height: 279.4mm')
+        ->and($html)->toContain('class="portrait"')
+        ->and(substr_count($html, 'alt="Firma de'))->toBe(3)
+        ->and(preg_match('#/MediaBox \[0\.?0* 0\.?0* ([0-9.]+) ([0-9.]+)\]#', $bytes, $box))->toBe(1)
+        ->and((float) $box[1])->toBeLessThan((float) $box[2]);
+
+    expect(fn () => (new CertificatePdfRenderer)->html(...$args, orientation: 'sideways'))->toThrow(InvalidArgumentException::class);
 });

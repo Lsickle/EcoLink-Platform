@@ -52,3 +52,4 @@
 - Seguridad: dos pasadas sin críticos/altos/medios pendientes (M1/M2 → Cl. 14/15; B1–B8 y N1–N4 aplicados). /code-review: 9 hallazgos corregidos.
 - Navegador: CER-2026-000012 emitido con tres usuarios D029 G1; PDF revisado (PNG en .prototipos/shots/029-*). Demo `demo:full-cycle --prefix=D029`.
 - esquema-bd punto 35; memoria.
+- **Variante vertical para comparar (2026-11-30)**: `CertificatePdfRenderer::ORIENTATION = 'landscape'` (por defecto, sin cambio) y parámetro `orientation` (`landscape` | `portrait`) en `html()`/`render()`; la plantilla ajusta columnas, tamaños y marca de agua en vertical. PNG de CER-2026-000006 y 000010 rearmados con sus datos reales (huella igual a la emitida, sin escribir en la base): vertical 1 y 1 páginas; horizontal emitido 1 y 2. Test en `Spec029PdfTest`. Si se elige vertical, basta cambiar la constante.

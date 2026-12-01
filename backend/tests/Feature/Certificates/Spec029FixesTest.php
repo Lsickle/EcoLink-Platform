@@ -223,7 +223,7 @@ test('spec 029 code-review 3: la marca de agua del certificado es apaisada; la d
         ->and(imagesx(imagecreatefromstring($portrait)))->toBeLessThan(imagesy(imagecreatefromstring($portrait)))
         ->and(view('pdf.partials.watermark', ['marginTop' => '26mm', 'marginLeft' => '14mm', 'pageWidth' => '279.4mm', 'pageHeight' => '215.9mm'])->render())->toContain('width: 279.4mm; height: 215.9mm')
         ->and(view('pdf.partials.watermark', ['marginTop' => '28mm', 'marginLeft' => '14mm'])->render())->toContain('width: 215.9mm; height: 279.4mm')
-        ->and(file_get_contents(resource_path('views/pdf/certificate.blade.php')))->toContain("'pageWidth' => '279.4mm'");
+        ->and(file_get_contents(resource_path('views/pdf/certificate.blade.php')))->toContain('\'pageWidth\' => $portrait ? \'215.9mm\' : \'279.4mm\'');
 });
 
 test('spec 029 I2: el aviso de corrección pedida llega también a quien solo puede firmar', function () {

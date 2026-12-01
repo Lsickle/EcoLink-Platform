@@ -10,10 +10,16 @@
     huella de contenido en el pie. Todo texto pasa por {{ }}. Las únicas
     salidas sin escapar son los data-URI PNG (trazos recodificados con GD,
     logo del gestor recodificado con GD y QR) que arma el servidor.
+
+    $portrait (variante para comparar; CertificatePdfRenderer::ORIENTATION):
+    carta vertical con la misma grilla, columnas y tamaños ajustados al ancho
+    (187,9 mm útiles) y la marca de agua vertical.
 --}}
 @php($kg = fn ($value) => \App\Services\Certificates\CertificatePdfRenderer::kg($value))
 @php($date = fn ($value) => \App\Services\Certificates\CertificatePdfRenderer::date($value))
 @php($local = fn ($value) => \App\Services\PdfDocumentRenderer::local($value))
+@php($portrait = $portrait ?? false)
+@php($columns = $portrait ? ['35%', '12%', '12.5%', '12.5%', '28%'] : ['31%', '11%', '11%', '11%', '36%'])
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -50,11 +56,30 @@
         .signature-image img { max-height: 12mm; max-width: 60mm; }
         .muted { color: #6b7280; }
         .hash { font-size: 7.5pt; letter-spacing: 0.3pt; }
+        @if ($portrait)
+        body { font-size: 7.8pt; }
+        header .brand img.gestor { max-height: 11mm; max-width: 60mm; }
+        header .brand .gestor-name { font-size: 11pt; max-width: 85mm; }
+        header .title .name { font-size: 10pt; }
+        header .title .number { font-size: 10pt; }
+        table.grid > tbody > tr > td { padding: 3px 5px; }
+        .cell-title { font-size: 7pt; }
+        .qr img { width: 20mm; height: 20mm; }
+        table.lines th, table.lines td { font-size: 7.4pt; padding: 2px 3px; }
+        table.signatures td { padding: 3px 5px; }
+        .signature-image { height: 12mm; }
+        .signature-image img { max-height: 11mm; max-width: 52mm; }
+        footer { font-size: 6.5pt; padding-right: 30mm; }
+        .hash { font-size: 6.8pt; }
+        table.grid > tbody > tr > td.issue-cell { width: 36%; }
+        table.grid > tbody > tr > td.party-cell { width: 32%; }
+        @endif
+        .nowrap { white-space: nowrap; }
     </style>
 </head>
-<body>
-{{-- Code-review 3: carta horizontal; la marca de agua se genera apaisada. --}}
-@include('pdf.partials.watermark', ['marginTop' => '26mm', 'marginLeft' => '14mm', 'pageWidth' => '279.4mm', 'pageHeight' => '215.9mm'])
+<body class="{{ $portrait ? 'portrait' : 'landscape' }}">
+{{-- Code-review 3: la marca de agua del tamaño de la hoja (apaisada en horizontal). --}}
+@include('pdf.partials.watermark', ['marginTop' => '26mm', 'marginLeft' => '14mm', 'pageWidth' => $portrait ? '215.9mm' : '279.4mm', 'pageHeight' => $portrait ? '279.4mm' : '215.9mm'])
 <header>
     <div class="brand">
         @if ($gestorLogoDataUri !== null)
@@ -78,31 +103,31 @@
 <main>
     <table class="grid">
         <tr>
-            <td>
+            <td class="party-cell">
                 <div class="cell-title">Gestor que emite</div>
                 <div class="strong">{{ $snapshot['gestor']['legal_name'] ?? '' }}</div>
                 <div><span class="label">NIT</span> {{ $snapshot['gestor']['tax_id'] ?? '—' }}</div>
             </td>
-            <td>
+            <td class="party-cell">
                 <div class="cell-title">Generador y sede</div>
                 <div class="strong">{{ $snapshot['generator']['legal_name'] ?? '' }}</div>
                 <div><span class="label">NIT</span> {{ $snapshot['generator']['tax_id'] ?? '—' }}</div>
                 <div><span class="label">Sede</span> {{ $snapshot['branch']['name'] ?? '' }}</div>
                 <div><span class="label">Dirección</span> {{ $snapshot['branch']['address'] ?? '—' }}</div>
             </td>
-            <td>
+            <td class="issue-cell">
                 <table class="issue">
                     <tr>
                         <td>
                             <div class="cell-title">Certificado</div>
-                            <div><span class="label">Número</span> <span class="strong">{{ $snapshot['certificate_code'] ?? '' }}</span></div>
-                            <div><span class="label">Emisión</span> {{ $issuedAt }}</div>
+                            <div><span class="label">Número</span> <span class="strong nowrap">{{ $snapshot['certificate_code'] ?? '' }}</span></div>
+                            <div><span class="label">Emisión</span> <span class="nowrap">{{ $issuedAt }}</span></div>
                             <div><span class="label">Versión</span> {{ $snapshot['version_number'] ?? 1 }}</div>
                             @if (! empty($snapshot['replaces_code']))
                                 <div><span class="label">Reemplaza a</span> {{ $snapshot['replaces_code'] }}</div>
                             @endif
                         </td>
-                        <td class="qr" style="width: 26mm; text-align: right;">
+                        <td class="qr" style="width: {{ $portrait ? '21mm' : '26mm' }}; text-align: right;">
                             <img src="{!! $qrDataUri !!}" alt="Código QR de verificación">
                         </td>
                     </tr>
@@ -133,7 +158,7 @@
     <h2>Residuos tratados</h2>
     <table class="lines">
         <thead>
-            <tr><th style="width: 31%;">Residuo</th><th class="number" style="width: 11%;">Cantidad (kg)</th><th style="width: 11%;">Tratado desde</th><th style="width: 11%;">Tratado hasta</th><th style="width: 36%;">Tratamiento</th></tr>
+            <tr><th style="width: {{ $columns[0] }};">Residuo</th><th class="number" style="width: {{ $columns[1] }};">Cantidad (kg)</th><th style="width: {{ $columns[2] }};">Tratado desde</th><th style="width: {{ $columns[3] }};">Tratado hasta</th><th style="width: {{ $columns[4] }};">Tratamiento</th></tr>
         </thead>
         <tbody>
             @foreach ($snapshot['items'] ?? [] as $item)

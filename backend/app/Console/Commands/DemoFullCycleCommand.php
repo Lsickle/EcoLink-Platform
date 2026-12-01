@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Commands\Concerns\DrivesLocalDemo;
 use App\Models\Branch;
 use App\Models\BranchLocation;
 use App\Models\BranchTreatment;
@@ -62,12 +63,7 @@ use App\Services\Storage\UnplacedQuantity;
 use App\Services\Treatments\TreatmentBalance;
 use App\Services\WeightDistribution\WeightDistributionMatrix;
 use Illuminate\Console\Command;
-use Illuminate\Contracts\Http\Kernel as HttpKernel;
-use Illuminate\Http\Request;
-use Illuminate\Routing\Middleware\ThrottleRequests;
-use Illuminate\Routing\Middleware\ThrottleRequestsWithRedis;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -95,6 +91,8 @@ use RuntimeException;
  */
 class DemoFullCycleCommand extends Command
 {
+    use DrivesLocalDemo;
+
     protected $signature = 'demo:full-cycle
         {--prefix=D029 : Prefijo de organizaciones, usuarios, residuos y referencias}
         {--wastes-per-generator=20 : Residuos por generador (se reparten entre los 3 gestores)}';
@@ -102,9 +100,6 @@ class DemoFullCycleCommand extends Command
     protected $description = 'Demo de la spec 029: ciclo completo (solicitudes → recolección → descargue → tratamiento → certificados con tres firmas) por la API real.';
 
     public const PASSWORD = 'password';
-
-    /** B8: hosts de la base local (servicio `pgsql` de Sail o esta máquina). */
-    public const LOCAL_DATABASE_HOSTS = ['pgsql', '127.0.0.1', 'localhost'];
 
     /** @var array<string, string> gestor => código del tratamiento */
     private const TREATMENTS = ['G1' => 'INCINERACION', 'G2' => 'TRATAMIENTO_TERMICO_SIN_COMBUSTION', 'G3' => 'RELLENO_SEGURIDAD'];
@@ -122,26 +117,7 @@ class DemoFullCycleCommand extends Command
 
     public function handle(): int
     {
-        if (! app()->environment(['local', 'testing'])) {
-            $this->error('demo:full-cycle solo corre en local o testing.');
-
-            return self::FAILURE;
-        }
-
-        // B8, N3: y solo contra la base local (el contenedor de Sail o esta
-        // máquina), con el host de la conexión real. Con `DB_URL` no se corre:
-        // la URL puede apuntar a otra base aunque `DB_HOST` diga local.
-        if (filled(config('database.connections.'.config('database.default').'.url'))) {
-            $this->error('demo:full-cycle no corre con DB_URL definido; use DB_HOST con la base local.');
-
-            return self::FAILURE;
-        }
-
-        $host = (string) DB::connection()->getConfig('host');
-
-        if (! in_array(strtolower($host), self::LOCAL_DATABASE_HOSTS, true)) {
-            $this->error("demo:full-cycle solo corre contra la base local (host {$host}).");
-
+        if ($this->refusesOutsideLocal()) {
             return self::FAILURE;
         }
 
@@ -224,45 +200,6 @@ class DemoFullCycleCommand extends Command
         }
 
         throw new RuntimeException("No se pudo emitir el certificado {$certificate->uuid}: su contenido cambió dos veces mientras se firmaba.");
-    }
-
-    public function api(User $user, string $method, string $uri, array $data = [], array $accept = []): array
-    {
-        Auth::forgetGuards();
-        Auth::guard('sanctum')->setUser($user);
-        Auth::setUser($user);
-
-        $method = strtoupper($method);
-        $request = Request::create('/api/admin/'.ltrim($uri, '/'), $method, $method === 'GET' ? $data : [], [], [], [
-            'HTTP_ACCEPT' => 'application/json',
-            'CONTENT_TYPE' => 'application/json',
-            'REMOTE_ADDR' => '127.0.0.1',
-            'HTTP_USER_AGENT' => 'demo:full-cycle',
-        ], $method === 'GET' ? null : json_encode($data));
-
-        $response = app(HttpKernel::class)->handle($request);
-        $status = $response->getStatusCode();
-        $body = json_decode((string) $response->getContent(), true) ?? [];
-
-        if (($status < 200 || $status >= 300) && ! in_array($status, $accept, true)) {
-            throw new RuntimeException("{$method} {$uri} como {$user->username} → {$status}: ".mb_substr((string) $response->getContent(), 0, 1500));
-        }
-
-        return ['_status' => $status, ...$body];
-    }
-
-    private function bypassThrottle(): void
-    {
-        $passthrough = new class
-        {
-            public function handle($request, \Closure $next, ...$arguments)
-            {
-                return $next($request);
-            }
-        };
-
-        app()->instance(ThrottleRequests::class, $passthrough);
-        app()->instance(ThrottleRequestsWithRedis::class, $passthrough);
     }
 
     private function user(string $org, string $role = 'ADMINISTRADOR'): User

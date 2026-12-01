@@ -37,6 +37,17 @@ class CertificatePdfRenderer
 
     public const CATEGORY_SIGNATURE = 'SIGNATURE';
 
+    /**
+     * Spec 029 (Clarifications 9 y 16): orientación de los certificados que
+     * se emiten. El usuario eligió la carta **vertical** (2026-11-30) tras
+     * comparar ambas; la variante `landscape` se conserva para quien la
+     * pida explícitamente.
+     */
+    public const ORIENTATION = 'portrait';
+
+    /** @var list<string> */
+    public const ORIENTATIONS = ['landscape', 'portrait'];
+
     /** B7: el logo del gestor se decodifica solo hasta este tamaño (bytes)… */
     public const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -53,8 +64,12 @@ class CertificatePdfRenderer
      * @param  array<string, mixed>  $snapshot
      * @param  array<string, string>  $signatureDataUris  casilla => data-URI PNG del trazo
      */
-    public function html(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null): string
+    public function html(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null, string $orientation = self::ORIENTATION): string
     {
+        if (! in_array($orientation, self::ORIENTATIONS, true)) {
+            throw new InvalidArgumentException('Orientación del certificado no soportada.');
+        }
+
         foreach ([...array_values($signatureDataUris), ...($gestorLogoDataUri === null ? [] : [$gestorLogoDataUri])] as $uri) {
             if (! preg_match('#^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$#', $uri)) {
                 throw new InvalidArgumentException('Las imágenes del PDF deben ser data-URI PNG generados por el servidor.');
@@ -77,6 +92,7 @@ class CertificatePdfRenderer
             // Clarification 10: dd/mm/aaaa hh:mm en hora de Bogotá.
             'issuedAt' => PdfDocumentRenderer::local($snapshot['issued_at'] ?? null),
             'logoPath' => 'file://'.PdfWatermark::logoPath(),
+            'portrait' => $orientation === 'portrait',
         ])->render();
     }
 
@@ -84,9 +100,9 @@ class CertificatePdfRenderer
      * @param  array<string, mixed>  $snapshot
      * @param  array<string, string>  $signatureDataUris
      */
-    public function render(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null): string
+    public function render(array $snapshot, array $signatureDataUris, string $verificationUrl, string $contentHash, ?string $gestorLogoDataUri = null, string $orientation = self::ORIENTATION): string
     {
-        return PdfDocumentRenderer::renderPdf($this->html($snapshot, $signatureDataUris, $verificationUrl, $contentHash, $gestorLogoDataUri), 'landscape');
+        return PdfDocumentRenderer::renderPdf($this->html($snapshot, $signatureDataUris, $verificationUrl, $contentHash, $gestorLogoDataUri, $orientation), $orientation);
     }
 
     /**
